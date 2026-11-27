@@ -239,13 +239,32 @@ def _direction(chunk, voice_id):
     return performance_direction(chunk, voice_id)
 
 
-def _check_recorded_text(metadata, expected):
+def _role_tagged_forms(metadata, chunk, expected):
+    """``expected`` plus, for a take sent as a history-echo retry with its role tag, the tagged forms.
+
+    The role tag (``[narration]``/``[dialogue]`` leading the line,
+    ``history_echo.role_tagged``) is part of what that take was asked with, so
+    its recorded text holds it; the take still stands for the line itself.
+    """
+    marker = metadata.get("history_recovery") if isinstance(metadata, Mapping) else None
+    if not (isinstance(marker, Mapping) and marker.get("applied") == "role_tag"):
+        return expected
+    from .continuity import _segments
+    from .history_echo import role_tagged
+    segments = _segments(chunk)
+    kind = segments[0].get("kind") if segments else None
+    return (*expected, *(role_tagged(text, kind) for text in expected))
+
+
+def _check_recorded_text(metadata, expected, chunk=None):
     # Earlier successful takes may include now-discarded edge formatting. The
     # same narrow preparation is compatible with that accepted performance;
     # interior punctuation, words, and delivery controls must still match.
     if metadata is not None:
         if not isinstance(metadata, Mapping):
             raise ValueError("Saved engine metadata must be an object")
+        if chunk is not None:
+            expected = _role_tagged_forms(metadata, chunk, expected)
         if "synthesis_text" in metadata:
             recorded = metadata["synthesis_text"]
             if (not isinstance(recorded, str) or
@@ -644,7 +663,7 @@ def _generation_identity(request, voices_by_asset=None, *, engine_metadata=None)
                     raise ValueError("Recorded expressive performance differs from the prepared speech input")
             # Local workflow records the trimmed target before controls; HTTP
             # records the final directed text. Both describe this exact input.
-            _check_recorded_text(engine_metadata, (text, directed))
+            _check_recorded_text(engine_metadata, (text, directed), chunk)
             if (engine_metadata is not None and delivery["applied_control"] == "style_prefix"
                     and engine_metadata.get("synthesis_text") != directed
                     and not (engine_metadata.get("applied_control") == "style_prefix"
@@ -680,7 +699,7 @@ def _generation_identity(request, voices_by_asset=None, *, engine_metadata=None)
             if (engine_metadata is not None
                     and engine_metadata.get("turn_directions") != formatted["turn_directions"]):
                 raise ValueError("Recorded dialogue expressive controls differ from the prepared input")
-        _check_recorded_text(engine_metadata, (text,))
+        _check_recorded_text(engine_metadata, (text,), chunk)
         for field in ("speaker_count", "rendered_turn_count"):
             if (engine_metadata is not None and field in engine_metadata
                     and engine_metadata[field] != formatted[field]):

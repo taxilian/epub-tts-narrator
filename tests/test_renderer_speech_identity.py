@@ -250,6 +250,29 @@ class SpeechIdentityTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.key(request, pool, engine_metadata={"synthesis_text": "[slow] Hello."})
 
+    def test_a_paragraph_sent_with_its_history_echo_role_tag_is_the_paragraph_s_take(self):
+        # A history-echo retry leads the paragraph with its role ("[narration; accent]"); the HTTP
+        # worker records that wire text, and the take still stands for the paragraph.
+        from epub_tts_narrator.renderer.history_echo import role_tagged
+        from epub_tts_narrator.renderer.speech_identity import generation_identity
+        voice = reference()
+        request = paragraph_request([("He nodded, ", voice, ""), ("and left.", voice, "")])
+        for turn in request["chunk"]["paragraph_turns"]:
+            turn["segment"]["kind"] = "narration"
+            turn["speech_traits"] = {voice["voice_id"]: "General American accent"}
+        plain = generation_identity(request, {voice["asset_hash"]: voice})["text"]
+        tagged = role_tagged(plain, "narration")
+        self.assertIn("[narration; General American accent]", tagged)
+        marker = {"history_recovery": {"version": 1, "requested": "role_tag", "applied": "role_tag"}}
+        key = self.key(request, voice)
+        self.assertEqual(key, self.key(request, voice, engine_metadata={**marker, "synthesis_text": tagged}))
+        for metadata in ({"synthesis_text": tagged},
+                         {**marker, "synthesis_text": role_tagged(plain, "dialogue")},
+                         {"history_recovery": {**marker["history_recovery"], "applied": "streaming"},
+                          "synthesis_text": tagged}):
+            with self.subTest(metadata=metadata), self.assertRaises(ValueError):
+                self.key(request, voice, engine_metadata=metadata)
+
     def test_saved_take_with_different_actual_delivery_cannot_be_relabelled(self):
         voice = reference()
         request = speech_request(voice)
