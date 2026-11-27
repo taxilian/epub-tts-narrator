@@ -818,9 +818,12 @@ class CastController:
             raise ValueError("A cloned voice keeps its clone direction; choose a designed voice")
         if not " ".join(str(instructions or "").split()):
             raise ValueError("Type what should change in the descriptions")
-        voices = [{"voice_id": row["voice_id"], "name": label(row),
-                   "description": row.get("prompt") or row.get("description") or "",
-                   "accent": row.get("accent") or "", "known": row.get("notes") or {}} for row in rows]
+        def voice(row):
+            return {"voice_id": row["voice_id"], "name": label(row),
+                    "description": row.get("prompt") or row.get("description") or "", "accent": row.get("accent") or ""}
+        voices = [{**voice(row), "known": row.get("notes") or {}} for row in rows]
+        # The rest of the cast, for reference: designed voices only (a clone keeps its clone direction).
+        cast = [voice(row) for row in self.revisable(self._rows)]
 
         def run():
             factory = self.requests_factory or (lambda: book_requests(
@@ -828,7 +831,7 @@ class CastController:
             requests = factory()
             if requests is None:
                 raise ValueError("Set provider.model in the TOML configuration to revise descriptions with a model")
-            proposals = revise(requests, voices, instructions, progress=self.log)
+            proposals = revise(requests, voices, instructions, cast=cast, progress=self.log)
             current = {voice["voice_id"]: voice["description"] for voice in voices}
             changes = {voice_id: (current[voice_id], text) for voice_id, text in proposals.items()}
             self.log(f"The model proposes {len(changes)} changed description(s) of {len(voices)}.")

@@ -555,6 +555,10 @@ def run_casting(session, player, *, input_fn=None, output=print, playback_fn=Non
         description = row.get("prompt") or row.get("description") or ""
         proposals = revise(requests, [{"voice_id": row["voice_id"], "name": _label(row), "description": description,
                                        "accent": row.get("accent") or "", "known": record}], FOLLOW_NOTES,
+                           cast=[{"voice_id": other["voice_id"], "name": _label(other),
+                                  "description": other.get("prompt") or other.get("description") or "",
+                                  "accent": other.get("accent") or ""}
+                                 for other in session.rows() if not other.get("derived_from")],
                            progress=say)
         if row["voice_id"] not in proposals:
             say("The model left the description as it is.")

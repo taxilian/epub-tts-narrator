@@ -4,7 +4,10 @@ A person types what should change ("make her sound older") and the analysis text
 descriptions accordingly. Each voice is sent with its current description
 and the accent cue the application adds by itself when the voice is
 designed (``speech_traits.with_accent``), so the model can tell which
-wording would conflict with it. Nothing is saved here: ``revise`` returns
+wording would conflict with it. The rest of the cast goes along for
+reference (``cast``: every other voice's name, description and accent), so
+instructions can name other characters ("deeper than Ben") and a revised
+voice is described with the others in view. Nothing is saved here: ``revise`` returns
 the proposed descriptions for the person to review, and saving one is an
 ordinary casting edit (``CastingSession.update_prompt``) that changes the
 draft only, never a recording.
@@ -15,7 +18,7 @@ the same descriptions ask nothing new.
 
 from __future__ import annotations
 
-from .description_revision_prompts import KNOWN, REVISE
+from .description_revision_prompts import CAST, KNOWN, REVISE
 
 BATCH = 20  # voices per request
 
@@ -35,14 +38,16 @@ def _plain(description, limit):
     return text
 
 
-def revise(requests, voices, instructions, *, progress=lambda text: None):
+def revise(requests, voices, instructions, *, cast=(), progress=lambda text: None):
     """Proposed descriptions: ``{voice_id: new description}`` for the voices the model changed.
 
     ``voices`` are ``[{"voice_id", "name", "description", "accent"}]``, each
     optionally with ``"known"``: a person's notes about the character
     (``character_notes``), sent as a fifth field (with ``KNOWN``) only in
     requests where some voice has notes; unchanged voices are left out of
-    the result.
+    the result. ``cast`` (same shape) is the book's whole cast: each request
+    also carries, as ``"cast"`` (with ``CAST``), every voice of it and of
+    ``voices`` outside that request, for reference only.
     """
     from .voice_prompts import MAX_PROMPT_CHARACTERS
     instructions = " ".join(str(instructions or "").split())
@@ -51,17 +56,22 @@ def revise(requests, voices, instructions, *, progress=lambda text: None):
     voices = [voice for voice in voices if voice.get("description")]
     if not voices:
         raise ValueError("None of the chosen voices has a description to revise")
+    everyone = list({voice["voice_id"]: voice for voice in [*cast, *voices] if voice.get("description")}.values())
     proposals = {}
     for start in range(0, len(voices), BATCH):
         batch = voices[start:start + BATCH]
         ids = {f"v{index + 1}": voice for index, voice in enumerate(batch)}
         from .character_notes import model_row
         noted = any(voice.get("known") for voice in batch)
+        asked = {voice["voice_id"] for voice in batch}
+        others = [[voice["name"], " ".join(voice["description"].split()), voice.get("accent") or ""]
+                  for voice in everyone if voice["voice_id"] not in asked]
         payload = {"mode": "voice_description_revision", "v": 1, "instructions": instructions,
                    "voices": [[short, voice["name"], voice["description"], voice.get("accent") or "",
                                *([model_row(voice["known"])] if voice.get("known") else [])]
-                              for short, voice in ids.items()]}
-        system = REVISE + KNOWN if noted else REVISE
+                              for short, voice in ids.items()],
+                   **({"cast": others} if others else {})}
+        system = (REVISE + KNOWN if noted else REVISE) + (CAST if others else "")
 
         def validate(response, ids=ids):
             rows = response.get("d") if isinstance(response, dict) else None

@@ -20,7 +20,8 @@ from epub_tts_narrator.renderer.character_notes import (
 )
 from epub_tts_narrator.renderer.config import DEFAULTS
 from epub_tts_narrator.renderer.description_revision import revise
-from epub_tts_narrator.renderer.description_revision_prompts import FOLLOW_NOTES, KNOWN as DESCRIPTION_KNOWN, REVISE
+from epub_tts_narrator.renderer.description_revision_prompts import (CAST as DESCRIPTION_CAST, FOLLOW_NOTES,
+                                                                     KNOWN as DESCRIPTION_KNOWN, REVISE)
 from epub_tts_narrator.voice_prompt_refresh import refresh_voice_descriptions
 from epub_tts_narrator.voice_refresh_prompts import LISTENER_NOTES, SYSTEM
 from cast_tui_fixtures import FakePlayer, FakeSession
@@ -266,7 +267,8 @@ class CastScreenNotesTests(unittest.TestCase):
         self.controller.follow_notes(self.controller.row("v-ben"), ZANDRAMAS, ready.append)
         self.controller.jobs.wait_idle(5)
         system, payload = asked[0]
-        self.assertTrue(system.endswith(DESCRIPTION_KNOWN))
+        self.assertEqual(system, REVISE + DESCRIPTION_KNOWN + DESCRIPTION_CAST)
+        self.assertNotIn("Ben", [row[0] for row in payload["cast"]], "the rest of the cast goes along")
         self.assertEqual(payload["instructions"], FOLLOW_NOTES)
         self.assertEqual(payload["voices"][0][-1][0], ["Zandramas"])
         self.assertEqual(ready, [{"v-ben": ("A calm voice for Ben.", "A cold, hollow female voice.")}])

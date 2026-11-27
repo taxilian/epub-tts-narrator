@@ -7,7 +7,7 @@ import unittest
 
 from epub_tts_narrator.renderer.cast_tui_model import CastController
 from epub_tts_narrator.renderer.description_revision import BATCH, revise
-from epub_tts_narrator.renderer.description_revision_prompts import REVISE
+from epub_tts_narrator.renderer.description_revision_prompts import CAST, REVISE
 from cast_tui_fixtures import FakePlayer, FakeSession
 
 
@@ -64,6 +64,27 @@ class ReviseTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "accent or dialect"):
             revise(FakeRequests(lambda payload: {"d": [["v2", "A dry tenor with a Welsh accent."]]}), VOICES, "x")
 
+    def test_the_rest_of_the_cast_goes_along_for_reference(self):
+        cast = [*VOICES, {"voice_id": "v-cy", "name": "Cy", "description": "A  bright soprano.", "accent": "Welsh accent"},
+                {"voice_id": "v-quiet", "name": "Quiet", "description": "", "accent": ""}]
+        requests = FakeRequests(lambda payload: {"d": [["v1", "A dry baritone, lower than the bright soprano."]]})
+        result = revise(requests, [VOICES[1]], "Make Ben deeper than Cy", cast=cast)
+        self.assertEqual(result, {"v-ben": "A dry baritone, lower than the bright soprano."})
+        system, payload = requests.calls[0]
+        self.assertEqual(system, REVISE + CAST)
+        self.assertEqual([row[0] for row in payload["voices"]], ["v1"])
+        self.assertEqual(payload["cast"], [["Ava", "A calm alto with a soft Irish accent.", "Yorkshire accent"],
+                                           ["Cy", "A bright soprano.", "Welsh accent"]],
+                         "every other voice with a description, never the one being revised")
+
+    def test_each_batch_sees_the_voices_of_the_other_batches(self):
+        voices = [{"voice_id": f"v-{n}", "name": f"N{n}", "description": f"Voice {n}.", "accent": ""}
+                  for n in range(BATCH + 1)]
+        requests = FakeRequests(lambda payload: {"d": []})
+        revise(requests, voices, "Anything")
+        self.assertEqual([len(payload["cast"]) for _, payload in requests.calls], [1, BATCH])
+        self.assertEqual(requests.calls[1][1]["cast"][0][0], "N0")
+
     def test_a_large_cast_is_sent_in_batches(self):
         voices = [{"voice_id": f"v-{n}", "name": f"N{n}", "description": f"Voice {n} with a Welsh lilt.",
                    "accent": ""} for n in range(BATCH + 3)]
@@ -90,6 +111,8 @@ class ControllerTests(unittest.TestCase):
         self.assertTrue(self.controller.jobs.wait_idle(5))
         self.assertEqual(got, [{"v-ava": ("A calm voice for Ava.", "A low voice for Ava.")}])
         self.assertEqual(len(self.requests.calls[0][1]["voices"]), 1)
+        self.assertEqual([row[0] for row in self.requests.calls[0][1]["cast"]], ["Ben", "Cole", "Dee", "Eli", "Fay"],
+                         "the rest of the designed cast goes along; Ava is the one revised, her clone keeps its direction")
         self.assertEqual(self.session.calls, [])  # nothing saved yet
         self.controller.save_descriptions({"v-ava": "A low voice for Ava."})
         self.assertTrue(self.controller.jobs.wait_idle(5))
