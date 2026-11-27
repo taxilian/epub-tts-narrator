@@ -55,7 +55,9 @@ def failure_text(item, hint, details=(), summary=""):
     lines.append(json.dumps(item["record"], indent=2, ensure_ascii=False, default=str))
     title = " ".join(part for part in (f"[{scope['book']}]" if scope.get("book") else "",
                                        f"Chapter {scope['chapter']}" if scope.get("chapter") else "",
-                                       "failed" if item["kind"] == "chapter" else "book failed") if part)
+                                       "failed" if item["kind"] == "chapter" else
+                                       item["record"].get("error_type") or "failed" if item["kind"] == "command"
+                                       else "book failed") if part)
     return title, "\n".join(lines)
 
 

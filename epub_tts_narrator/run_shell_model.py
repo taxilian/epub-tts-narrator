@@ -47,6 +47,9 @@ def repair_hint(item):
         return "The verifier or its model service was unavailable. Check it, then resume."
     if re.search(r"\block(ed)?\b|\blease\b", text) or "another render" in text:
         return "Another render, assembly or cleanup holds this book's lock. Resume when it has finished."
+    if "speaker selection incomplete" in text:
+        return ("These lines have no speaker yet. R runs the command again and asks you who says each one "
+                "(a character the cast lacks can be added there).")
     if "voice" in text and ("missing" in text or "no active" in text):
         return "Choose the missing voices with cast for this book, then resume."
     if "pronunciation" in text or "untagged" in text or "unsure" in text:
@@ -168,6 +171,7 @@ class RunModel:
         self._lock = threading.RLock()
         self.started = clock()
         self.logs = deque(maxlen=log_limit)  # (sequence, event)
+        self._attempt_logs = 0  # the last log sequence before this attempt
         self.log_total = 0
         self.rows = {}            # board key -> {"scope", "snapshot", "text", "updated"}
         self.completed = {}       # book (or None) -> chapters whose row closed
@@ -500,12 +504,32 @@ class RunModel:
                 self.state = "finished"
             else:
                 self.state = "failed"
+                if not self.current_failures():
+                    self._command_failure(exit_code, error)
         self.changed.set()
+
+    def _command_failure(self, exit_code, error):
+        """A command that ended badly with no failure of its own is listed with why: its own words, else its status.
+
+        A command that saved its work but needs a person (status 2) says so
+        in the line naming its status; that line is the reason shown.
+        """
+        events = [event for sequence, event in self.logs if sequence > self._attempt_logs]
+        said = (error or next((event.text for event in reversed(events)
+                               if re.search(rf"\bstatus {exit_code}\b", event.text)), None)
+                or next((event.text for event in reversed(events) if event.severity == "error"), None)
+                or next((event.text for event in reversed(events) if event.severity == "warning"), None)
+                or f"The command ended with exit status {exit_code} without saying why; the Log has its output.")
+        self.failures.append({"id": next(self._failure_ids), "kind": "command", "scope": {}, "error": said,
+                              "record": {"error_type": "needs your decision" if exit_code == 2 and error is None
+                                         else f"exit status {exit_code}"},
+                              "retry": None, "state": "failed", "attempt": self.attempt})
 
     def restart(self):
         """A resume run of the same command: earlier failures stay listed as an earlier attempt."""
         with self._lock:
             self.attempt += 1
+            self._attempt_logs = self.log_total
             self.state, self.exit_code, self.error, self.finished_at = "running", None, None, None
             self.books.clear()
             self.completed.clear()
@@ -1033,6 +1057,9 @@ class RunModel:
             if self.state == "interrupted":
                 return "warning", "Stopped — R resumes from where it stopped"
             if self.state == "failed":
+                if failures and all(item["record"].get("error_type") == "needs your decision"
+                                    for item in self.current_failures()):
+                    return "warning", "Saved, but it needs your decision (see Errors) — R runs it again"
                 return "error", f"Ended with {failures or 'an'} error{'s' if failures != 1 else ''} — R resumes"
             if self.stopping:
                 return "warning", "Stopping at safe boundaries"

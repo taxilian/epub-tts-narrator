@@ -41,7 +41,8 @@ class Event:
 
 # Markers the existing line output already uses for problems.
 _ERROR = re.compile(r"(^=== Failed|(?<!\b0 )\bfailed\b|^Error\b|^Renderer stopped|\bblocked\b|Traceback)", re.IGNORECASE)
-_WARNING = re.compile(r"(\bwarning\b|\bcould not\b|\bretry(ing)?\b|\brecheck|\bstopping\b|\binterrupted\b)",
+_WARNING = re.compile(r"(\bwarning\b|\bcould not\b|\bretry(ing)?\b|\brecheck|\bstopping\b|\binterrupted\b|"
+                      r"\bexiting with status [1-9])",
                       re.IGNORECASE)
 _BOOK = re.compile(r"^\[(?P<book>[^\]\n]{1,200})\] ")
 _CHAPTER = re.compile(r"^(?:Ch|Chapter) (?P<chapter>\d+)(?:/\d+| / \d+)?: ")

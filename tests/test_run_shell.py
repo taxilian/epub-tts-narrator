@@ -15,7 +15,7 @@ from epub_tts_narrator.renderer.progress import (
     shell_board,
 )
 from epub_tts_narrator.run_events import EventBus, classify, parse_scope
-from epub_tts_narrator.run_shell_model import RunModel, next_severity
+from epub_tts_narrator.run_shell_model import RunModel, next_severity, repair_hint
 
 
 class Clock:
@@ -531,6 +531,34 @@ class RunModelTests(unittest.TestCase):
         self.model.finish(130)
         self.assertEqual(self.model.state, "interrupted")
         self.assertTrue(self.model.should_hold())
+
+    def test_a_command_that_ends_needing_a_person_lists_why_under_errors(self):
+        self.bus.log("Checks finished (10 of 10).")
+        line = ("Speaker selection incomplete: 3 spoken passage(s) still need a voice. The book and completed "
+                "decisions are saved. Audio generation cannot use these passages until their speakers are "
+                "selected. Exiting with status 2.")
+        self.bus.log(line)
+        self.assertEqual(self.model.task_glance()["Warnings"][0], "1")
+        self.model.finish(2)
+        self.assertTrue(self.model.should_hold())
+        failure, = self.model.current_failures()
+        self.assertEqual((failure["kind"], failure["error"], failure["record"]["error_type"]),
+                         ("command", line, "needs your decision"))
+        self.assertIn("asks you who says each one", repair_hint(failure))
+        self.assertEqual(self.model.health()[0], "warning")
+        self.assertIn("needs your decision", self.model.health()[1])
+
+    def test_a_command_that_ends_badly_without_saying_why_still_lists_its_status(self):
+        self.bus.log("Checks finished (10 of 10).")
+        self.model.finish(1)
+        failure, = self.model.current_failures()
+        self.assertEqual(failure["error"], "The command ended with exit status 1 without saying why; the Log has its output.")
+        self.assertEqual(self.model.health()[0], "error")
+        # A resumed attempt only reads its own output for the reason.
+        self.model.restart()
+        self.bus.log("Error: the provider refused the request")
+        self.model.finish(1)
+        self.assertEqual(self.model.current_failures()[0]["error"], "Error: the provider refused the request")
 
 
 class MoreBooksModelTests(unittest.TestCase):
