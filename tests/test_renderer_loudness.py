@@ -32,6 +32,35 @@ def signal(path, amplitude=6000, *, seconds=4, transient=False):
     return path
 
 
+def uneven_signal(path, parts=((12000, 1), (3000, 3))):
+    """A short clip that starts loud and ends quieter, like a line read with falling energy.
+
+    ``loudnorm``'s own first-pass measurement of such a clip is about 2.4 LU
+    low, because it weights the last seconds most.
+    """
+    rate = 44100
+    data = bytearray()
+    for amplitude, seconds in parts:
+        for i in range(int(seconds * rate)):
+            envelope = .55 + .45 * math.sin(2 * math.pi * i / rate / .7)
+            data.extend(struct.pack("<h", round(amplitude * envelope * math.sin(2 * math.pi * 220 * i / rate))))
+    with wave.open(str(path), "wb") as output:
+        output.setparams((1, 2, rate, 0, "NONE", "not compressed"))
+        output.writeframes(data)
+    return path
+
+
+def scanned_loudness(path):
+    """Integrated loudness of a whole file by FFmpeg's EBU R128 scanner, independent of the code under test."""
+    result = subprocess.run([
+        "ffmpeg", "-hide_banner", "-nostats", "-nostdin", "-i", str(stored_audio.tool_path(path)),
+        "-af", "ebur128", "-f", "null", "-",
+    ], capture_output=True, check=True)
+    summary = result.stderr.decode()
+    summary = summary[summary.rindex("Summary:"):]
+    return float(summary.split("I:", 1)[1].split("LUFS", 1)[0])
+
+
 @unittest.skipUnless(shutil.which("ffmpeg"), "FFmpeg is required for real audio tests")
 class SampleLoudnessTests(unittest.TestCase):
     def setUp(self):
@@ -75,6 +104,18 @@ class SampleLoudnessTests(unittest.TestCase):
         stats = self.measurement(preview)
         self.assertAlmostEqual(float(stats["input_i"]), -20, delta=1)
         self.assertLessEqual(float(stats["input_tp"]), -1.3)
+
+    def test_a_short_sample_that_ends_quieter_than_it_starts_meets_the_target(self):
+        # Given a 4-second sample whose first second is much louder than the rest.
+        source = uneven_signal(self.root / "falling.wav")
+
+        # When its preview is prepared.
+        preview = self.normalizer.prepare(source)
+
+        # Then the whole preview, measured independently, is at the target loudness.
+        self.assertAlmostEqual(scanned_loudness(preview), -20, delta=.3)
+        record = read_json(preview.parent / "normalization.json")
+        self.assertAlmostEqual(record["output_lufs"], -20, delta=.3)
 
     def test_aliases_and_restarts_reuse_content_cache_but_edits_and_settings_do_not(self):
         source = signal(self.root / "original.wav")

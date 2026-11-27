@@ -17,6 +17,7 @@ from .chapter_records import signed_record
 from .common import digest, file_hash, read_json, regular_file, write_json
 from .config import RENDER_CONTRACT
 from .interrupts import run_subprocess
+from .loudness import linear_filter, loudnorm_report, measuring_filter, missed_targets
 from .stored_audio import StoredAudioError, audio_hash, link_audio, regular_audio, store_quietly, tool_path
 
 
@@ -90,13 +91,8 @@ def _loudness_pass(source, audio_filter, destination, settings):
     report = result.stderr.decode("utf-8", errors="replace")
     if result.returncode:
         raise ValueError(f"Chapter loudness normalization failed: {report[-2000:].strip()}")
-    matches = re.findall(r'\{\s*"input_i"\s*:.*?\}', report, flags=re.DOTALL)
     try:
-        stats = json.loads(matches[-1])
-        for key in ("input_i", "input_tp", "input_lra", "input_thresh",
-                    "output_i", "output_tp", "target_offset"):
-            if not math.isfinite(float(stats[key])):
-                raise ValueError("non-finite loudness")
+        stats = loudnorm_report(report)
     except (IndexError, KeyError, TypeError, ValueError) as exc:
         raise ValueError("Chapter has no measurable loudness, or FFmpeg returned invalid measurements") from exc
     return stats
@@ -119,24 +115,27 @@ def _normalize(source, settings):
         return dict(common, status="skipped", reason="too_short_for_integrated_loudness")
     base = (f"loudnorm=I={settings['target_lufs']}:TP={settings['true_peak_db']}:"
             "LRA=50:print_format=json")
-    measured = _loudness_pass(source, base, None, settings)
-    audio_filter = (base + ":linear=true"
-                    f":measured_I={float(measured['input_i'])}"
-                    f":measured_TP={float(measured['input_tp'])}"
-                    f":measured_LRA={float(measured['input_lra'])}"
-                    f":measured_thresh={float(measured['input_thresh'])}"
-                    f":offset={float(measured['target_offset'])}")
+    # The scanner (``loudness.METER``) measures the whole input for the linear
+    # gain and then the result for the check; ``loudnorm``'s own first-pass
+    # loudness is biased toward a short chapter's last seconds.
+    unmeasured = "Chapter has no measurable loudness, or FFmpeg returned invalid measurements"
+    measured = _loudness_pass(source, measuring_filter(base), None, settings)
+    if "r128" not in measured:
+        raise ValueError(unmeasured)
     destination = source.with_name(
         descriptive_audio_filename("loudness-normalized", source.stem, suffix=".wav"))
-    result = _loudness_pass(source, audio_filter, destination, settings)
+    result = _loudness_pass(source, linear_filter(base, measured, settings["sample_rate"]),
+                            destination, settings)
+    if "r128" not in result:
+        raise ValueError(unmeasured)
     if _wave_info(destination, settings["sample_rate"]) != info:
         raise ValueError("Chapter loudness normalization changed the PCM timeline")
-    if (abs(float(result["output_i"]) - settings["target_lufs"]) > 1.0
+    if (abs(result["r128"]["i"] - settings["target_lufs"]) > 1.0
             or float(result["output_tp"]) > settings["true_peak_db"] + .2):
-        raise ValueError("Chapter normalization could not meet the loudness/peak targets")
+        raise ValueError(missed_targets("Chapter", measured, result, settings))
     os.replace(destination, source)
     return dict(common, status="normalized", method="ebu_r128_two_pass",
-                input_lufs=float(measured["input_i"]), output_lufs=float(result["output_i"]),
+                input_lufs=measured["r128"]["i"], output_lufs=result["r128"]["i"],
                 input_true_peak_db=float(measured["input_tp"]),
                 output_true_peak_db=float(result["output_tp"]),
                 normalization_type=result.get("normalization_type"))

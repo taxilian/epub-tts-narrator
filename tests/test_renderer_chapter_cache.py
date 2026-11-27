@@ -12,7 +12,7 @@ from epub_tts_narrator.renderer import assembly, chapter_cache, stored_audio
 from epub_tts_narrator.renderer.chapter_cache import load_chapter, prepare_chapter
 from epub_tts_narrator.renderer.common import digest, file_hash, read_json, write_json
 from test_renderer_assembly import clip, make_wav
-from test_renderer_loudness import signal
+from test_renderer_loudness import scanned_loudness, signal, uneven_signal
 
 
 class ChapterSettingsTests(unittest.TestCase):
@@ -113,6 +113,36 @@ class ChapterCheckpointTests(unittest.TestCase):
              patch.object(chapter_cache, "encode_chapter", side_effect=AssertionError("reencoded")):
             self.assertEqual(self.prepare(), first)
         self.assertEqual(load_chapter(first["cache_directory"]), first)
+
+    def test_a_short_chapter_that_ends_quieter_than_it_starts_meets_the_loudness_target(self):
+        # Given a chapter of one 4-second take (a spoken opening, say) that
+        # starts loud and ends quieter.
+        uneven_signal(self.source)
+
+        # When it is prepared.
+        ready = self.prepare()
+
+        # Then its published PCM, measured independently over the whole file,
+        # is at the target loudness under the peak target.
+        self.assertEqual(ready["normalization"]["status"], "normalized")
+        self.assertAlmostEqual(scanned_loudness(ready["wav_path"]), -20, delta=.3)
+        self.assertAlmostEqual(ready["normalization"]["output_lufs"], -20, delta=.3)
+        self.assertLessEqual(ready["normalization"]["output_true_peak_db"], -1.3)
+
+    def test_a_missed_loudness_target_names_the_measured_and_target_values(self):
+        original = chapter_cache._loudness_pass
+
+        def miss(source, audio_filter, destination, settings):
+            result = original(source, audio_filter, destination, settings)
+            if destination is not None:
+                result["r128"]["i"] -= 3
+            return result
+
+        with patch.object(chapter_cache, "_loudness_pass", side_effect=miss), \
+                self.assertRaisesRegex(ValueError, r"loudness/peak targets: measured -?\d+\.\d LUFS.*"
+                                                   r"-23\.\d LUFS.*target -20\.0 LUFS"):
+            self.prepare()
+        self.assertEqual([path for path in (self.root / "work" / "chapters").iterdir()], [])
 
     def test_loudness_normalization_scratch_targets_a_descriptive_name(self):
         commands = []

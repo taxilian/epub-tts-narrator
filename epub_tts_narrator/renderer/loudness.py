@@ -17,6 +17,64 @@ from .interrupts import run_subprocess
 from .stored_audio import StoredAudioError, audio_exists, audio_hash, store_quietly, tool_path
 
 
+# FFmpeg's EBU R128 scanner. ``loudnorm``'s own first-pass measurement weights
+# roughly the last three seconds of its input more than the rest (its dynamic
+# look-ahead), so a short clip whose ending is quieter or louder than its start
+# is measured more than 1 LU off and the linear second pass misses its target.
+# The scanner measures the whole signal; ``framelog=verbose`` keeps its 100 ms
+# lines out of the report at FFmpeg's default log level.
+METER = "ebur128=peak=true:framelog=verbose"
+_SUMMARY = re.compile(
+    r"Summary:\s+Integrated loudness:\s+I:\s+(\S+) LUFS\s+Threshold:\s+(\S+) LUFS"
+    r"\s+Loudness range:\s+LRA:\s+(\S+) LU.*?True peak:\s+Peak:\s+(\S+) dBFS", re.DOTALL)
+
+
+def scanner_summary(report):
+    """The last ``ebur128`` summary in an FFmpeg report, or ``None`` when it has none."""
+    matches = _SUMMARY.findall(report)
+    if not matches:
+        return None
+    integrated, gate, loudness_range, true_peak = (float(value) for value in matches[-1])
+    if not all(math.isfinite(value) for value in (integrated, gate, loudness_range)):
+        raise ValueError("non-finite loudness")
+    return {"i": integrated, "thresh": gate, "lra": loudness_range, "tp": true_peak}
+
+
+def measuring_filter(loudnorm):
+    """First pass: the scanner measures the input, then ``loudnorm`` reports its peak and offset."""
+    return f"{METER},{loudnorm}"
+
+
+def linear_filter(loudnorm, measured, sample_rate):
+    """Second pass: gain from the scanner's whole-input loudness, then the scanner on the result.
+
+    The true peak stays ``loudnorm``'s own (4x-oversampled at 192 kHz), since
+    it decides whether the gain fits under the peak target or needs its limiter.
+    """
+    scanned = measured["r128"]
+    return (f"{loudnorm}:linear=true"
+            f":measured_I={scanned['i']}"
+            f":measured_TP={float(measured['input_tp'])}"
+            f":measured_LRA={scanned['lra']}"
+            f":measured_thresh={scanned['thresh']}"
+            f":offset={float(measured['target_offset'])}"
+            f",aresample={sample_rate},{METER}")
+
+
+def loudnorm_report(report):
+    """``loudnorm``'s JSON statistics, plus the scanner's summary as ``r128`` when it ran."""
+    matches = re.findall(r'\{\s*"input_i"\s*:.*?\}', report, flags=re.DOTALL)
+    stats = json.loads(matches[-1])
+    for key in ("input_i", "input_tp", "input_lra", "input_thresh",
+                "output_i", "output_tp", "target_offset"):
+        if not math.isfinite(float(stats[key])):
+            raise ValueError("non-finite loudness")
+    summary = scanner_summary(report)
+    if summary is not None:
+        stats["r128"] = summary
+    return stats
+
+
 class SampleNormalizer:
     """Cache two-pass EBU R128 previews by source bytes and playback settings."""
 
@@ -56,13 +114,10 @@ class SampleNormalizer:
         report = result.stderr.decode("utf-8", errors="replace")
         if result.returncode:
             raise ValueError(f"Voice sample normalization failed: {report[-2000:].strip()}")
-        matches = re.findall(r'\{\s*"input_i"\s*:.*?\}', report, flags=re.DOTALL)
         try:
-            stats = json.loads(matches[-1])
-            for key in ("input_i", "input_tp", "input_lra", "input_thresh",
-                        "output_i", "output_tp", "target_offset"):
-                if not math.isfinite(float(stats[key])):
-                    raise ValueError("non-finite loudness")
+            stats = loudnorm_report(report)
+            if "r128" not in stats:
+                raise ValueError("no scanner summary")
         except (IndexError, KeyError, TypeError, ValueError) as exc:
             raise ValueError("Voice sample has no measurable loudness (silent or too short), "
                              "or FFmpeg returned invalid loudness measurements") from exc
@@ -112,25 +167,19 @@ class SampleNormalizer:
             staged = Path(temporary) / "ready"
             staged.mkdir()
             audio = staged / descriptive_audio_filename("loudness-sample", source.stem, suffix=".wav")
-            measured = self._run(source, self._filter(), None)
-            audio_filter = (self._filter() + ":linear=true"
-                            f":measured_I={float(measured['input_i'])}"
-                            f":measured_TP={float(measured['input_tp'])}"
-                            f":measured_LRA={float(measured['input_lra'])}"
-                            f":measured_thresh={float(measured['input_thresh'])}"
-                            f":offset={float(measured['target_offset'])}")
-            result = self._run(source, audio_filter, audio)
+            measured = self._run(source, measuring_filter(self._filter()), None)
+            result = self._run(source, linear_filter(self._filter(), measured, 44100), audio)
             if _wave_info(audio, 44100) != info:
                 raise ValueError("Voice sample normalization changed the audio length")
             if audio_hash(source) != identity["source_sha256"]:
                 raise ValueError("Voice sample changed while preparing its preview")
-            if (abs(float(result["output_i"]) - self.settings["target_lufs"]) > 1.0
+            if (abs(result["r128"]["i"] - self.settings["target_lufs"]) > 1.0
                     or float(result["output_tp"]) > self.settings["true_peak_db"] + .2):
-                raise ValueError("Voice sample normalization could not meet the loudness/peak targets")
+                raise ValueError(missed_targets("Voice sample", measured, result, self.settings))
             write_json(staged / "normalization.json", {
                 "identity": identity, "audio_file": audio.name, "audio_sha256": file_hash(audio), **info,
-                "input_lufs": float(measured["input_i"]),
-                "output_lufs": float(result["output_i"]),
+                "input_lufs": measured["r128"]["i"],
+                "output_lufs": result["r128"]["i"],
                 "input_true_peak_db": float(measured["input_tp"]),
                 "output_true_peak_db": float(result["output_tp"]),
                 "normalization_type": result.get("normalization_type"),
@@ -144,3 +193,12 @@ class SampleNormalizer:
                     raise
                 return self._cached(folder, identity, info)
         return self._cached(folder, identity, info)
+
+
+def missed_targets(what, measured, result, settings):
+    """Name the measured and target values when normalization misses them."""
+    return (f"{what} normalization could not meet the loudness/peak targets: measured "
+            f"{measured['r128']['i']:.1f} LUFS, {float(measured['input_tp']):.1f} dBTP in; "
+            f"{result['r128']['i']:.1f} LUFS, {float(result['output_tp']):.1f} dBTP out "
+            f"({result.get('normalization_type')}); target {settings['target_lufs']:.1f} LUFS ±1, "
+            f"at most {settings['true_peak_db']:.1f} dBTP")
