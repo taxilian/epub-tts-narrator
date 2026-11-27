@@ -11,7 +11,8 @@ import re
 import subprocess
 import tempfile
 
-from .assembly import _check_encoded, _wave_info, compose_chapter, encode_chapter, mix_lanes, mix_speakers
+from .assembly import (ChapterAudioFailed, _check_encoded, _wave_info, compose_chapter, encode_chapter,
+                       mix_lanes, mix_speakers)
 from .audio_naming import descriptive_audio_filename, validate_audio_filename
 from .chapter_records import signed_record
 from .common import digest, file_hash, read_json, regular_file, write_json
@@ -86,15 +87,18 @@ def _loudness_pass(source, audio_filter, destination, settings):
     try:
         result = run_subprocess(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, timeout=3600, check=False)
-    except (OSError, subprocess.TimeoutExpired) as exc:
+    except subprocess.TimeoutExpired as exc:
+        raise ChapterAudioFailed(f"Unable to normalize chapter with FFmpeg: {exc}") from exc
+    except OSError as exc:
         raise ValueError(f"Unable to normalize chapter with FFmpeg: {exc}") from exc
     report = result.stderr.decode("utf-8", errors="replace")
     if result.returncode:
-        raise ValueError(f"Chapter loudness normalization failed: {report[-2000:].strip()}")
+        raise ChapterAudioFailed(f"Chapter loudness normalization failed: {report[-2000:].strip()}")
     try:
         stats = loudnorm_report(report)
     except (IndexError, KeyError, TypeError, ValueError) as exc:
-        raise ValueError("Chapter has no measurable loudness, or FFmpeg returned invalid measurements") from exc
+        raise ChapterAudioFailed(
+            "Chapter has no measurable loudness, or FFmpeg returned invalid measurements") from exc
     return stats
 
 
@@ -121,18 +125,18 @@ def _normalize(source, settings):
     unmeasured = "Chapter has no measurable loudness, or FFmpeg returned invalid measurements"
     measured = _loudness_pass(source, measuring_filter(base), None, settings)
     if "r128" not in measured:
-        raise ValueError(unmeasured)
+        raise ChapterAudioFailed(unmeasured)
     destination = source.with_name(
         descriptive_audio_filename("loudness-normalized", source.stem, suffix=".wav"))
     result = _loudness_pass(source, linear_filter(base, measured, settings["sample_rate"]),
                             destination, settings)
     if "r128" not in result:
-        raise ValueError(unmeasured)
+        raise ChapterAudioFailed(unmeasured)
     if _wave_info(destination, settings["sample_rate"]) != info:
-        raise ValueError("Chapter loudness normalization changed the PCM timeline")
+        raise ChapterAudioFailed("Chapter loudness normalization changed the PCM timeline")
     if (abs(result["r128"]["i"] - settings["target_lufs"]) > 1.0
             or float(result["output_tp"]) > settings["true_peak_db"] + .2):
-        raise ValueError(missed_targets("Chapter", measured, result, settings))
+        raise ChapterAudioFailed(missed_targets("Chapter", measured, result, settings))
     os.replace(destination, source)
     return dict(common, status="normalized", method="ebu_r128_two_pass",
                 input_lufs=measured["r128"]["i"], output_lufs=result["r128"]["i"],

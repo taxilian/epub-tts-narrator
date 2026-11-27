@@ -39,16 +39,26 @@ def _hash(path: Path) -> str:
     return audio_hash(path)
 
 
+class ChapterAudioFailed(ValueError):
+    """Processing one chapter's own audio failed: an FFmpeg run on it, or its loudness.
+
+    That chapter fails and the render's other chapters go on. A missing tool
+    (every chapter would fail) and integrity errors stay plain ``ValueError``.
+    """
+
+
 def _run(arguments: list[str], *, timeout: int = 3600) -> str:
     try:
         result = run_subprocess(arguments, stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 timeout=timeout, check=False)
-    except (OSError, subprocess.TimeoutExpired) as exc:
+    except subprocess.TimeoutExpired as exc:
+        raise ChapterAudioFailed(f"Unable to run {Path(arguments[0]).name}: {exc}") from exc
+    except OSError as exc:
         raise ValueError(f"Unable to run {Path(arguments[0]).name}: {exc}") from exc
     if result.returncode:
         detail = result.stderr.decode("utf-8", errors="replace")[-4000:]
-        raise ValueError(f"{Path(arguments[0]).name} failed: {detail.strip()}")
+        raise ChapterAudioFailed(f"{Path(arguments[0]).name} failed: {detail.strip()}")
     return result.stdout.decode("utf-8", errors="strict")
 
 

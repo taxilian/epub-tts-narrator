@@ -74,6 +74,41 @@ class IncrementalRendererTests(unittest.TestCase):
         self.assertIn("could not be read", raised.exception.failed_chapters[0]["error"])
         self.assertTrue(self.checkpoint(2).exists(), "the other chapter still assembled")
 
+    def test_a_chapter_whose_loudness_misses_its_target_fails_alone(self):
+        # Given chapter 1's normalized audio scanning 3 LU off the target.
+        from epub_tts_narrator.renderer.workflow import ChaptersRenderFailed
+        real_pass = chapter_cache._loudness_pass
+
+        def loudness_pass(source, audio_filter, destination, settings):
+            result = real_pass(source, audio_filter, destination, settings)
+            if destination is not None and destination.name.startswith("chapter-0001"):
+                result["r128"]["i"] -= 3
+            return result
+
+        # When the book renders.
+        with patch.object(chapter_cache, "_loudness_pass", side_effect=loudness_pass), \
+                self.assertRaises(ChaptersRenderFailed) as raised:
+            self.run_render()
+
+        # Then only chapter 1 failed, saying why, and chapter 2 still assembled.
+        self.assertEqual([failure["number"] for failure in raised.exception.failed_chapters], [1])
+        self.assertIn("loudness/peak targets", raised.exception.failed_chapters[0]["error"])
+        self.assertTrue(self.checkpoint(2).exists(), "the other chapter still assembled")
+
+    def test_an_integrity_error_while_assembling_still_stops_the_render(self):
+        import epub_tts_narrator.renderer.workflow as workflow
+        from epub_tts_narrator.renderer.workflow import ChaptersRenderFailed
+        real_prepare = workflow.prepare_chapter
+
+        def prepare(chapter, *args, **kwargs):
+            if chapter["number"] == 1:
+                raise ValueError("Verified clip changed during chapter preparation")
+            return real_prepare(chapter, *args, **kwargs)
+        with patch.object(workflow, "prepare_chapter", side_effect=prepare), \
+                self.assertRaisesRegex(ValueError, "Verified clip changed") as raised:
+            self.run_render()
+        self.assertNotIsInstance(raised.exception, ChaptersRenderFailed)
+
     def save_revision(self):
         # Export through the normal contract/checksum path, then install the
         # new fixture analysis at the same location as an analyzer revision.

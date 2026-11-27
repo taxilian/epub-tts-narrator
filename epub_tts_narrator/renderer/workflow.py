@@ -13,7 +13,7 @@ from threading import Lock, Thread
 from time import monotonic
 import unicodedata
 
-from .assembly import normalize_clip, package_audio
+from .assembly import ChapterAudioFailed, normalize_clip, package_audio
 from .audio_naming import descriptive_audio_filename, speech_take_filename, validate_audio_filename
 from .chapter_cache import (LANE_FIELDS, LANE_MIX_METHOD, LEGACY_MIX_METHOD, chapter_settings,
                             current_mixture, load_chapter, prepare_chapter,
@@ -3531,8 +3531,9 @@ def _render(bundle, config, engine, verifier, *, notify, chapters_only, voice_st
                         raise
                     chapter_failed(index, plan["chapters"][index], chapter_label, exc)
                     continue
-                except OSError as exc:
-                    # A saved take that cannot be read is this chapter's problem.
+                except (OSError, ChapterAudioFailed) as exc:
+                    # A saved take that cannot be read, or FFmpeg failing on this
+                    # chapter's audio (its loudness, say), is this chapter's problem.
                     # Programming and integrity errors still stop the run.
                     chapter_failed(index, plan["chapters"][index], chapter_label,
                                    RenderBlocked(f"Assembling {chapter_label} failed: {exc}"))
