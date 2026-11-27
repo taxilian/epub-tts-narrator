@@ -1196,6 +1196,55 @@ class RunShellScreenTests(unittest.IsolatedAsyncioTestCase):
             release.set()
             await self.wait_for(pilot, lambda: not self.model.running)
 
+    async def test_quitting_stops_the_books_still_rendering_when_one_waits_for_retries(self):
+        from contextlib import contextmanager
+        from epub_tts_narrator.renderer.progress import report_book_state, report_retry_hold
+        from epub_tts_narrator.renderer.render_queue import _prefixed
+        stopped, released = threading.Event(), threading.Event()
+
+        @contextmanager
+        def graceful_stop():
+            yield stopped.set
+
+        def command():
+            with live_board(print) as notify:
+                report_book_state(notify, "/q/b1", "rendering")
+                report_book_state(notify, "/q/b2", "rendering")
+                report_retry_hold(_prefixed("[b2] ", notify), released.set, 1)
+                stopped.wait(10)
+            return 0
+
+        app = self.make_app(command)
+        app.interrupt_scope = graceful_stop
+        async with app.run_test(size=(150, 40)) as pilot:
+            await self.wait_for(pilot, lambda: bool(self.model.holds))
+            self.assertFalse(self.model.only_waiting())  # b1 is still rendering
+            await pilot.press("q")
+            await pilot.press("y")
+            await self.wait_for(pilot, lambda: stopped.is_set())
+            self.assertTrue(released.is_set())
+            await self.wait_for(pilot, lambda: not app.is_running)
+
+    async def test_quitting_a_run_that_only_waits_for_retries_finishes_the_wait_without_a_stop(self):
+        from contextlib import contextmanager
+        stopped = threading.Event()
+
+        @contextmanager
+        def graceful_stop():
+            yield stopped.set
+
+        outcome = []
+        app = self.make_app(self.held_command(outcome))
+        app.interrupt_scope = graceful_stop
+        async with app.run_test(size=(150, 40)) as pilot:
+            await self.wait_for(pilot, lambda: bool(self.model.holds))
+            self.assertTrue(self.model.only_waiting())
+            await pilot.press("q")
+            await pilot.press("y")
+            await self.wait_for(pilot, lambda: not app.is_running)
+        self.assertEqual(outcome, [False])
+        self.assertFalse(stopped.is_set())
+
     async def test_r_retries_a_held_chapter_and_f_finishes_the_wait(self):
         for key, expected, still_open in (("r", True, False), ("F", False, True)):
             with self.subTest(key=key):

@@ -783,6 +783,21 @@ class RunModel:
         self.changed.set()
         return done
 
+    def only_waiting(self):
+        """Whether the run does nothing but wait for retries, so finishing the waits ends it.
+
+        A queue's book can wait for its failed chapters while other books still
+        render: then finishing that wait stops nothing else.
+        """
+        with self._lock:
+            if not self.holds:
+                return False
+            if None in self.holds:
+                return True  # the queue itself waits: every book has finished or waits
+            return not self.rows and all(
+                book in self.holds for book, state in self.book_states.items()
+                if book is not None and state["state"] not in FINAL_BOOK_STATES)
+
     def release_holds(self):
         """Finish every render that waits for retries; it then reports what still failed."""
         with self._lock:

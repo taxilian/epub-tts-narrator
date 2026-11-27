@@ -1390,8 +1390,11 @@ class RunApp(VimKeysMixin, CapturePrintMixin, App):
         """Ask the running command to stop at safe boundaries (a second request stops at once)."""
         self.exit_when_done = self.exit_when_done or then_exit
         if self.model.holds:
+            # Finishing a wait ends a run that only waits; a book waiting while others render needs the stop too.
+            waiting = self.model.only_waiting()
             self.model.release_holds()
-            return
+            if waiting:
+                return
         if self.request_stop is None:
             return
         self.model.stopping = True
@@ -1429,7 +1432,7 @@ class RunApp(VimKeysMixin, CapturePrintMixin, App):
             self._stop(then_exit=True)
             self.notify("Closing: every book has finished.")
             return
-        if self.model.holds:
+        if self.model.only_waiting():
             message = ("The run is waiting for you to retry failed chapters. Quit? It reports what still failed "
                        "and closes.")
         else:
