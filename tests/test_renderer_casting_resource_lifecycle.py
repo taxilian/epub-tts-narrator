@@ -6,7 +6,7 @@ from threading import get_ident
 import unittest
 from unittest.mock import patch
 
-from epub_tts_narrator.renderer.casting_batch import run_gemini_batch
+from epub_tts_narrator.renderer.casting_batch import run_designer_batch
 import test_renderer_casting_concurrency as concurrency
 import test_renderer_gemini_fresh_regeneration as fixtures
 import test_renderer_voice_design_integration as voice_fixtures
@@ -148,7 +148,7 @@ class CastingWorkerAllocationTests(unittest.TestCase):
             workers.append(worker)
             return worker
 
-        results = run_gemini_batch(session, representatives, regenerate=True, worker_factory=worker_factory)
+        results = run_designer_batch(session, representatives, regenerate=True, worker_factory=worker_factory)
 
         self.assertEqual(session.invalidated, tuple(voice_ids))
         self.assertEqual(len(workers), 4)

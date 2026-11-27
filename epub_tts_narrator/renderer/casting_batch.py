@@ -1,10 +1,11 @@
-"""Bounded Gemini casting with private workers and model-affine verification."""
+"""Bounded hosted casting (Gemini, ElevenLabs) with private workers and model-affine verification."""
 
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from copy import deepcopy
 from functools import wraps
 from threading import Lock
 
+from .elevenlabs_voice_design import ElevenLabsVoiceError
 from .gemini_voice_design import GeminiVoiceError
 from .local_runtime import LocalRuntime, requires_mlx
 from .model_setup import ModelSetupError
@@ -12,9 +13,22 @@ from .workflow import RenderBlocked, SpeechVerificationFailed, VerificationUnava
 
 
 _ORDINARY_ERRORS = (
-    RenderBlocked, SpeechVerificationFailed, GeminiVoiceError,
+    RenderBlocked, SpeechVerificationFailed, GeminiVoiceError, ElevenLabsVoiceError,
     OSError, ValueError, RuntimeError,
 )
+
+# Hosted voice designers whose voices can be generated several at once, each
+# with its own ``casting.<designer>_concurrency`` limit.
+HOSTED_DESIGNERS = ("gemini", "elevenlabs")
+
+
+def concurrency(config, designer):
+    """How many voices ``designer`` generates at once (1 for designers that run one at a time)."""
+    if designer not in HOSTED_DESIGNERS:
+        return 1
+    casting = config.get("casting") if isinstance(config, dict) else None
+    value = casting.get(f"{designer}_concurrency", 1) if isinstance(casting, dict) else 1
+    return value if type(value) is int and value >= 1 else 1
 
 
 def ordinary_error(error):
@@ -162,12 +176,12 @@ def _invoke(worker, voice_id, regenerate, fatal):
         raise
 
 
-def _schedule(workers, representatives, regenerate, limit, fatal):
+def _schedule(workers, representatives, regenerate, limit, fatal, designer):
     results = [{
         "voice_id": row["voice_id"], "canonical_voice_id": row["canonical_voice_id"],
         "selected": None, "error": None,
     } for row in representatives]
-    executor = ThreadPoolExecutor(max_workers=limit, thread_name_prefix="audiobook-gemini-casting")
+    executor = ThreadPoolExecutor(max_workers=limit, thread_name_prefix=f"audiobook-{designer}-casting")
     pending = {}
     free_slots = list(range(len(workers)))
     next_index = 0
@@ -214,8 +228,12 @@ def _schedule(workers, representatives, regenerate, limit, fatal):
     return results
 
 
-def run_gemini_batch(session, representatives, *, regenerate, worker_factory):
-    """Run one preflighted Gemini batch under the caller's outer store lease."""
+def run_designer_batch(session, representatives, *, regenerate, worker_factory, designer="gemini"):
+    """Run one preflighted hosted-designer batch under the caller's outer store lease.
+
+    ``designer`` is the session's own hosted designer; it sets the limit
+    (``casting.<designer>_concurrency``).
+    """
     lease = BatchLease()
     fatal = _Fatal()
     resources = _Resources(session, fatal)
@@ -225,7 +243,7 @@ def run_gemini_batch(session, representatives, *, regenerate, worker_factory):
         session.prepare_models(generation=True)
         session._retry_gemini_cleanup()
         resources.start()
-        limit = min(session.config["casting"]["gemini_concurrency"], len(representatives))
+        limit = min(concurrency(session.config, designer), len(representatives))
         for _ in range(limit):
             worker = worker_factory(lease, resources)
             workers.append(worker)
@@ -233,7 +251,7 @@ def run_gemini_batch(session, representatives, *, regenerate, worker_factory):
             worker._get_designer()
         if regenerate:
             session._invalidate_regeneration_targets([row["voice_id"] for row in representatives])
-        results = _schedule(workers, representatives, regenerate, limit, fatal)
+        results = _schedule(workers, representatives, regenerate, limit, fatal, designer)
     except BaseException as error:
         fatal.record(error)
     finally:
@@ -250,14 +268,18 @@ def run_gemini_batch(session, representatives, *, regenerate, worker_factory):
 
 
 class GenerationPool:
-    """Gemini generations for a screen that asks for one voice at a time, up to ``limit`` at once.
+    """One hosted designer's generations for a screen that asks for one voice at a time, up to ``limit`` at once.
 
     ``open`` takes the session's store lease and prepares the workers once, as
-    ``run_gemini_batch`` does for a whole list; each ``regenerate`` then
+    ``run_designer_batch`` does for a whole list; each ``regenerate`` then
     borrows a free worker, so a screen can start up to ``limit`` voices
     together and start the next as one finishes. ``close`` releases
     everything. A batch-fatal error (setup, verification outage,
     interruption) fails every later generation until the pool is reopened.
+    The workers alone use ``designer``; the session's own settings never
+    change, so a Gemini pool and an ElevenLabs pool can be open at once, each
+    with its own workers and limit, sharing the store lease and the
+    session's verifier thread.
     """
 
     def __init__(self, session, limit, *, designer="gemini"):
@@ -271,7 +293,8 @@ class GenerationPool:
         session = self.session
         stack = ExitStack()
         try:
-            stack.enter_context(session._using_voice_designer(self.designer))
+            from .config import select_voice_designer
+            select_voice_designer(session.config, self.designer)  # a missing API key stops here
             stack.enter_context(session._locked())
             self._lease, self._fatal = BatchLease(), _Fatal()
             self._resources = _Resources(session, self._fatal)
@@ -282,7 +305,7 @@ class GenerationPool:
             self._resources.start()
             self._free = Queue()
             for _ in range(self.limit):
-                worker = session._batch_worker(self._lease, self._resources)
+                worker = session._batch_worker(self._lease, self._resources, designer=self.designer)
                 stack.callback(worker.close)
                 worker._cleanup_attempted = set(session._cleanup_attempted)
                 worker._get_designer()

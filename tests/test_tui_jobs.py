@@ -142,6 +142,62 @@ class LaneTests(unittest.TestCase):
         self.assertEqual(running["most"], 3)
         self.assertEqual(self.events, ["open", "close", ("save", 0)])  # the lane closes before other work
 
+    def test_lanes_of_one_group_run_beside_each_other_each_up_to_its_own_limit(self):
+        gate, lock = threading.Event(), threading.Lock()
+        running = {"now": {"a": 0, "b": 0}, "most": {"a": 0, "b": 0}, "together": 0}
+        self.queue.add_lane("a", 2, group="hosted", opening=lambda: self.events.append("open a"),
+                            closing=lambda: self.events.append("close a"))
+        self.queue.add_lane("b", 3, group="hosted", opening=lambda: self.events.append("open b"),
+                            closing=lambda: self.events.append("close b"))
+
+        def work(lane):
+            def run():
+                with lock:
+                    running["now"][lane] += 1
+                    running["most"][lane] = max(running["most"][lane], running["now"][lane])
+                    running["together"] = max(running["together"], sum(running["now"].values()))
+                gate.wait(5)
+                with lock:
+                    running["now"][lane] -= 1
+            return run
+        # Lane a's third job waits for a free slot of its own; lane b's jobs behind it never wait for it.
+        for lane in "aaabbbb":
+            self.queue.submit(lane, work(lane), lane=lane)
+        after = self.queue.submit("serial", lambda: self.events.append(("serial", dict(running["now"]))))
+        for _ in range(100):
+            if running["now"] == {"a": 2, "b": 3}:
+                break
+            threading.Event().wait(0.02)
+        self.assertEqual(running["now"], {"a": 2, "b": 3})
+        self.assertEqual(after.state, QUEUED)
+        gate.set()
+        self.assertTrue(self.queue.wait_idle(5))
+        self.assertEqual(running["most"], {"a": 2, "b": 3})
+        self.assertEqual(running["together"], 5)
+        self.assertEqual(self.events[:2], ["open a", "open b"])
+        self.assertEqual(sorted(self.events[2:4]), ["close a", "close b"])
+        self.assertEqual(self.events[4:], [("serial", {"a": 0, "b": 0})])  # other work still waits for both
+
+    def test_ungrouped_lanes_never_run_beside_each_other(self):
+        gate, lock, now = threading.Event(), threading.Lock(), {"a": 0, "c": 0, "both": False}
+        self.queue.add_lane("a", 2)
+        self.queue.add_lane("c", 2)
+
+        def work(lane):
+            def run():
+                with lock:
+                    now[lane] += 1
+                    now["both"] = now["both"] or (now["a"] and now["c"])
+                gate.wait(0.2)
+                with lock:
+                    now[lane] -= 1
+            return run
+        for lane in "acac":
+            self.queue.submit(lane, work(lane), lane=lane)
+        gate.set()
+        self.assertTrue(self.queue.wait_idle(5))
+        self.assertFalse(now["both"])
+
     def test_a_failed_opening_fails_the_waiting_job_and_the_queue_goes_on(self):
         def refuse():
             raise RuntimeError("no designer")

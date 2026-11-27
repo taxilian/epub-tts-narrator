@@ -300,6 +300,55 @@ class ParallelAndImmediateTests(unittest.TestCase):
         self.assertEqual(opened, [(3, "gemini"), "closed"])  # one pool for the run of Gemini voices
         self.assertEqual([call[0] for call in session.calls], ["regenerate"])  # only the local one
 
+    def test_gemini_and_elevenlabs_generations_run_at_the_same_time_each_up_to_its_own_limit(self):
+        import threading
+        from unittest.mock import patch
+        gate, lock = threading.Event(), threading.Lock()
+        running = {"now": {"gemini": 0, "elevenlabs": 0}, "most": {"gemini": 0, "elevenlabs": 0}}
+        opened = []
+
+        class Pool:
+            def __init__(self, session, limit, designer):
+                self.designer = designer
+                opened.append((designer, limit))
+
+            def open(self):
+                pass
+
+            def regenerate(self, voice_id):
+                with lock:
+                    running["now"][self.designer] += 1
+                    running["most"][self.designer] = max(running["most"][self.designer],
+                                                         running["now"][self.designer])
+                gate.wait(5)
+                with lock:
+                    running["now"][self.designer] -= 1
+                return voice_id
+
+            def close(self):
+                opened.append((self.designer, "closed"))
+        session = FakeSession(config={"casting": {"reference_clips": 3, "gemini_concurrency": 2,
+                                                  "elevenlabs_concurrency": 8},
+                                      "voice_design": {"type": "gemini"}})
+        controller = self.controller(session)
+        with patch("epub_tts_narrator.renderer.casting_batch.GenerationPool", Pool):
+            # Gemini's third voice waits for a slot of Gemini's own; ElevenLabs' voices queued behind it do not.
+            for voice_id in ("v-ava", "v-ben", "v-cole"):
+                controller.regenerate(controller.row(voice_id), "gemini")
+            for voice_id in ("v-dee", "v-eli", "v-fay"):
+                controller.regenerate(controller.row(voice_id), "elevenlabs")
+            for _ in range(100):
+                if running["now"] == {"gemini": 2, "elevenlabs": 3}:
+                    break
+                threading.Event().wait(0.02)
+            self.assertEqual(running["now"], {"gemini": 2, "elevenlabs": 3})
+            gate.set()
+            self.assertTrue(controller.jobs.wait_idle(5))
+        self.assertEqual(running["most"], {"gemini": 2, "elevenlabs": 3})  # ElevenLabs capped at GENERATIONS
+        self.assertEqual(opened[:2], [("gemini", 2), ("elevenlabs", 3)])  # one pool per designer
+        self.assertEqual(sorted(opened[2:]), [("elevenlabs", "closed"), ("gemini", "closed")])
+        self.assertEqual(session.calls, [])  # nothing went through the serial session path
+
     def test_a_save_runs_at_once_unless_its_own_voice_is_busy(self):
         import threading
         gate = threading.Event()

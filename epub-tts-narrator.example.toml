@@ -132,7 +132,9 @@ bracketed_text = "Give this bracketed text a slight, audible change in delivery 
 # auto_start = true
 # idle_timeout_seconds = 600  # 0 keeps the spawned server until interrupted
 
-# Gemini bulk casting overlaps remote voice jobs; local verification stays serial.
-# Merge into your existing casting table. Other designers remain sequential.
+# Gemini and ElevenLabs bulk casting overlap remote voice jobs, each designer up
+# to its own limit; local verification stays serial. Merge into your existing
+# casting table. Local voice design remains sequential.
 # [casting]
-# gemini_concurrency = 4      # 1-8; 1 disables parallel casting
+# gemini_concurrency = 4      # 1-8; 1 disables parallel Gemini casting
+# elevenlabs_concurrency = 4  # 1-8; at most your ElevenLabs plan's concurrent requests

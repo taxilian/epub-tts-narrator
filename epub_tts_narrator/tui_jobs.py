@@ -7,6 +7,9 @@ makes. A job may instead name a *lane* (``add_lane``): consecutive jobs of one
 lane run together, up to the lane's limit, and never beside any other job; the
 lane's ``opening`` runs before its first job and ``closing`` after its last, so
 the lane can hold a shared resource (a lock, a pool of workers) while it runs.
+Lanes added with the same ``group`` may be open together, each running its own
+jobs up to its own limit, so one lane's full slots never hold up another's
+jobs queued behind them (still never beside ungrouped work).
 An *independent* lane instead runs its jobs one at a time on a worker of its
 own, beside everything else (quick saves that need not wait for long work).
 Each job records its state, timing, and a sanitized error, so a screen
@@ -77,8 +80,8 @@ class JobQueue:
         self._closed = False
         self._thread = None
         self._lanes = {}
-        self._open_lane = None  # the lane whose ``opening`` ran and whose ``closing`` has not
-        self._lane_running = 0
+        self._open_lanes = set()  # lanes whose ``opening`` ran and whose ``closing`` has not
+        self._lane_running = {}  # lane -> its jobs running now
         self._side = {}  # independent lane -> its own pending jobs
         self._side_threads = {}
 
@@ -87,18 +90,21 @@ class JobQueue:
         with self._lock:
             self._side.setdefault(name, deque())
 
-    def add_lane(self, name, limit, *, opening=None, closing=None):
+    def add_lane(self, name, limit, *, opening=None, closing=None, group=None):
         """Let jobs submitted with ``lane=name`` run up to ``limit`` at once.
 
         ``opening()`` runs on the queue's worker before the lane's first job of
         a run of consecutive lane jobs, and ``closing()`` after the last one
         finishes. A failed ``opening`` fails the job waiting to start, and a
-        failed ``closing`` is recorded as a failed job of its own.
+        failed ``closing`` is recorded as a failed job of its own. Lanes of one
+        ``group`` count as consecutive with each other: queued jobs of any of
+        them run beside each other, each lane up to its own ``limit``.
         """
         if not isinstance(limit, int) or limit < 1:
             raise ValueError("A lane needs a limit of at least 1")
         with self._lock:
-            self._lanes[name] = (limit, opening or (lambda: None), closing or (lambda: None))
+            self._lanes[name] = (limit, opening or (lambda: None), closing or (lambda: None), group)
+            self._lane_running.setdefault(name, 0)
 
     def submit(self, label, run, *, scope=None, retry_of=None, lane=None):
         if lane is not None and lane not in self._lanes and lane not in self._side:
@@ -183,7 +189,7 @@ class JobQueue:
         """Block until nothing is queued or running (for tests and orderly exit)."""
         deadline = None if timeout is None else self._clock() + timeout
         with self._lock:
-            while (self._pending or self._open_lane is not None or any(self._side.values())
+            while (self._pending or self._open_lanes or any(self._side.values())
                    or any(self._jobs[job_id].state == RUNNING for job_id in self._order)):
                 remaining = None if deadline is None else deadline - self._clock()
                 if remaining is not None and remaining <= 0:
@@ -220,14 +226,14 @@ class JobQueue:
                 if action == "stop":
                     return
                 if action in ("run", "lane"):
-                    self._pending.popleft()
+                    self._pending.remove(job)
                     job.state, job.started = RUNNING, self._clock()
                     if action == "lane":
-                        self._lane_running += 1
+                        self._lane_running[job.lane] += 1
             if action == "open":
                 self._open(job)
             elif action == "close":
-                self._close_lane()
+                self._close_lane(job)
             elif action == "lane":
                 self._changed(job)
                 threading.Thread(target=self._run_lane_job, args=(job,), name=f"tui-jobs-{job.lane}",
@@ -241,15 +247,43 @@ class JobQueue:
                         self._thread = None
                     return
 
+    def _beside(self, lane, other):
+        """Whether ``other``'s jobs may run while ``lane`` is open."""
+        if lane == other:
+            return True
+        group = self._lanes[lane][3]
+        return group is not None and other is not None and other in self._lanes and self._lanes[other][3] == group
+
     def _next(self):
-        """What the worker does next (called holding the lock): wait until there is something."""
+        """What the worker does next (called holding the lock): wait until there is something.
+
+        While lanes are open, the queued jobs that may run beside them are the
+        leading run of jobs in their lanes' group; each lane's first job there
+        starts when its lane has a free slot, so a full lane never blocks
+        another lane's jobs queued behind its own. A lane closes once it has
+        nothing running and no job in that leading run.
+        """
         while True:
             head = self._pending[0] if self._pending else None
-            if self._open_lane is not None and (head is None or head.lane != self._open_lane):
-                if self._lane_running:
-                    self._lock.wait()
-                    continue
-                return "close", None
+            if self._open_lanes:
+                anchor = next(iter(self._open_lanes))
+                seen = set()
+                for job in self._pending:
+                    if job.lane is None or not self._beside(anchor, job.lane):
+                        break
+                    if job.lane in seen:
+                        continue
+                    seen.add(job.lane)
+                    if job.lane not in self._open_lanes:
+                        return "open", job
+                    if self._lane_running[job.lane] < self._lanes[job.lane][0]:
+                        return "lane", job
+                idle = next((lane for lane in self._open_lanes
+                             if lane not in seen and not self._lane_running[lane]), None)
+                if idle is not None:
+                    return "close", idle
+                self._lock.wait()
+                continue
             if head is None:
                 if self._closed:
                     return "stop", None
@@ -257,11 +291,7 @@ class JobQueue:
                 continue
             if head.lane is None:
                 return "run", head
-            if self._open_lane is None:
-                return "open", head
-            if self._lane_running < self._lanes[head.lane][0]:
-                return "lane", head
-            self._lock.wait()
+            return "open", head
 
     def _open(self, job):
         opening = self._lanes[job.lane][1]
@@ -269,8 +299,8 @@ class JobQueue:
             opening()
         except BaseException as error:  # noqa: BLE001 - the waiting job carries the failure
             with self._lock:
-                if self._pending and self._pending[0] is job:
-                    self._pending.popleft()
+                if job in self._pending:
+                    self._pending.remove(job)
                 job.started = job.started or self._clock()
                 job.state, job.finished = FAILED, self._clock()
                 job.error, job.error_type = self._describe(error), type(error).__name__
@@ -278,12 +308,10 @@ class JobQueue:
             self._changed(job)
             return
         with self._lock:
-            self._open_lane = job.lane
+            self._open_lanes.add(job.lane)
             self._lock.notify_all()
 
-    def _close_lane(self):
-        with self._lock:
-            name = self._open_lane
+    def _close_lane(self, name):
         try:
             self._lanes[name][2]()
         except BaseException as error:  # noqa: BLE001 - recorded as its own failed job
@@ -296,7 +324,7 @@ class JobQueue:
                 self._trim()
             self._changed(failed)
         with self._lock:
-            self._open_lane = None
+            self._open_lanes.discard(name)
             self._lock.notify_all()
 
     def _side_work(self, lane):
@@ -320,7 +348,7 @@ class JobQueue:
             self._execute(job)
         finally:
             with self._lock:
-                self._lane_running -= 1
+                self._lane_running[job.lane] -= 1
                 self._lock.notify_all()
 
     def _execute(self, job):

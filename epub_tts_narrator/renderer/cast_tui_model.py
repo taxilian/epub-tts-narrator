@@ -22,14 +22,16 @@ from .audition import _label, display
 
 DESIGNERS = {"local": "locally", "gemini": "with Gemini", "elevenlabs": "with ElevenLabs"}
 SAVE_LANE, GENERATE_LANE, ASK_LANE = "save", "generate", "ask"
-GENERATIONS = 3  # Gemini voices generated at once on the screen (at most casting.gemini_concurrency)
+# Each hosted designer's generations have a lane of their own; the lanes share
+# one group, so Gemini and ElevenLabs voices generate beside each other.
+GENERATE_LANES = {"gemini": GENERATE_LANE, "elevenlabs": "generate-elevenlabs"}
+GENERATIONS = 3  # voices one hosted designer generates at once on the screen (at most casting.<designer>_concurrency)
 
 
-def generation_limit(config):
-    """How many Gemini generations the cast screen runs at once."""
-    casting = config.get("casting") if isinstance(config, dict) else None
-    value = (casting or {}).get("gemini_concurrency", 1) if isinstance(casting, dict) else 1
-    return max(1, min(GENERATIONS, value)) if isinstance(value, int) else 1
+def generation_limit(config, designer="gemini"):
+    """How many of ``designer``'s generations the cast screen runs at once."""
+    from .casting_batch import concurrency
+    return max(1, min(GENERATIONS, concurrency(config, designer)))
 
 # Display order when sorting by status: what needs attention first.
 STATUSES = ("failed", "generating", "queued", "needs regeneration", "missing", "pending",
@@ -352,12 +354,16 @@ class CastController:
         self.jobs.add_independent_lane(ASK_LANE)
         self.requests_factory = None  # tests supply the model; otherwise the book's analysis provider
         self.accent_factory = None  # tests supply the accent review; otherwise this book's (open_accents)
-        # Gemini generations run up to GENERATIONS at once, sharing one store lease and verifier.
-        self._pool = None
-        self.generation_limit = generation_limit(getattr(session, "config", {}) or {})
-        if self.generation_limit > 1:
-            self.jobs.add_lane(GENERATE_LANE, self.generation_limit, opening=self._open_pool,
-                               closing=self._close_pool)
+        # Each hosted designer's generations run up to its own limit (at most GENERATIONS) at once,
+        # beside the other designer's, all sharing one store lease and verifier thread.
+        self._pools = {}
+        config = getattr(session, "config", {}) or {}
+        self.generation_limits = {designer: generation_limit(config, designer) for designer in GENERATE_LANES}
+        for designer, limit in self.generation_limits.items():
+            if limit > 1:
+                self.jobs.add_lane(GENERATE_LANES[designer], limit, group="generate",
+                                   opening=lambda designer=designer: self._open_pool(designer),
+                                   closing=lambda designer=designer: self._close_pool(designer))
         self.filter = CastFilter()
         self._rows = []
         self.playing = None
@@ -508,20 +514,21 @@ class CastController:
             raise ValueError("Unknown voice designer")
         voice_id = row["voice_id"]
         title = f"Generate {label(row)} {DESIGNERS[designer]}"
-        if designer == "gemini" and self.generation_limit > 1 and not row.get("derived_from"):
+        if self.generation_limits.get(designer, 1) > 1 and not row.get("derived_from"):
             # A changed voice is cloned from its main voice by the local model, so it stays serial.
-            return self.jobs.submit(title, lambda: self._pool.regenerate(voice_id),
-                                    scope={"voice": [canonical(row)], "voice_id": voice_id}, lane=GENERATE_LANE)
+            return self.jobs.submit(title, lambda: self._pools[designer].regenerate(voice_id),
+                                    scope={"voice": [canonical(row)], "voice_id": voice_id},
+                                    lane=GENERATE_LANES[designer])
         return self._submit(title, lambda: self.session.regenerate(voice_id, voice_designer=designer), row)
 
-    def _open_pool(self):
+    def _open_pool(self, designer):
         from .casting_batch import GenerationPool
-        pool = GenerationPool(self.session, self.generation_limit, designer="gemini")
+        pool = GenerationPool(self.session, self.generation_limits[designer], designer=designer)
         pool.open()
-        self._pool = pool
+        self._pools[designer] = pool
 
-    def _close_pool(self):
-        pool, self._pool = self._pool, None
+    def _close_pool(self, designer):
+        pool = self._pools.pop(designer, None)
         if pool is not None:
             pool.close()
 

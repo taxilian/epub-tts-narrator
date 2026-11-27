@@ -238,7 +238,12 @@ class CastingSession:
         self._lock_holders = 0
         self._held_lock = None
         # Temporary local/G11 choices must retain the session's verifier owner.
-        self._use_verifier_runtime = self.config.get("voice_design", {}).get("type") == "gemini"
+        # Hosted designers generate several voices at once, all verified on this one thread;
+        # a configured key means the cast screen may choose one for a pool.
+        self._use_verifier_runtime = (
+            self.config.get("voice_design", {}).get("type") in {"gemini", "elevenlabs"}
+            or any(isinstance((self.config.get(name) or {}).get("api_key"), str)
+                   and self.config[name]["api_key"].strip() for name in ("gemini", "elevenlabs")))
         self._closed = False
         self._profiles = {voice["id"]: deepcopy(voice) for voice in bundle["cast"]["voices"]}
         if len(self._profiles) != len(bundle["cast"]["voices"]):
@@ -886,7 +891,14 @@ class CastingSession:
         return self._verifier
 
     def _batch_verifier(self, fatal):
+        if self._verifier is None and self._batch_lease is None:
+            # A screen may start a hosted pool in a session whose own designer
+            # is local: its verifier lives on the shared thread from now on.
+            self._use_verifier_runtime = True
         self._get_verifier()
+        if self._verifier_runtime is None:
+            raise RenderBlocked("This casting session already verified voices on another thread; "
+                                "reopen casting to generate several voices at once")
         from .casting_batch import _BatchVerifier
         return _BatchVerifier(self._actual_verifier, self._verifier_runtime, fatal)
 
@@ -1633,9 +1645,14 @@ class CastingSession:
                 if callable(close):
                     close()
 
-    def _batch_worker(self, lease, resources):
+    def _batch_worker(self, lease, resources, designer=None):
+        """A private session for one batch slot; ``designer`` picks its hosted designer (default: this session's)."""
+        config = self.config
+        if designer is not None:
+            from .config import select_voice_designer
+            config = select_voice_designer(self.config, designer)
         return CastingSession(
-            self.bundle, self.config,
+            self.bundle, config,
             engine_factory=lambda _: resources.engine,
             verifier_factory=lambda *_args, **_kwargs: resources.verifier,
             designer_factory=self._designer_factory,
@@ -1684,15 +1701,14 @@ class CastingSession:
             results += self._serial_many(self._batch_representatives(derived), regenerate=regenerate)
             order = {voice_id: index for index, voice_id in enumerate(voice_ids)}
             return sorted(results, key=lambda row: order.get(row["voice_id"], len(order)))
-        parallel = (len(voice_ids) > 1
-                    and self.config.get("voice_design", {}).get("type") == "gemini"
-                    and self.config["casting"]["gemini_concurrency"] > 1)
-        if parallel:
+        from .casting_batch import concurrency, run_designer_batch
+        designer = self.config.get("voice_design", {}).get("type")
+        if len(voice_ids) > 1 and concurrency(self.config, designer) > 1:
             with self._locked():
                 representatives = self._batch_representatives(voice_ids)
-                from .casting_batch import run_gemini_batch
-                return run_gemini_batch(
-                    self, representatives, regenerate=regenerate, worker_factory=self._batch_worker)
+                return run_designer_batch(
+                    self, representatives, regenerate=regenerate, worker_factory=self._batch_worker,
+                    designer=designer)
         return self._serial_many(self._batch_representatives(voice_ids), regenerate=regenerate)
 
     def ensure_ready_many(self, voice_ids):
