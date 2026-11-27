@@ -699,8 +699,9 @@ def main(argv=None, *, in_shell=False):
             progress(f"Checks finished ({len(planned)} of {len(planned)})." if not skipped else
                      f"Checks finished; skipped while a book was in use: {', '.join(labels[key] for key in skipped)}. "
                      "Rerunning analyze on the book does them.")
-            if after_fresh:
-                # This command completed the speakers and asked its questions a moment ago.
+            if after_fresh and not unassigned_segments(original):
+                # This command completed the speakers and asked its questions a moment ago. A check
+                # that left a line without a speaker (its speaker is not in the cast) is asked below.
                 return _speaker_completion_status(original)
         revised = apply_edits(original, read_json(args.edits)) if args.edits else original
         if (revised["source"] != original["source"] or revised["cast"] != original["cast"]

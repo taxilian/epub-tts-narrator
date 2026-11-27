@@ -1478,12 +1478,47 @@ class NarratorCliTests(unittest.TestCase):
         output_text = stdout + stderr
         self.assertIn("The analysis is saved. Checking it now", output_text)
         # The fixture EPUB names no author, so finding it is the first check.
-        self.assertIn("Check 1 of 9: who wrote the book (its EPUB names no author)", output_text)
-        self.assertIn("Check 2 of 9: paragraphs whose speech and narration are divided wrongly", output_text)
-        self.assertIn("Check 9 of 9: every line's direction", output_text)
-        self.assertIn("Checks finished (9 of 9).", output_text)
+        self.assertIn("Check 1 of 10: who wrote the book (its EPUB names no author)", output_text)
+        self.assertIn("Check 2 of 10: paragraphs whose speech and narration are divided wrongly", output_text)
+        self.assertIn("Check 9 of 10: unassigned lines of characters the book already knows", output_text)
+        self.assertIn("Check 10 of 10: every line's direction", output_text)
+        self.assertIn("Checks finished (10 of 10).", output_text)
         self.assertNotIn("Check the whole book again", output_text, "a new book is not asked about a recheck")
         self.assertEqual((speakers.call_count, directions.call_count), (1, 1))
+
+    def test_a_line_the_new_book_s_checks_leave_without_a_speaker_is_put_to_the_person(self):
+        from epub_tts_narrator.analysis_directory import _completed_directory
+        from epub_tts_narrator.analysis_revision import related_directories, revise_directories
+        from epub_tts_narrator.speaker_completion import unassigned_segments
+        epub = make_serial_epub(self.root / "book.epub", "Fixture", "fixture-book", [
+            ("One", ['"You never listen," Jon said.', '"I heard you," Mara said.'])])
+        output = self.root / "book"
+
+        def unassign_a_line(directory, *args, **kwargs):
+            # The double-check finds the line's speaker is someone the cast lacks.
+            document = _completed_directory(directory)[0]
+            line = next(segment for segment in document["segments"] if segment["kind"] == "dialogue")
+            line.update(role_id=None, voice_id=None, attribution={
+                "basis": "unresolved", "reason": "The speaker is not in the cast.", "evidence": [],
+                "candidates": [], "review_required": True})
+            revise_directories({directory: document}, directories=related_directories([directory]),
+                               progress=lambda *_: None)
+            return True
+        asked = []
+
+        def person(document, **kwargs):
+            asked.append([segment["id"] for segment in unassigned_segments(document)])
+            return document
+        with patch("epub_tts_narrator.cli.OpenAICompatibleClient", side_effect=self.client), \
+                patch("epub_tts_narrator.attribution_recheck.recheck_attributions", side_effect=unassign_a_line), \
+                patch("epub_tts_narrator.speaker_completion.complete_speakers", side_effect=lambda document, *a, **k: document), \
+                patch("epub_tts_narrator.cli.prompt_speaker_decisions", side_effect=person):
+            status, stdout, stderr = self.run_cli("analyze", epub, "-o", output)
+        self.assertEqual(len(asked), 2, "asked once in the first pass and again after the checks")
+        self.assertEqual(asked[0], [])
+        self.assertEqual(len(asked[1]), 1)
+        self.assertEqual(status, 2, stdout + stderr)
+        self.assertIn("Speaker selection incomplete: 1 spoken passage(s)", stderr)
 
     def test_check_new_book_false_saves_the_first_pass_without_its_checks(self):
         with (self.root / "epub-tts-narrator.toml").open("a", encoding="utf-8") as handle:
