@@ -178,8 +178,12 @@ class DesignTests(unittest.TestCase):
                 ("Sturdy baritone with a neutral General American accent and a warm edge.", "Yorkshire accent",
                  "Sturdy baritone with a Yorkshire accent and a warm edge."),
                 ("Low husky voice, unhurried", "Received Pronunciation accent",
-                 "Low husky voice, unhurried. Speaks with a Received Pronunciation accent."),
-                ("Bright voice.", "Irish accent", "Bright voice. Speaks with an Irish accent."),
+                 "Speaks with a Received Pronunciation accent. Low husky voice, unhurried"),
+                ("Bright voice.", "Irish accent", "Speaks with an Irish accent. Bright voice."),
+                # Named only at the end, the accent is said first too (designers often drop a late one).
+                ("Male, sounds about thirty, low and solid. Calm and terse, with a Russian accent.", "Scottish accent",
+                 "Speaks with a Scottish accent. Male, sounds about thirty, low and solid. Calm and terse, with a "
+                 "Scottish accent."),
                 ("Rough voice with a thick Welsh accent", "thick Welsh accent", "Rough voice with a thick Welsh accent"),
                 ("Bright voice.", "", "Bright voice.")):
             with self.subTest(description=description):
