@@ -172,7 +172,7 @@ class GenderScreen(QuestionScreen):
 
 
 class NarratorScreen(QuestionScreen):
-    """Whose point of view each section follows: apply these narrators, or leave the narration as it is."""
+    """Who reads each part of the narration: apply these narrators, or leave the narration as it is."""
 
     DEFAULT_CSS = QUESTION_CSS + """
     NarratorScreen .narrator-sections { border: round $primary-background; padding: 0 1; height: auto; }
@@ -198,7 +198,7 @@ class NarratorScreen(QuestionScreen):
                 rows.append(f"  {row['changed']} passage(s) change", style="yellow")
             if row["quote"]:
                 rows.append(f"\n{' ' * (width + 2)}“{row['quote']}”", style="dim italic")
-        yield Static(Text("Sections and who reads their narration", style="dim"))
+        yield Static(Text("Parts of the book and who reads their narration", style="dim"))
         yield Static(rows, classes="narrator-sections")
 
 

@@ -1,30 +1,29 @@
-"""``analyze BOOK --instructions "..."``: narration read in the voice of the character whose point of view it follows.
+"""Who reads each part of a book's narration: its first-person tellers, or (when notes ask) its point-of-view characters.
 
-A book told in the third person often follows different characters in
-different chapters or scenes. A person's notes about how the narration works
-(``--instructions``) start this review, but only notes that ask for it: most
-books keep one narrator even when their point of view moves between characters
-(a storyteller reading close third person), and notes are often about something
-else (who is who in the cast). So new notes first go to one check
-(``rerun_review_prompts.NARRATOR_NOTES_CHECK``) of whether they ask for the
-narration to be read by its point-of-view characters; "n" leaves the narration
-as it is (and any saved notes in force), and "?" asks the person in a terminal.
-Then the book is split into sections at
-chapters, headings and scene breaks (a paragraph without letters, such as
-``#`` or ``* * *``), and each section's opening goes to one check
-(``rerun_review_prompts.NARRATOR_CHECK``) that names the cast entry whose point
-of view the section follows, with an exact quote, or ``-`` for the book's main
-narrator. The narration of a section that follows a character then becomes a
-narration role attached to that character and read in their voice
-(``narrator_<character id>``, appended to the cast); headings, the main
-narrator's sections and narration a person chose stay as they are. A terminal
-or the run shell shows every section and asks first (the run shell on its own
-screen, ``rerun_review_tui.NarratorScreen``); without one the result is only
-listed. The notes and each section's answer are kept in
-``provenance.narrator_review``, so a later rerun checks only sections whose
-text changed (with the saved notes) and new ``--instructions`` check them all
-again. Publication goes through the ``narrators`` revision scope (backups,
-later books follow). Answers are cached in the book's request cache.
+Narration is attributed like speech, stretch by stretch with evidence
+(``narration_spans``), and saved in ``provenance.narrator_review``
+(``{"version": "spans-1", "kind", "notes", "spans", "checked", "main_voices"}``).
+
+* A first-person book (``first_person``: its main narration belongs to a
+  character, or the read found an "I") is checked on every ``analyze BOOK``
+  and after a fresh read, notes or not: paragraphs whose text the saved
+  tellers do not cover are read in order (the fresh read's own tellers cover
+  a new book), the text's own signs of a wrong teller are read again, and the
+  character who tells the most becomes the main narrator
+  (``narrator_main.character_id``) on a voice of its own for that character
+  (``main_voice_id``; a voice ID's character never changes in the voice
+  store, ``main_voice_owner``). Other tellers' parts get their narration role
+  ``narrator_<character id>``, a voice linked to the character's recording.
+* A third-person book keeps one narrator unless a person's notes
+  (``--instructions``) ask for point-of-view narration
+  (``rerun_review_prompts.NARRATOR_NOTES_CHECK``; "?" asks P/K): then the
+  same stretches name each part's point-of-view character.
+
+Headings and narration a person chose keep their reader. Answers from this
+run that change the narration are shown and asked about first (A/L; the run
+shell's ``rerun_review_tui.NarratorScreen``); without a terminal nothing is
+saved. Saved tellers, and the fresh read's, apply without asking. Publication
+goes through the ``narrators`` revision scope (backups, later books follow).
 """
 
 from __future__ import annotations
@@ -37,10 +36,7 @@ from pathlib import Path
 import re
 import sys
 
-SECTION_CHARS = 6000
-BATCH_CHARS = 40000
 MAIN = "narrator_main"
-UNSURE = "?"   # a first-person section whose opening does not show its "I": its narration stays as it is
 
 
 def narrator_role_id(character_id):
@@ -85,135 +81,11 @@ def sections(document):
     return [section for section in result if section["blocks"]]
 
 
-def _label(section):
-    title = section["title"] or "Opening"
-    return title if section["part"] == 1 else f"{title}, part {section['part']}"
-
-
 def first_person(document):
     """True for a book told by a character's "I": its main narration is that character's (narrator read)."""
     main = next((role for role in document["cast"]["roles"] if role["id"] == MAIN), None)
     ledger = ((document["provenance"].get("narrator_read") or {}).get("ledger") or {}).get("narration") or {}
     return bool(main and main.get("character_id")) or ledger.get("mode") == "first"
-
-
-def check_narrators(document, requests, notes, wanted, *, workers=1, first=False):
-    """``{section key: (character_id, quote) or None}`` for the ``wanted`` sections.
-
-    ``first``: the first-person check (``FIRST_PERSON_CHECK``): each section's "I", None for a section
-    with no first-person narrator, and ``UNSURE`` when its opening does not show who it is.
-    """
-    from .narrator_read import _item_row, _numbers, _parallel, _render_blocks, _unwrap
-    from .rerun_review_prompts import (FIRST_PERSON_CHECK, FIRST_PERSON_RECHECK, FIRST_PERSON_VERSION, NARRATOR_CHECK,
-                                       NARRATOR_REVIEW_VERSION)
-    characters = document["cast"]["characters"]
-    cast_ids = {f"c{index}": row["id"] for index, row in enumerate(characters, 1)}
-    cast = ["|".join([short, row["name"], ";".join(row.get("aliases", []))]
-                     + ([" ".join(str(row.get("description") or "").split())[:160]] if first else []))
-            for short, row in zip(cast_ids, characters)]
-    numbers = _numbers(document["source"])
-    items = []
-    for index, section in enumerate(wanted, 1):
-        shown, size = [], 0
-        for block in section["blocks"]:
-            if shown and size + len(block["text"]) > SECTION_CHARS:
-                break
-            shown.append(block)
-            size += len(block["text"])
-        items.append({"id": f"s{index}", "text": _render_blocks(shown, numbers),
-                      "_section": section, "_blocks": {numbers[block["id"]]: block for block in shown}})
-    batches, batch, size = [], [], 0
-    for item in items:
-        if batch and size + len(item["text"]) > BATCH_CHARS:
-            batches.append(batch)
-            batch, size = [], 0
-        batch.append(item)
-        size += len(item["text"])
-    if batch:
-        batches.append(batch)
-
-    by_character = {row["id"]: row for row in characters}
-
-    def run(batch, *, recheck=False):
-        payload = {"mode": ("first_person_recheck" if recheck else "first_person_narrators") if first
-                   else "narrator_review",
-                   "v": FIRST_PERSON_VERSION if first else NARRATOR_REVIEW_VERSION, "notes": notes, "cast": cast,
-                   "items": [{key: value for key, value in item.items() if not key.startswith("_")} for item in batch]}
-        by_id = {item["id"]: item for item in batch}
-
-        def validate(response):
-            answers = _unwrap(response.get("r")) if isinstance(response, dict) else None
-            if not isinstance(answers, list):
-                raise ValueError('response must be {"r":[[section_id,cast_id,N,quote]]}')
-            result = {}
-            for answer in answers:
-                answer = _item_row(answer, "s")
-                if not (isinstance(answer, list) and answer and answer[0] in by_id):
-                    raise ValueError("each answer must start with a section id from the request")
-                if answer[1:2] == ["-"]:
-                    result[answer[0]] = None
-                    continue
-                if first and answer[1:2] == ["?"]:
-                    result[answer[0]] = UNSURE
-                    continue
-                if len(answer) < 4 or answer[1] not in cast_ids or type(answer[2]) is not int:
-                    raise ValueError(f'{answer[0]}: give [section_id,cast_id,N,quote] or [section_id,"-"]'
-                                     + (' or [section_id,"?"]' if first else ""))
-                block = by_id[answer[0]]["_blocks"].get(answer[2])
-                if block is None or not isinstance(answer[3], str) or not answer[3].strip() \
-                        or answer[3].strip() not in block["text"]:
-                    raise ValueError(f"{answer[0]}: the quote must be exact text from paragraph {answer[2]}")
-                result[answer[0]] = (cast_ids[answer[1]], answer[3].strip())
-            missing = sorted(set(by_id) - set(result), key=lambda name: int(name[1:]))
-            if missing:
-                raise ValueError("missing answers for sections: " + ", ".join(missing[:20]))
-            return result
-        system = (FIRST_PERSON_RECHECK if recheck else FIRST_PERSON_CHECK) if first else NARRATOR_CHECK
-        return requests.run(system, payload, validate)
-    answers = {}
-    for result in _parallel(run, batches, workers):
-        answers.update(result)
-    if first:
-        # An "I" the section's own narration names as someone else ("I hated Wes Malcolm") is asked again.
-        doubtful = {item["id"]: answers[item["id"]][0] for item in items
-                    if isinstance(answers[item["id"]], tuple)
-                    and named_as_another(by_character[answers[item["id"]][0]], item["_blocks"].values(),
-                                         answers[item["id"]][1])}
-        if doubtful:
-            again = [{**item, "not": by_character[doubtful[item["id"]]]["name"]} for item in items
-                     if item["id"] in doubtful]
-            for result in _parallel(lambda batch: run(batch, recheck=True), [again[index:index + 8]
-                                    for index in range(0, len(again), 8)], workers):
-                for item_id, answer in result.items():
-                    # Naming the same character again does not settle it.
-                    answers[item_id] = (UNSURE if isinstance(answer, tuple) and answer[0] == doubtful[item_id]
-                                        else answer)
-    return {item["_section"]["key"]: answers[item["id"]] for item in items}
-
-
-_SPEECH = re.compile(r"“[^”]*”|\"[^\"]*\"")
-
-
-def _names(character):
-    """A character's names as the narration would write them: its name, aliases and a several-word name's first word."""
-    names = [character["name"], *character.get("aliases", [])]
-    words = character["name"].split()
-    if len(words) > 1 and words[0][:1].isupper() and len(words[0]) >= 3:
-        names.append(words[0])
-    return [name for name in names if name.strip()]
-
-
-def named_as_another(character, blocks, quote):
-    """True when the narration outside dialogue names ``character`` and the evidence quote does not.
-
-    A first-person narrator rarely calls themself by name in narration, so an
-    "I" whose section talks about that character by name is likely someone else.
-    """
-    names = _names(character)
-    pattern = re.compile(r"\b(?:" + "|".join(re.escape(name) for name in names) + r")\b")
-    if pattern.search(quote):
-        return False
-    return any(pattern.search(_SPEECH.sub(" ", block["text"])) for block in blocks)
 
 
 def main_voice_owner(document):
@@ -246,27 +118,23 @@ def main_voice_id(document, character_id):
     return narrator_voice_id(document, f"{MAIN}:{character_id}")
 
 
-def main_narrator(document, book_sections, found):
-    """The character whose "I" tells the most of a first-person book (``found``: each section's answer), else its current one."""
-    current = next((role.get("character_id") for role in document["cast"]["roles"] if role["id"] == MAIN), None)
-    told = {}
-    for section in book_sections:
-        who = found.get(section["key"])
-        if who is not None and who != UNSURE:
-            told[who] = told.get(who, 0) + sum(len(block["text"]) for block in section["blocks"])
-    if not told:
-        return current
-    best = max(told.values())
-    leaders = [who for who, size in told.items() if size == best]
-    return current if current in leaders else leaders[0]
-
-
 def apply_narrators(document, chosen, main=None):
-    """``document`` with each section's narration read by ``chosen[section key]`` (a character ID, or None for the main narrator).
+    """``document`` with each section's narration read by ``chosen[section key]`` (a character ID, or None for the main narrator)."""
+    readers = {}
+    for section in sections(document):
+        if section["key"] in chosen:
+            readers.update(dict.fromkeys((block["id"] for block in section["blocks"]), chosen[section["key"]]))
+    return apply_readers(document, readers, main=main)
 
-    ``main``: a first-person book's main narrator, when the main narration is that character's (its
-    own narration voice stays, linked to the new character's recording instead).
+
+def apply_readers(document, readers, main=None):
+    """``document`` with each paragraph's narration read by ``readers[block_id]`` (a character, or None for the main narration).
+
+    ``main``: a first-person book's main narrator, when the main narration is that character's; it
+    then moves to a voice of its own for that character (``main_voice_id``). Headings, paragraphs
+    not in ``readers`` and narration a person chose keep their reader.
     """
+    from .narrator_read import HEADING_TAGS
     revised = deepcopy(document)
     cast = revised["cast"]
     characters = {row["id"]: row for row in cast["characters"]}
@@ -308,28 +176,32 @@ def apply_narrators(document, chosen, main=None):
     for segment in revised["segments"]:
         if segment.get("role_id") in upgraded:
             segment["voice_id"] = upgraded[segment["role_id"]]
+    def narration_role(character_id):
+        """The character's narration role: one it has (other than the main narration), else a new one."""
+        existing = next((role for role in cast["roles"] if role["kind"] == "narration" and role["id"] != MAIN
+                         and role.get("character_id") == character_id), None)
+        if existing is not None:
+            return existing
+        # Its own voice ID, which the renderer links to the character's recording
+        # (voice_bindings.canonical_aliases): the narration sounds like the character,
+        # keeps its own continuity, and may later take its own accent or recording.
+        role_id = narrator_role_id(character_id)
+        character = characters[character_id]
+        roles[role_id] = {"id": role_id, "kind": "narration", "character_id": character_id,
+                          "voice_id": linked_voice(character, role_id),
+                          "description": f"Narration of the sections told from {character['name']}'s point of view."}
+        cast["roles"].append(roles[role_id])
+        narration_roles.add(role_id)
+        return roles[role_id]
+    headings = {block["id"] for block in revised["source"]["blocks"] if block["source"].get("tag") in HEADING_TAGS}
     narrator_of = {}
-    for section in sections(revised):
-        if section["key"] not in chosen:
+    for block_id, character_id in readers.items():
+        if block_id in headings:
             continue
-        character_id = chosen[section["key"]]
-        if character_id is None:
-            role = roles[MAIN]
-        else:
-            role_id = narrator_role_id(character_id)
-            if role_id not in roles:
-                # Its own voice ID, which the renderer links to the character's recording
-                # (voice_bindings.canonical_aliases): the narration sounds like the character,
-                # keeps its own continuity, and may later take its own accent or recording.
-                character = characters[character_id]
-                voice_id = linked_voice(character, role_id)
-                roles[role_id] = {"id": role_id, "kind": "narration", "character_id": character_id,
-                                  "voice_id": voice_id,
-                                  "description": f"Narration of the sections told from {character['name']}'s point of view."}
-                cast["roles"].append(roles[role_id])
-                narration_roles.add(role_id)
-            role = roles[role_id]
-        narrator_of.update(dict.fromkeys((block["id"] for block in section["blocks"]), role))
+        if character_id is not None and character_id not in characters:
+            raise ValueError(f"The narrator {character_id} is not a character of the cast")
+        narrator_of[block_id] = (roles[MAIN] if character_id is None or character_id == roles[MAIN].get("character_id")
+                                 else narration_role(character_id))
     for segment in revised["segments"]:
         role = narrator_of.get(segment["block_id"])
         if (role is None or segment["kind"] != "narration" or segment.get("role_id") not in narration_roles
@@ -475,15 +347,66 @@ def _ask_wanted(notes):
         print("Please enter P or K.")
 
 
-def _decide(document, revised, book_sections, chosen, answers, notes, *, main=None):
+def _decide(document, revised, rows, notes, *, first=False, main=None):
     """"a" or "l": on the run shell's own screen when one is open, else on the line."""
     from .rerun_questions import NO_SCREEN, ask_on_screen, narrator_view
-    answer = ask_on_screen("NarratorScreen", narrator_view(document, revised, book_sections, chosen, answers, notes,
-                                                           label=_label, own_voices=bool(upgradable_roles(document)),
-                                                           main=main))
+    answer = ask_on_screen("NarratorScreen", narrator_view(document, revised, rows, notes, first=first,
+                                                           own_voices=bool(upgradable_roles(document)), main=main))
     if answer is NO_SCREEN:
         return _ask("[A] apply these narrators / [L] leave the narration as it is: ")
     return answer if answer in {"a", "l"} else "l"
+
+
+SPANS_FORMAT = "spans-1"
+
+
+def current_tellers(document, first):
+    """``{block_id: teller}`` as the narration is read now (the main narration is its character's in the first person)."""
+    roles = {role["id"]: role for role in document["cast"]["roles"]}
+    main = roles.get(MAIN, {}).get("character_id") if first else None
+    by_block = {}
+    for segment in document["segments"]:
+        if segment["kind"] == "narration" and segment["block_id"] not in by_block:
+            role = roles.get(segment.get("role_id"), {})
+            by_block[segment["block_id"]] = main if role.get("id") == MAIN else role.get("character_id")
+    owners, teller = {}, main
+    for block in document["source"]["blocks"]:
+        teller = by_block.get(block["id"], teller)
+        owners[block["id"]] = teller
+    return owners
+
+
+def _where(block, document):
+    from .narrator_read import _numbers
+    title = next((chapter["title"] for chapter in document["source"]["chapters"]
+                  if block["id"] in chapter["block_ids"]), "")
+    return f"{title or 'the book'}, paragraph {_numbers(document['source'])[block['id']]}"
+
+
+def span_rows(document, revised, spans, main):
+    """One row per stretch with one teller: where it starts, who reads it, its quote, how many passages change."""
+    names = {row["id"]: row["name"] for row in document["cast"]["characters"]}
+    blocks = document["source"]["blocks"]
+    starts = [span["start"] for span in spans]
+    after = {segment["id"]: segment for segment in revised["segments"]}
+    changed = {}
+    for segment in document["segments"]:
+        if after.get(segment["id"]) != segment:
+            changed[segment["block_id"]] = changed.get(segment["block_id"], 0) + 1
+    rows, index = [], 0
+    for position, span in enumerate(spans):
+        end = starts[position + 1] if position + 1 < len(spans) else None
+        count = 0
+        while index < len(blocks) and blocks[index]["id"] != end:
+            count += changed.get(blocks[index]["id"], 0)
+            index += 1
+        block = next(item for item in blocks if item["id"] == span["start"])
+        teller = span["narrator"]
+        reader = names.get(teller if teller is not None else main, "main narrator")
+        quote = next((item["quote"] for item in span.get("evidence", [])), "")
+        rows.append({"label": _where(block, document), "reader": reader,
+                     "pov": teller is not None and teller != main, "quote": quote, "changed": count})
+    return rows
 
 
 def review_narrators(directory, config, client_factory, progress, *, instructions=None, interactive=None):
@@ -492,7 +415,6 @@ def review_narrators(directory, config, client_factory, progress, *, instruction
     from .analysis_progress import analysis_cache_directory
     from .analysis_revision import related_directories, revise_directories
     from .pipeline import CachedRequests
-    from .rerun_review_prompts import FIRST_PERSON_VERSION, NARRATOR_REVIEW_VERSION
     directory = Path(directory).resolve()
     interactive = (sys.stdin.isatty() and sys.stdout.isatty()) if interactive is None else interactive
     original_manifest_hash = hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest()
@@ -520,8 +442,8 @@ def review_narrators(directory, config, client_factory, progress, *, instruction
             settings = config["analysis"]
             client = client_factory(config["provider"])
             print(f"Narrator check with {client.model} at {client.base_url}; "
-                  + ("your notes and " if notes else "") + "the opening of each "
-                  f"section it checks will be sent to this endpoint.", file=sys.stderr)
+                  + ("your notes and " if notes else "") + "the book's text it reads "
+                  "will be sent to this endpoint.", file=sys.stderr)
             requests = CachedRequests(client, analysis_cache_directory(directory, settings["cache_dir"]),
                                       repair_attempts=settings["repair_attempts"],
                                       max_request_chars=settings["max_request_chars"], progress=progress)
@@ -536,63 +458,80 @@ def review_narrators(directory, config, client_factory, progress, *, instruction
                   "narration stays with " + ("its saved narrators." if notes else "the book's narrator."))
             if not notes:
                 return False
+    from .narration_spans import (apply_found, clues, main_teller, owners_from_spans, read_runs, recheck,
+                                  spans_from_owners, text_hash, unchecked_runs)
+    from .narrator_read import HEADING_TAGS
     kind = "first_person" if first else "point_of_view"
-    version = FIRST_PERSON_VERSION if first else NARRATOR_REVIEW_VERSION
-    known = ({row["key"]: row.get("found", row["narrator"]) for row in saved.get("sections", [])}
-             if saved.get("notes", "") == notes and saved.get("version") == version
-             and saved.get("kind", "point_of_view") == kind else {})
-    book_sections = sections(document)
-    wanted = [section for section in book_sections if section["key"] not in known]
-    answers = {}
-    if wanted:
-        settings = config["analysis"]
-        print(f"Checking " + ('who the "I" of' if first else "whose point of view")
-              + f" {len(wanted)} section(s) " + ("is." if first else "follow."), file=sys.stderr)
-        answers = check_narrators(document, model_requests(), notes, wanted,
-                                  workers=min(5, settings["attribution_workers"]), first=first)
-    found = {section["key"]: known[section["key"]] if section["key"] in known
-             else (answers[section["key"]] if answers[section["key"]] in (None, UNSURE) else answers[section["key"]][0])
-             for section in book_sections}
+    blocks = document["source"]["blocks"]
+    headings = {block["id"] for block in blocks if block["source"].get("tag") in HEADING_TAGS}
     names = {row["id"]: row["name"] for row in document["cast"]["characters"]}
     current = next((role.get("character_id") for role in document["cast"]["roles"] if role["id"] == MAIN), None)
-    main = main_narrator(document, book_sections, found) if first else None
-    # The main narrator's own sections are read by the main narration; a section whose "I" is unclear keeps its narration.
-    chosen = {key: (None if who == main else who) for key, who in found.items() if who != UNSURE}
-    revised = apply_narrators(document, chosen, main=main)
-    if revised["segments"] == document["segments"] and revised["cast"] == document["cast"] and not wanted:
-        print("Narrator check: every section's narration already has its narrator.")
+    usable = (saved.get("version") == SPANS_FORMAT and saved.get("kind") == kind
+              and saved.get("notes", "") == notes and isinstance(saved.get("spans"), list))
+    if usable:
+        owners = owners_from_spans(blocks, saved["spans"], default=current if first else None)
+        evidence = {span["start"]: span.get("evidence", []) for span in saved["spans"]}
+        basis = {span["start"]: span.get("basis", "analysis") for span in saved["spans"]}
+        checked = saved.get("checked") or {}
+    else:
+        owners, evidence, basis, checked = current_tellers(document, first), {}, {}, {}
+    before = dict(owners)
+    runs = unchecked_runs(blocks, checked)
+    settings = config["analysis"]
+    if runs:
+        size = sum(len(block["text"]) for first_index, last in runs for block in blocks[first_index:last])
+        print("Narrator check: reading " + ('who the "I" is' if first else "whose point of view the narration follows")
+              + f" in {sum(last - start for start, last in runs)} paragraph(s) ({size:,} characters).", file=sys.stderr)
+        found = read_runs(document, model_requests(), runs, notes=notes, pov=not first,
+                          workers=min(5, settings["attribution_workers"]))
+        owners, evidence, basis = apply_found(blocks, owners, found, evidence, runs, basis)
+    signs = clues(document, owners, first_person=first)
+    if signs:
+        print(f"Narrator check: {len(signs)} sign(s) in the text that a part's narrator may be wrong; reading those "
+              "parts again.", file=sys.stderr)
+        for index, _, reason in signs:
+            print(f"  {_where(blocks[index], document)}: {reason}")
+        owners, evidence, basis, _ = recheck(document, model_requests(), owners, evidence, basis, signs,
+                                             notes=notes, pov=not first)
+    answered = owners != before
+    main = main_teller(blocks, owners, headings) if first else None
+    if first and main is None:
+        main = current
+    readers = {block["id"]: (None if owners.get(block["id"]) == main else owners.get(block["id"])) for block in blocks}
+    revised = apply_readers(document, readers, main=main)
+    record = {"version": SPANS_FORMAT, "kind": kind, "notes": notes,
+              "spans": spans_from_owners(blocks, owners, evidence, basis),
+              "checked": {block["id"]: text_hash(block["text"]) for block in blocks}}
+    main_voices = ((revised["provenance"].get("narrator_review") or {}).get("main_voices")
+                   or saved.get("main_voices"))
+    if main_voices:
+        record["main_voices"] = main_voices
+    moved = sum(before_row != after for before_row, after in zip(document["segments"], revised["segments"]))
+    changes = bool(moved) or revised["cast"] != document["cast"]
+    if not changes and saved == record:
+        print("Narrator check: every part's narration already has its narrator.")
         return False
     if first and main != current:
         print(f"Narrator check: the book's main narrator is {names.get(main, main)}, not "
               f"{names.get(current, 'the narration voice')}: most of its narration is {names.get(main, main)}'s.")
-    print("Narrator check: " + ('who the "I" of each section is:' if first else "whose point of view each section follows:"))
-    for section in book_sections:
-        target = chosen.get(section["key"])
-        reader = ("unclear; kept as it is" if found[section["key"]] == UNSURE
-                  else names.get(target if target is not None else main, "main narrator"))
-        quote = answers.get(section["key"])
-        print(f"  {_label(section)}: {reader}" + (f" (“{quote[1]}”)" if isinstance(quote, tuple) else ""))
-    moved = sum(before != after for before, after in zip(document["segments"], revised["segments"]))
+    rows = span_rows(document, revised, record["spans"], main)
+    print("Narrator check: " + ('who the "I" of each part is:' if first else "whose point of view each part follows:"))
+    for row in rows:
+        print(f"  {row['label']}: {row['reader']}" + (f" (“{row['quote']}”)" if row["quote"] else ""))
     if upgradable_roles(document):
         print("Narrator check: each point-of-view narrator now gets its own voice, linked to the character's "
               "recording and accent (its narration keeps its own continuity).")
     if moved:
         print(f"Narrator check: {moved} narration passage(s) would be read in a different voice and rendered again.")
-    changes = bool(moved) or revised["cast"] != document["cast"]
-    # Saved answers were already accepted; only new ones are asked about.
-    if wanted and changes and not interactive:
+    # Answers the model gave in this run are asked about; saved ones, and the read's own, were accepted.
+    if answered and changes and not interactive:
         print("Narrator check: nothing was saved; rerun analyze in a terminal to apply these narrators.")
         return False
-    shown = {key: (UNSURE if who == UNSURE else chosen[key]) for key, who in found.items()}
-    if wanted and changes and _decide(document, revised, book_sections, shown, answers, notes,
-                                      main=(names.get(current), names.get(main)) if first and main != current else None) != "a":
+    if answered and changes and _decide(document, revised, rows, notes, first=first,
+                                        main=(names.get(current), names.get(main)) if first and main != current else None) != "a":
         print("Narrator check: the narration was left as it is.")
         return False
-    main_voices = (revised["provenance"].get("narrator_review") or {}).get("main_voices")
-    revised["provenance"]["narrator_review"] = {
-        "version": version, "kind": kind, "notes": notes, **({"main_voices": main_voices} if main_voices else {}),
-        "sections": [{"key": section["key"], "narrator": shown[section["key"]], "found": found[section["key"]]}
-                     for section in book_sections]}
+    revised["provenance"]["narrator_review"] = record
     directories = related_directories([directory])
     hashes = {str(path): hashlib.sha256((path / "manifest.json").read_bytes()).hexdigest() for path in directories}
     if hashes[str(directory)] != original_manifest_hash:

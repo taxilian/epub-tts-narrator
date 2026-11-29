@@ -93,28 +93,13 @@ def gender_view(row, description, current, wanted, why, fixed):
                      "recast it (cast BOOK); leaving it keeps the description as it is."}
 
 
-def narrator_view(document, revised, book_sections, chosen, answers, notes, *, label, own_voices, main=None):
-    """The narrator check's question: whose point of view each section follows, and what changes.
+def narrator_view(document, revised, rows, notes, *, own_voices, first=False, main=None):
+    """The narrator check's question: who reads each stretch of narration, and what changes.
 
-    ``chosen`` values are a character ID, None (the main narrator) or "?" (unclear, kept as it is);
-    ``main`` is ``(old name, new name)`` when a first-person book's main narrator changes.
+    ``rows`` are ``narrator_review.span_rows``; ``main`` is ``(old name, new name)`` when a
+    first-person book's main narrator changes.
     """
-    names = {row["id"]: row["name"] for row in document["cast"]["characters"]}
-    after = {segment["id"]: segment for segment in revised["segments"]}
-    changed_by_block = {}
-    for segment in document["segments"]:
-        if after.get(segment["id"]) != segment:
-            changed_by_block[segment["block_id"]] = changed_by_block.get(segment["block_id"], 0) + 1
-    rows, moved = [], 0
-    for section in book_sections:
-        count = sum(changed_by_block.get(block["id"], 0) for block in section["blocks"])
-        moved += count
-        quote = answers.get(section["key"])
-        who = chosen[section["key"]]
-        rows.append({"label": label(section),
-                     "reader": "unclear; kept as it is" if who == "?" else names.get(who, "main narrator"),
-                     "pov": who not in (None, "?"), "quote": quote[1] if isinstance(quote, tuple) else "",
-                     "changed": count})
+    moved = sum(row["changed"] for row in rows)
     summary = (f"{moved} narration passage(s) would be read in a different voice and rendered again."
                if moved else "No narration passage changes voice.")
     if main is not None:
@@ -123,8 +108,8 @@ def narrator_view(document, revised, book_sections, chosen, answers, notes, *, l
     if own_voices:
         summary += (" Each point-of-view narrator gets its own voice, linked to the character's recording and "
                     "accent.")
-    return {"title": "Read narration in the point-of-view character's voice?", "notes": " ".join(notes.split()),
-            "sections": rows, "moved": moved, "summary": summary}
+    title = "Who tells each part of the book?" if first else "Read narration in the point-of-view character's voice?"
+    return {"title": title, "notes": " ".join(notes.split()), "sections": rows, "moved": moved, "summary": summary}
 
 
 def joint_view(document, row, speakers, quote):

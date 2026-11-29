@@ -24,8 +24,31 @@ from test_attribution_verification_cli import AttributionCLIHarness
 NOTES = "The point of view changes between scenes; each scene's narration follows one character."
 
 
+def tellers(payload, lookup, *, unsure=()):
+    """Rows for a narration-stretches request: a paragraph naming Tom or Mara starts their stretch, "#" starts none."""
+    rows, current = [], object()
+    for line in payload["text"].splitlines():
+        number, text = line.split("|", 1)
+        name = next((name for name in ("Tom", "Mara") if name in text), None)
+        if text.strip() == "#":
+            who = ["-"]
+        elif name in unsure:
+            who = ["?"]
+        elif name:
+            who = [lookup(name), int(number), name]
+        else:
+            continue
+        if who[0] != current:
+            rows.append([int(number), *who])
+            current = who[0]
+    first = int(payload["text"].splitlines()[0].split("|", 1)[0])
+    if not rows or rows[0][0] != first:
+        rows.insert(0, [first, "?"])
+    return {"r": rows}
+
+
 class PointOfViewClient:
-    """Names Mara for a section that mentions her and Tom for one that mentions him."""
+    """Names Mara for a paragraph that mentions her and Tom for one that mentions him."""
 
     def __init__(self, asks="y"):
         self.model, self.base_url = "test-model", "https://example.invalid"
@@ -33,26 +56,16 @@ class PointOfViewClient:
         self.calls, self.lock, self.asks = [], Lock(), asks
 
     def sections_checked(self):
-        return [call for call in self.calls if call["mode"] == "narrator_review"]
+        return [call for call in self.calls if call["mode"].startswith("narration_spans")]
 
     def complete(self, system, payload):
         with self.lock:
             self.calls.append(deepcopy(payload))
         if payload["mode"] == "narrator_notes":
             return {"r": self.asks}
-        assert payload["mode"] == "narrator_review", payload["mode"]
+        assert payload["mode"] == "narration_spans_pov", payload["mode"]
         ids = {line.split("|")[1]: line.split("|")[0] for line in payload["cast"]}
-        answers = []
-        for item in payload["items"]:
-            for line in item["text"].splitlines():
-                number, text = line.split("|", 1)
-                name = next((name for name in ("Tom", "Mara") if name in text), None)
-                if name:
-                    answers.append([item["id"], ids[name], int(number), text[:10]])
-                    break
-            else:
-                answers.append([item["id"], "-"])
-        return {"r": answers}
+        return tellers(payload, ids.get)
 
 
 def two_scenes(document):
@@ -69,30 +82,21 @@ def two_scenes(document):
 
 
 class FirstPersonClient:
-    """The "I" of a section is Mara when it mentions her and Tom when it mentions him; ``unsure`` names give "?"."""
+    """The "I" of a paragraph is Mara when it mentions her and Tom when it mentions him; ``unsure`` names give "?"."""
 
-    def __init__(self, unsure=()):
+    def __init__(self, unsure=(), fix=None):
         self.model, self.base_url = "test-model", "https://example.invalid"
         self.identity = {"model": self.model, "base_url": self.base_url}
-        self.calls, self.lock, self.unsure = [], Lock(), set(unsure)
+        self.calls, self.lock, self.unsure, self.fix = [], Lock(), set(unsure), fix
 
     def complete(self, system, payload):
         with self.lock:
             self.calls.append(deepcopy(payload))
-        assert payload["mode"] == "first_person_narrators", payload["mode"]
+        assert payload["mode"] == "narration_spans", payload["mode"]
         ids = {line.split("|")[1]: line.split("|")[0] for line in payload["cast"]}
-        answers = []
-        for item in payload["items"]:
-            for line in item["text"].splitlines():
-                number, text = line.split("|", 1)
-                name = next((name for name in ("Tom", "Mara") if name in text), None)
-                if name:
-                    answers.append([item["id"], "?"] if name in self.unsure
-                                   else [item["id"], ids[name], int(number), text[:10]])
-                    break
-            else:
-                answers.append([item["id"], "-"])
-        return {"r": answers}
+        if self.fix is not None and "clue" in payload:
+            return self.fix(payload, ids)
+        return tellers(payload, ids.get, unsure=self.unsure)
 
 
 def told_by_tom(document):
@@ -234,10 +238,11 @@ class NarratorReviewTests(AttributionCLIHarness):
         self.assertEqual(type(screen).__name__, "NarratorScreen")
         view = screen.view
         self.assertEqual(view["notes"], NOTES)
-        self.assertEqual([(row["reader"], row["pov"]) for row in view["sections"]], [("Mara", True), ("Tom", True)])
+        self.assertEqual([(row["reader"], row["pov"]) for row in view["sections"]],
+                         [("Mara", True), ("main narrator", False), ("Tom", True)])
         self.assertEqual(view["moved"], sum(row["changed"] for row in view["sections"]))
         self.assertGreater(view["moved"], 0)
-        self.assertTrue(all(row["quote"] for row in view["sections"]))
+        self.assertTrue(all(row["quote"] for row in view["sections"] if row["pov"]))
         with screen_host(ScreenHost("a")):
             changed, output = self.review(PointOfViewClient(), answer="")
         self.assertTrue(changed, output)
@@ -275,7 +280,7 @@ class NarratorReviewTests(AttributionCLIHarness):
             code = main(["analyze", str(self.book), "--instructions", NOTES])
         self.assertIn(code, (0, 2), errors.getvalue() + output.getvalue())
         self.assertEqual([(call["mode"], call["notes"]) for call in client.calls],
-                         [("narrator_notes", NOTES), ("narrator_review", NOTES)])
+                         [("narrator_notes", NOTES), ("narration_spans_pov", NOTES)])
         self.assertIn("Narrator check: whose point of view", output.getvalue())
 
     def test_a_first_person_books_main_narrator_is_whoever_tells_most_of_it_without_any_notes(self):
@@ -309,34 +314,50 @@ class NarratorReviewTests(AttributionCLIHarness):
         self.assertFalse(self.review(again, instructions=None)[0])
         self.assertEqual(again.calls, [])
 
-    def test_an_i_whose_section_names_that_character_as_someone_else_is_asked_about_again(self):
-        def tom_hates_mara(document):
+    def reworded(self, text):
+        """``told_by_tom`` with Tom's paragraph (b4) replaced by ``text``."""
+        def prepare(document):
             told_by_tom(document)
-            text = "I hated Mara."
             document["source"]["blocks"][3]["text"] = text
             document["segments"][-1].update(text=text, end=len(text), id=f"b4:0:{len(text)}")
-        self.make_book(risk=False, prepare=tom_hates_mara)
+        return prepare
 
-        class Mistaken(FirstPersonClient):
-            def complete(self, system, payload):
-                with self.lock:
-                    self.calls.append(deepcopy(payload))
-                ids = {line.split("|")[1]: line.split("|")[0] for line in payload["cast"]}
-                if payload["mode"] == "first_person_recheck":
-                    return {"r": [[item["id"], ids["Tom"], 4, "I hated"] for item in payload["items"]]}
-                answers = []
-                for item in payload["items"]:
-                    number = int(item["text"].splitlines()[0].split("|")[0])
-                    quote = "Mara said" if "Mara said" in item["text"] else "I hated" if "I hated" in item["text"] else None
-                    answers.append([item["id"], ids["Mara"], number, quote] if quote else [item["id"], "-"])
-                return {"r": answers}
-        client = Mistaken()
+    def test_narration_naming_its_own_teller_as_someone_else_is_read_again(self):
+        self.make_book(risk=False, prepare=self.reworded("I hated Mara."))
+        clued = []
+
+        def fix(payload, ids):
+            clued.append(payload["clue"])
+            first = int(payload["text"].splitlines()[0].split("|")[0])
+            return {"r": [[first, "?"], [4, ids["Tom"], 4, "I hated"]]}
+        # The first read takes "I hated Mara." for Mara's (it names her); the text's own sign sends it back once.
+        client = FirstPersonClient(fix=fix)
         changed, output = self.review(client, instructions=None)
         self.assertTrue(changed, output)
-        rechecked = [call for call in client.calls if call["mode"] == "first_person_recheck"]
-        self.assertEqual([[item["not"] for item in call["items"]] for call in rechecked], [["Mara"]])
+        self.assertTrue(any("names Mara as someone else" in clue for clue in clued), clued)
         cast = {row["name"]: row for row in self.analysis()["cast"]["characters"]}
         self.assertEqual(self.readers()["b4:0:13"], f"narrator_{cast['Tom']['id']}")
+
+    def test_a_label_naming_the_teller_and_the_i_addressed_by_name_are_signs_too(self):
+        from epub_tts_narrator.narration_spans import clues
+        self.make_book(risk=False, prepare=told_by_tom)
+        document = self.analysis()
+        cast = {row["name"]: row["id"] for row in document["cast"]["characters"]}
+        blocks = document["source"]["blocks"]
+        # Mara's own paragraphs (which name her) have no teller here, so only the signs being tested are found.
+        owners = {block["id"]: (None if block["id"] in ("b1", "b2") else cast["Mara"]) for block in blocks}
+        blocks[2]["text"] = "Tom's Perspective"
+        blocks[3]["text"] = "Tom watched the door and wondered."
+        [(index, pointed, reason)] = clues(document, owners)
+        self.assertEqual((index, pointed), (3, cast["Tom"]))
+        self.assertIn("“Tom's Perspective” names Tom", reason)
+        blocks[2]["text"] = "#"
+        blocks[3]["text"] = "“Come on, Tom,” my father said to me."
+        [(index, pointed, reason)] = clues(document, owners)
+        self.assertEqual((index, pointed), (3, cast["Tom"]))
+        self.assertIn("said to the “I” as Tom", reason)
+        blocks[3]["text"] = "“Come on, Tom,” I said to him."
+        self.assertEqual(clues(document, owners), [])
 
     def test_the_voice_a_first_person_read_made_belongs_to_its_own_narrator(self):
         document = {"cast": {"roles": [{"id": "narrator_main", "voice_id": "series_voice_n", "character_id": "char_wes"}]},
@@ -347,12 +368,11 @@ class NarratorReviewTests(AttributionCLIHarness):
         document["provenance"]["narrator_review"] = {"main_voices": {"series_voice_n": "char_wes"}}
         self.assertEqual(narrator_review.main_voice_owner(document), "char_wes")
 
-    def test_a_first_person_section_whose_narrator_is_unclear_keeps_its_narration(self):
+    def test_a_paragraph_whose_i_cannot_be_told_keeps_the_teller_before_it(self):
         self.make_book(risk=False, prepare=told_by_tom)
         changed, output = self.review(FirstPersonClient(unsure={"Tom"}), instructions=None)
         self.assertTrue(changed, output)
-        self.assertIn("unclear; kept as it is", output)
-        self.assertEqual(self.readers()["b4:0:34"], "narrator_main")
+        self.assertEqual(self.readers()["b4:0:34"], "narrator_main", "after the scene break: the main narration")
 
     def test_new_instructions_on_a_first_person_book_go_to_the_check_as_leads(self):
         self.make_book(risk=False, prepare=told_by_tom)

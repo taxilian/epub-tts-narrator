@@ -438,17 +438,32 @@ def apply_delta(ledger, delta, blocks, window_numbers):
             continue
         merge(ledger, source["id"], target["id"], evidence)
     nar = delta.get("nar")
-    if nar is not None:
-        if not isinstance(nar, list) or not nar or not isinstance(nar[0], str) or nar[0] not in {"third", "first", "mixed"}:
+    if isinstance(nar, list) and nar and isinstance(nar[0], str):
+        nar = [nar]   # one row, flattened (or a read saved before rows had a position)
+    if nar is not None and not isinstance(nar, list):
+        _drop(ledger, "nar")
+        nar = None
+    starts = sorted(window_numbers)
+    for row in nar or []:
+        if (not isinstance(row, list) or not row or not isinstance(row[0], str)
+                or row[0] not in {"third", "first", "mixed"}):
             _drop(ledger, "nar")
-        else:
-            narrator = resolve(nar[1]) if len(nar) > 1 else None
-            # Each claim is kept with where its window starts: the model says the narrator only when it
-            # changes, so a chapter told by another "I" must not become the whole book's (main_narrator).
-            claims = ledger["narration"].get("claims", [])
-            start = window_numbers[min(window_numbers)] if window_numbers else None
-            ledger["narration"] = {"mode": nar[0], "narrator": narrator["id"] if narrator else None,
-                                   "claims": [*claims, [start, nar[0], narrator["id"] if narrator else None]]}
+            continue
+        narrator = resolve(row[1]) if len(row) > 1 and row[0] == "first" else None
+        # Each claim keeps where it starts (its paragraph, else the window's first) and what shows it,
+        # so another "I" telling one chapter never becomes the whole book's (main_narrator).
+        number = row[2] if len(row) > 2 and type(row[2]) is int and row[2] in window_numbers else (starts[0] if starts else None)
+        evidence = []
+        if narrator is not None and len(row) > 3 and isinstance(row[3], str) and row[3].strip():
+            for later in (item for item in starts if number is None or item >= number):
+                quote = exact_quote(row[3], blocks[window_numbers[later]])
+                if quote:
+                    evidence = [{"block_id": window_numbers[later], "quote": quote}]
+                    break
+        claims = ledger["narration"].get("claims", [])
+        ledger["narration"] = {"mode": row[0], "narrator": narrator["id"] if narrator else None,
+                               "claims": [*claims, [window_numbers.get(number), row[0],
+                                                    narrator["id"] if narrator else None, evidence]]}
     for row in _rows(delta.get("ask"), "ask", 2, ledger):
         block_id = window_numbers.get(row[0]) if type(row[0]) is int else None
         text = _clean(row[1], 160)
@@ -499,14 +514,37 @@ def main_narrator(ledger, blocks):
     place = {block["id"]: index for index, block in enumerate(blocks)}
     ordered = sorted((claim for claim in claims if claim[0] in place), key=lambda claim: place[claim[0]])
     sizes = {}
-    for index, (start, mode, narrator) in enumerate(ordered):
+    for index, (start, mode, narrator, *_) in enumerate(ordered):
         end = place[ordered[index + 1][0]] if index + 1 < len(ordered) else len(blocks)
         if mode == "first" and narrator is not None:
             sizes[narrator] = sizes.get(narrator, 0) + sum(len(block["text"]) for block in blocks[place[start]:end])
     if not sizes:
         return ledger["narration"]["narrator"]
     best = max(sizes.values())
-    return next(narrator for _, _, narrator in ordered if sizes.get(narrator) == best)
+    return next(claim[2] for claim in ordered if sizes.get(claim[2]) == best)
+
+
+def narration_owners(ledger, blocks, character_id=lambda ledger_id: f"char_{ledger_id}"):
+    """``(owners, evidence)``: the first-person teller of every paragraph from the read's claims, else None.
+
+    ``character_id`` maps a ledger ID to the cast's character ID. Paragraphs before the first claim
+    take the first claim's teller.
+    """
+    place = {block["id"]: index for index, block in enumerate(blocks)}
+    claims = sorted((claim for claim in ledger["narration"].get("claims") or [] if claim[0] in place),
+                    key=lambda claim: place[claim[0]])
+    if not claims:
+        return {}, {}
+    starts = {claim[0]: claim for claim in claims}
+    teller = lambda claim: character_id(claim[2]) if claim[1] == "first" and claim[2] is not None else None
+    current, owners, evidence = teller(claims[0]), {}, {}
+    for block in blocks:
+        if block["id"] in starts:
+            claim = starts[block["id"]]
+            current = teller(claim)
+            evidence[block["id"]] = list(claim[3]) if len(claim) > 3 else []
+        owners[block["id"]] = current
+    return owners, evidence
 
 
 def undo_merge(ledger, source_id, target_id):

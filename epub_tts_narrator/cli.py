@@ -535,7 +535,7 @@ def main(argv=None, *, in_shell=False):
                       "cast": "cast entries that are one person",
                       "names": "characters listed by a description whose name the book gives",
                       "character-splits": "entries your notes say hold two characters' lines",
-                      "genders": "each character's gender", "narrators": "who narrates each section",
+                      "genders": "each character's gender", "narrators": "who tells each part of the narration",
                       "groups": "characters that may be groups",
                       "joint-lines": "lines several characters say together",
                       "attribution": "every paragraph's speakers and speech splits",
@@ -1071,6 +1071,12 @@ def main(argv=None, *, in_shell=False):
                     from .group_setup import set_up_groups, unset_groups
                     if unset_groups(document) and _when_free(
                             lambda: set_up_groups(args.output, config, provider_client, progress), "the groups' voices"):
+                        from .analysis_directory import _completed_directory
+                        document = _completed_directory(args.output)[0]
+                    # A first-person book's tellers, as the read found them, are applied the same way.
+                    from .narrator_review import first_person, review_narrators
+                    if first_person(document) and _when_free(
+                            lambda: review_narrators(args.output, config, provider_client, progress), "the narrators"):
                         from .analysis_directory import _completed_directory
                         document = _completed_directory(args.output)[0]
                     return with_name_tags(args.output, config, _speaker_completion_status(document))

@@ -29,7 +29,7 @@ Update your notes for this window. Output only changes:
  "note":[[id,note]],                         replace a note when you learn something important (<=12 words)
  "voice":[[id,N,quote]],                     exact short quote from paragraph N describing how this character SOUNDS (accent, pitch, rasp, lisp, speech habit); not emotions of one moment
  "same":[[from_id,into_id,N,quote]],         two entries are the same person; exact quote from paragraph N proving it
- "nar":[mode,id],                            narration mode: "third" or "first" (id = first-person narrator) or "mixed"; only when it changes or is first known
+ "nar":[[mode,id,N,quote]],                  who tells the narration from paragraph N: mode "third", or "first" with id = the "I" telling it; a row where it is first known and one for every change in this window (another "I" takes over, or an earlier one returns); quote = short exact text from paragraph N or later showing who the "I" is ("" for third)
  "change":[[id,N,quote,kind,instruction]],   the character's voice changes from paragraph N, with the exact quote saying so. kind "age" (grown older or younger, e.g. years pass) or "condition" (a lasting injury, illness or transformation) plus instruction <=12 words for the new voice ("about 16 now, deeper, steadier"); or equipment heard over the voice: kind helmet, radio, vocoder, pa, phone or underwater (instruction ""). Never for one moment's emotion, a whisper, or a cold for one scene.
  "end":[[id,N,quote,kind]],                  that change stops at paragraph N (helmet removed, call ends, recovered)
  "ask":[[N,question]],                       a genuinely open identity question (e.g. unnamed caller) <=15 words

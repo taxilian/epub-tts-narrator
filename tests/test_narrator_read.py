@@ -234,9 +234,25 @@ class LedgerTests(unittest.TestCase):
         mara, jon = (row["id"] for row in ledger["characters"])
         ledger = apply_delta(ledger, {"nar": ["first", jon]}, self.blocks, {2: "b000002"})
         self.assertEqual(ledger["narration"]["narrator"], jon, "the read keeps the latest for its next windows")
-        self.assertEqual(ledger["narration"]["claims"], [["b000001", "first", mara], ["b000002", "first", jon]])
+        self.assertEqual(ledger["narration"]["claims"], [["b000001", "first", mara, []], ["b000002", "first", jon, []]])
         merge(ledger, jon, mara, {"block_id": "b000002", "quote": "Jon"})
         self.assertEqual([claim[2] for claim in ledger["narration"]["claims"]], [mara, mara])
+
+    def test_a_narrator_row_names_the_paragraph_it_starts_at_and_what_shows_it(self):
+        from epub_tts_narrator.narrator_ledger import narration_owners
+        blocks = {"b000001": "I met Jon.", "b000002": "Jon, also called Johnny, waved.", "b000003": "I waved back."}
+        numbers = {1: "b000001", 2: "b000002", 3: "b000003"}
+        ledger = apply_delta(new_ledger(), {"new": [["Mara", "", "f", "", 1], ["Jon", "", "m", "", 1]]}, blocks, numbers)
+        mara, jon = (row["id"] for row in ledger["characters"])
+        ledger = apply_delta(ledger, {"nar": [["first", mara, 1, ""], ["first", jon, 2, "also called Johnny"],
+                                              ["first", mara, 3, ""]]}, blocks, numbers)
+        self.assertEqual(ledger["narration"]["claims"], [
+            ["b000001", "first", mara, []],
+            ["b000002", "first", jon, [{"block_id": "b000002", "quote": "also called Johnny"}]],
+            ["b000003", "first", mara, []]])
+        owners, evidence = narration_owners(ledger, [{"id": block_id, "text": text} for block_id, text in blocks.items()])
+        self.assertEqual(owners, {"b000001": f"char_{mara}", "b000002": f"char_{jon}", "b000003": f"char_{mara}"})
+        self.assertEqual(evidence["b000002"], [{"block_id": "b000002", "quote": "also called Johnny"}])
 
     def test_structural_problems_raise_for_repair_and_unknown_keys_are_ignored(self):
         self.assertEqual(apply_delta(new_ledger(), {"characters": []}, self.blocks, self.numbers)["dropped"],
@@ -550,6 +566,30 @@ class NarratedAnalyzeTests(unittest.TestCase):
         items = scene_followups(source, spans, labels, [(spans[0]["id"], "2", "1")], {spans[0]["id"]})
         self.assertEqual([item["span"]["id"] for item in items], [spans[1]["id"], spans[2]["id"]])
         self.assertEqual(items[0]["options"], ["2", "1"])
+
+    def test_a_first_person_read_saves_who_tells_each_stretch_and_the_main_teller_narrates(self):
+        class TwoTellers(NarratorClient):
+            """Mara tells the book from its first paragraph; Jon takes over at the last one."""
+            def complete(self, system, payload):
+                result = super().complete(system, payload)
+                if payload.get("mode") == "narrator_prep":
+                    numbers = [int(line.partition("|")[0]) for line in payload["text"].splitlines()]
+                    known = self._cast(payload["cast"])
+                    name = lambda who: known.get(who, who)
+                    result["nar"] = [["first", name("Mara"), numbers[0], ""]]
+                    if numbers[-1] == len(self_source["blocks"]):
+                        result["nar"].append(["first", name("Jon"), numbers[-1], ""])
+                return result
+        self_source = self.source
+        document = self.analyze(TwoTellers())
+        names = {row["id"]: row["name"] for row in document["cast"]["characters"]}
+        spans = document["provenance"]["narrator_review"]["spans"]
+        self.assertEqual([names.get(span["narrator"]) for span in spans], ["Mara", "Jon"])
+        self.assertEqual(spans[1]["start"], document["source"]["blocks"][-1]["id"])
+        self.assertEqual(set(document["provenance"]["narrator_review"]["checked"]),
+                         {block["id"] for block in document["source"]["blocks"]})
+        main = next(role for role in document["cast"]["roles"] if role["id"] == "narrator_main")
+        self.assertEqual(names[main["character_id"]], "Mara", "the teller of most of the book")
 
     def test_extra_nesting_and_unexpected_value_types_never_crash_validation(self):
         class OddShapes(NarratorClient):

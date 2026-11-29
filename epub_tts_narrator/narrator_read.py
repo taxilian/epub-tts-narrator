@@ -26,7 +26,7 @@ import re
 import threading
 import time
 
-from .narrator_ledger import (EFFECT_PRESETS, IDENTITY_CHANGES, apply_delta, character, contextual_series_evidence, exact_quote, ledger_id, main_narrator, merge,
+from .narrator_ledger import (EFFECT_PRESETS, IDENTITY_CHANGES, apply_delta, character, contextual_series_evidence, exact_quote, ledger_id, main_narrator, merge, narration_owners,
                               name_index, new_ledger, recheck_aliases, render, tag_character, undo_merge, _clean, _norm)
 from .direction_policy import VERSION as DIRECTION_POLICY
 from .narrator_prompts import (HINTS, MARKUP, MERGE_CHECK, PREP, SERIES_CHECK, VERIFY, VERIFY_TIEBREAK, VOICE,
@@ -1366,8 +1366,11 @@ def build_cast(source, ledger, speaking):
     from .pipeline import seed_cast
     cast = seed_cast()
     narration = ledger["narration"]
-    include = [row for row in ledger["characters"] if row["id"] in speaking
-               or (narration["mode"] == "first" and narration["narrator"] == row["id"])]
+    # Every "I" that tells part of the book is a character, whether or not it speaks.
+    tellers = {claim[2] for claim in narration.get("claims") or [] if claim[1] == "first" and claim[2] is not None}
+    if narration["mode"] == "first" and narration["narrator"]:
+        tellers.add(narration["narrator"])
+    include = [row for row in ledger["characters"] if row["id"] in speaking or row["id"] in tellers]
     for row in include:
         evidence = [dict(item) for item in row["voice"]][:4]
         record = {"id": f"char_{row['id']}", "name": row["name"], "aliases": list(row["aliases"]),
@@ -2167,9 +2170,9 @@ def narrated_analyze(source, client, cache_dir, *, series_registry=None, policy=
             source, requests, meter, ledger, workers=workers, progress=progress))
         ledger, alias_outcomes = stage("identity_check", 0.37, lambda: check_aliases(
             source, requests, meter, ledger, workers=workers, progress=progress))
-        if ledger["narration"]["mode"] == "first":
+        if any(claim[1] == "first" for claim in ledger["narration"].get("claims") or []):
             # The "I" telling most of the book, not the last one the read named (another character's chapter).
-            ledger["narration"]["narrator"] = main_narrator(ledger, source["blocks"])
+            ledger["narration"].update(mode="first", narrator=main_narrator(ledger, source["blocks"]))
         labels, extras, notes, dropped_markup, groups = stage("markup", 0.4, lambda: markup(
             source, requests, meter, ledger, spans, policy=policy, workers=workers,
             group_chars=markup_chars, progress=progress))
@@ -2281,6 +2284,21 @@ def narrated_analyze(source, client, cache_dir, *, series_registry=None, policy=
         }
         if series_provenance is not None:
             provenance["series"] = series_provenance
+        # Who tells each stretch of a first-person book, as the read found it (narration_spans; the
+        # saved book's narrator check applies it and checks it against the text's own signs).
+        id_map = (series_provenance or {}).get("character_id_map") or {}
+        cast_ids = {row["id"] for row in cast["characters"]}
+        owners, evidence = narration_owners(
+            ledger, source["blocks"],
+            lambda ledger_id: (lambda found: found if found in cast_ids else None)(
+                id_map.get(f"char_{ledger_id}", f"char_{ledger_id}")))
+        if any(teller is not None for teller in owners.values()):
+            from .narration_spans import spans_from_owners, text_hash
+            from .narrator_review import SPANS_FORMAT
+            provenance["narrator_review"] = {
+                "version": SPANS_FORMAT, "kind": "first_person", "notes": "",
+                "spans": spans_from_owners(source["blocks"], owners, evidence),
+                "checked": {block["id"]: text_hash(block["text"]) for block in source["blocks"]}}
         document = base_document(source, cast, segments, issues, provenance)
         if any("inline_proposals" in row for row in document["segments"]):
             from .attribution_performance import review_inline_performance
