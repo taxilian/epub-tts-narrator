@@ -523,6 +523,11 @@ def main(argv=None, *, in_shell=False):
                           "analysis and its recorded EPUB location are unchanged.")
 
         if not args.edits:
+            # A main narration left on another character's voice is given its own before any check reads the voices.
+            from .narrator_review import repair_main_voice
+            if _when_free(lambda: repair_main_voice(directory, progress), "the main narration's voice"):
+                original = _completed_directory(directory)[0]
+                original_manifest_hash = hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest()
             # Each check is announced in the log and the status lines ("Check 3 of 10: ...").
             from .author_review import needs_author, review_author
             from .narrator_review import first_person

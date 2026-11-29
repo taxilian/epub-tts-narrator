@@ -409,6 +409,43 @@ def span_rows(document, revised, spans, main):
     return rows
 
 
+def misvoiced_main(document):
+    """``(owner, narrator)`` when the main narration is one character's on a voice made for another, else None."""
+    main = next((role for role in document["cast"]["roles"] if role["id"] == MAIN), None)
+    owner = main_voice_owner(document)
+    narrator = (main or {}).get("character_id")
+    if narrator is None or owner is None or owner == narrator:
+        return None
+    return owner, narrator
+
+
+def repair_main_voice(directory, progress=print):
+    """``analyze BOOK``, before anything reads the book's voices: a main narration on another character's voice gets its own; True when saved.
+
+    A voice ID belongs to one character for good, so a book saved with its
+    main narration moved to a new narrator but left on the old one's voice
+    cannot open its voices (the renderer refuses it). No model, no question:
+    the narration and its narrator stay, only its voice is its own.
+    """
+    from .analysis_directory import _completed_directory
+    from .analysis_revision import related_directories, revise_directories
+    directory = Path(directory).resolve()
+    document = _completed_directory(directory)[0]
+    found = misvoiced_main(document)
+    if found is None:
+        return False
+    names = {row["id"]: row["name"] for row in document["cast"]["characters"]}
+    owner, narrator = (names.get(item, item) for item in found)
+    revised = apply_readers(document, {})
+    directories = related_directories([directory])
+    hashes = {str(path): hashlib.sha256((path / "manifest.json").read_bytes()).hexdigest() for path in directories}
+    revise_directories({directory: revised}, directories=directories, expected_manifest_hashes=hashes,
+                       scope="narrators", progress=progress)
+    progress(f"The main narration is {narrator}'s but was on the voice made for {owner}; it now has a voice of "
+             f"its own for {narrator} (cast it like any other).")
+    return True
+
+
 def review_narrators(directory, config, client_factory, progress, *, instructions=None, interactive=None):
     """Read each section's narration in its point-of-view character's voice; True when the book changed."""
     from .analysis_directory import _completed_directory

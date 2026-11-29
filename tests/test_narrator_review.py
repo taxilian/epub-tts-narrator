@@ -368,6 +368,27 @@ class NarratorReviewTests(AttributionCLIHarness):
         document["provenance"]["narrator_review"] = {"main_voices": {"series_voice_n": "char_wes"}}
         self.assertEqual(narrator_review.main_voice_owner(document), "char_wes")
 
+    def test_a_main_narration_left_on_another_characters_voice_is_given_its_own_before_the_checks(self):
+        # Saved by an older narrator check: Tom's main narration on the voice made for Mara.
+        self.make_book(risk=False, prepare=told_by_tom)
+        document = self.analysis()
+        cast = {row["name"]: row["id"] for row in document["cast"]["characters"]}
+        main = next(role for role in document["cast"]["roles"] if role["id"] == "narrator_main")
+        broken = deepcopy(document)
+        broken["provenance"]["narrator_review"] = {"main_voices": {main["voice_id"]: cast["Mara"]}}
+        revise_directories({self.book: broken}, scope="narrators", progress=lambda message: None)
+        self.assertEqual(narrator_review.misvoiced_main(self.analysis()), (cast["Mara"], cast["Tom"]))
+        said = []
+        self.assertTrue(narrator_review.repair_main_voice(self.book, said.append))
+        repaired = self.analysis()
+        voice = narrator_review.main_voice_id(document, cast["Tom"])
+        roles = {role["id"]: role for role in repaired["cast"]["roles"]}
+        self.assertEqual((roles["narrator_main"]["character_id"], roles["narrator_main"]["voice_id"]), (cast["Tom"], voice))
+        self.assertTrue(all(row["voice_id"] == voice for row in repaired["segments"] if row.get("role_id") == "narrator_main"))
+        self.assertIsNone(narrator_review.misvoiced_main(repaired))
+        self.assertIn("was on the voice made for Mara", said[-1])
+        self.assertFalse(narrator_review.repair_main_voice(self.book, said.append), "nothing left to repair")
+
     def test_a_paragraph_whose_i_cannot_be_told_keeps_the_teller_before_it(self):
         self.make_book(risk=False, prepare=told_by_tom)
         changed, output = self.review(FirstPersonClient(unsure={"Tom"}), instructions=None)
