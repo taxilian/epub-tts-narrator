@@ -289,8 +289,15 @@ class NarratorReviewTests(AttributionCLIHarness):
         roles = {role["id"]: role for role in analysis["cast"]["roles"]}
         self.assertEqual(roles["narrator_main"]["character_id"], cast["Mara"]["id"])
         links = linked_voices(analysis["cast"])
-        self.assertEqual(links[roles["narrator_main"]["voice_id"]], cast["Mara"]["voice_id"],
-                         "the main narration keeps its voice, now linked to Mara's recording")
+        self.assertEqual(links[roles["narrator_main"]["voice_id"]], cast["Mara"]["voice_id"])
+        # Its old voice was Tom's for good (the voice store records it): the narration has one of its own now.
+        own = narrator_review.main_voice_id(analysis, cast["Mara"]["id"])
+        self.assertEqual(roles["narrator_main"]["voice_id"], own)
+        self.assertEqual(analysis["provenance"]["narrator_review"]["main_voices"], {own: cast["Mara"]["id"]})
+        self.assertEqual({row["voice_id"] for row in analysis["segments"] if row.get("role_id") == "narrator_main"},
+                         {own})
+        from epub_tts_narrator.renderer.voice_bindings import cast_voice_owners
+        self.assertEqual(cast_voice_owners(analysis["cast"])[own], cast["Mara"]["id"])
         tom = f"narrator_{cast['Tom']['id']}"
         self.assertEqual(links[roles[tom]["voice_id"]], cast["Tom"]["voice_id"])
         readers = self.readers()
@@ -301,6 +308,44 @@ class NarratorReviewTests(AttributionCLIHarness):
         again = FirstPersonClient()
         self.assertFalse(self.review(again, instructions=None)[0])
         self.assertEqual(again.calls, [])
+
+    def test_an_i_whose_section_names_that_character_as_someone_else_is_asked_about_again(self):
+        def tom_hates_mara(document):
+            told_by_tom(document)
+            text = "I hated Mara."
+            document["source"]["blocks"][3]["text"] = text
+            document["segments"][-1].update(text=text, end=len(text), id=f"b4:0:{len(text)}")
+        self.make_book(risk=False, prepare=tom_hates_mara)
+
+        class Mistaken(FirstPersonClient):
+            def complete(self, system, payload):
+                with self.lock:
+                    self.calls.append(deepcopy(payload))
+                ids = {line.split("|")[1]: line.split("|")[0] for line in payload["cast"]}
+                if payload["mode"] == "first_person_recheck":
+                    return {"r": [[item["id"], ids["Tom"], 4, "I hated"] for item in payload["items"]]}
+                answers = []
+                for item in payload["items"]:
+                    number = int(item["text"].splitlines()[0].split("|")[0])
+                    quote = "Mara said" if "Mara said" in item["text"] else "I hated" if "I hated" in item["text"] else None
+                    answers.append([item["id"], ids["Mara"], number, quote] if quote else [item["id"], "-"])
+                return {"r": answers}
+        client = Mistaken()
+        changed, output = self.review(client, instructions=None)
+        self.assertTrue(changed, output)
+        rechecked = [call for call in client.calls if call["mode"] == "first_person_recheck"]
+        self.assertEqual([[item["not"] for item in call["items"]] for call in rechecked], [["Mara"]])
+        cast = {row["name"]: row for row in self.analysis()["cast"]["characters"]}
+        self.assertEqual(self.readers()["b4:0:13"], f"narrator_{cast['Tom']['id']}")
+
+    def test_the_voice_a_first_person_read_made_belongs_to_its_own_narrator(self):
+        document = {"cast": {"roles": [{"id": "narrator_main", "voice_id": "series_voice_n", "character_id": "char_wes"}]},
+                    "provenance": {"narrator_read": {"ledger": {"narration": {"mode": "first", "narrator": "10"}}},
+                                   "series": {"voice_id_map": {"voice_narrator_main": "series_voice_n"},
+                                              "character_id_map": {"char_10": "char_chris"}}}}
+        self.assertEqual(narrator_review.main_voice_owner(document), "char_chris")
+        document["provenance"]["narrator_review"] = {"main_voices": {"series_voice_n": "char_wes"}}
+        self.assertEqual(narrator_review.main_voice_owner(document), "char_wes")
 
     def test_a_first_person_section_whose_narrator_is_unclear_keeps_its_narration(self):
         self.make_book(risk=False, prepare=told_by_tom)
@@ -320,8 +365,10 @@ class NarratorReviewTests(AttributionCLIHarness):
         document = self.analysis()
         with self.assertRaisesRegex(ValueError, "not a character of the cast"):
             narrator_review.apply_narrators(document, {}, main="nobody")
-        revised = narrator_review.apply_narrators(document, {}, main=document["cast"]["characters"][0]["id"])
-        self.assertEqual(narrator_review.validate_narrator_revision(document, revised), [])
+        mara = document["cast"]["characters"][0]["id"]
+        revised = narrator_review.apply_narrators(document, {}, main=mara)
+        self.assertEqual(narrator_review.validate_narrator_revision(document, revised),
+                         [narrator_review.main_voice_id(document, mara)])
         bad = deepcopy(revised)
         next(role for role in bad["cast"]["roles"] if role["id"] == "narrator_main")["character_id"] = "nobody"
         with self.assertRaisesRegex(ValueError, "only to a cast character"):

@@ -70,7 +70,7 @@ NARRATOR_CHECK = f"""You decide whose point of view each section of an audiobook
 "items": sections of the book in order, each as numbered paragraphs (N|text) of its opening.
 Return {{"r":[[section_id,cast_id,N,quote]]}} for every section: the cast entry whose point of view the section's narration follows (whose thoughts, perceptions and feelings the narration reports from the inside), with a short exact quote from paragraph N that shows it; or [section_id,"-"] when the narration follows no single cast member (a title page, a poem, an epigraph, an omniscient or shifting narration) or the notes say the book's main narrator reads it. Being named or speaking is not enough: the narration must be told from that character's point of view."""
 
-FIRST_PERSON_VERSION = "1"
+FIRST_PERSON_VERSION = "2"
 
 # A first-person book's "I" is a character: each section's narrator is checked on every rerun (no notes needed).
 FIRST_PERSON_CHECK = f"""You decide who the first-person narrator ("I") of each section of an audiobook is, so that section's narration can be read in that character's voice.
@@ -79,7 +79,11 @@ FIRST_PERSON_CHECK = f"""You decide who the first-person narrator ("I") of each 
 "notes": a listener's notes about the book, if any: fallible leads to check against the text; the text wins.
 "cast": one line per entry: id|name|aliases|description.
 "items": sections of the book in order, each as numbered paragraphs (N|text) of its opening.
-Return {{"r":[[section_id,cast_id,N,quote]]}} for every section: the cast entry who is the "I" telling the section's narration (the text outside dialogue), with a short exact quote from paragraph N that shows who that is: the narrator named or addressed by name, or the narrator's own relationships, history or situation that fit only that character (for example "my father" when the cast says whose son an entry is); or [section_id,"-"] when the section's narration has no first-person narrator (a title page, contents, a poem, a third-person passage); or [section_id,"?"] when its opening does not show who the "I" is. Most books keep one "I", but a chapter told by a different "I" than the others (another character's chapter) names that other character; never assume a section's "I" from the sections around it."""
+Return {{"r":[[section_id,cast_id,N,quote]]}} for every section: the cast entry who is the "I" telling the section's narration (the text outside dialogue), with a short exact quote from paragraph N that shows who that is: the narrator named or addressed by name, or the narrator's own relationships, history or situation that fit only that character (for example "my father" when the cast says whose son an entry is); or [section_id,"-"] when the section's narration has no first-person narrator (a title page, contents, a poem, a third-person passage); or [section_id,"?"] when its opening does not show who the "I" is. Most books keep one "I", but a chapter told by a different "I" than the others (another character's chapter) names that other character; never assume a section's "I" from the sections around it. Narration that names an entry as someone else ("I hated Wes Malcolm", "Wes's body") is not told by that entry, and a quote that would fit several entries ("my father") does not show who the "I" is."""
+
+# Asked about a section whose answer the section's own narration names as someone else.
+FIRST_PERSON_RECHECK = FIRST_PERSON_CHECK + """
+Each item also has "not": the cast entry first given as its "I", whose name this section's narration (outside dialogue) uses for someone else, as a narrator would not for themself (for example "I hated Wes Malcolm" is not told by Wes Malcolm). Name the "I" again from the text: that entry only when the quote shows the narrator is them (they are named or addressed as the narrator), else another entry, "-" or "?"."""
 
 GROUP_REVIEW_VERSION = "1"
 

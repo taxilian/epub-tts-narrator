@@ -104,7 +104,8 @@ def check_narrators(document, requests, notes, wanted, *, workers=1, first=False
     with no first-person narrator, and ``UNSURE`` when its opening does not show who it is.
     """
     from .narrator_read import _item_row, _numbers, _parallel, _render_blocks, _unwrap
-    from .rerun_review_prompts import FIRST_PERSON_CHECK, FIRST_PERSON_VERSION, NARRATOR_CHECK, NARRATOR_REVIEW_VERSION
+    from .rerun_review_prompts import (FIRST_PERSON_CHECK, FIRST_PERSON_RECHECK, FIRST_PERSON_VERSION, NARRATOR_CHECK,
+                                       NARRATOR_REVIEW_VERSION)
     characters = document["cast"]["characters"]
     cast_ids = {f"c{index}": row["id"] for index, row in enumerate(characters, 1)}
     cast = ["|".join([short, row["name"], ";".join(row.get("aliases", []))]
@@ -131,8 +132,11 @@ def check_narrators(document, requests, notes, wanted, *, workers=1, first=False
     if batch:
         batches.append(batch)
 
-    def run(batch):
-        payload = {"mode": "first_person_narrators" if first else "narrator_review",
+    by_character = {row["id"]: row for row in characters}
+
+    def run(batch, *, recheck=False):
+        payload = {"mode": ("first_person_recheck" if recheck else "first_person_narrators") if first
+                   else "narrator_review",
                    "v": FIRST_PERSON_VERSION if first else NARRATOR_REVIEW_VERSION, "notes": notes, "cast": cast,
                    "items": [{key: value for key, value in item.items() if not key.startswith("_")} for item in batch]}
         by_id = {item["id"]: item for item in batch}
@@ -164,11 +168,82 @@ def check_narrators(document, requests, notes, wanted, *, workers=1, first=False
             if missing:
                 raise ValueError("missing answers for sections: " + ", ".join(missing[:20]))
             return result
-        return requests.run(FIRST_PERSON_CHECK if first else NARRATOR_CHECK, payload, validate)
+        system = (FIRST_PERSON_RECHECK if recheck else FIRST_PERSON_CHECK) if first else NARRATOR_CHECK
+        return requests.run(system, payload, validate)
     answers = {}
     for result in _parallel(run, batches, workers):
         answers.update(result)
+    if first:
+        # An "I" the section's own narration names as someone else ("I hated Wes Malcolm") is asked again.
+        doubtful = {item["id"]: answers[item["id"]][0] for item in items
+                    if isinstance(answers[item["id"]], tuple)
+                    and named_as_another(by_character[answers[item["id"]][0]], item["_blocks"].values(),
+                                         answers[item["id"]][1])}
+        if doubtful:
+            again = [{**item, "not": by_character[doubtful[item["id"]]]["name"]} for item in items
+                     if item["id"] in doubtful]
+            for result in _parallel(lambda batch: run(batch, recheck=True), [again[index:index + 8]
+                                    for index in range(0, len(again), 8)], workers):
+                for item_id, answer in result.items():
+                    # Naming the same character again does not settle it.
+                    answers[item_id] = (UNSURE if isinstance(answer, tuple) and answer[0] == doubtful[item_id]
+                                        else answer)
     return {item["_section"]["key"]: answers[item["id"]] for item in items}
+
+
+_SPEECH = re.compile(r"“[^”]*”|\"[^\"]*\"")
+
+
+def _names(character):
+    """A character's names as the narration would write them: its name, aliases and a several-word name's first word."""
+    names = [character["name"], *character.get("aliases", [])]
+    words = character["name"].split()
+    if len(words) > 1 and words[0][:1].isupper() and len(words[0]) >= 3:
+        names.append(words[0])
+    return [name for name in names if name.strip()]
+
+
+def named_as_another(character, blocks, quote):
+    """True when the narration outside dialogue names ``character`` and the evidence quote does not.
+
+    A first-person narrator rarely calls themself by name in narration, so an
+    "I" whose section talks about that character by name is likely someone else.
+    """
+    names = _names(character)
+    pattern = re.compile(r"\b(?:" + "|".join(re.escape(name) for name in names) + r")\b")
+    if pattern.search(quote):
+        return False
+    return any(pattern.search(_SPEECH.sub(" ", block["text"])) for block in blocks)
+
+
+def main_voice_owner(document):
+    """The character the main narration's voice was made for, else None.
+
+    A voice ID belongs to one character for good (the renderer's voice store
+    records it), so a main narration moved to another character needs a voice
+    of its own. Recorded in ``provenance.narrator_review.main_voices``; a book
+    saved before that records it through the narrator read's own narrator
+    (its ledger and the series ID maps) while the main narration still has the
+    read's voice.
+    """
+    main = next((role for role in document["cast"]["roles"] if role["id"] == MAIN), None)
+    if main is None:
+        return None
+    recorded = (document["provenance"].get("narrator_review") or {}).get("main_voices") or {}
+    if main["voice_id"] in recorded:
+        return recorded[main["voice_id"]]
+    narrator = (((document["provenance"].get("narrator_read") or {}).get("ledger") or {}).get("narration")
+                or {}).get("narrator")
+    series = document["provenance"].get("series") or {}
+    made_by_read = main["voice_id"] in {*series.get("voice_id_map", {}).values(), "voice_narrator_main"}
+    if narrator and made_by_read:
+        return series.get("character_id_map", {}).get(f"char_{narrator}", f"char_{narrator}")
+    return main.get("character_id")
+
+
+def main_voice_id(document, character_id):
+    """The main narration's own voice when it is ``character_id``'s (a series-stable linked voice)."""
+    return narrator_voice_id(document, f"{MAIN}:{character_id}")
 
 
 def main_narrator(document, book_sections, found):
@@ -199,6 +274,7 @@ def apply_narrators(document, chosen, main=None):
     narration_roles = {role["id"] for role in cast["roles"] if role["kind"] == "narration"}
     if MAIN not in roles:
         raise ValueError("The book has no main narrator role (narrator_main)")
+    owner = main_voice_owner(document)
     if main is not None and roles[MAIN].get("character_id") != main:
         if main not in characters:
             raise ValueError(f"The main narrator {main} is not a character of the cast")
@@ -206,6 +282,19 @@ def apply_narrators(document, chosen, main=None):
             raise ValueError("The main narration is on a character's own voice; it cannot change narrator")
         roles[MAIN]["character_id"] = main
         roles[MAIN]["description"] = "First-person narration by the narrating character."
+    target = roles[MAIN].get("character_id")
+    moved_main = None
+    if target is not None and owner is not None and owner != target:
+        # Its voice was made for another character: the narration gets its own voice, linked to the new one.
+        own = next(voice for voice in cast["voices"] if voice["id"] == characters[target]["voice_id"])
+        moved_main = main_voice_id(document, target)
+        cast["voices"].append({"id": moved_main, "description": own["description"], "traits": []})
+        roles[MAIN]["voice_id"] = moved_main
+        for segment in revised["segments"]:
+            if segment.get("role_id") == MAIN:
+                segment["voice_id"] = moved_main
+        review = revised["provenance"].setdefault("narrator_review", {})
+        review["main_voices"] = {**review.get("main_voices", {}), moved_main: target}
 
     def linked_voice(character, role_id):
         own = next(voice for voice in cast["voices"] if voice["id"] == character["voice_id"])
@@ -275,14 +364,19 @@ def validate_narrator_revision(document, candidate):
     main_before = next((role for role in before_cast["roles"] if role["id"] == MAIN), None)
     main_after = next((role for role in candidate["cast"]["roles"] if role["id"] == MAIN), None)
     if (main_before is not None and main_after is not None and main_after != main_before
-            and {key: value for key, value in main_after.items() if key not in {"character_id", "description"}}
-            == {key: value for key, value in main_before.items() if key not in {"character_id", "description"}}):
+            and {key: value for key, value in main_after.items() if key not in {"character_id", "description", "voice_id"}}
+            == {key: value for key, value in main_before.items() if key not in {"character_id", "description", "voice_id"}}):
         own_voices = {row["voice_id"] for row in document["cast"]["characters"]}
         if (main_after.get("character_id") not in {row["id"] for row in document["cast"]["characters"]}
                 or main_before["voice_id"] in own_voices):
             raise ValueError("A narrator revision may give the main narration only to a cast character, on its own voice")
         main_before.update(character_id=main_after["character_id"], description=main_after["description"])
     upgraded = {}
+    if (main_before is not None and main_after is not None and main_after["voice_id"] != main_before["voice_id"]):
+        if (main_after.get("character_id") is None
+                or main_after["voice_id"] != main_voice_id(document, main_after["character_id"])):
+            raise ValueError("A narrator revision may move the main narration only to its own voice for its character")
+        main_before["voice_id"] = upgraded[MAIN] = main_after["voice_id"]
     for role in before_cast["roles"]:
         if role["id"] in upgradable_roles(document):
             role["voice_id"] = upgraded[role["id"]] = narrator_voice_id(document, role["id"])
@@ -494,8 +588,9 @@ def review_narrators(directory, config, client_factory, progress, *, instruction
                                       main=(names.get(current), names.get(main)) if first and main != current else None) != "a":
         print("Narrator check: the narration was left as it is.")
         return False
+    main_voices = (revised["provenance"].get("narrator_review") or {}).get("main_voices")
     revised["provenance"]["narrator_review"] = {
-        "version": version, "kind": kind, "notes": notes,
+        "version": version, "kind": kind, "notes": notes, **({"main_voices": main_voices} if main_voices else {}),
         "sections": [{"key": section["key"], "narrator": shown[section["key"]], "found": found[section["key"]]}
                      for section in book_sections]}
     directories = related_directories([directory])
