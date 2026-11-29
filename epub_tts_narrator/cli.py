@@ -523,9 +523,9 @@ def main(argv=None, *, in_shell=False):
                           "analysis and its recorded EPUB location are unchanged.")
 
         if not args.edits:
-            # A main narration left on another character's voice is given its own before any check reads the voices.
-            from .narrator_review import repair_main_voice
-            if _when_free(lambda: repair_main_voice(directory, progress), "the main narration's voice"):
+            # Narration voices are repaired before any check reads the voices (narrator_review.repair_narration_voices).
+            from .narrator_review import repair_narration_voices
+            if _when_free(lambda: repair_narration_voices(directory, progress), "the narration voices"):
                 original = _completed_directory(directory)[0]
                 original_manifest_hash = hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest()
             # Each check is announced in the log and the status lines ("Check 3 of 10: ...").
@@ -926,6 +926,11 @@ def main(argv=None, *, in_shell=False):
                            for ancestor in ancestors):
                         raise ValueError("Output and cache directories must be outside --continue-from and every ancestor book; "
                                          "prior analyses stay unchanged")
+                    # Earlier books' narration voices are repaired first (oldest first), so this book links to them.
+                    from .narrator_review import repair_narration_voices
+                    for ancestor in reversed(ancestors):
+                        _when_free(lambda: repair_narration_voices(ancestor, progress),
+                                   f"the narration voices of {ancestor.name}")
                     registry = continuation_registry(args.continue_from, source)
                 else:
                     # A pending directory's registry does not exist yet; load_registry

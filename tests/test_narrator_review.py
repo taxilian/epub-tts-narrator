@@ -379,7 +379,7 @@ class NarratorReviewTests(AttributionCLIHarness):
         revise_directories({self.book: broken}, scope="narrators", progress=lambda message: None)
         self.assertEqual(narrator_review.misvoiced_main(self.analysis()), (cast["Mara"], cast["Tom"]))
         said = []
-        self.assertTrue(narrator_review.repair_main_voice(self.book, said.append))
+        self.assertTrue(narrator_review.repair_narration_voices(self.book, said.append))
         repaired = self.analysis()
         voice = narrator_review.main_voice_id(document, cast["Tom"])
         roles = {role["id"]: role for role in repaired["cast"]["roles"]}
@@ -387,7 +387,50 @@ class NarratorReviewTests(AttributionCLIHarness):
         self.assertTrue(all(row["voice_id"] == voice for row in repaired["segments"] if row.get("role_id") == "narrator_main"))
         self.assertIsNone(narrator_review.misvoiced_main(repaired))
         self.assertIn("was on the voice made for Mara", said[-1])
-        self.assertFalse(narrator_review.repair_main_voice(self.book, said.append), "nothing left to repair")
+        self.assertFalse(narrator_review.repair_narration_voices(self.book, said.append), "nothing left to repair")
+
+    def test_narration_voices_carry_their_characters_speech_traits_so_a_later_book_can_refine_them(self):
+        def tom_has_traits(document):
+            told_by_tom(document)
+            for row in document["cast"]["characters"]:
+                next(voice for voice in document["cast"]["voices"]
+                     if voice["id"] == row["voice_id"])["speechTraits"] = f"low steady cadence ({row['name']})"
+        self.make_book(risk=False, prepare=tom_has_traits)
+        document = self.analysis()
+        cast = {row["name"]: row for row in document["cast"]["characters"]}
+        voices = {voice["id"]: voice for voice in document["cast"]["voices"]}
+        traits = voices[cast["Tom"]["voice_id"]]["speechTraits"]
+        main = next(role for role in document["cast"]["roles"] if role["id"] == "narrator_main")
+        # Saved by an older check: Tom's main narration on a voice of its own, made without his traits.
+        own = narrator_review.main_voice_id(document, cast["Tom"]["id"])
+        broken = deepcopy(document)
+        broken["cast"]["voices"].append({"id": own, "description": voices[cast["Tom"]["voice_id"]]["description"],
+                                         "traits": []})
+        next(role for role in broken["cast"]["roles"] if role["id"] == "narrator_main")["voice_id"] = own
+        for segment in broken["segments"]:
+            if segment.get("role_id") == "narrator_main":
+                segment["voice_id"] = own
+        broken["provenance"]["narrator_review"] = {"main_voices": {main["voice_id"]: cast["Tom"]["id"], own: cast["Tom"]["id"]}}
+        # (Saved the way the older check saved it, which today's revision rules refuse.)
+        with patch.object(narrator_review, "validate_narrator_revision", return_value=[own]):
+            revise_directories({self.book: broken}, scope="narrators", progress=lambda message: None)
+        self.assertEqual(narrator_review.traitless_narration_voices(self.analysis()), {own: traits})
+        said = []
+        self.assertTrue(narrator_review.repair_narration_voices(self.book, said.append))
+        repaired = {voice["id"]: voice for voice in self.analysis()["cast"]["voices"]}
+        self.assertEqual(repaired[own]["speechTraits"], traits)
+        self.assertIn("speech traits", said[-1])
+        self.assertFalse(narrator_review.repair_narration_voices(self.book, said.append))
+        # A new linked voice has them from the start, and the revision allows only its character's.
+        block = self.analysis()["source"]["blocks"][3]["id"]
+        revised = narrator_review.apply_readers(self.analysis(), {block: cast["Mara"]["id"]})
+        linked = next(voice for voice in revised["cast"]["voices"]
+                      if voice["id"] == narrator_review.narrator_voice_id(self.analysis(), f"narrator_{cast['Mara']['id']}"))
+        self.assertEqual(linked["speechTraits"], voices[cast["Mara"]["voice_id"]]["speechTraits"])
+        narrator_review.validate_narrator_revision(self.analysis(), revised)
+        linked["speechTraits"] = "something else"
+        with self.assertRaisesRegex(ValueError, "one plain linked voice"):
+            narrator_review.validate_narrator_revision(self.analysis(), revised)
 
     def test_a_paragraph_whose_i_cannot_be_told_keeps_the_teller_before_it(self):
         self.make_book(risk=False, prepare=told_by_tom)

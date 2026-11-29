@@ -156,7 +156,7 @@ def apply_readers(document, readers, main=None):
         # Its voice was made for another character: the narration gets its own voice, linked to the new one.
         own = next(voice for voice in cast["voices"] if voice["id"] == characters[target]["voice_id"])
         moved_main = main_voice_id(document, target)
-        cast["voices"].append({"id": moved_main, "description": own["description"], "traits": []})
+        cast["voices"].append(linked_record(own, moved_main))
         roles[MAIN]["voice_id"] = moved_main
         for segment in revised["segments"]:
             if segment.get("role_id") == MAIN:
@@ -167,8 +167,13 @@ def apply_readers(document, readers, main=None):
     def linked_voice(character, role_id):
         own = next(voice for voice in cast["voices"] if voice["id"] == character["voice_id"])
         voice_id = narrator_voice_id(document, role_id)
-        cast["voices"].append({"id": voice_id, "description": own["description"], "traits": []})
+        cast["voices"].append(linked_record(own, voice_id))
         return voice_id
+    # Narration voices made without their character's speech traits get them (a later book may refine them).
+    missing = traitless_narration_voices(document)
+    for voice in cast["voices"]:
+        if voice["id"] in missing:
+            voice["speechTraits"] = deepcopy(missing[voice["id"]])
     # Narrator roles saved on the character's own voice (before linked voices) move to a linked voice.
     upgraded = {}
     for role_id in upgradable_roles(document):
@@ -215,6 +220,46 @@ def apply_readers(document, readers, main=None):
     return revised
 
 
+def linked_record(own, voice_id):
+    """A narration voice of its own for a character: its voice's description and speech traits.
+
+    The speech traits go with it: a later book that refines them may change them only where
+    they were first defined (``series.link_analysis``), so a narration voice without them
+    could never take a later book's."""
+    record = {"id": voice_id, "description": own["description"], "traits": []}
+    if "speechTraits" in own:
+        record["speechTraits"] = deepcopy(own["speechTraits"])
+    return record
+
+
+def narration_voice_ids(document):
+    """Voices this check made for narration: linked ``narrator_<id>`` voices and the main narration's own."""
+    made = set((document["provenance"].get("narrator_review") or {}).get("main_voices") or {})
+    for role in document["cast"]["roles"]:
+        if role["kind"] == "narration" and role.get("character_id"):
+            if role["voice_id"] in {narrator_voice_id(document, role["id"]),
+                                    main_voice_id(document, role["character_id"])}:
+                made.add(role["voice_id"])
+    return made
+
+
+def traitless_narration_voices(document):
+    """``{voice_id: speechTraits}``: narration voices made without the speech traits their character's voice has."""
+    cast = document["cast"]
+    voices = {voice["id"]: voice for voice in cast["voices"]}
+    characters = {row["id"]: row for row in cast["characters"]}
+    made = narration_voice_ids(document)
+    missing = {}
+    for role in cast["roles"]:
+        character = characters.get(role.get("character_id"))
+        voice = voices.get(role["voice_id"])
+        own = voices.get((character or {}).get("voice_id"))
+        if (role["kind"] == "narration" and voice is not None and own is not None and voice is not own
+                and voice["id"] in made and "speechTraits" in own and "speechTraits" not in voice):
+            missing[voice["id"]] = own["speechTraits"]
+    return missing
+
+
 def upgradable_roles(document):
     """Narration roles of a character still on that character's own voice; a narrator gets a linked voice of its own."""
     characters = {row["id"]: row for row in document["cast"]["characters"]}
@@ -232,6 +277,12 @@ def validate_narrator_revision(document, candidate):
         raise ValueError("Narrator revisions must preserve the source and issues")
     # An upgraded role keeps its record apart from its new linked voice.
     before_cast = deepcopy(document["cast"])
+    # A narration voice made without its character's speech traits may take them.
+    missing = traitless_narration_voices(document)
+    after_voices = {voice["id"]: voice for voice in candidate["cast"]["voices"]}
+    for voice in before_cast["voices"]:
+        if voice["id"] in missing and after_voices.get(voice["id"], {}).get("speechTraits") == missing[voice["id"]]:
+            voice["speechTraits"] = deepcopy(missing[voice["id"]])
     # A first-person book's main narration may move to another character (its own voice stays).
     main_before = next((role for role in before_cast["roles"] if role["id"] == MAIN), None)
     main_after = next((role for role in candidate["cast"]["roles"] if role["id"] == MAIN), None)
@@ -264,8 +315,16 @@ def validate_narrator_revision(document, candidate):
             raise ValueError("A narrator revision's new role must narrate in a new voice linked to an existing "
                              "character")
     voices = {voice["id"]: voice for voice in candidate["cast"]["voices"]}
+    # A new linked voice carries its character's speech traits, or none when its character has none.
+    traits_of = {}
+    for role in candidate["cast"]["roles"]:
+        character = characters.get(role.get("character_id"))
+        own = voices.get((character or {}).get("voice_id"))
+        if role["kind"] == "narration" and own is not None:
+            traits_of[role["voice_id"]] = own.get("speechTraits")
     if sorted(added_voices) != sorted([*upgraded.values(), *(role["voice_id"] for role in new_roles)]) or any(
-            set(voices[voice_id]) != {"id", "description", "traits"} or voices[voice_id]["traits"]
+            not {"id", "description", "traits"} <= set(voices[voice_id]) <= {"id", "description", "traits", "speechTraits"}
+            or voices[voice_id]["traits"] or voices[voice_id].get("speechTraits") != traits_of.get(voice_id)
             for voice_id in added_voices):
         raise ValueError("A narrator revision may add only one plain linked voice per new narration role")
     narration = {role["id"] for role in candidate["cast"]["roles"] if role["kind"] == "narration"}
@@ -419,30 +478,38 @@ def misvoiced_main(document):
     return owner, narrator
 
 
-def repair_main_voice(directory, progress=print):
-    """``analyze BOOK``, before anything reads the book's voices: a main narration on another character's voice gets its own; True when saved.
+def repair_narration_voices(directory, progress=print):
+    """``analyze BOOK`` (and every earlier book before a later one continues the series): repair narration voices; True when saved.
 
-    A voice ID belongs to one character for good, so a book saved with its
-    main narration moved to a new narrator but left on the old one's voice
-    cannot open its voices (the renderer refuses it). No model, no question:
-    the narration and its narrator stay, only its voice is its own.
+    No model, no question; the narration and its narrators stay:
+    - a main narration on another character's voice gets a voice of its own
+      (a voice ID belongs to one character for good, so the renderer refuses
+      the book's voices otherwise);
+    - a narration voice made without its character's speech traits gets them
+      (a later book's analysis may refine them only where they were first
+      defined, so the later book could not be linked otherwise).
     """
     from .analysis_directory import _completed_directory
     from .analysis_revision import related_directories, revise_directories
     directory = Path(directory).resolve()
     document = _completed_directory(directory)[0]
     found = misvoiced_main(document)
-    if found is None:
+    traitless = traitless_narration_voices(document)
+    if found is None and not traitless:
         return False
-    names = {row["id"]: row["name"] for row in document["cast"]["characters"]}
-    owner, narrator = (names.get(item, item) for item in found)
     revised = apply_readers(document, {})
     directories = related_directories([directory])
     hashes = {str(path): hashlib.sha256((path / "manifest.json").read_bytes()).hexdigest() for path in directories}
     revise_directories({directory: revised}, directories=directories, expected_manifest_hashes=hashes,
                        scope="narrators", progress=progress)
-    progress(f"The main narration is {narrator}'s but was on the voice made for {owner}; it now has a voice of "
-             f"its own for {narrator} (cast it like any other).")
+    names = {row["id"]: row["name"] for row in document["cast"]["characters"]}
+    if found is not None:
+        owner, narrator = (names.get(item, item) for item in found)
+        progress(f"The main narration is {narrator}'s but was on the voice made for {owner}; it now has a voice of "
+                 f"its own for {narrator} (cast it like any other).")
+    if traitless:
+        progress(f"{len(traitless)} narration voice(s) now have their character's speech traits, so later books "
+                 f"in the series can refine them ({document['source']['book'].get('title', directory.name)}).")
     return True
 
 
