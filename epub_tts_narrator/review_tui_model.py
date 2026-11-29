@@ -77,6 +77,25 @@ def _role_ids(segment):
     return [segment["role_id"]]
 
 
+def segment_voices(document, segment):
+    """The voice IDs a passage is read in: its speakers' voices (each simultaneous speaker's too)."""
+    roles = {role["id"]: role for role in document["cast"]["roles"]}
+    found = [roles[role_id]["voice_id"] for role_id in _role_ids(segment) if role_id in roles]
+    found += [speaker["voice_id"] for speaker in segment.get("simultaneous_speakers", []) if speaker.get("voice_id")]
+    if segment.get("voice_id"):
+        found.append(segment["voice_id"])
+    return set(found)
+
+
+def voice_line_counts(document):
+    """``{voice_id: passages read in that voice}`` over the whole book."""
+    counts = {}
+    for segment in document["segments"]:
+        for voice_id in segment_voices(document, segment):
+            counts[voice_id] = counts.get(voice_id, 0) + 1
+    return counts
+
+
 def _labels(document):
     return _role_labels(document["cast"]["roles"],
                         {row["id"]: row for row in document["cast"]["characters"]},

@@ -21,7 +21,12 @@ not absorb narrative words such as 'she said' or 'he added with a shrug'. A narr
 frame must not absorb another speaker's words. A first-person narrator can have
 a separate dialogue role for explicit direct thought or speech. Typography alone
 does not prove thought or speaker. A glance, reaction, or mention of someone else
-does not transfer the speaking turn. Trace ongoing and multi-paragraph dialogue
+does not transfer the speaking turn. A line that names a character in the third
+person ("Malus will find you") is evidence it is said about them, not by them,
+unless the text shows that character speaking of itself that way elsewhere. A
+message, notification, or sign that appears to a character is read by whoever
+the book gives its other such messages to; whom it names or concerns does not
+make it theirs. Trace ongoing and multi-paragraph dialogue
 from explicit tags and context; do not mechanically alternate voices. Nested
 quotations normally retain the current speaker, as performance_policy directs.
 Distinguish narrative reflection from directly rendered thought. Narrative

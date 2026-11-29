@@ -102,6 +102,8 @@ class ReviewApp:
         self.notice = ""
         self.progress = []
         self.show_ignored = False
+        # A voice whose lines alone are listed (``set_voice_filter``), else None.
+        self.voice_filter: str | None = None
         self.ignored_chapters = self._load_ignored_chapters()
         self.confirm_ignore_index: int | None = None
         self.confirm_ignore_ignored = False
@@ -149,7 +151,16 @@ class ReviewApp:
             rows = [row for row in rows if row["id"] not in self.ignored_chapters]
         for row in rows:
             row["ignored"] = row["id"] in self.ignored_chapters
+        if self.voice_filter is not None:
+            counts = self._voice_chapter_counts(document)
+            rows = [dict(row, voice_count=counts[row["id"]]) for row in rows if counts.get(row["id"])]
         return rows
+
+    def _voice_chapter_counts(self, document):
+        """``{chapter index: passages in the filtered voice}``."""
+        from .review_tui_model import _chapter_spans, segment_voices
+        return {index: sum(self.voice_filter in segment_voices(document, segment) for segment in segments)
+                for index, (_, _, segments) in enumerate(_chapter_spans(document))}
 
     def _sync_toc_selection(self):
         """Keep the cursor on the same original chapter id after filtering changes."""
@@ -220,6 +231,12 @@ class ReviewApp:
         failed_ids = set(failure["segment_ids"]) & known_ids if failure else set()
         for row in rows:
             row["failed"] = row["segment_id"] in failed_ids
+        if self.voice_filter is not None:
+            from .review_tui_model import segment_voices
+            document = self._effective_document()
+            wanted = {segment["id"] for segment in document["segments"]
+                      if self.voice_filter in segment_voices(document, segment)}
+            rows = [row for row in rows if row["segment_id"] in wanted]
         return rows
 
     def _segment(self, segment_id):
@@ -360,6 +377,39 @@ class ReviewApp:
         if voice_id in members:
             return f"{names.get(lead['id'], lead['id'])}, voice {members.index(voice_id) + 2}"
         return voice_id
+
+    def voice_name(self, voice_id):
+        """Who reads in a voice: its character, a group's pool voice, or the roles on it (a narrator)."""
+        label = self.voice_label(voice_id)
+        if label != voice_id:
+            return label
+        names = [self.labels[role["id"]] for role in self.document["cast"]["roles"] if role["voice_id"] == voice_id]
+        return ", ".join(dict.fromkeys(names)) or voice_id
+
+    def voice_choices(self):
+        """``[(voice_id, name, passages)]`` for every cast voice, most-used first, voices with no lines last."""
+        from .review_tui_model import voice_line_counts
+        counts = voice_line_counts(self._effective_document())
+        rows = [(voice["id"], self.voice_name(voice["id"]), counts.get(voice["id"], 0))
+                for voice in self.document["cast"]["voices"]]
+        return sorted(rows, key=lambda row: (-row[2], row[1].casefold()))
+
+    def set_voice_filter(self, voice_id):
+        """List only ``voice_id``'s lines (None lists every passage); the notice says how many and where."""
+        self.voice_filter = voice_id
+        if voice_id is None:
+            self.notice = "Showing every passage."
+        else:
+            rows = self._filtered_toc_rows()
+            total = sum(row["voice_count"] for row in rows)
+            name = self.voice_name(voice_id)
+            self.notice = (f"{name} has no lines in this book." if not total else
+                           f"Showing {name}'s {total} line(s) in {len(rows)} chapter(s); w then All passages shows every passage.")
+            if rows and self.chapter_index not in {row["id"] for row in rows}:
+                self.chapter_index = rows[0]["id"]
+        self.passage_index = 0
+        self.passage_scroll = 0
+        self._sync_toc_selection()
 
     def voices_kind(self):
         """``"group"`` (a cast ensemble's line), ``"simultaneous"`` (named characters together) or None."""

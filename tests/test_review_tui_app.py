@@ -98,6 +98,39 @@ class ReviewTuiAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.controller.info_segment_id, "s4")
             self.assertIn("FAILED", passages.get_row_at(0)[0].plain)
 
+    async def test_w_lists_one_voices_lines_across_chapters_and_shows_a_voice_without_any(self):
+        app = self.make(two_chapters=True)
+        cast = app.controller.document["cast"]
+        mara = next(row["voice_id"] for row in cast["characters"] if row["name"] == "Mara")
+        spoken = {segment["id"] for segment in app.controller.document["segments"] if segment.get("voice_id") == mara}
+        async with app.run_test(size=(150, 45)) as pilot:
+            await pilot.press("w")
+            await pilot.pause()
+            await pilot.press(*"mara", "enter")
+            await pilot.pause()
+            self.assertEqual(app.controller.voice_filter, mara)
+            listed = set()
+            for key in app._chapter_keys:
+                app.controller.focus(chapter_index=int(key))
+                listed |= {row["segment_id"] for row in app.controller.passage_rows()}
+            self.assertEqual(listed, spoken)
+            self.assertIn("only Mara's lines", app.sub_title)
+            self.assertIn(f"Showing Mara's {len(spoken)} line(s)", self.logged())
+            # Escape keeps the filter; "All passages" lists everything again.
+            await pilot.press("w", "escape")
+            await pilot.pause()
+            self.assertEqual(app.controller.voice_filter, mara)
+            await pilot.press("w", "enter")
+            await pilot.pause()
+            self.assertIsNone(app.controller.voice_filter)
+        # A voice with no lines says so instead of listing nothing silently.
+        silent = {"id": "voice_silent", "description": "Unused.", "traits": []}
+        app.controller.document["cast"]["voices"].append(silent)
+        self.assertIn(("voice_silent", "voice_silent", 0), app.controller.voice_choices())
+        app.controller.set_voice_filter("voice_silent")
+        self.assertEqual(app.controller.chapter_rows(), [])
+        self.assertIn("has no lines in this book", app.controller.notice)
+
     async def test_speaker_direction_and_review_edits_stay_pending_until_saved(self):
         from epub_tts_narrator.tui_widgets import MultiChoiceScreen, TextEditScreen
         app = self.make()

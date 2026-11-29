@@ -75,6 +75,7 @@ class ReviewTuiApp(VimKeysMixin, CapturePrintMixin, App):
         Binding("f,F", "failed", "Failed", tooltip="Go to the chapter's first failed passage"),
         Binding("i,I", "ignore", "Ignore", tooltip="Ignore the chapter in the next render and assemble, or restore it"),
         Binding("h,H", "show_ignored", "Ignored", show=False, tooltip="Show or hide ignored chapters"),
+        Binding("w", "whose", "Voice's lines", tooltip="List only one voice's lines, in every chapter (w again: all)"),
         Binding("b,B", "book", "Title/author",
                 tooltip="Change the book's title or author (saved at once; used by the next render or assemble)"),
         Binding("escape", "back", "Chapters", show=False, tooltip="Back to the chapter list"),
@@ -147,6 +148,8 @@ class ReviewTuiApp(VimKeysMixin, CapturePrintMixin, App):
         parts = [f"{pending} unsaved edit(s) · S saves" if pending else "no unsaved edits"]
         if self.controller.show_ignored:
             parts.append("showing ignored chapters")
+        if self.controller.voice_filter is not None:
+            parts.append(f"only {_flat(self.controller.voice_name(self.controller.voice_filter))}'s lines · w shows all")
         if self.playing is not None:
             parts.append("playing (space stops)")
         from .renderer import playback_speed
@@ -172,12 +175,17 @@ class ReviewTuiApp(VimKeysMixin, CapturePrintMixin, App):
             title = _flat(row["title"])
             if len(title) > CHAPTER_TITLE_CHARACTERS:
                 title = title[:CHAPTER_TITLE_CHARACTERS - 1] + "…"
-            cells.append((str(row["id"]), (str(row["id"] + 1), title, str(row["passage_count"]), state)))
+            count = (f"{row['voice_count']} of {row['passage_count']}" if "voice_count" in row
+                     else str(row["passage_count"]))
+            cells.append((str(row["id"]), (str(row["id"] + 1), title, count, state)))
         self._chapter_keys = sync_table(table, cells)
         key = str(controller.chapter_index)
         if key in self._chapter_keys and highlighted_key(table) != key:
             table.move_cursor(row=self._chapter_keys.index(key))
-        if not rows:
+        if not rows and controller.voice_filter is not None:
+            self.query_one("#detail", Static).update(Text(
+                f"{_flat(controller.voice_name(controller.voice_filter))} has no lines. Press w to show every passage."))
+        elif not rows:
             self.query_one("#detail", Static).update(Text(
                 "All chapters are ignored. Press H to show them and restore any."
                 if controller.ignored_chapters and not controller.show_ignored else "No chapters with passages."))
@@ -217,6 +225,8 @@ class ReviewTuiApp(VimKeysMixin, CapturePrintMixin, App):
         chapter = next((row for row in controller.chapter_rows() if row["id"] == controller.chapter_index), None)
         if chapter is not None:
             title = f"{_flat(chapter['title'])} — {len(rows)} passages"
+            if controller.voice_filter is not None:
+                title += f" read by {_flat(controller.voice_name(controller.voice_filter))}"
             if chapter.get("failure"):
                 title += " — FAILED: " + _flat(chapter["failure"]["error"])
             table.border_title = title
@@ -538,6 +548,22 @@ class ReviewTuiApp(VimKeysMixin, CapturePrintMixin, App):
             [("title", "Title: " + _flat(book["title"])),
              ("authors", "Author(s): " + (_flat("; ".join(book["authors"])) or "(unknown)"))],
             filterable=False), picked)
+
+    def action_whose(self):
+        """Choose a voice and list only its lines (every chapter), or every passage again."""
+        options = [("", "All passages")] + [
+            (voice_id, f"{_flat(name)} — {count} line(s)" if count else f"{_flat(name)} — no lines")
+            for voice_id, name, count in self.controller.voice_choices()]
+
+        def chosen(value):
+            if value is None:  # Escape: the list stays as it is.
+                return
+            self.controller.set_voice_filter(value or None)
+            self.query_one("#passages", DataTable).move_cursor(row=0)
+            self.refresh_all()
+        self.push_screen(ChoiceScreen("Whose lines?", options,
+                                      help_text="Type a name to filter · Enter lists that voice's lines · Escape cancels"),
+                         chosen)
 
     def action_show_ignored(self):
         self.controller.show_ignored = not self.controller.show_ignored
