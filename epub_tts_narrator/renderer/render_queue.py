@@ -372,6 +372,9 @@ def _prepare_book(book, args, *, notify=print):
                                        if index not in ignored]) if ignored else bundle)
     accent_readiness.require_before_render(included, config, error=QueueError)
     prepare_accents(included, config, args.config, notify=notify)
+    # Chosen voices whose clips differ in level are joined again; noisy ones are set aside to recast.
+    from .reference_levels import review_book
+    review_book(bundle, config, notify=notify)
     plan = make_plan(bundle, config)
     expected_series = bundle["manifest"].get("provenance", {}).get("series", {}).get("series_id")
     if expected_series and expected_series != config["voices"]["series_id"]:

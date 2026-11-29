@@ -1,0 +1,191 @@
+"""A voice sample's background noise and its clips' levels: checked when made, repaired or set aside once saved."""
+
+from array import array
+import json
+from pathlib import Path
+import tempfile
+import unittest
+import unittest.mock
+
+from epub_tts_narrator.renderer import reference_clips, reference_levels
+from epub_tts_narrator.renderer.voices import VoiceStore
+from test_renderer_samples import bundle as sample_bundle, row
+
+RATE = 44100
+
+
+def clip(seconds=3.0, speech=8000, noise=10, seed=1):
+    """Speech-like audio: 0.3 s of a loud wave, then 0.1 s of low noise (the gaps between words)."""
+    samples, state = array("h"), seed
+    for index in range(int(RATE * seconds)):
+        if index % int(RATE * 0.4) < int(RATE * 0.3):
+            samples.append(speech if index % 50 < 25 else -speech)
+        else:
+            state = (state * 1103515245 + 12345) % 2 ** 31
+            samples.append((state % (2 * noise + 1)) - noise or 1)
+    return samples
+
+
+def write(path, samples):
+    reference_levels.write_wav(path, samples, RATE)
+    return Path(path)
+
+
+class MeasureTests(unittest.TestCase):
+    def test_noise_close_under_the_speech_fails_and_quiet_gaps_pass(self):
+        clean = reference_levels.measure(clip(noise=10), RATE)
+        hissy = reference_levels.measure(clip(noise=600), RATE)
+        self.assertGreater(clean["noise_margin_db"], 50)
+        self.assertFalse(reference_levels.noisy(clean))
+        self.assertLess(hissy["noise_margin_db"], reference_levels.MIN_NOISE_MARGIN_DB)
+        self.assertTrue(reference_levels.noisy(hissy))
+        self.assertIn("dB below its speech", reference_levels.describe(hissy))
+
+    def test_digital_silence_is_not_counted_as_noise(self):
+        padded = array("h", bytes(2 * RATE)) + clip(noise=10) + array("h", bytes(2 * RATE))
+        self.assertGreater(reference_levels.measure(padded, RATE)["noise_margin_db"], 50)
+
+    def test_the_stdlib_measure_and_split_match_numpys(self):
+        joined = reference_levels.joined_samples([clip(noise=300), clip(speech=4000, seed=2)], RATE, 0.5)
+        fast = (reference_levels.measure(joined, RATE), reference_levels.split_joined(joined, RATE, 2, 0.5))
+        with unittest.mock.patch.object(reference_levels, "_numpy", return_value=None):
+            slow = (reference_levels.measure(joined, RATE), reference_levels.split_joined(joined, RATE, 2, 0.5))
+        self.assertEqual(fast[1], slow[1])
+        for key in fast[0]:
+            self.assertAlmostEqual(fast[0][key], slow[0][key], places=1)
+
+    def test_clips_are_brought_down_to_the_quietest_ones_level(self):
+        self.assertEqual(reference_levels.matched_gains([-21.8, -14.9, -15.4]), [0.0, -6.9, -6.4])
+        self.assertEqual(reference_levels.matched_gains([-20.0, -20.6]), [0.0, 0.0], "within the tolerance")
+
+
+class JoinTests(unittest.TestCase):
+    def test_new_clips_are_joined_at_one_level_and_split_back_apart(self):
+        with tempfile.TemporaryDirectory() as temp:
+            paths = [write(Path(temp) / "first.wav", clip(speech=3000)),
+                     write(Path(temp) / "second.wav", clip(speech=9000, seed=2))]
+            gains = reference_levels.clip_gains(paths)
+            self.assertEqual(gains[0], 0.0)
+            self.assertAlmostEqual(gains[1], -9.54, delta=0.3)
+            joined = reference_clips.join_wavs(paths, Path(temp) / "joined.wav", gains_db=gains)
+            samples, rate = reference_levels.read_samples(joined)
+        ranges = reference_levels.split_joined(samples, rate, 2, reference_clips.PAUSE_SECONDS)
+        levels = [reference_levels.measure(samples[start:end], rate)["speech_dbfs"] for start, end in ranges]
+        self.assertAlmostEqual(levels[0], levels[1], delta=0.3)
+        self.assertIsNone(reference_levels.split_joined(samples, rate, 3, reference_clips.PAUSE_SECONDS))
+
+
+class ReviewBookTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.store = VoiceStore(self.root / "voices", "fixture-series")
+        self.bundle = sample_bundle([row(voice="v1"), row(voice="v2", ident="s2", role="r2")])
+        self.messages = []
+
+    def publish(self, voice_id, clips, *, verification=None):
+        """A saved joined reference made of ``clips`` (sample arrays), as reference_clips saves one."""
+        wav = self.root / f"{voice_id}-joined-reference.wav"
+        write(wav, reference_levels.joined_samples(clips, RATE, reference_clips.PAUSE_SECONDS))
+        recorded = [{"index": number, "reference_text": f"Clip {number} words.", "audio_sha256": f"{number:064x}",
+                     "request_hash": f"r{number}"} for number in range(1, len(clips) + 1)]
+        text = " ".join(item["reference_text"] for item in recorded)
+        report = verification or {"passed": True, "purpose": "reference", "basis": reference_clips.JOINED_BASIS,
+                                  "reasons": [], "expected_text": text, "reference_text": text,
+                                  "clips": [{"index": item["index"], "audio_sha256": item["audio_sha256"],
+                                             "request_hash": item["request_hash"]} for item in recorded]}
+        creation = {"description_applied": True, "reference_clips": recorded,
+                    **({"reference_clip_pause_seconds": reference_clips.PAUSE_SECONDS} if len(clips) > 1 else {})}
+        return self.store.publish(voice_id, {"id": voice_id}, wav, text, {"engine": "fixture"}, report, creation)
+
+    def review(self):
+        return reference_levels.review_book(self.bundle, {}, store=self.store, notify=self.messages.append)
+
+    def test_a_voice_whose_clips_differ_in_level_is_joined_again_at_one_level(self):
+        before = self.publish("v1", [clip(speech=2500), clip(speech=9000, seed=2), clip(speech=9000, seed=3)])
+        self.assertEqual(self.review()["relevelled"], ["v1"])
+        after = self.store.load("v1")
+        self.assertNotEqual(after["asset_hash"], before["asset_hash"])
+        self.assertEqual(after["creation"]["reference_levels"]["from_asset_hash"], before["asset_hash"])
+        samples, rate = reference_levels.read_samples(after["reference_audio"])
+        ranges = reference_levels.split_joined(samples, rate, 3, reference_clips.PAUSE_SECONDS)
+        levels = [reference_levels.measure(samples[start:end], rate)["speech_dbfs"] for start, end in ranges]
+        self.assertLess(max(levels) - min(levels), 1.5)
+        self.assertEqual(after["reference_text"], before["reference_text"])
+        self.assertTrue(any("joined again at matched levels" in message for message in self.messages))
+        self.assertEqual(self.review(), {"relevelled": [], "trimmed": [], "invalidated": []}, "checked once")
+
+    def test_a_small_level_difference_leaves_a_chosen_voice_alone_and_writes_nothing(self):
+        before = self.publish("v1", [clip(speech=7000), clip(speech=9000, seed=2)])
+        files = sorted(path.relative_to(self.store.directory) for path in self.store.directory.rglob("*"))
+        self.assertEqual(self.review(), {"relevelled": [], "trimmed": [], "invalidated": []})
+        self.assertEqual(self.store.load("v1")["asset_hash"], before["asset_hash"])
+        self.assertEqual(sorted(path.relative_to(self.store.directory) for path in self.store.directory.rglob("*")),
+                         files, "no lock lease and no checks file when every voice passes")
+
+    def test_a_bundle_without_a_cast_is_not_checked(self):
+        self.assertEqual(reference_levels.review_book({}, {}, store=self.store),
+                         {"relevelled": [], "trimmed": [], "invalidated": []})
+
+    def test_a_noisy_clip_is_left_out_when_the_voice_has_clean_ones(self):
+        self.publish("v1", [clip(speech=6000), clip(speech=6000, noise=900, seed=2), clip(speech=6000, seed=3)])
+        self.assertEqual(self.review()["trimmed"], ["v1"])
+        after = self.store.load("v1")
+        self.assertEqual([item["index"] for item in after["creation"]["reference_clips"]], [1, 3])
+        self.assertEqual(after["reference_text"], "Clip 1 words. Clip 3 words.")
+        self.assertEqual([item["index"] for item in after["verification"]["clips"]], [1, 3])
+
+    def test_a_voice_with_no_clean_clip_is_set_aside_for_recasting(self):
+        self.publish("v1", [clip(noise=900), clip(noise=900, seed=2)])
+        self.publish("v2", [clip()])
+        self.assertEqual(self.review()["invalidated"], ["v1"])
+        self.assertIsNone(self.store.load("v1"))
+        self.assertEqual(self.store.regeneration_status("v1")["state"], "pending")
+        self.assertIsNotNone(self.store.load("v2"), "a clean single-clip voice stays")
+        self.assertTrue(any("needs recasting" in message for message in self.messages))
+
+    def test_noise_a_person_heard_and_accepted_stays_their_choice(self):
+        failed = {"passed": False, "reasons": [reference_levels.REASON]}
+        self.publish("v1", [clip(noise=900)], verification={
+            "passed": True, "purpose": "reference", "reasons": [], "reference_text": "Clip 1 words.",
+            "text_confirmation_method": "manual_casting_acceptance", "ordinary_verification_passed": False,
+            "original_failed_report": failed})
+        self.assertEqual(self.review()["invalidated"], [])
+        self.assertIsNotNone(self.store.load("v1"))
+
+    def test_a_noisy_voice_sample_fails_before_it_is_transcribed_and_a_chapter_take_is_not_judged_by_it(self):
+        from epub_tts_narrator.renderer import quality
+
+        class Verifier:
+            identity = {"backend": "fixture"}
+            calls = 0
+
+            def transcribe(self, path):
+                Verifier.calls += 1
+                raise AssertionError("not transcribed")
+        hissy = write(self.root / "hissy-voice-sample.wav", clip(noise=900))
+        report = quality._checked_audio_report(hissy, "Clip words.", Verifier(), purpose="reference")
+        self.assertEqual(report["reasons"], [reference_levels.REASON])
+        self.assertLess(report["metrics"]["noise"]["noise_margin_db"], reference_levels.MIN_NOISE_MARGIN_DB)
+        self.assertEqual(Verifier.calls, 0)
+        try:
+            speech = quality._checked_audio_report(hissy, "Clip words.", Verifier(), purpose="speech")
+        except AssertionError:
+            speech = {"reasons": []}  # Reached recognition: the noise check did not stop it.
+        self.assertNotIn(reference_levels.REASON, speech["reasons"])
+
+    def test_the_voice_sample_key_carries_the_noise_check_and_a_chapter_takes_does_not(self):
+        from epub_tts_narrator.renderer import quality
+
+        class Verifier:
+            identity = {"backend": "fixture"}
+        with unittest.mock.patch.object(reference_levels, "MIN_NOISE_MARGIN_DB", 31.0):
+            speech = quality.validation_key("Words.", Verifier())
+            reference = quality.validation_key("Words.", Verifier(), purpose="reference")
+        self.assertEqual(speech, quality.validation_key("Words.", Verifier()))
+        self.assertNotEqual(reference, quality.validation_key("Words.", Verifier(), purpose="reference"))
+
+
+if __name__ == "__main__":
+    unittest.main()

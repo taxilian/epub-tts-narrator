@@ -12,8 +12,9 @@ as before (the voice's audition script), then for up to two more clips of the
 same voice speaking other book excerpts by the same character, or, when the
 book has too few, scripts the text model wrote in that character's style while
 the auditions were prepared (``audition_scripts``). Every clip is
-verified like any reference, and the clips are joined in order with a short
-pause. The joined recording passes the same hard acoustic gates as any take;
+verified like any reference (a clip with background noise fails, see
+``reference_levels``), and the clips are joined in order with a short pause,
+each brought to the quietest clip's speech level first. The joined recording passes the same hard acoustic gates as any take;
 its words are the verified clips' words, so it is not transcribed again (a
 long recording mostly measures the recognizer: invented closing words, other
 spellings of names). Its report records ``basis: joined_verified_clips`` and
@@ -129,8 +130,10 @@ def _release(release, directory, notify):
         notify("  Deleted the temporary voice used for reference clips; the recording stays local.")
 
 
-def join_wavs(paths, output, *, pause_seconds=PAUSE_SECONDS):
-    """Concatenate mono PCM WAVs of one format with silence between them (stdlib only)."""
+def join_wavs(paths, output, *, pause_seconds=PAUSE_SECONDS, gains_db=None):
+    """Concatenate mono PCM WAVs of one format with silence between them (stdlib only).
+
+    ``gains_db``: one gain per clip (``reference_levels.clip_gains``), applied before joining."""
     params = None
     frames = []
     for path in paths:
@@ -141,7 +144,23 @@ def join_wavs(paths, output, *, pause_seconds=PAUSE_SECONDS):
             if params is not None and (current.sampwidth, current.framerate) != (params.sampwidth, params.framerate):
                 raise ValueError("Reference clips must share one sample format and rate to be joined")
             params = current
-            frames.append(source.readframes(source.getnframes()))
+            data = source.readframes(source.getnframes())
+            gain = (gains_db or [0.0] * len(paths))[len(frames)]
+            if gain:
+                if current.sampwidth != 2:
+                    raise ValueError("Only 16-bit reference clips can be level-matched")
+                from .reference_levels import scaled
+                from array import array
+                import sys
+                samples = array("h")
+                samples.frombytes(data)
+                if sys.byteorder != "little":
+                    samples.byteswap()
+                samples = scaled(samples, gain)
+                if sys.byteorder != "little":
+                    samples.byteswap()
+                data = samples.tobytes()
+            frames.append(data)
     silence = b"\0" * (round(params.framerate * pause_seconds) * params.sampwidth)
     output = Path(output)
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -221,10 +240,18 @@ def add_clips(first_wav, first_accepted, scripts, *, designer, prompt, directory
         "joined-reference-source", label, f"{len(clips)}-clips", suffix=".wav")
     hashes = [file_hash(clip["wav"]) for clip in clips]
     marker = joined.with_suffix(".json")
-    if not (joined.is_file() and marker.is_file() and read_json(marker).get("clips_sha256") == hashes):
-        join_wavs([clip["wav"] for clip in clips], joined)
+    from .reference_levels import VERSION as LEVELS_VERSION, clip_gains
+    saved = read_json(marker) if marker.is_file() else {}
+    if not (joined.is_file() and saved.get("clips_sha256") == hashes and saved.get("levels_version") == LEVELS_VERSION):
+        # Each clip is a separate request (an ElevenLabs voice's first clip is quieter than its others):
+        # the clips are brought to the quietest one's speech level, so the reference keeps one level.
+        gains = clip_gains([clip["wav"] for clip in clips])
+        join_wavs([clip["wav"] for clip in clips], joined, gains_db=gains)
         from .common import write_json
-        write_json(marker, {"clips_sha256": hashes, "pause_seconds": PAUSE_SECONDS})
+        saved = {"clips_sha256": hashes, "pause_seconds": PAUSE_SECONDS, "levels_version": LEVELS_VERSION,
+                 "gains_db": gains}
+        write_json(marker, saved)
+    gains = saved["gains_db"]
     text = " ".join(clip["text"].strip() for clip in clips)
     # Every word was verified clip by clip, and joining only adds silence
     # between unchanged PCM; transcribing the long recording again mostly
@@ -243,13 +270,14 @@ def add_clips(first_wav, first_accepted, scripts, *, designer, prompt, directory
                    "request_hash": clip["accepted"].get("request_hash"),
                    **({"sample_source": deepcopy(clip["source"])} if clip["source"] is not None else {})}
                   for number, clip in enumerate(clips)]
-    joined_request = dict(request, text=text, joined_clips=hashes, joined_pause_seconds=PAUSE_SECONDS)
+    joined_request = dict(request, text=text, joined_clips=hashes, joined_pause_seconds=PAUSE_SECONDS,
+                          joined_gains_db=gains)
     joined_request.pop("sample_source", None)
     report = {"passed": True, "purpose": "reference", "basis": JOINED_BASIS,
               "expected_text": text, "reference_text": text, "reasons": [], "metrics": metrics,
               "clips": [{"index": clip["index"], "audio_sha256": clip["audio_sha256"],
                          "request_hash": clip["request_hash"]} for clip in provenance],
-              "pause_seconds": PAUSE_SECONDS}
+              "pause_seconds": PAUSE_SECONDS, "gains_db": gains}
     accepted = {"report": report, "seed": clips[0]["accepted"].get("seed"),
                 "request_hash": digest(joined_request), "audio_sha256": file_hash(joined),
                 "engine_metadata": {**clips[0]["accepted"].get("engine_metadata", {}),

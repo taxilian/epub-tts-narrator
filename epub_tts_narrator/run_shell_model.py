@@ -68,6 +68,7 @@ _REASON_WORDS = {
     "audio_too_long": "ran too long", "silent_audio": "was silent", "audio_too_quiet": "was too quiet",
     "excessive_silence": "had too much silence", "internal_silence_stall": "stalled in a long pause",
     "excessive_clipping": "was distorted (clipped)", "generation_incomplete": "never finished",
+    "background_noise": "had background noise under its speech",
 }
 
 

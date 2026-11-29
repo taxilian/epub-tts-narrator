@@ -794,6 +794,9 @@ def _main(argv=None, *, in_shell=False):
         if args.command == "cast":
             from .audition import casting_command
             config = select_voice_designer(config, args.voice_designer)
+            # Chosen voices whose clips differ in level are joined again; noisy ones are set aside to recast.
+            from .reference_levels import review_book
+            review_book(bundle, config, notify=lambda message: print(message, file=sys.stderr))
             if args.action in {"generate", "generate-missing", "regenerate-all"}:
                 # Voices are designed with their accent, so a person decides accents first
                 # (the menu checks each voice when it is generated).
@@ -841,6 +844,8 @@ def _main(argv=None, *, in_shell=False):
                                                if index not in ignored]) if ignored else bundle)
             accent_readiness.require_before_render(included, config)
             prepare_accents(included, config, config_path)
+            from .reference_levels import review_book
+            review_book(bundle, config, notify=lambda message: print(message, file=sys.stderr))
         plan = make_plan(bundle, config)
         collective = plan.get("collective_voices", {"cast": [], "proposed": [], "lane_takes": 0})
         if args.command == "plan":

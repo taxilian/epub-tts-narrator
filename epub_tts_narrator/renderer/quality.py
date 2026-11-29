@@ -107,6 +107,9 @@ def validation_key(expected_text: str, verifier, policy: dict | None = None, *,
     }
     if purpose == "reference":
         identity["reference_variation_version"] = REFERENCE_VARIATION_VERSION
+        # Voice samples only: a chapter take's key never changes with the noise check.
+        from .reference_levels import MIN_NOISE_MARGIN_DB, VERSION as LEVELS_VERSION
+        identity["reference_noise"] = {"version": LEVELS_VERSION, "min_margin_db": MIN_NOISE_MARGIN_DB}
         reference_review = getattr(verifier, "reference_phonetic_review_identity", None)
         if reference_review is not None:
             identity["reference_phonetic_review"] = reference_review
@@ -1204,6 +1207,18 @@ def _checked_audio_report(path, expected_text: str, verifier,
     reasons.extend(acoustic)
     if reasons:
         return report
+    if purpose == "reference":
+        # Drama 3 copies a voice sample's background noise into every line in that voice.
+        from .reference_levels import REASON as NOISE, measure_file, noisy
+        try:
+            noise = measure_file(path)
+        except (OSError, EOFError, ValueError, wave.Error):
+            noise = None
+        if noise is not None:
+            metrics["noise"] = noise
+        if noisy(noise):
+            reasons.append(NOISE)
+            return report
     if purpose == "speech":
         # A steady high-pitched tone over the voice (steady_tone): rejected
         # before recognition, and so never heard by later takes as history.
