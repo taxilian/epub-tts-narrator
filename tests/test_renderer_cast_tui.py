@@ -47,6 +47,15 @@ class CastAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("A calm voice for Ava.", detail)
             self.assertEqual(self.app.query_one("#takes", DataTable).row_count, 2)
 
+    async def test_both_sides_of_a_shared_voice_are_marked_in_the_list(self):
+        async with self.app.run_test(size=(160, 45)) as pilot:
+            await self.settle(pilot)
+            table = self.app.query_one("#voices", DataTable)
+            self.assertTrue(str(table.get_row("v-fay")[0]).endswith("⇄"))
+            self.assertTrue(str(table.get_row("v-ava")[0]).endswith("⇄"))
+            self.assertFalse(str(table.get_row("v-ben")[0]).endswith("⇄"))
+            self.assertIn("uses Ava's voice", str(table.get_row("v-fay")[2]))
+
     async def test_playing_never_closes_the_screen_and_a_missing_voice_is_easy_to_spot(self):
         def broken(path):
             raise KeyError("reference_audio")  # any unexpected failure while starting playback

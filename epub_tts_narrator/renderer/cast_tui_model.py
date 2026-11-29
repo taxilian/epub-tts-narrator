@@ -92,6 +92,25 @@ def voice_status(row, active=None):
     return "accepted", ""
 
 
+def voice_users(row, rows):
+    """The other rows speaking with ``row``'s own recording (they share it: casting ``d``)."""
+    if canonical(row) != row["voice_id"]:
+        return []
+    return [other for other in rows if other["voice_id"] != row["voice_id"] and canonical(other) == row["voice_id"]]
+
+
+def share_note(row, rows):
+    """What the list says about a shared voice: whose recording it uses, or who else uses its own; else ''."""
+    if canonical(row) != row["voice_id"]:
+        target = next((other for other in rows if other["voice_id"] == canonical(row)), None)
+        return f"uses {label(target) if target else canonical(row)}'s voice"
+    users = voice_users(row, rows)
+    return f"also voices {', '.join(label(other) for other in users)}" if users else ""
+
+
+SHARED_MARK = " ⇄"  # after a name in the list: this voice's recording is shared
+
+
 def next_status_filter(current):
     index = STATUS_FILTERS.index(current) if current in STATUS_FILTERS else 0
     return STATUS_FILTERS[(index + 1) % len(STATUS_FILTERS)]
@@ -103,7 +122,7 @@ class CastFilter:
     status: str | None = None
     by_status: bool = False
 
-    def matches(self, row, status):
+    def matches(self, row, status, shared=""):
         if self.status is not None and status != self.status:
             return False
         words = self.text.casefold().split()
@@ -111,7 +130,8 @@ class CastFilter:
             return True
         from .character_notes import summary
         haystack = " ".join([label(row), row["voice_id"], *row.get("characters", []),
-                             row.get("description", ""), summary(row.get("notes"))]).casefold()
+                             row.get("description", ""), summary(row.get("notes")),
+                             shared]).casefold()
         return all(word in haystack for word in words)
 
 
@@ -165,16 +185,16 @@ def detail_sections(row, rows, status, note):
     """``[(title, text, key)]`` describing one voice; ``key`` names the edit key or ''."""
     by_id = {other["voice_id"]: other for other in rows}
     derived = bool(row.get("derived_from"))
-    users = [label(other) for other in rows
-             if other["voice_id"] != row["voice_id"] and canonical(other) == canonical(row)
-             and canonical(row) == row["voice_id"]]
+    users = [label(other) for other in voice_users(row, rows)]
     if canonical(row) != row["voice_id"]:
         target = by_id.get(canonical(row))
-        sharing = "Uses the voice of " + (label(target) if target else canonical(row))
+        sharing = ("Uses the voice of " + (label(target) if target else canonical(row))
+                   + ": its takes are that voice's (D stops sharing)")
     elif users:
-        sharing = "Used by " + "; ".join(users)
+        sharing = "Also the voice of " + "; ".join(users) + ": a new accepted take changes theirs too"
     else:
         sharing = "Not shared"
+    shared = sharing != "Not shared"
     source = row.get("sample_source") or {}
     if source.get("kind") == "book_excerpt":
         script_source = "From " + str(source.get("chapter_title") or "the book")
@@ -199,6 +219,7 @@ def detail_sections(row, rows, status, note):
     conflict = "" if derived else description_conflict(row.get("prompt", ""), notes)
     sections = [
         ("Status", status + (f" — {note}" if note else ""), ""),
+        *([("Shared", sharing, "d")] if shared else []),
         ("Voice ID", row["voice_id"], ""),
         ("Characters", ", ".join(row.get("characters", [])) or "—", ""),
         ("Your notes", "(the group's notes: add them to the group)" if row.get("member_of") else notes_text,
@@ -216,7 +237,7 @@ def detail_sections(row, rows, status, note):
                   "description": " (from the voice description)"}.get(row.get("accent_source"), "")
          + (f"; suggested: {row['accent_suggestion']}" if row.get("accent_suggestion")
             and row.get("accent_suggestion") != row.get("accent") else ""), "A"),
-        ("Sharing", sharing, "d"),
+        *([] if shared else [("Sharing", sharing, "d")]),
         ("Reference clips", clip_text, "c"),
         *([("Several voices", ensemble_text(row, by_id), "C")] if ensemble_text(row, by_id) else []),
     ]
@@ -396,8 +417,13 @@ class CastController:
         result = []
         for row in self._rows:
             status, note = voice_status(row, active)
-            result.append((row, status, "; ".join(part for part in (group_note(row, by_id), note) if part)))
-        result = [item for item in result if self.filter.matches(item[0], item[1])]
+            shared = share_note(row, self._rows)
+            if status == "shared":
+                note = ""   # the share note says whose voice, by name
+            note = "; ".join(part for part in (group_note(row, by_id), shared, note) if part)
+            # The text filter also finds a voice by whom it shares with.
+            if self.filter.matches(row, status, shared):
+                result.append((row, status, note))
         if self.filter.by_status:
             result.sort(key=lambda item: (STATUSES.index(item[1]), label(item[0]).casefold()))
             return result

@@ -21,7 +21,8 @@ from epub_tts_narrator.tui_widgets import (
 )
 
 from . import playback_speed
-from .cast_tui_model import DESIGNERS, FIELDS, STATUS_FILTERS, CastController, candidate_rows, label, next_status_filter
+from .cast_tui_model import (DESIGNERS, FIELDS, SHARED_MARK, STATUS_FILTERS, CastController, candidate_rows, label,
+                             next_status_filter, share_note)
 
 
 STATUS_STYLES = {
@@ -333,7 +334,9 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
         self.sub_title = summary
         # A group's voices are listed under it, indented (sorted by status, each stands alone).
         indent = "" if controller.filter.by_status else "  └ "
-        visible = [(row, (indent if row.get("member_of") else "") + label(row), status,
+        # A voice whose recording is shared (it uses another's, or others use its own) is marked by name.
+        visible = [(row, (indent if row.get("member_of") else "") + label(row)
+                    + (SHARED_MARK if share_note(row, controller.rows) else ""), status,
                     note.splitlines()[0] if note else "")
                    for row, status, note in controller.visible()]
         table = self.query_one("#voices", DataTable)

@@ -6,7 +6,7 @@ from epub_tts_narrator.renderer.cast_tui_model import (
     STATUS_FILTERS, CastController, candidate_rows, next_status_filter, voice_status,
 )
 from epub_tts_narrator.tui_jobs import FAILED, QUEUED, RUNNING
-from cast_tui_fixtures import FakePlayer, FakeSession, cast_rows
+from cast_tui_fixtures import FakePlayer, FakeSession, cast_rows, voice_row
 
 
 class StatusTests(unittest.TestCase):
@@ -56,7 +56,7 @@ class ControllerTests(unittest.TestCase):
 
     def test_text_and_status_filters_combine_and_sorting_puts_attention_first(self):
         self.controller.filter.text = "ava"
-        self.assertEqual(self.visible_ids(), ["v-ava", "v-ava-old"])
+        self.assertEqual(self.visible_ids(), ["v-ava", "v-fay", "v-ava-old"], "Fay uses Ava's voice")
         self.controller.filter.text = ""
         self.controller.filter.status = "missing"
         self.assertEqual(self.visible_ids(), ["v-ben"])
@@ -69,13 +69,31 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(sections["Voice description"], ("A calm voice for Ava.", "e"))
         self.assertEqual(sections["Audition script"][1], "s")
         self.assertEqual(sections["Speech traits"], ("(none)", "t"))
-        self.assertEqual(sections["Sharing"], ("Used by Fay", "d"))
+        self.assertEqual(sections["Shared"], ("Also the voice of Fay: a new accepted take changes theirs too", "d"))
         self.assertEqual(sections["Reference clips"], ("3 (default)", "c"))
         derived = {title: value for title, value, _ in self.controller.details(self.row("v-ava-old"))}
         self.assertIn("Clone direction", derived)
         self.assertEqual(derived["Derived from"], "v-ava")
         shared = {title: value for title, value, _ in self.controller.details(self.row("v-fay"))}
-        self.assertEqual(shared["Sharing"], "Uses the voice of Ava")
+        self.assertTrue(shared["Shared"].startswith("Uses the voice of Ava"))
+
+    def test_a_shared_voice_is_named_in_the_list_on_both_sides_and_found_by_the_other_name(self):
+        notes = {row["voice_id"]: note for row, _, note in self.controller.visible()}
+        self.assertEqual(notes["v-fay"], "uses Ava's voice")
+        self.assertIn("also voices Fay", notes["v-ava"])
+        self.assertTrue(self.controller.details(self.row("v-ava"))[1][1].startswith("Also the voice of Fay"),
+                        "the owner's details say so right under its status")
+        self.controller.filter.text = "ava"
+        self.assertIn("v-fay", self.visible_ids(), "the filter finds Fay by the voice she uses")
+
+    def test_a_shared_voice_with_no_take_yet_still_says_whose_it_is(self):
+        session = FakeSession([voice_row("v-ava", "Ava"), voice_row("v-fay", "Fay", canonical="v-ava")])
+        controller = CastController(session, FakePlayer(), config_path="config.toml", describe_error=str)
+        self.addCleanup(controller.close)
+        controller.refresh()
+        notes = {row["voice_id"]: (status, note) for row, status, note in controller.visible()}
+        self.assertEqual(notes["v-fay"][0], "missing")
+        self.assertTrue(notes["v-fay"][1].startswith("uses Ava's voice"))
 
     def test_takes_list_marks_the_accepted_one_and_counts_joined_clips(self):
         takes = candidate_rows(self.row("v-ava"))
