@@ -229,7 +229,7 @@ MODE_WORDS = {
     "single": "one voice (the group's own)",
     "unison": "all together, the same words at once",
     "alternate": "taking turns, one voice per line",
-    "pool": "one voice for each unnamed member who speaks",
+    "pool": "each unnamed member keeps their own voice through a chapter",
     "staggered": "the same words, voices entering one after another",
     "layered": "one clear voice with the others under it",
 }
@@ -252,7 +252,7 @@ def group_note(row, rows_by_id):
 
 
 def ensemble_text(row, rows_by_id):
-    """What the details panel says about a group: a person's ensemble, else analysis's proposal."""
+    """What the details panel says about a group: its ensemble (analysis's or a person's), else the proposal."""
     chosen, group = row.get("ensemble"), row.get("group")
     if row.get("member_of"):
         lead = rows_by_id.get(row["member_of"])
@@ -263,8 +263,9 @@ def ensemble_text(row, rows_by_id):
             return "Kept as one voice (you chose; C changes it)"
         names = [label(rows_by_id[member]) if member in rows_by_id else member for member in chosen["members"]]
         mix = f", mixed {chosen['mix']}" if chosen.get("mix") else ""
+        by = " (set up by the analysis; C changes it or keeps it as one voice)" if chosen.get("basis") == "analysis" else ""
         return (f"{1 + len(chosen['members'])} voices, {MODE_WORDS[chosen['mode']]}{mix}: this voice, "
-                + ", ".join(names))
+                + ", ".join(names) + by)
     if group:
         quote = next((item["quote"] for item in group.get("evidence", [])), "")
         count = group.get("proposed_voices")

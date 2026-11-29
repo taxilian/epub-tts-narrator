@@ -637,7 +637,7 @@ def main(argv=None, *, in_shell=False):
                                              instructions=args.instructions), "narrators"):
                 original = _completed_directory(directory)[0]
                 original_manifest_hash = hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest()
-            # Groups the tags show (a chorus, a crowd) are proposed; a person casts them (cast C).
+            # Groups the tags show (a chorus, a crowd) are proposed, then set up below (cast C changes them).
             check("groups")
             from .group_proposals import review_groups
             if free(lambda: review_groups(directory, progress), "groups"):
@@ -649,6 +649,11 @@ def main(argv=None, *, in_shell=False):
                                                      recheck_cache=fresh("group-tags")), "groups")
             done("group-tags")
             if changed:
+                original = _completed_directory(directory)[0]
+                original_manifest_hash = hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest()
+            # Proposed groups are set up as several voices, like the rest of the casting (cast C changes them).
+            from .group_setup import set_up_groups
+            if free(lambda: set_up_groups(directory, config, provider_client, progress), "groups"):
                 original = _completed_directory(directory)[0]
                 original_manifest_hash = hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest()
             # A line several of the scene's characters say together ("the voices all shouted") is given to all of them.
@@ -1060,6 +1065,12 @@ def main(argv=None, *, in_shell=False):
                     from .author_review import review_author
                     _when_free(lambda: review_author(args.output, config, provider_client, progress),
                                "who wrote the book")
+                    # Its proposed groups are set up as several voices, as the checks would.
+                    from .group_setup import set_up_groups, unset_groups
+                    if unset_groups(document) and _when_free(
+                            lambda: set_up_groups(args.output, config, provider_client, progress), "the groups' voices"):
+                        from .analysis_directory import _completed_directory
+                        document = _completed_directory(args.output)[0]
                     return with_name_tags(args.output, config, _speaker_completion_status(document))
                 # The checks a rerun makes run now, once, so one analyze is enough to trust.
                 return with_name_tags(args.output, config, resume_book(args.output, config, after_fresh=True))

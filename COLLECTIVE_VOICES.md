@@ -147,7 +147,7 @@ Scope: the narrator read (the default strategy), like voice changes. Consensus-p
    - "half of them / some of them" → a `members` subset;
    - "a murmur as of many voices" before one named speaker → that speaker's group, `layered`.
    A cue applies only when its subject is the line's own speaker. Narration that merely mentions a crowd is not a cue. These are the same subject rules `speech_cues` already enforces.
-3. **Proposed mode.** `group.proposed_mode` is the mode of the group's strongest-evidence lines. Per-line overrides are written only where a line's own tag differs from it. Both stay inert until a person adds an `ensemble` to the group's voice.
+3. **Proposed mode.** `group.proposed_mode` is the mode of the group's strongest-evidence lines. Per-line overrides are written only where a line's own tag differs from it. Analysis then sets the group up (`group_setup`, §10).
 4. **Ad-hoc unison of named characters** stays `id&id` → `simultaneous_speakers`, with its existing evidence rule.
 5. **Rerun review.** `analyze BOOK` adds a group check beside `cast_review`/`gender_review` (`group_review.review_groups`). It looks at:
    - every group entry without confirmed evidence;
@@ -215,7 +215,7 @@ Every lane still says the complete segment text. Partial echoes (repeating only 
   - convert to `single`, which records the decision so it is never proposed again (the same keep-apart idea as `cast-review.json`).
 - **New pool voices are designed separately** (decided), each through normal casting. Each is designed from the group's description with its own varied traits (age, pitch, texture, pace) and the group's accent, and the person picks among takes as for any voice. Voices are never cloned from a sibling. Clones would sound alike (the voice-convergence findings say Drama 3 cloning separates voices weakly), and `derived_from` means *the same person changed*. A casting-batch job designs a group's members together, so a crowd of 8 is one batch. The designer gets the varied traits of the members already designed, to keep them apart.
 - **Accents.** `accent_assignment` treats a group's pool voices as one origin group by default.
-- Every change is a voice choice and so a person's. The analysis proposal (`group`) stays a proposal until a person confirms it, and saves go through `analysis_revision` with a new scope `ensembles` (receipt-bound, descendant rebinding).
+- Analysis sets up the groups it proposes (`ensemble.basis: "analysis"`, §10); every change after that is a person's, and saves go through `analysis_revision` with a new scope `ensembles` (receipt-bound, descendant rebinding).
 
 **`review-ui`**
 
@@ -301,7 +301,7 @@ Rendering is blocked, with a message naming the group and what is missing, when:
 - a per-line `members` override names a voice outside the ensemble;
 - `pool`/`alternate` cannot resolve a member.
 
-An unconfirmed proposal (a `group` whose voice has no `ensemble`) does **not** block. Until a person confirms it in the cast screen, the group renders in its own voice (today's behaviour), and `plan`/`render` list "N groups proposed, not confirmed". That matters because pool voices are new voices, and only a person creates voices. Confirming is what makes lane modes and pool voices take effect. Declining records `ensemble: {members: [], mode: "single", basis: "user"}` (the one case with no further members) and is never proposed again. Analysis never creates pool voice records itself, only the proposal (size, mode, cues).
+*Superseded (2026-11-28): analysis now sets up the groups it proposes, so a proposal without an ensemble exists only in books analysed before; the next `analyze BOOK` sets it up (§10).* An unconfirmed proposal (a `group` whose voice has no `ensemble`) does **not** block. Until a person confirms it in the cast screen, the group renders in its own voice (today's behaviour), and `plan`/`render` list "N groups proposed, not confirmed". That matters because pool voices are new voices, and only a person creates voices. Confirming is what makes lane modes and pool voices take effect. Declining records `ensemble: {members: [], mode: "single", basis: "user"}` (the one case with no further members) and is never proposed again. Analysis never creates pool voice records itself, only the proposal (size, mode, cues).
 
 ### 6.3 Verification
 
@@ -417,3 +417,4 @@ Differs from the plan above:
 - Promotion of a pool voice to a named character uses voice sharing (`d`), not a format change. A later book carries pool voices only when the group itself returns.
 - Murmur beds are mixed in local chapter composition; a remote chapter service renders without them and says so.
 - The plain (curses) `review-ui` shows group and murmur details but changes them only in the full-screen view.
+- **Analysis sets up its proposals (2026-11-28, `group_setup.py`).** Owner decision: a proposed group is set up at analysis like the rest of the casting (`ensemble.basis: "analysis"`, pool voices with model descriptions), in the `analyze BOOK` groups step and after a fresh read. A pool's count is the most distinct `slot`s one chapter names. Analysis redoes its own setup when it no longer matches what it would choose; a person's setup or `single` decline is final. The cast screen suggests the same count (`ensemble_command.view`).

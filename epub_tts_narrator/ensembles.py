@@ -4,10 +4,12 @@ Identity and sound are kept apart:
 
 * ``cast.characters[i].group`` is analysis's (or a person's) statement that a
   character is a group, with the source's words for its size. It is a
-  proposal only: nothing is rendered differently because of it.
-* ``cast.voices[i].ensemble`` is a person's casting choice: the group's own
+  proposal: analysis then sets up its ensemble (``group_setup``).
+* ``cast.voices[i].ensemble`` is the group's casting: the group's own
   voice (its recording is the *lead*, the first lane) plus further member
-  voices, a default mode and a mix recipe. Only a person writes it.
+  voices, a default mode and a mix recipe. Analysis sets up the groups it
+  proposes (``basis: "analysis"``, ``group_setup``); a person's change or
+  decline (``mode: single``, always ``basis: "user"``) replaces it for good.
 * ``cast.voices[i].member_of`` marks a *pool voice*: a voice designed for one
   group, belonging to no character.
 * ``segments[i].ensemble`` is a per-line override backed by the line's own tag
@@ -33,6 +35,8 @@ DEFAULT_RECIPES = {"unison": "loose", "staggered": "babble", "layered": "lead"}
 # ``simultaneous_speakers`` of named characters: a small fixed choice.
 SIMULTANEOUS_MODES = {"unison": "tight", "staggered": "babble", "layered": "lead"}
 GROUP_BASES = ("analysis", "user")
+# Analysis sets up the groups it proposes (``group_setup``); a person changes or declines them.
+ENSEMBLE_BASES = ("analysis", "user")
 LINE_BASES = ("explicit", "context", "user")
 
 
@@ -150,8 +154,9 @@ def validate_voices(check, voices: list[dict[str, Any]], voice_index: dict[str, 
                     check.error(f"{at}.members[{j}]", "an ensemble member cannot itself be an ensemble")
             if "mix" in value:
                 check.choice(value["mix"], set(RECIPES), f"{at}.mix")
-            if value.get("basis") != "user":
-                check.error(f"{at}.basis", "must be user: only a person sets up an ensemble")
+            check.choice(value.get("basis"), set(ENSEMBLE_BASES), f"{at}.basis")
+            if mode_ok and value["mode"] == "single" and value.get("basis") != "user":
+                check.error(f"{at}.basis", "must be user: only a person keeps a group as one voice")
         if "member_of" in voice:
             at = f"{path}.member_of"
             owner = voice["member_of"]
@@ -212,7 +217,7 @@ def _without(record: dict[str, Any], keys) -> dict[str, Any]:
 
 
 def validate_ensemble_revision(document: dict[str, Any], candidate: dict[str, Any]) -> list[str]:
-    """Check a person's ensemble revision; return the pool voices it adds.
+    """Check an ensemble revision (a person's, or analysis setting up its groups); return the pool voices it adds.
 
     Allowed: set, change or remove a voice's ``ensemble``; add pool voices
     (``member_of``) or remove ones no ensemble lists any more; set, change or

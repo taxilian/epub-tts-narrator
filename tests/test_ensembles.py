@@ -56,10 +56,13 @@ class EnsembleFormatTests(unittest.TestCase):
         lead = next(voice for voice in document["cast"]["voices"] if voice["id"] == "voice_chorus")
         self.assertEqual(lanes_of(lead), ["voice_chorus", *members])
 
-    def test_only_a_person_sets_up_an_ensemble(self):
-        document, _, _ = group_document(ensemble={"members": ["voice_chorus_1"], "mode": "unison",
-                                                  "basis": "analysis"})
-        self.assertTrue(any("ensemble.basis" in error for error in validate_document(document)))
+    def test_analysis_sets_up_an_ensemble_but_only_a_person_keeps_a_group_as_one_voice(self):
+        document, _, _ = group_document(ensemble={"members": ["voice_chorus_1", "voice_chorus_2"],
+                                                  "mode": "unison", "basis": "analysis"})
+        self.assertEqual(validate_document(document), [])
+        for basis, mode, members in (("model", "unison", ["voice_chorus_1"]), ("analysis", "single", [])):
+            document, _, _ = group_document(ensemble={"members": members, "mode": mode, "basis": basis})
+            self.assertTrue(any("ensemble.basis" in error for error in validate_document(document)), basis)
 
     def test_ensemble_rules(self):
         cases = {

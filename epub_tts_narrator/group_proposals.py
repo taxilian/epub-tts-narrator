@@ -23,8 +23,8 @@ overrides with the tag as evidence: ``lanes`` for "half of them" / "several of
 them", ``mode`` where one line differs, and pool ``slot``s ("one of the others"
 opens a new individual; "the Dryad" or "she" right after keeps the same one).
 
-A proposal renders nothing differently until a person casts the group's
-ensemble; characters that already have a group, and lines that already have an
+``group_setup`` then sets the proposal up as the group's ensemble (cast ``C``
+changes it); characters that already have a group, and lines that already have an
 override, are never touched. Deterministic and idempotent. Stdlib only.
 """
 
@@ -357,7 +357,7 @@ def review_groups(directory, progress=print):
 
     Published through ``analysis_revision`` scope ``group-proposals``, which
     accepts only new analysis groups and new line cues. Proposals change no
-    rendering; the cast screen (``C``) is where a person casts or declines them.
+    rendering; ``group_setup.set_up_groups`` sets them up next, and the cast screen (``C``) changes or declines them.
     """
     import hashlib
     from pathlib import Path
@@ -375,5 +375,5 @@ def review_groups(directory, progress=print):
     shown = ", ".join(groups[:6]) + (f" and {len(groups) - 6} more" if len(groups) > 6 else "")
     if groups:
         progress(f"The book's tags show {len(groups)} group(s) that could be heard as several voices: {shown}. "
-                 "They speak in their own voice until you set them up in the cast screen (C).")
+                 "They are set up as several voices next; the cast screen (C) changes that.")
     return True

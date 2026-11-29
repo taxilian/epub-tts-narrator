@@ -1,0 +1,206 @@
+"""Analysis sets up the groups it proposes as several voices; the cast screen suggests the same count."""
+
+from copy import deepcopy
+from pathlib import Path
+import tempfile
+import unittest
+
+from epub_tts_narrator.analysis_directory import _completed_directory, fresh_registry, publish_directory
+from epub_tts_narrator.cli import export_bundle
+from epub_tts_narrator.contracts import validate_document
+from epub_tts_narrator.group_setup import describe, pool_speakers, set_up, set_up_groups, suggested_voices
+from epub_tts_narrator.pipeline import fingerprint
+from epub_tts_narrator.renderer.bundle import load_bundle, make_plan
+from epub_tts_narrator.renderer.ensemble_command import apply, plan_decline, view
+from epub_tts_narrator.series import link_analysis
+from shared_fixtures import renderer_config
+from test_character_merge import AUDITION, build
+
+# Three separate Dryads speak in one chapter: "one of", "another" and "another" open slots 1–3,
+# and "the Dryad" right after the second keeps hers.
+PARAGRAPHS = [
+    [("Mara waved. ", None), ("“Hello,” ", "mara"), ("she said.", None)],
+    [("“A boy!” ", "dryads"), ("one of the Dryads squealed.", None)],
+    [("“Let me see,” ", "dryads"), ("another giggled.", None)],
+    [("“Mine,” ", "dryads"), ("the Dryad insisted.", None)],
+    [("“No, mine,” ", "dryads"), ("another one said.", None)],
+]
+SLOTS = {"b2:0": 1, "b3:0": 2, "b4:0": 2, "b5:0": 3}
+
+
+def group(mode="pool", voices=None):
+    return {"size": None, "scale": "several", "members": [], "proposed_voices": voices, "proposed_mode": mode,
+            "basis": "analysis", "evidence": [{"block_id": "b2", "quote": "one of the Dryads squealed."}]}
+
+
+def book(mode="pool", voices=None, slots=True):
+    document = build("dryad-book", "The Dryads", [("mara", "Mara", ()), ("dryads", "Dryad girls", ())], PARAGRAPHS)
+    dryads = next(item for item in document["cast"]["characters"] if item["id"] == "dryads")
+    dryads["group"] = group(mode, voices)
+    for row in document["segments"]:
+        if slots and row["id"] in SLOTS:
+            tag = document["source"]["blocks"][int(row["block_id"][1:]) - 1]["text"][len(row["text"]):]
+            row["ensemble"] = {"slot": SLOTS[row["id"]], "basis": "explicit",
+                               "evidence": [{"block_id": row["block_id"], "quote": tag}]}
+    return document
+
+
+class Requests:
+    """Answers every voice description request; records what it was asked."""
+
+    def __init__(self):
+        self.asked = []
+
+    def run(self, system, payload, validate, cancelled=None):
+        self.asked.append(payload)
+        number = payload["group_voice"]["voice"]
+        return validate({"description": f"Female, young, voice {number} of the Dryads, airy and distinct.",
+                         "reason": "Told apart from the others."})
+
+
+class SettingUpTests(unittest.TestCase):
+    def test_a_pool_is_given_one_voice_for_each_individual_a_chapter_names(self):
+        document = book()
+        dryads = document["cast"]["characters"][1]
+        self.assertEqual(pool_speakers(document, dryads["voice_id"]), 3)
+        self.assertEqual(suggested_voices(document, dryads), 3, "the slots, not the scale's four")
+        candidate, done = set_up(document)
+        self.assertEqual(validate_document(candidate), [])
+        lead = next(voice for voice in candidate["cast"]["voices"] if voice["id"] == dryads["voice_id"])
+        self.assertEqual(lead["ensemble"], {"members": ["v_dryads-pool-2", "v_dryads-pool-3"], "mode": "pool",
+                                            "basis": "analysis"})
+        pool = [voice for voice in candidate["cast"]["voices"] if voice.get("member_of") == dryads["voice_id"]]
+        self.assertEqual(len({voice["description"] for voice in pool}), 2, "each pool voice is described apart")
+        self.assertEqual(done, [("Dryad girls", 3, "pool", ("v_dryads-pool-2", "v_dryads-pool-3"), None)])
+
+    def test_slots_are_counted_per_chapter_since_a_voice_is_kept_only_within_one(self):
+        document = book()
+        for block in document["source"]["blocks"][3:]:
+            block["chapter_id"] = "ch2"   # slots 2 and 3 in a later chapter, slot 1 alone in the first
+        self.assertEqual(pool_speakers(document, "v_dryads"), 2)
+
+    def test_without_slots_the_count_comes_from_the_tags_size_or_scale(self):
+        document = book(slots=False)
+        self.assertEqual(suggested_voices(document, document["cast"]["characters"][1]), 4, "the scale several")
+        self.assertEqual(suggested_voices(document, {"voice_id": "v_dryads", "group": group("unison", 6)}), 6)
+        self.assertEqual(suggested_voices(document, {"voice_id": "v_dryads", "group": group("unison", 12)}), 8)
+        unsized = group("pool") | {"scale": None}
+        self.assertEqual(suggested_voices(document, {"voice_id": "v_dryads", "group": unsized}), 3)
+
+    def test_a_persons_ensemble_or_decline_is_never_set_up_again_and_it_is_idempotent(self):
+        once, _ = set_up(book())
+        twice, done = set_up(once)
+        self.assertEqual((twice, done), (once, []))
+        declined = book()
+        declined["cast"]["voices"][2]["ensemble"] = {"members": [], "mode": "single", "basis": "user"}
+        self.assertEqual(set_up(declined)[1], [])
+
+    def test_a_broken_analysis_setup_is_redone_keeping_the_pool_voices_it_still_needs(self):
+        once, _ = set_up(book())
+        lead = next(voice for voice in once["cast"]["voices"] if voice["id"] == "v_dryads")
+        pool_2 = next(voice for voice in once["cast"]["voices"] if voice["id"] == "v_dryads-pool-2")
+        pool_2["description"] = "Female, young, the second Dryad as cast."
+        cases = {
+            "count": ({"members": ["v_dryads-pool-2"], "mode": "pool"}, "2 voices instead of 3"),
+            "mode": ({"members": ["v_dryads-pool-2", "v_dryads-pool-3"], "mode": "unison"}, "unison instead of pool"),
+            "stranger": ({"members": ["v_dryads-pool-2", "v_mara"], "mode": "pool"}, "another character's voice among its pool voices"),
+        }
+        for name, (setup, why) in cases.items():
+            with self.subTest(name):
+                broken = deepcopy(once)
+                voices = broken["cast"]["voices"]
+                next(voice for voice in voices if voice["id"] == "v_dryads")["ensemble"] = dict(setup, basis="analysis")
+                broken["cast"]["voices"] = [voice for voice in voices if voice["id"] in
+                                            {"vn", "v_mara", "v_dryads", *setup["members"]}]
+                self.assertEqual(validate_document(broken), [], "valid, only not what analysis sets up")
+                fixed, done = set_up(broken)
+                self.assertEqual(validate_document(fixed), [])
+                self.assertEqual([(item[0], item[4]) for item in done], [("Dryad girls", why)])
+                fixed_lead = next(voice for voice in fixed["cast"]["voices"] if voice["id"] == "v_dryads")
+                self.assertEqual(fixed_lead["ensemble"], lead["ensemble"])
+                kept = next(voice for voice in fixed["cast"]["voices"] if voice["id"] == "v_dryads-pool-2")
+                self.assertEqual(kept["description"], "Female, young, the second Dryad as cast.")
+                self.assertEqual(set_up(fixed)[1], [], "fixed once")
+
+    def test_a_persons_setup_is_theirs_even_when_analysis_would_choose_another(self):
+        once, _ = set_up(book())
+        chosen = deepcopy(once)
+        lead = next(voice for voice in chosen["cast"]["voices"] if voice["id"] == "v_dryads")
+        lead["ensemble"] = {"members": ["v_dryads-pool-2", "v_dryads-pool-3"], "mode": "unison", "basis": "user"}
+        self.assertEqual(set_up(chosen), (chosen, []))
+
+    def test_only_a_person_keeps_a_group_as_one_voice(self):
+        document = book()
+        document["cast"]["voices"][2]["ensemble"] = {"members": [], "mode": "single", "basis": "analysis"}
+        self.assertTrue(any("only a person keeps a group as one voice" in error
+                            for error in validate_document(document)))
+
+    def test_the_model_describes_the_new_voices_so_they_sound_apart(self):
+        candidate, done = set_up(book())
+        requests = Requests()
+        described = describe(candidate, done[0][3], requests)
+        self.assertEqual(sorted(payload["group_voice"]["voice"] for payload in requests.asked), [2, 3])
+        pool = {voice["id"]: voice["description"] for voice in described["cast"]["voices"] if voice.get("member_of")}
+        self.assertEqual(pool["v_dryads-pool-2"], "Female, young, voice 2 of the Dryads, airy and distinct.")
+        self.assertEqual(validate_document(described), [])
+
+
+class SavedBookTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.path = Path(temporary.name).resolve() / "book"
+        linked = link_analysis(book(), fresh_registry(self.path))
+        linked["provenance"]["voice_samples"] = {
+            "version": 1, "source_fingerprint": fingerprint(linked["source"]),
+            "cast_fingerprint": fingerprint(linked["cast"]),
+            "scripts": {voice["id"]: deepcopy(AUDITION) for voice in linked["cast"]["voices"]}, "samples": {}}
+        publish_directory(linked, fresh_registry(self.path), self.path, export_bundle)
+        self.dryads = next(item for item in linked["cast"]["characters"] if item["name"] == "Dryad girls")["voice_id"]
+        self.config = {"provider": {"model": None}, "analysis": {}}
+
+    def test_the_cast_screen_suggests_the_same_count_before_it_is_set_up(self):
+        self.assertEqual(view(load_bundle(self.path), self.dryads)["voices"], 3)
+
+    def test_rerunning_analyze_sets_the_group_up_and_each_individual_keeps_a_voice(self):
+        said = []
+        self.assertTrue(set_up_groups(self.path, self.config, lambda settings: None, said.append))
+        self.assertFalse(set_up_groups(self.path, self.config, lambda settings: None, said.append))
+        lead = next(voice for voice in _completed_directory(self.path)[0]["cast"]["voices"]
+                    if voice["id"] == self.dryads)
+        self.assertEqual((lead["ensemble"]["mode"], len(lead["ensemble"]["members"])), ("pool", 2))
+        self.assertTrue(any("Set up Dryad girls as 3 voices (pool)" in line for line in said))
+        plan = make_plan(load_bundle(self.path), renderer_config())
+        heard = {chunk["segment"]["id"]: chunk["ensemble"]["performers"][0]["voice_id"]
+                 for chapter in plan["chapters"] for chunk in chapter["chunks"] if chunk.get("ensemble")}
+        self.assertEqual(len({heard["b2:0"], heard["b3:0"], heard["b5:0"]}), 3, "three individuals, three voices")
+        self.assertEqual(heard["b3:0"], heard["b4:0"], "the Dryad who goes on speaking keeps her voice")
+
+    def test_a_person_can_change_it_or_keep_the_group_as_one_voice(self):
+        set_up_groups(self.path, self.config, lambda settings: None, lambda _: None)
+        self.assertEqual(view(load_bundle(self.path), self.dryads)["voices"], 3)
+        apply(plan_decline(load_bundle(self.path), self.dryads), progress=lambda _: None)
+        document = _completed_directory(self.path)[0]
+        self.assertFalse(any(voice.get("member_of") for voice in document["cast"]["voices"]))
+        self.assertFalse(set_up_groups(self.path, self.config, lambda settings: None, lambda _: None))
+
+    def test_rerunning_analyze_redoes_a_broken_setup_it_made(self):
+        from epub_tts_narrator.analysis_revision import revise_directories
+        set_up_groups(self.path, self.config, lambda settings: None, lambda _: None)
+        broken = _completed_directory(self.path)[0]
+        lead = next(voice for voice in broken["cast"]["voices"] if voice["id"] == self.dryads)
+        lead["ensemble"]["members"] = lead["ensemble"]["members"][:1]
+        broken["cast"]["voices"] = [voice for voice in broken["cast"]["voices"]
+                                    if voice.get("member_of") != self.dryads or voice["id"] in lead["ensemble"]["members"]]
+        revise_directories({self.path: broken}, scope="ensembles", progress=lambda _: None)
+        said = []
+        self.assertTrue(set_up_groups(self.path, self.config, lambda settings: None, said.append))
+        self.assertTrue(any("Redid Dryad girls's setup (it had 2 voices instead of 3) as 3 voices" in line
+                            for line in said), said)
+        lead = next(voice for voice in _completed_directory(self.path)[0]["cast"]["voices"]
+                    if voice["id"] == self.dryads)
+        self.assertEqual(len(lead["ensemble"]["members"]), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

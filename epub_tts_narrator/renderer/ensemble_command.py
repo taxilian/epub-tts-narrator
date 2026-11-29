@@ -1,15 +1,18 @@
 """A person sets up, changes or declines a group's ensemble (``COLLECTIVE_VOICES.md`` §5.5).
 
 The cast screen (``cast_tui``) drives this; nothing here runs on its own and
-nothing chooses for the person. A plan is computed from the book as saved, so
+nothing chooses for the person. (Analysis sets up the groups it proposes first,
+``group_setup``; a person's change here replaces that.) A plan is computed from the book as saved, so
 publication can refuse a book that changed meanwhile (manifest receipts):
 
 * ``plan_ensemble``: the group's own voice stays the lead; ``voices`` is the
-  total count a person chose (2–8, the proposal is only the default), filled
-  by named characters' voices the person picked, then by pool voices. Pool
-  voices already in the ensemble are kept in order; new ones get stable IDs
-  and a description that is the group's with one varied trait each, so each
-  is designed separately (never cloned) and a person can edit it in casting.
+  total count a person chose (2–8; the default is ``group_setup.suggested_voices``,
+  for a pool the most separate speakers one chapter names), filled by named
+  characters' voices the person picked, then by pool voices
+  (``group_setup.with_ensemble``). Pool voices already in the ensemble are kept
+  in order; new ones get stable IDs and a description that is the group's with
+  one varied trait each, so each is designed separately (never cloned) and a
+  person can edit it in casting.
 * ``plan_decline``: records ``mode: single`` so the proposal is never asked
   again; pool voices nobody uses any more are removed.
 
@@ -23,19 +26,8 @@ from dataclasses import dataclass
 import hashlib
 from pathlib import Path
 
-from ..ensembles import MAX_VOICES, MODES, RECIPES, ensemble, proposed_voices
-
-# One varied trait per pool voice, so members are told apart when designed.
-VARIATIONS = (
-    "a little older, with a lower pitch",
-    "a little younger and brighter",
-    "rougher, with a breathier edge",
-    "smoother, with a slower pace",
-    "a little higher, with a quicker pace",
-    "deeper and more resonant",
-    "lighter, with a slightly nasal tone",
-)
-
+from ..ensembles import MAX_VOICES, MODES, RECIPES, ensemble
+from ..group_setup import suggested_voices, with_ensemble
 
 @dataclass
 class EnsemblePlan:
@@ -80,8 +72,7 @@ def view(bundle, voice_id):
     named = {item["voice_id"]: item["name"] for item in cast["characters"]
              if item["voice_id"] != voice_id and not voices.get(item["voice_id"], {}).get("ensemble")}
     members = list((chosen or {}).get("members", []))
-    default = (1 + len(members) if chosen and members else
-               (group or {}).get("proposed_voices") or proposed_voices((group or {}).get("size"), (group or {}).get("scale")) or 3)
+    default = 1 + len(members) if chosen and members else (suggested_voices(bundle, character) if group else 3)
     return {"name": character["name"], "group": deepcopy(group), "ensemble": deepcopy(chosen),
             "voices": max(2, min(MAX_VOICES, default)),
             "mode": (chosen or {}).get("mode") or (group or {}).get("proposed_mode") or "unison",
@@ -89,32 +80,6 @@ def view(bundle, voice_id):
             "named_members": [member for member in members if member in named],
             "choosable": [(voice, name) for voice, name in named.items()],
             "evidence": [item["quote"] for item in (group or {}).get("evidence", [])][:3]}
-
-
-def _pool_id(lead, number):
-    return f"{lead}-pool-{number}"
-
-
-def _with_ensemble(document, voice_id, members, mode, mix):
-    """``document`` with ``voice_id`` leading ``members``; stale pool voices removed, new ones added."""
-    candidate = deepcopy(document)
-    voices = candidate["cast"]["voices"]
-    lead = next(voice for voice in voices if voice["id"] == voice_id)
-    character = _group(candidate, voice_id)
-    record = {"members": [member for member, _ in members], "mode": mode, "basis": "user"}
-    if mix is not None:
-        record["mix"] = mix
-    lead["ensemble"] = record
-    keep = {member for member, _ in members}
-    candidate["cast"]["voices"] = [voice for voice in voices
-                                   if voice.get("member_of") != voice_id or voice["id"] in keep]
-    existing = {voice["id"] for voice in candidate["cast"]["voices"]}
-    for member, description in members:
-        if member not in existing:
-            candidate["cast"]["voices"].append({
-                "id": member, "description": description, "traits": [], "member_of": voice_id})
-    del character
-    return candidate
 
 
 def plan_ensemble(bundle, voice_id, *, voices, mode, mix=None, named=()):
@@ -135,28 +100,10 @@ def plan_ensemble(bundle, voice_id, *, voices, mode, mix=None, named=()):
         owner = next((item for item in document["cast"]["characters"] if item["voice_id"] == member), None)
         if owner is None or member == voice_id or "ensemble" in by_id.get(member, {}):
             raise ValueError(f"{member} is not another individual character's voice")
-    lead = by_id[voice_id]
-    current = [member for member in (ensemble(lead) or {}).get("members", [])
-               if by_id.get(member, {}).get("member_of") == voice_id]
-    pool = []
-    number = 2
-    while len(named) + len(pool) + 1 < voices:
-        if current:
-            member = current.pop(0)
-            pool.append((member, by_id[member]["description"]))
-            continue
-        member = _pool_id(voice_id, number)
-        number += 1
-        if member in by_id:
-            continue
-        variation = VARIATIONS[(len(pool)) % len(VARIATIONS)]
-        description = (f"{lead['description'].rstrip('. ')}. Another of {character['name']}: {variation}.")
-        pool.append((member, description))
-    members = [(member, None) for member in named] + pool
-    candidate = _with_ensemble(document, voice_id, members, mode, mix)
-    summary = (f"{character['name']}: {voices} voices ({len(named)} named, {len(pool)} pool), {mode}"
+    candidate, added = with_ensemble(document, voice_id, voices=voices, mode=mode, mix=mix, named=named)
+    pool = voices - 1 - len(named)
+    summary = (f"{character['name']}: {voices} voices ({len(named)} named, {pool} pool), {mode}"
                + (f", mixed {mix}" if mix else ""))
-    added = tuple(member for member, _ in pool if member not in by_id)
     return EnsemblePlan(path, receipt, candidate, character["name"], summary, added)
 
 
