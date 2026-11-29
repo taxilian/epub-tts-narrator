@@ -227,6 +227,17 @@ class LedgerTests(unittest.TestCase):
         self.assertEqual(ledger["characters"][0]["voice"], [{"block_id": "b000001", "quote": "Her voice was husky."}])
         self.assertEqual(ledger["dropped"], {"voice": 2})
 
+    def test_each_narrator_claim_is_kept_with_where_its_window_starts_and_follows_merges(self):
+        from epub_tts_narrator.narrator_ledger import merge
+        ledger = apply_delta(new_ledger(), {"new": [["Mara", "", "f", "", 1], ["Jon", "", "m", "", 1]],
+                                            "nar": ["first", "Mara"]}, self.blocks, {1: "b000001"})
+        mara, jon = (row["id"] for row in ledger["characters"])
+        ledger = apply_delta(ledger, {"nar": ["first", jon]}, self.blocks, {2: "b000002"})
+        self.assertEqual(ledger["narration"]["narrator"], jon, "the read keeps the latest for its next windows")
+        self.assertEqual(ledger["narration"]["claims"], [["b000001", "first", mara], ["b000002", "first", jon]])
+        merge(ledger, jon, mara, {"block_id": "b000002", "quote": "Jon"})
+        self.assertEqual([claim[2] for claim in ledger["narration"]["claims"]], [mara, mara])
+
     def test_structural_problems_raise_for_repair_and_unknown_keys_are_ignored(self):
         self.assertEqual(apply_delta(new_ledger(), {"characters": []}, self.blocks, self.numbers)["dropped"],
                          {"unknown_key": 1})

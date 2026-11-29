@@ -26,7 +26,7 @@ import re
 import threading
 import time
 
-from .narrator_ledger import (EFFECT_PRESETS, IDENTITY_CHANGES, apply_delta, character, contextual_series_evidence, exact_quote, ledger_id, merge,
+from .narrator_ledger import (EFFECT_PRESETS, IDENTITY_CHANGES, apply_delta, character, contextual_series_evidence, exact_quote, ledger_id, main_narrator, merge,
                               name_index, new_ledger, recheck_aliases, render, tag_character, undo_merge, _clean, _norm)
 from .direction_policy import VERSION as DIRECTION_POLICY
 from .narrator_prompts import (HINTS, MARKUP, MERGE_CHECK, PREP, SERIES_CHECK, VERIFY, VERIFY_TIEBREAK, VOICE,
@@ -2167,6 +2167,9 @@ def narrated_analyze(source, client, cache_dir, *, series_registry=None, policy=
             source, requests, meter, ledger, workers=workers, progress=progress))
         ledger, alias_outcomes = stage("identity_check", 0.37, lambda: check_aliases(
             source, requests, meter, ledger, workers=workers, progress=progress))
+        if ledger["narration"]["mode"] == "first":
+            # The "I" telling most of the book, not the last one the read named (another character's chapter).
+            ledger["narration"]["narrator"] = main_narrator(ledger, source["blocks"])
         labels, extras, notes, dropped_markup, groups = stage("markup", 0.4, lambda: markup(
             source, requests, meter, ledger, spans, policy=policy, workers=workers,
             group_chars=markup_chars, progress=progress))

@@ -40,6 +40,7 @@ import sys
 SECTION_CHARS = 6000
 BATCH_CHARS = 40000
 MAIN = "narrator_main"
+UNSURE = "?"   # a first-person section whose opening does not show its "I": its narration stays as it is
 
 
 def narrator_role_id(character_id):
@@ -89,13 +90,25 @@ def _label(section):
     return title if section["part"] == 1 else f"{title}, part {section['part']}"
 
 
-def check_narrators(document, requests, notes, wanted, *, workers=1):
-    """``{section key: (character_id, quote) or None}`` for the ``wanted`` sections."""
+def first_person(document):
+    """True for a book told by a character's "I": its main narration is that character's (narrator read)."""
+    main = next((role for role in document["cast"]["roles"] if role["id"] == MAIN), None)
+    ledger = ((document["provenance"].get("narrator_read") or {}).get("ledger") or {}).get("narration") or {}
+    return bool(main and main.get("character_id")) or ledger.get("mode") == "first"
+
+
+def check_narrators(document, requests, notes, wanted, *, workers=1, first=False):
+    """``{section key: (character_id, quote) or None}`` for the ``wanted`` sections.
+
+    ``first``: the first-person check (``FIRST_PERSON_CHECK``): each section's "I", None for a section
+    with no first-person narrator, and ``UNSURE`` when its opening does not show who it is.
+    """
     from .narrator_read import _item_row, _numbers, _parallel, _render_blocks, _unwrap
-    from .rerun_review_prompts import NARRATOR_CHECK, NARRATOR_REVIEW_VERSION
+    from .rerun_review_prompts import FIRST_PERSON_CHECK, FIRST_PERSON_VERSION, NARRATOR_CHECK, NARRATOR_REVIEW_VERSION
     characters = document["cast"]["characters"]
     cast_ids = {f"c{index}": row["id"] for index, row in enumerate(characters, 1)}
-    cast = ["|".join([short, row["name"], ";".join(row.get("aliases", []))])
+    cast = ["|".join([short, row["name"], ";".join(row.get("aliases", []))]
+                     + ([" ".join(str(row.get("description") or "").split())[:160]] if first else []))
             for short, row in zip(cast_ids, characters)]
     numbers = _numbers(document["source"])
     items = []
@@ -119,7 +132,8 @@ def check_narrators(document, requests, notes, wanted, *, workers=1):
         batches.append(batch)
 
     def run(batch):
-        payload = {"mode": "narrator_review", "v": NARRATOR_REVIEW_VERSION, "notes": notes, "cast": cast,
+        payload = {"mode": "first_person_narrators" if first else "narrator_review",
+                   "v": FIRST_PERSON_VERSION if first else NARRATOR_REVIEW_VERSION, "notes": notes, "cast": cast,
                    "items": [{key: value for key, value in item.items() if not key.startswith("_")} for item in batch]}
         by_id = {item["id"]: item for item in batch}
 
@@ -135,8 +149,12 @@ def check_narrators(document, requests, notes, wanted, *, workers=1):
                 if answer[1:2] == ["-"]:
                     result[answer[0]] = None
                     continue
+                if first and answer[1:2] == ["?"]:
+                    result[answer[0]] = UNSURE
+                    continue
                 if len(answer) < 4 or answer[1] not in cast_ids or type(answer[2]) is not int:
-                    raise ValueError(f'{answer[0]}: give [section_id,cast_id,N,quote] or [section_id,"-"]')
+                    raise ValueError(f'{answer[0]}: give [section_id,cast_id,N,quote] or [section_id,"-"]'
+                                     + (' or [section_id,"?"]' if first else ""))
                 block = by_id[answer[0]]["_blocks"].get(answer[2])
                 if block is None or not isinstance(answer[3], str) or not answer[3].strip() \
                         or answer[3].strip() not in block["text"]:
@@ -146,15 +164,34 @@ def check_narrators(document, requests, notes, wanted, *, workers=1):
             if missing:
                 raise ValueError("missing answers for sections: " + ", ".join(missing[:20]))
             return result
-        return requests.run(NARRATOR_CHECK, payload, validate)
+        return requests.run(FIRST_PERSON_CHECK if first else NARRATOR_CHECK, payload, validate)
     answers = {}
     for result in _parallel(run, batches, workers):
         answers.update(result)
     return {item["_section"]["key"]: answers[item["id"]] for item in items}
 
 
-def apply_narrators(document, chosen):
-    """``document`` with each section's narration read by ``chosen[section key]`` (a character ID, or None for the main narrator)."""
+def main_narrator(document, book_sections, found):
+    """The character whose "I" tells the most of a first-person book (``found``: each section's answer), else its current one."""
+    current = next((role.get("character_id") for role in document["cast"]["roles"] if role["id"] == MAIN), None)
+    told = {}
+    for section in book_sections:
+        who = found.get(section["key"])
+        if who is not None and who != UNSURE:
+            told[who] = told.get(who, 0) + sum(len(block["text"]) for block in section["blocks"])
+    if not told:
+        return current
+    best = max(told.values())
+    leaders = [who for who, size in told.items() if size == best]
+    return current if current in leaders else leaders[0]
+
+
+def apply_narrators(document, chosen, main=None):
+    """``document`` with each section's narration read by ``chosen[section key]`` (a character ID, or None for the main narrator).
+
+    ``main``: a first-person book's main narrator, when the main narration is that character's (its
+    own narration voice stays, linked to the new character's recording instead).
+    """
     revised = deepcopy(document)
     cast = revised["cast"]
     characters = {row["id"]: row for row in cast["characters"]}
@@ -162,6 +199,13 @@ def apply_narrators(document, chosen):
     narration_roles = {role["id"] for role in cast["roles"] if role["kind"] == "narration"}
     if MAIN not in roles:
         raise ValueError("The book has no main narrator role (narrator_main)")
+    if main is not None and roles[MAIN].get("character_id") != main:
+        if main not in characters:
+            raise ValueError(f"The main narrator {main} is not a character of the cast")
+        if any(roles[MAIN]["voice_id"] == row["voice_id"] for row in characters.values()):
+            raise ValueError("The main narration is on a character's own voice; it cannot change narrator")
+        roles[MAIN]["character_id"] = main
+        roles[MAIN]["description"] = "First-person narration by the narrating character."
 
     def linked_voice(character, role_id):
         own = next(voice for voice in cast["voices"] if voice["id"] == character["voice_id"])
@@ -227,6 +271,17 @@ def validate_narrator_revision(document, candidate):
         raise ValueError("Narrator revisions must preserve the source and issues")
     # An upgraded role keeps its record apart from its new linked voice.
     before_cast = deepcopy(document["cast"])
+    # A first-person book's main narration may move to another character (its own voice stays).
+    main_before = next((role for role in before_cast["roles"] if role["id"] == MAIN), None)
+    main_after = next((role for role in candidate["cast"]["roles"] if role["id"] == MAIN), None)
+    if (main_before is not None and main_after is not None and main_after != main_before
+            and {key: value for key, value in main_after.items() if key not in {"character_id", "description"}}
+            == {key: value for key, value in main_before.items() if key not in {"character_id", "description"}}):
+        own_voices = {row["voice_id"] for row in document["cast"]["characters"]}
+        if (main_after.get("character_id") not in {row["id"] for row in document["cast"]["characters"]}
+                or main_before["voice_id"] in own_voices):
+            raise ValueError("A narrator revision may give the main narration only to a cast character, on its own voice")
+        main_before.update(character_id=main_after["character_id"], description=main_after["description"])
     upgraded = {}
     for role in before_cast["roles"]:
         if role["id"] in upgradable_roles(document):
@@ -326,11 +381,12 @@ def _ask_wanted(notes):
         print("Please enter P or K.")
 
 
-def _decide(document, revised, book_sections, chosen, answers, notes):
+def _decide(document, revised, book_sections, chosen, answers, notes, *, main=None):
     """"a" or "l": on the run shell's own screen when one is open, else on the line."""
     from .rerun_questions import NO_SCREEN, ask_on_screen, narrator_view
     answer = ask_on_screen("NarratorScreen", narrator_view(document, revised, book_sections, chosen, answers, notes,
-                                                           label=_label, own_voices=bool(upgradable_roles(document))))
+                                                           label=_label, own_voices=bool(upgradable_roles(document)),
+                                                           main=main))
     if answer is NO_SCREEN:
         return _ask("[A] apply these narrators / [L] leave the narration as it is: ")
     return answer if answer in {"a", "l"} else "l"
@@ -342,7 +398,7 @@ def review_narrators(directory, config, client_factory, progress, *, instruction
     from .analysis_progress import analysis_cache_directory
     from .analysis_revision import related_directories, revise_directories
     from .pipeline import CachedRequests
-    from .rerun_review_prompts import NARRATOR_REVIEW_VERSION
+    from .rerun_review_prompts import FIRST_PERSON_VERSION, NARRATOR_REVIEW_VERSION
     directory = Path(directory).resolve()
     interactive = (sys.stdin.isatty() and sys.stdout.isatty()) if interactive is None else interactive
     original_manifest_hash = hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest()
@@ -351,8 +407,10 @@ def review_narrators(directory, config, client_factory, progress, *, instruction
     given = (instructions or "").strip()
     if given and not 1 <= len(given) <= 2000:
         raise ValueError("--instructions must be 1-2000 characters")
+    # A first-person book's "I" is a character, so its sections are always checked, notes or not.
+    first = first_person(document)
     notes = given or saved.get("notes", "")
-    if not notes:
+    if not notes and not first:
         return False
     if not document["cast"]["characters"]:
         print("Narrator check: the book has no cast characters to narrate.")
@@ -367,13 +425,14 @@ def review_narrators(directory, config, client_factory, progress, *, instruction
                                  "or select a TOML file with --config")
             settings = config["analysis"]
             client = client_factory(config["provider"])
-            print(f"Narrator check with {client.model} at {client.base_url}; your notes and the opening of each "
+            print(f"Narrator check with {client.model} at {client.base_url}; "
+                  + ("your notes and " if notes else "") + "the opening of each "
                   f"section it checks will be sent to this endpoint.", file=sys.stderr)
             requests = CachedRequests(client, analysis_cache_directory(directory, settings["cache_dir"]),
                                       repair_attempts=settings["repair_attempts"],
                                       max_request_chars=settings["max_request_chars"], progress=progress)
         return requests
-    if given and given != saved.get("notes"):
+    if given and given != saved.get("notes") and not first:
         # New notes start the check only when they ask for point-of-view narrators.
         verdict = notes_ask_for_narrators(model_requests(), given)
         wanted_narrators = verdict == "y" or (verdict == "?" and interactive and _ask_wanted(given))
@@ -383,44 +442,62 @@ def review_narrators(directory, config, client_factory, progress, *, instruction
                   "narration stays with " + ("its saved narrators." if notes else "the book's narrator."))
             if not notes:
                 return False
-    known = ({row["key"]: row["narrator"] for row in saved.get("sections", [])}
-             if saved.get("notes") == notes and saved.get("version") == NARRATOR_REVIEW_VERSION else {})
+    kind = "first_person" if first else "point_of_view"
+    version = FIRST_PERSON_VERSION if first else NARRATOR_REVIEW_VERSION
+    known = ({row["key"]: row.get("found", row["narrator"]) for row in saved.get("sections", [])}
+             if saved.get("notes", "") == notes and saved.get("version") == version
+             and saved.get("kind", "point_of_view") == kind else {})
     book_sections = sections(document)
     wanted = [section for section in book_sections if section["key"] not in known]
     answers = {}
     if wanted:
         settings = config["analysis"]
-        print(f"Checking whose point of view {len(wanted)} section(s) follow.", file=sys.stderr)
+        print(f"Checking " + ('who the "I" of' if first else "whose point of view")
+              + f" {len(wanted)} section(s) " + ("is." if first else "follow."), file=sys.stderr)
         answers = check_narrators(document, model_requests(), notes, wanted,
-                                  workers=min(5, settings["attribution_workers"]))
-    chosen = {section["key"]: known[section["key"]] if section["key"] in known
-              else (answers[section["key"]][0] if answers[section["key"]] else None) for section in book_sections}
-    revised = apply_narrators(document, chosen)
+                                  workers=min(5, settings["attribution_workers"]), first=first)
+    found = {section["key"]: known[section["key"]] if section["key"] in known
+             else (answers[section["key"]] if answers[section["key"]] in (None, UNSURE) else answers[section["key"]][0])
+             for section in book_sections}
     names = {row["id"]: row["name"] for row in document["cast"]["characters"]}
+    current = next((role.get("character_id") for role in document["cast"]["roles"] if role["id"] == MAIN), None)
+    main = main_narrator(document, book_sections, found) if first else None
+    # The main narrator's own sections are read by the main narration; a section whose "I" is unclear keeps its narration.
+    chosen = {key: (None if who == main else who) for key, who in found.items() if who != UNSURE}
+    revised = apply_narrators(document, chosen, main=main)
     if revised["segments"] == document["segments"] and revised["cast"] == document["cast"] and not wanted:
         print("Narrator check: every section's narration already has its narrator.")
         return False
-    print("Narrator check: whose point of view each section follows:")
+    if first and main != current:
+        print(f"Narrator check: the book's main narrator is {names.get(main, main)}, not "
+              f"{names.get(current, 'the narration voice')}: most of its narration is {names.get(main, main)}'s.")
+    print("Narrator check: " + ('who the "I" of each section is:' if first else "whose point of view each section follows:"))
     for section in book_sections:
-        reader = names.get(chosen[section["key"]], "main narrator")
+        target = chosen.get(section["key"])
+        reader = ("unclear; kept as it is" if found[section["key"]] == UNSURE
+                  else names.get(target if target is not None else main, "main narrator"))
         quote = answers.get(section["key"])
-        print(f"  {_label(section)}: {reader}" + (f" (“{quote[1]}”)" if quote else ""))
+        print(f"  {_label(section)}: {reader}" + (f" (“{quote[1]}”)" if isinstance(quote, tuple) else ""))
     moved = sum(before != after for before, after in zip(document["segments"], revised["segments"]))
     if upgradable_roles(document):
         print("Narrator check: each point-of-view narrator now gets its own voice, linked to the character's "
               "recording and accent (its narration keeps its own continuity).")
     if moved:
         print(f"Narrator check: {moved} narration passage(s) would be read in a different voice and rendered again.")
+    changes = bool(moved) or revised["cast"] != document["cast"]
     # Saved answers were already accepted; only new ones are asked about.
-    if wanted and moved and not interactive:
+    if wanted and changes and not interactive:
         print("Narrator check: nothing was saved; rerun analyze in a terminal to apply these narrators.")
         return False
-    if wanted and moved and _decide(document, revised, book_sections, chosen, answers, notes) != "a":
+    shown = {key: (UNSURE if who == UNSURE else chosen[key]) for key, who in found.items()}
+    if wanted and changes and _decide(document, revised, book_sections, shown, answers, notes,
+                                      main=(names.get(current), names.get(main)) if first and main != current else None) != "a":
         print("Narrator check: the narration was left as it is.")
         return False
     revised["provenance"]["narrator_review"] = {
-        "version": NARRATOR_REVIEW_VERSION, "notes": notes,
-        "sections": [{"key": section["key"], "narrator": chosen[section["key"]]} for section in book_sections]}
+        "version": version, "kind": kind, "notes": notes,
+        "sections": [{"key": section["key"], "narrator": shown[section["key"]], "found": found[section["key"]]}
+                     for section in book_sections]}
     directories = related_directories([directory])
     hashes = {str(path): hashlib.sha256((path / "manifest.json").read_bytes()).hexdigest() for path in directories}
     if hashes[str(directory)] != original_manifest_hash:
@@ -433,6 +510,7 @@ def review_narrators(directory, config, client_factory, progress, *, instruction
     except (OSError, ValueError) as error:
         print(f"Narrator check: the narrators were not saved: {error} Rerun analyze to try again; its answers are cached.")
         return False
-    print(f"Narrator check: saved; {moved} narration passage(s) now read by their point-of-view character. "
+    print(f"Narrator check: saved; {moved} narration passage(s) now read by their "
+          + ("narrator. " if first else "point-of-view character. ") +
           f"Original analysis files and revision journal: {result['backup_directory']}")
     return True

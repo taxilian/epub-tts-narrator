@@ -68,6 +68,39 @@ def two_scenes(document):
                          "start": 0, "end": len(text), "text": text})
 
 
+class FirstPersonClient:
+    """The "I" of a section is Mara when it mentions her and Tom when it mentions him; ``unsure`` names give "?"."""
+
+    def __init__(self, unsure=()):
+        self.model, self.base_url = "test-model", "https://example.invalid"
+        self.identity = {"model": self.model, "base_url": self.base_url}
+        self.calls, self.lock, self.unsure = [], Lock(), set(unsure)
+
+    def complete(self, system, payload):
+        with self.lock:
+            self.calls.append(deepcopy(payload))
+        assert payload["mode"] == "first_person_narrators", payload["mode"]
+        ids = {line.split("|")[1]: line.split("|")[0] for line in payload["cast"]}
+        answers = []
+        for item in payload["items"]:
+            for line in item["text"].splitlines():
+                number, text = line.split("|", 1)
+                name = next((name for name in ("Tom", "Mara") if name in text), None)
+                if name:
+                    answers.append([item["id"], "?"] if name in self.unsure
+                                   else [item["id"], ids[name], int(number), text[:10]])
+                    break
+            else:
+                answers.append([item["id"], "-"])
+        return {"r": answers}
+
+
+def told_by_tom(document):
+    """A first-person book whose main narration was wrongly given to Tom, who tells only the last scene."""
+    two_scenes(document)
+    next(role for role in document["cast"]["roles"] if role["id"] == "narrator_main")["character_id"] = "c2"
+
+
 class NarratorReviewTests(AttributionCLIHarness):
     def review(self, client, *, instructions=NOTES, interactive=True, answer="a\n"):
         config = {"analysis": deepcopy(DEFAULTS["analysis"]),
@@ -244,6 +277,65 @@ class NarratorReviewTests(AttributionCLIHarness):
         self.assertEqual([(call["mode"], call["notes"]) for call in client.calls],
                          [("narrator_notes", NOTES), ("narrator_review", NOTES)])
         self.assertIn("Narrator check: whose point of view", output.getvalue())
+
+    def test_a_first_person_books_main_narrator_is_whoever_tells_most_of_it_without_any_notes(self):
+        self.make_book(risk=False, prepare=told_by_tom)
+        client = FirstPersonClient()
+        changed, output = self.review(client, instructions=None)
+        self.assertTrue(changed, output)
+        self.assertIn("the book's main narrator is Mara, not Tom", output)
+        analysis = self.analysis()
+        cast = {row["name"]: row for row in analysis["cast"]["characters"]}
+        roles = {role["id"]: role for role in analysis["cast"]["roles"]}
+        self.assertEqual(roles["narrator_main"]["character_id"], cast["Mara"]["id"])
+        links = linked_voices(analysis["cast"])
+        self.assertEqual(links[roles["narrator_main"]["voice_id"]], cast["Mara"]["voice_id"],
+                         "the main narration keeps its voice, now linked to Mara's recording")
+        tom = f"narrator_{cast['Tom']['id']}"
+        self.assertEqual(links[roles[tom]["voice_id"]], cast["Tom"]["voice_id"])
+        readers = self.readers()
+        self.assertEqual((readers["b1:0:18"], readers["b2:0:10"], readers["b4:0:34"]), ("narrator_main",) * 2 + (tom,))
+        saved = analysis["provenance"]["narrator_review"]
+        self.assertEqual((saved["kind"], saved["notes"]), ("first_person", ""))
+        # A later rerun reuses the answers and asks nothing.
+        again = FirstPersonClient()
+        self.assertFalse(self.review(again, instructions=None)[0])
+        self.assertEqual(again.calls, [])
+
+    def test_a_first_person_section_whose_narrator_is_unclear_keeps_its_narration(self):
+        self.make_book(risk=False, prepare=told_by_tom)
+        changed, output = self.review(FirstPersonClient(unsure={"Tom"}), instructions=None)
+        self.assertTrue(changed, output)
+        self.assertIn("unclear; kept as it is", output)
+        self.assertEqual(self.readers()["b4:0:34"], "narrator_main")
+
+    def test_new_instructions_on_a_first_person_book_go_to_the_check_as_leads(self):
+        self.make_book(risk=False, prepare=told_by_tom)
+        client = FirstPersonClient()
+        self.assertTrue(self.review(client, instructions="Mara narrates; Tom tells the last scene.")[0])
+        self.assertEqual({call["notes"] for call in client.calls}, {"Mara narrates; Tom tells the last scene."})
+
+    def test_the_main_narration_moves_only_to_a_cast_character_and_never_off_its_own_voice(self):
+        self.make_book(risk=False, prepare=told_by_tom)
+        document = self.analysis()
+        with self.assertRaisesRegex(ValueError, "not a character of the cast"):
+            narrator_review.apply_narrators(document, {}, main="nobody")
+        revised = narrator_review.apply_narrators(document, {}, main=document["cast"]["characters"][0]["id"])
+        self.assertEqual(narrator_review.validate_narrator_revision(document, revised), [])
+        bad = deepcopy(revised)
+        next(role for role in bad["cast"]["roles"] if role["id"] == "narrator_main")["character_id"] = "nobody"
+        with self.assertRaisesRegex(ValueError, "only to a cast character"):
+            narrator_review.validate_narrator_revision(document, bad)
+
+    def test_the_fresh_reads_main_narrator_is_the_one_whose_claims_cover_the_most_text(self):
+        from epub_tts_narrator.narrator_ledger import main_narrator
+        blocks = [{"id": f"b{number}", "text": "x" * 100} for number in range(1, 11)]
+        # Wes from the start, Chris for the last two paragraphs (the model never says Wes is back).
+        ledger = {"narration": {"mode": "first", "narrator": "10",
+                                "claims": [["b1", "first", "1"], ["b9", "first", "10"]]}}
+        self.assertEqual(main_narrator(ledger, blocks), "1")
+        ledger["narration"]["claims"] = []
+        self.assertEqual(main_narrator(ledger, blocks), "10", "without claims the latest stays")
 
     def test_a_first_person_narrator_has_its_own_voice_linked_to_the_character(self):
         row = {"id": "7", "name": "Wren", "aliases": [], "note": "The narrator.", "voice": [], "series": None}

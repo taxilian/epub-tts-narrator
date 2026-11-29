@@ -443,7 +443,12 @@ def apply_delta(ledger, delta, blocks, window_numbers):
             _drop(ledger, "nar")
         else:
             narrator = resolve(nar[1]) if len(nar) > 1 else None
-            ledger["narration"] = {"mode": nar[0], "narrator": narrator["id"] if narrator else None}
+            # Each claim is kept with where its window starts: the model says the narrator only when it
+            # changes, so a chapter told by another "I" must not become the whole book's (main_narrator).
+            claims = ledger["narration"].get("claims", [])
+            start = window_numbers[min(window_numbers)] if window_numbers else None
+            ledger["narration"] = {"mode": nar[0], "narrator": narrator["id"] if narrator else None,
+                                   "claims": [*claims, [start, nar[0], narrator["id"] if narrator else None]]}
     for row in _rows(delta.get("ask"), "ask", 2, ledger):
         block_id = window_numbers.get(row[0]) if type(row[0]) is int else None
         text = _clean(row[1], 160)
@@ -478,7 +483,30 @@ def merge(ledger, source_id, target_id, evidence):
     ledger["characters"].remove(source)
     if ledger["narration"]["narrator"] == source_id:
         ledger["narration"]["narrator"] = target_id
+    for claim in ledger["narration"].get("claims", []):
+        if claim[2] == source_id:
+            claim[2] = target_id
     ledger["merges"].append({"from": source_id, "into": target_id, "evidence": evidence, "status": "applied"})
+
+
+def main_narrator(ledger, blocks):
+    """The first-person narrator whose claims cover the most text (``blocks`` in book order), else the latest claim.
+
+    A claim covers its window's start up to the next claim's; the model names the narrator only
+    when it is first known or changes.
+    """
+    claims = ledger["narration"].get("claims") or []
+    place = {block["id"]: index for index, block in enumerate(blocks)}
+    ordered = sorted((claim for claim in claims if claim[0] in place), key=lambda claim: place[claim[0]])
+    sizes = {}
+    for index, (start, mode, narrator) in enumerate(ordered):
+        end = place[ordered[index + 1][0]] if index + 1 < len(ordered) else len(blocks)
+        if mode == "first" and narrator is not None:
+            sizes[narrator] = sizes.get(narrator, 0) + sum(len(block["text"]) for block in blocks[place[start]:end])
+    if not sizes:
+        return ledger["narration"]["narrator"]
+    best = max(sizes.values())
+    return next(narrator for _, _, narrator in ordered if sizes.get(narrator) == best)
 
 
 def undo_merge(ledger, source_id, target_id):

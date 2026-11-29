@@ -93,8 +93,12 @@ def gender_view(row, description, current, wanted, why, fixed):
                      "recast it (cast BOOK); leaving it keeps the description as it is."}
 
 
-def narrator_view(document, revised, book_sections, chosen, answers, notes, *, label, own_voices):
-    """The narrator check's question: whose point of view each section follows, and what changes."""
+def narrator_view(document, revised, book_sections, chosen, answers, notes, *, label, own_voices, main=None):
+    """The narrator check's question: whose point of view each section follows, and what changes.
+
+    ``chosen`` values are a character ID, None (the main narrator) or "?" (unclear, kept as it is);
+    ``main`` is ``(old name, new name)`` when a first-person book's main narrator changes.
+    """
     names = {row["id"]: row["name"] for row in document["cast"]["characters"]}
     after = {segment["id"]: segment for segment in revised["segments"]}
     changed_by_block = {}
@@ -106,11 +110,16 @@ def narrator_view(document, revised, book_sections, chosen, answers, notes, *, l
         count = sum(changed_by_block.get(block["id"], 0) for block in section["blocks"])
         moved += count
         quote = answers.get(section["key"])
-        rows.append({"label": label(section), "reader": names.get(chosen[section["key"]], "main narrator"),
-                     "pov": chosen[section["key"]] is not None, "quote": quote[1] if quote else "",
+        who = chosen[section["key"]]
+        rows.append({"label": label(section),
+                     "reader": "unclear; kept as it is" if who == "?" else names.get(who, "main narrator"),
+                     "pov": who not in (None, "?"), "quote": quote[1] if isinstance(quote, tuple) else "",
                      "changed": count})
     summary = (f"{moved} narration passage(s) would be read in a different voice and rendered again."
                if moved else "No narration passage changes voice.")
+    if main is not None:
+        summary = (f"The main narrator becomes {main[1]} (was {main[0] or 'the narration voice'}): most of the "
+                   "book's narration is theirs. " + summary)
     if own_voices:
         summary += (" Each point-of-view narrator gets its own voice, linked to the character's recording and "
                     "accent.")

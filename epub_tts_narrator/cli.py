@@ -525,8 +525,10 @@ def main(argv=None, *, in_shell=False):
         if not args.edits:
             # Each check is announced in the log and the status lines ("Check 3 of 10: ...").
             from .author_review import needs_author, review_author
+            from .narrator_review import first_person
             planned = [*(["author"] if needs_author(original) else []), "splits", "cast", "names", *(["character-splits"] if args.instructions else []), "genders",
-                       *(["narrators"] if args.instructions or original["provenance"].get("narrator_review") else []),
+                       *(["narrators"] if args.instructions or original["provenance"].get("narrator_review")
+                         or first_person(original) else []),
                        "groups", "joint-lines", "attribution", "known-speakers", "directions"]
             labels = {"author": "who wrote the book (its EPUB names no author)",
                       "splits": "paragraphs whose speech and narration are divided wrongly",
