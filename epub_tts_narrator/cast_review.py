@@ -517,6 +517,10 @@ def review_cast(directory, config, config_path, client_factory, progress, *, int
                 print(f"  Left as two entries: a voice would change. Rerun analyze in a terminal to decide, or run "
                       f"merge-characters {directory} {plan.absorbed['id']} {plan.kept['id']}.")
                 continue
+            # Asked only when the merge could be saved now; a busy book offers wait/retry/skip first.
+            from .analysis_revision import refuse_before_asking
+            refuse_before_asking([book.path for book in plan.books], "character-merge",
+                                 action=f"merging {plan.absorbed['name']} into {plan.name}")
             answer = _decide(plan, why)
             if answer == "k":
                 keep_apart(directory, a, b, [plan.kept["name"], plan.absorbed["name"]])

@@ -181,6 +181,8 @@ def review_genders(directory, config, config_path, client_factory, progress, *, 
         # A save refused while a book is in use runs this check again: the answer already given stands.
         key = (str(directory), voice["id"], voice["description"], wanted)
         if key not in _ANSWERS:
+            from .analysis_revision import refuse_before_asking
+            refuse_before_asking([directory], "voice-profiles", action=f"fixing {row['name']}'s voice description")
             _ANSWERS[key] = _decide(row, voice["description"], current, wanted, why)
         if _ANSWERS[key] == "f":
             fixes[voice["id"]] = with_gender(voice["description"], wanted)

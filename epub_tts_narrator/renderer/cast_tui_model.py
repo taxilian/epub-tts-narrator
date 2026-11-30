@@ -834,10 +834,46 @@ class CastController:
                           other if isinstance(other, str) else self.character(other)["id"], keep=None if keep is None else self.character(keep)["id"],
                           store=self.session.store, into_voice=into)
 
+    # What a save would be refused for, asked before a person goes through its dialogs.
+    _BLOCKING = {"merge": ("character-merge", "merging characters"),
+                 "rename": ("character-rename", "renaming a character"),
+                 "ensemble": ("ensembles", "changing a group's voices")}
+
+    def blocked(self, action, directories=None):
+        """Why saving ``action`` ("merge", "rename", "ensemble", "revise") would be refused now, else None.
+
+        Running or queued jobs, a render of a book the change rewrites (``directories``: default this
+        book), or no text model to revise with. The save checks again."""
+        if action == "revise":
+            return self._no_model()
+        scope, words = self._BLOCKING[action]
+        if any(job.active for job in self.jobs.jobs()):
+            return f"Wait for the running and queued jobs to finish before {words}"
+        from ..analysis_revision import save_blocked
+        directory = (getattr(self.session, "bundle", None) or {}).get("directory")
+        directories = directories if directories is not None else ([directory] if directory else [])
+        reason = save_blocked(directories, scope, action=words)
+        return reason[:1].upper() + reason[1:] if reason else None
+
+    def merge_blocked(self, plan):
+        """``blocked("merge")`` for every book the planned merge rewrites."""
+        return self.blocked("merge", [book.path for book in plan.books])
+
+    def _no_model(self):
+        if self.requests_factory is not None or not self.config_path:
+            return None
+        try:
+            from epub_tts_narrator.config import load_config
+            model = load_config(self.config_path)["provider"]["model"]
+        except (OSError, ValueError):
+            return None  # the revision itself reports an unreadable configuration
+        return None if model else "Set provider.model in the TOML configuration to revise descriptions with a model"
+
     def merge(self, plan):
         """Publish a planned merge; the screen reopens on the merged cast once it is saved."""
-        if any(job.active for job in self.jobs.jobs()):
-            raise ValueError("Wait for the running and queued jobs to finish before merging characters")
+        reason = self.merge_blocked(plan)
+        if reason:
+            raise ValueError(reason)
 
         def run():
             from .character_merge_command import apply_merge
@@ -856,8 +892,9 @@ class CastController:
 
     def rename(self, plan):
         """Publish a planned rename; the screen reopens on the saved book."""
-        if any(job.active for job in self.jobs.jobs()):
-            raise ValueError("Wait for the running and queued jobs to finish before renaming a character")
+        reason = self.blocked("rename")
+        if reason:
+            raise ValueError(reason)
 
         def run():
             from .character_rename_command import apply_rename
@@ -900,8 +937,9 @@ class CastController:
 
     def save_ensemble(self, plan):
         """Publish a person's ensemble choice; the cast reopens with its voices to cast."""
-        if any(job.active for job in self.jobs.jobs()):
-            raise ValueError("Wait for the running and queued jobs to finish before changing a group's voices")
+        reason = self.blocked("ensemble")
+        if reason:
+            raise ValueError(reason)
 
         def run():
             from .ensemble_command import apply, describe_new_voices

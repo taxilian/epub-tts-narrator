@@ -588,6 +588,33 @@ class EarlierChangedVoiceTests(unittest.TestCase):
         self.assertIn(self.changed, {chunk["segment"].get("voice_id") for chapter in plan["chapters"] for chunk in chapter["chunks"]},
                       "the render speaks Fang's lines in the changed voice")
 
+    def test_while_the_book_renders_a_merge_is_refused_before_anything_is_asked(self):
+        import contextlib
+        from unittest.mock import patch
+        from epub_tts_narrator import cast_review
+        from epub_tts_narrator.analysis_revision import BookBusy
+        from epub_tts_narrator.config import DEFAULTS
+        from epub_tts_narrator.renderer.cast_tui_model import CastController
+        from test_cast_review import ReviewClient, Store
+        lock = self.paths[1] / ".audio-render.lock"
+        lock.mkdir()
+        self.addCleanup(lock.rmdir)
+        bundle = load_bundle(self.paths[1])
+        session = SimpleNamespace(bundle=bundle, config=None, store=self.store, rows=lambda: [])
+        controller = CastController(session, SimpleNamespace(stop=lambda: None), describe_error=str)
+        self.addCleanup(controller.close)
+        self.assertRegex(controller.blocked("merge"), "^Book-2 is being rendered, and merging characters changes it")
+        self.assertIsNone(controller.blocked("rename"), "a rename is saved during a render")
+        config = {"analysis": deepcopy(DEFAULTS["analysis"]),
+                  "provider": {"model": "test-model", "base_url": "https://example.invalid"}}
+        with (patch.object(cast_review, "_renderer_context",
+                           return_value={"notes": {}, "store": Store({self.fang["voice_id"]})}),
+              patch.object(cast_review, "_decide", side_effect=AssertionError("asked while it could not be saved")),
+              contextlib.redirect_stdout(StringIO()), contextlib.redirect_stderr(StringIO())):
+            with self.assertRaisesRegex(BookBusy, "is being rendered, and merging Fang into Mara changes it"):
+                cast_review.review_cast(self.paths[1], config, None, lambda settings: ReviewClient(verdict="y"),
+                                        lambda message: None, interactive=True)
+
     def test_cast_j_offers_an_earlier_books_changed_voice_and_brings_it_in(self):
         from epub_tts_narrator.renderer.cast_tui_model import CastController
         bundle = load_bundle(self.paths[1])
@@ -684,7 +711,9 @@ class CastMergeActionTests(unittest.TestCase):
         self.addCleanup(release.set)
         with self.assertRaisesRegex(ValueError, "Wait for the running and queued jobs"):
             controller.merge(SimpleNamespace(absorbed={"name": "Bea", "voice_id": "v2"}, name="Ann",
-                                             kept={"voice_id": "v1"}))
+                                             kept={"voice_id": "v1"}, books=[]))
+        self.assertIn("Wait for the running and queued jobs", controller.blocked("rename"),
+                      "said before any dialog opens")
 
 
 def highlighted(table):
@@ -751,6 +780,32 @@ class CastScreenMergeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(plans, [("v-ava", "v-ben", None)])
         self.assertEqual(apply.call_args.args[0].kept["name"], "Ava")
 
+    async def test_a_merge_rename_or_revision_that_cannot_be_saved_now_opens_no_dialog(self):
+        import asyncio
+        from cast_tui_fixtures import FakePlayer, FakeSession
+        from epub_tts_narrator.renderer.cast_tui import CastApp
+        from epub_tts_narrator.renderer.cast_tui_model import CastController
+        from textual.widgets import DataTable
+        asyncio.get_running_loop().slow_callback_duration = 10
+        session = FakeSession()
+        session.store = None
+        session.bundle = {"cast": {"characters": [{"id": "c-ava", "name": "Ava", "voice_id": "v-ava"},
+                                                  {"id": "c-ben", "name": "Ben", "voice_id": "v-ben"}]}}
+        controller = CastController(session, FakePlayer(), describe_error=str)
+        self.addCleanup(controller.close)
+        asked = []
+        controller.blocked = lambda action, directories=None: asked.append(action) or "book is being rendered"
+        app = CastApp(controller, title="Fixture Book", startup=False)
+        async with app.run_test(size=(160, 45)) as pilot:
+            app.query_one("#voices", DataTable).focus()
+            await pilot.pause()
+            base = app.screen
+            for key in ("J", "N", "i"):
+                await pilot.press(key)
+                await pilot.pause()
+                self.assertIs(app.screen, base, f"{key} opened a dialog it could not save")
+        self.assertEqual(asked, ["merge", "rename", "revise"])
+
     async def merge_in_cast_screen(self, *, fixed):
         import asyncio
         from unittest.mock import patch
@@ -774,7 +829,7 @@ class CastScreenMergeTests(unittest.IsolatedAsyncioTestCase):
                 if keep else ({"voice_id": "v-ava", "name": "Ava"}, {"voice_id": "v-ben", "name": "Ben"})
             return SimpleNamespace(kept=kept, absorbed=absorbed, name=kept["name"], reason="it has more lines",
                                    kept_voice="accepted voice", absorbed_voice="no accepted voice yet",
-                                   kept_lines=3, absorbed_lines=1, fixed=fixed,
+                                   kept_lines=3, absorbed_lines=1, fixed=fixed, books=[],
                                    text=f"Keep {kept['name']}, absorb {absorbed['name']}.")
         controller.merge_plan = merge_plan
         app = CastApp(controller, title="Fixture Book", startup=False)

@@ -535,7 +535,8 @@ class AnalysisRevisionTests(unittest.TestCase):
         self.assertEqual(revised["cast"]["characters"][-1]["name"], "Later Revealed Speaker")
         self.assertIsNotNone(revised["segments"][0]["voice_id"])
         self.assertIsNone(revised["segments"][1]["voice_id"])
-        with patch("sys.stdin", Terminal("O\n3\n")):
+        # The voice heard just before the passage is listed first among all voices.
+        with patch("sys.stdin", Terminal("O\n1\n")):
             code, _, _, errors = self.invoke([path], lambda document, requests, **kwargs: document)
         self.assertEqual(code, 0, errors)
         resumed, _, _ = _completed_directory(path)

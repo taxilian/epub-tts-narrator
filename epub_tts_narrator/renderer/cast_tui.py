@@ -687,9 +687,16 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
                 typed)
         self.push_screen(ChoiceScreen(f"Clone {label(row)} from which voice?", options), chosen)
 
+    def _refused(self, action, directories=None):
+        """Say why ``action`` could not be saved now, before any of its dialogs opens; True when refused."""
+        reason = self._attempt(lambda: self.controller.blocked(action, directories))
+        if reason:
+            self.notify(reason, severity="warning")
+        return bool(reason)
+
     def action_merge(self):
         row = self._require_row()
-        if row is None:
+        if row is None or self._refused("merge"):
             return
         options = self._attempt(lambda: self.controller.merge_options(row))
         if options is None:
@@ -704,7 +711,7 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
             # An earlier book's character has no row here; its ID stands for it (and it is always kept).
             other = self.controller.row(other_id) or other_id
             plan = self._attempt(lambda: self.controller.merge_plan(row, other))
-            if plan is None:
+            if plan is None or self._refused("merge", [book.path for book in plan.books]):
                 return
             if plan.fixed or getattr(plan, "into", ""):
                 # A character from an earlier book, or the owner of the chosen changed voice, is always kept.
@@ -733,7 +740,7 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
 
     def action_rename(self):
         row = self._require_row()
-        if row is None:
+        if row is None or self._refused("rename"):
             return
         character = self._attempt(lambda: self.controller.character(row))
         if character is None:
@@ -776,6 +783,8 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
         def started(choice):
             if choice in {"hear", "murmur"}:
                 self._attempt(lambda: self.controller.hear_ensemble(row, murmur=choice == "murmur"))
+                return
+            if choice is None or self._refused("ensemble"):
                 return
             if choice == "own":
                 return confirm(shown["voices"], shown["mode"], shown["mix"], [])
@@ -878,6 +887,8 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
 
     def action_instruct(self):
         row = self.current_row()
+        if self._refused("revise"):
+            return
 
         def instruct(rows):
             rows = self.controller.revisable(rows)

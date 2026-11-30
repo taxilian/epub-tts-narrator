@@ -102,6 +102,32 @@ def reserve_revision_scope(directories, *, scope="attribution"):
             lock.rmdir()
 
 
+# Scopes a render of the book does not refuse: the running render finishes its loaded snapshot.
+RENDER_ALLOWED_SCOPES = frozenset({"attribution", "narrators", "character-rename", "book-details", "chapter-titles"})
+
+
+def save_blocked(directories, scope, *, action="this change"):
+    """Why saving ``scope`` to ``directories`` would be refused right now (a render of one), else None.
+
+    A read-only probe, for asking before a person is shown the dialogs whose save it would refuse; the
+    publication checks again when it saves."""
+    if scope in RENDER_ALLOWED_SCOPES:
+        return None
+    for path in directories:
+        path = Path(path).resolve()
+        if _render_active(path):
+            return (f"{path.name} is being rendered, and {action} changes it: let the render finish, or stop it, "
+                    f"then try again")
+    return None
+
+
+def refuse_before_asking(directories, scope, *, action):
+    """Raise ``BookBusy`` before a person is asked about a change a render would refuse to save."""
+    reason = save_blocked(directories, scope, action=action)
+    if reason:
+        raise BookBusy(reason[:1].upper() + reason[1:])
+
+
 def _require_renderers_idle(paths):
     for path in paths:
         reason = _render_active(path)
@@ -534,7 +560,7 @@ def _revise_directories(revisions, *, directories=None, expected_manifest_hashes
             _rebind_auditions(path, document, candidate, added_voices, sidecars, names, original_hashes)
         if readiness(candidate)["errors"]:
             raise ValueError("Cannot publish an invalid speaker revision")
-        if (scope not in {"attribution", "narrators", "character-rename", "book-details", "chapter-titles"} and path in revisions
+        if (scope not in RENDER_ALLOWED_SCOPES and path in revisions
                 and (reason := _render_active(path))):
             raise BookBusy(f"Rendering is active; finish it before revising analysis: {path} ({reason})")
     locks = []
@@ -629,7 +655,7 @@ def _revise_directories(revisions, *, directories=None, expected_manifest_hashes
         for path in paths:
             if any(_hash(path / name) != checksum for name, checksum in original_hashes[path].items()):
                 raise ValueError(f"Analysis changed before publication: {path}")
-            if (scope not in {"attribution", "narrators", "character-rename", "book-details", "chapter-titles"} and path in revisions
+            if (scope not in RENDER_ALLOWED_SCOPES and path in revisions
                     and (reason := _render_active(path))):
                 raise BookBusy(f"Rendering started during revision: {path} ({reason})")
         # A reservation destroyed or replaced after entry cannot write: each

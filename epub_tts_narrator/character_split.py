@@ -312,6 +312,8 @@ def review_splits(directory, config, client_factory, progress, *, instructions=N
         if not (interactive or active_screen_host() is not None):
             print(f"Character split: {view['summary']} Rerun analyze in a terminal to decide.")
             continue
+        from .analysis_revision import refuse_before_asking
+        refuse_before_asking([directory], "character-split", action="splitting this entry")
         answer = _decide(view)
         if answer == "k":
             keep(directory, character_id, split["blocks"], split["name"])
