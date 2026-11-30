@@ -22,6 +22,11 @@ Some voices have a fifth field, "known": [other names, gender, origin, notes], w
 CAST = """
 "cast": [name, description, accent] of the book's other voices, for reference only: never change or return them. Use them to understand instructions that name or compare with other characters ("deeper than Ben", "make the twins easier to tell apart"), and so that a description you change does not make its voice sound like one of them unless the instructions ask for that. Never put another character's name into a description: say the difference in audible terms."""
 
+# Added only when some voice in the request is cloned from another voice (``derived_from``), so requests without
+# clones keep their request identity.
+CLONES = """
+"clones": {id: name of the voice it is cloned from}. Such a voice is not designed from nothing: it is made by cloning that voice's recording, so its "description" is the change it is cloned with ("older and rougher, slower"; "earlier, before the age change; not yet: deeper"). Revise it as a change from that voice, in the same few words: say how it differs, not the whole voice. It never names an accent (the clone keeps the voice's accent unless the listener chooses another), and it is at most 240 characters."""
+
 # The instructions the cast screen sends after a person saves notes about a character.
 FOLLOW_NOTES = ("Make the description agree with what the listener knows about this character (\"known\"): its "
                 "gender, and anything else there that changes how the voice sounds. Keep everything else.")

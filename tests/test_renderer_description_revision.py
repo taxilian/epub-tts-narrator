@@ -7,7 +7,7 @@ import unittest
 
 from epub_tts_narrator.renderer.cast_tui_model import CastController
 from epub_tts_narrator.renderer.description_revision import BATCH, revise
-from epub_tts_narrator.renderer.description_revision_prompts import CAST, REVISE
+from epub_tts_narrator.renderer.description_revision_prompts import CAST, CLONES, REVISE
 from cast_tui_fixtures import FakePlayer, FakeSession
 
 
@@ -94,6 +94,25 @@ class ReviseTests(unittest.TestCase):
         self.assertEqual(len(result), BATCH + 3)
 
 
+class CloneRevisionTests(unittest.TestCase):
+    def test_a_clones_change_is_revised_as_a_change_beside_its_base_in_one_request(self):
+        voices = [*VOICES, {"voice_id": "v-ava-old", "name": "Ava (older)", "description": "older, slower",
+                            "accent": "Yorkshire accent", "clone_of": "Ava"}]
+        requests = FakeRequests(lambda payload: {"d": [["v3", "much older and frailer, slower"]]})
+        result = revise(requests, voices, "make the older Ava clearly older")
+        self.assertEqual(result, {"v-ava-old": "much older and frailer, slower"})
+        [(system, payload)] = requests.calls
+        self.assertEqual(system, REVISE + CLONES)
+        self.assertEqual(payload["clones"], {"v3": "Ava"})
+        self.assertEqual([row[1] for row in payload["voices"]], ["Ava", "Ben", "Ava (older)"], "considered together")
+        with self.assertRaisesRegex(ValueError, "at most 240"):
+            revise(FakeRequests(lambda payload: {"d": [["v3", "older " * 50]]}), voices, "older")
+        # Requests without a clone keep their identity.
+        plain = FakeRequests(without_accent)
+        revise(plain, VOICES, "Remove accent wording; the cue adds it")
+        self.assertNotIn("clones", plain.calls[0][1])
+
+
 class ControllerTests(unittest.TestCase):
     def setUp(self):
         self.session = FakeSession()
@@ -106,13 +125,17 @@ class ControllerTests(unittest.TestCase):
 
     def test_revising_proposes_without_saving_and_saving_writes_drafts(self):
         got = []
-        rows = [self.controller.row("v-ava"), self.controller.row("v-ava-old")]  # the clone is left out
+        rows = [self.controller.row("v-ava"), self.controller.row("v-ava-old"), self.controller.row("v-fay")]
         self.controller.revise_descriptions(rows, "Lower voices", got.append)
         self.assertTrue(self.controller.jobs.wait_idle(5))
-        self.assertEqual(got, [{"v-ava": ("A calm voice for Ava.", "A low voice for Ava.")}])
-        self.assertEqual(len(self.requests.calls[0][1]["voices"]), 1)
-        self.assertEqual([row[0] for row in self.requests.calls[0][1]["cast"]], ["Ben", "Cole", "Dee", "Eli", "Fay"],
-                         "the rest of the designed cast goes along; Ava is the one revised, her clone keeps its direction")
+        [payload] = [call[1] for call in self.requests.calls]
+        self.assertEqual([row[1] for row in payload["voices"]], ["Ava", "Ava (older)"],
+                         "Ava and her clone go together; Fay, who uses Ava's recording, is revised through Ava")
+        self.assertEqual(payload["clones"], {"v2": "Ava"})
+        self.assertEqual(set(got[0]), {"v-ava", "v-ava-old"})
+        self.assertEqual(got[0]["v-ava"], ("A calm voice for Ava.", "A low voice for Ava."))
+        self.assertEqual([row[0] for row in payload["cast"]], ["Ben", "Cole", "Dee", "Eli"],
+                         "the rest of the designed cast goes along")
         self.assertEqual(self.session.calls, [])  # nothing saved yet
         self.controller.save_descriptions({"v-ava": "A low voice for Ava."})
         self.assertTrue(self.controller.jobs.wait_idle(5))
@@ -148,7 +171,7 @@ class ScreenTests(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
             await pilot.press("i")
             await pilot.pause()
-            await pilot.press("down", "enter")  # every voice without an accepted take
+            await pilot.press("down", "down", "enter")  # every voice without an accepted take
             await pilot.pause()
             app.screen.query_one("#editor", TextArea).text = "Make them lower"
             await pilot.press("ctrl+s")
@@ -166,6 +189,36 @@ class ScreenTests(unittest.IsolatedAsyncioTestCase):
             self.controller.jobs.wait_idle(5)
         saved = [call[1][0] for call in self.session.calls if call[0] == "update_prompt"]
         self.assertEqual(saved, proposed[1:])
+
+    async def test_chosen_voices_are_marked_and_revised_together(self):
+        from textual.widgets import TextArea
+        from epub_tts_narrator.renderer.cast_tui import CastApp, RevisionScreen
+        from epub_tts_narrator.tui_widgets import MultiChoiceScreen
+        requests = FakeRequests(lambda payload: {"d": [[row[0], row[2].replace("calm", "low")]
+                                                       for row in payload["voices"]]})
+        self.controller.requests_factory = lambda: requests
+        app = CastApp(self.controller, title="Fixture Book", startup=False)
+        async with app.run_test(size=(160, 45)) as pilot:
+            await pilot.pause()
+            await pilot.press("i", "down", "enter")  # voices I choose
+            await pilot.pause()
+            self.assertIsInstance(app.screen, MultiChoiceScreen)
+            offered = [value for value, _ in app.screen.options]
+            self.assertIn("v-ava-old", offered, "a clone's change can be revised")
+            self.assertNotIn("v-fay", offered, "a shared voice is revised through the voice it uses")
+            app.screen.dismiss(["v-ava", "v-ava-old"])
+            await pilot.pause()
+            self.assertIn("2 voice(s)", str(app.screen.title_text if hasattr(app.screen, "title_text") else ""))
+            app.screen.query_one("#editor", TextArea).text = "Make the older Ava clearly older"
+            await pilot.press("ctrl+s")
+            for _ in range(100):
+                if isinstance(app.screen, RevisionScreen):
+                    break
+                await pilot.pause(0.05)
+            self.assertIsInstance(app.screen, RevisionScreen)
+        [(system, payload)] = requests.calls
+        self.assertEqual([row[1] for row in payload["voices"]], ["Ava", "Ava (older)"])
+        self.assertIn(CLONES, system)
 
 
 if __name__ == "__main__":

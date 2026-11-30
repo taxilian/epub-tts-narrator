@@ -865,8 +865,11 @@ class CastController:
                                                                  config_path=self.config_path), row)
 
     def revisable(self, rows):
-        """The rows whose descriptions ``i`` can revise: designed voices (a clone keeps its direction)."""
-        return [row for row in rows if not row.get("derived_from")]
+        """The rows ``i`` can revise: a designed voice's description or a clone's change (its prompt).
+
+        A voice sharing another's recording is revised through that voice.
+        """
+        return [row for row in rows if canonical(row) == row["voice_id"]]
 
     def revise_descriptions(self, rows, instructions, on_ready):
         """Ask the text model to revise ``rows``' descriptions as ``instructions`` say; nothing is saved.
@@ -877,15 +880,21 @@ class CastController:
         from .description_revision import book_requests, revise
         rows = self.revisable(rows)
         if not rows:
-            raise ValueError("A cloned voice keeps its clone direction; choose a designed voice")
+            raise ValueError("Choose a voice of its own (a shared voice is revised through the voice it uses)")
         if not " ".join(str(instructions or "").split()):
             raise ValueError("Type what should change in the descriptions")
+        names = {row["voice_id"]: label(row) for row in self._rows}
+
         def voice(row):
-            return {"voice_id": row["voice_id"], "name": label(row),
-                    "description": row.get("prompt") or row.get("description") or "", "accent": row.get("accent") or ""}
+            entry = {"voice_id": row["voice_id"], "name": label(row),
+                     "description": row.get("prompt") or row.get("description") or "", "accent": row.get("accent") or ""}
+            if row.get("derived_from"):
+                base = row["derived_from"].get("voice_id")
+                entry["clone_of"] = names.get(base, base)
+            return entry
         voices = [{**voice(row), "known": row.get("notes") or {}} for row in rows]
-        # The rest of the cast, for reference: designed voices only (a clone keeps its clone direction).
-        cast = [voice(row) for row in self.revisable(self._rows)]
+        # The rest of the cast, for reference: designed voices (a clone's change says little on its own).
+        cast = [voice(row) for row in self.revisable(self._rows) if not row.get("derived_from")]
 
         def run():
             factory = self.requests_factory or (lambda: book_requests(

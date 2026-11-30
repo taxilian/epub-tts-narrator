@@ -106,8 +106,8 @@ class RevisionScreen(Dialog):
         self.dismiss(None)
 
 
-REVISE_SCOPES = (("this", "This voice"), ("untaken", "Every voice without an accepted take"),
-                 ("all", "Every voice"))
+REVISE_SCOPES = (("this", "This voice"), ("chosen", "Voices I choose… (revised together)"),
+                 ("untaken", "Every voice without an accepted take"), ("all", "Every voice"))
 
 
 def _described(error):
@@ -872,24 +872,44 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
     def action_instruct(self):
         row = self.current_row()
 
+        def instruct(rows):
+            rows = self.controller.revisable(rows)
+            if not rows:
+                self.notify("No voice of its own to revise there (a shared voice is revised through the voice "
+                            "it uses)", severity="warning")
+                return
+            clones = sum(1 for item in rows if item.get("derived_from"))
+            self.push_screen(TextEditScreen(
+                f"How should {len(rows)} voice(s) change?"
+                + (f" ({clones} cloned: their change is revised)" if clones else ""), "",
+                help_text="e.g. \"Remove every mention of accent or regional speech; the accent cue adds it\", "
+                          "\"make the women's voices lower\", \"make the young versions clearly younger than "
+                          "their grown voices\". The voices are sent together, with each one's accent cue and, "
+                          "for a clone, the voice it is cloned from. Names and descriptions go to the analysis "
+                          "model. Ctrl+S sends · Escape cancels"),
+                lambda text: text and text.strip() and self._attempt(
+                    lambda: self.controller.revise_descriptions(rows, text, self._revised(text))))
+
         def scoped(scope):
             if scope is None:
                 return
-            rows = {"this": [row] if row else [], "untaken": [r for r in self.controller.rows if r.get("selected") is None],
-                    "all": list(self.controller.rows)}[scope]
-            rows = self.controller.revisable(rows)
-            if not rows:
-                self.notify("No designed voice to revise there (a cloned voice keeps its clone direction)",
-                            severity="warning")
+            if scope == "chosen":
+                options = [(item["voice_id"], f"{label(item)} — "
+                                              + (f"clone: {item.get('prompt') or ''}" if item.get("derived_from")
+                                                 else status)[:90])
+                           for item, status, _ in self.controller.visible()
+                           if item in self.controller.revisable([item])]
+                self.push_screen(MultiChoiceScreen(
+                    "Revise which voices? (sent together)", options,
+                    help_text="Space marks voices · Enter revises the marked ones (or the highlighted one) · "
+                              "Escape cancels"),
+                    lambda chosen: chosen and instruct([self.controller.row(voice_id) for voice_id in chosen
+                                                        if self.controller.row(voice_id) is not None]))
                 return
-            self.push_screen(TextEditScreen(
-                f"How should {len(rows)} description(s) change?", "",
-                help_text="e.g. \"Remove every mention of accent or regional speech; the accent cue adds it\", "
-                          "\"make the women's voices lower\". Each voice's accent cue is sent too. Names and "
-                          "descriptions go to the analysis model. Ctrl+S sends · Escape cancels"),
-                lambda text: text and text.strip() and self._attempt(
-                    lambda: self.controller.revise_descriptions(rows, text, self._revised(text))))
-        self.push_screen(ChoiceScreen("Revise which descriptions?", REVISE_SCOPES, filterable=False), scoped)
+            instruct({"this": [row] if row else [],
+                      "untaken": [r for r in self.controller.rows if r.get("selected") is None],
+                      "all": list(self.controller.rows)}[scope])
+        self.push_screen(ChoiceScreen("Revise which voices?", REVISE_SCOPES, filterable=False), scoped)
 
     def _revised(self, instructions):
         def ready(changes):

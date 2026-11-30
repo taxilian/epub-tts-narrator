@@ -18,9 +18,10 @@ the same descriptions ask nothing new.
 
 from __future__ import annotations
 
-from .description_revision_prompts import CAST, KNOWN, REVISE
+from .description_revision_prompts import CAST, CLONES, KNOWN, REVISE
 
-BATCH = 20  # voices per request
+BATCH = 60  # voices per request: a chosen group is considered together
+CLONE_CHANGE_CHARACTERS = 240  # a clone's change, as ``derived_from.instruction``
 
 
 def _plain(description, limit):
@@ -44,8 +45,11 @@ def revise(requests, voices, instructions, *, cast=(), progress=lambda text: Non
     ``voices`` are ``[{"voice_id", "name", "description", "accent"}]``, each
     optionally with ``"known"``: a person's notes about the character
     (``character_notes``), sent as a fifth field (with ``KNOWN``) only in
-    requests where some voice has notes; unchanged voices are left out of
-    the result. ``cast`` (same shape) is the book's whole cast: each request
+    requests where some voice has notes, and ``"clone_of"``: the name of the
+    voice it is cloned from, when its "description" is the change it is cloned
+    with (sent as ``"clones"`` with ``CLONES`` only when some voice is one);
+    unchanged voices are left out of the result. All of them go in one
+    request when they fit, so the model considers them together. ``cast`` (same shape) is the book's whole cast: each request
     also carries, as ``"cast"`` (with ``CAST``), every voice of it and of
     ``voices`` outside that request, for reference only.
     """
@@ -66,12 +70,14 @@ def revise(requests, voices, instructions, *, cast=(), progress=lambda text: Non
         asked = {voice["voice_id"] for voice in batch}
         others = [[voice["name"], " ".join(voice["description"].split()), voice.get("accent") or ""]
                   for voice in everyone if voice["voice_id"] not in asked]
+        clones = {short: voice["clone_of"] for short, voice in ids.items() if voice.get("clone_of")}
         payload = {"mode": "voice_description_revision", "v": 1, "instructions": instructions,
                    "voices": [[short, voice["name"], voice["description"], voice.get("accent") or "",
                                *([model_row(voice["known"])] if voice.get("known") else [])]
                               for short, voice in ids.items()],
+                   **({"clones": clones} if clones else {}),
                    **({"cast": others} if others else {})}
-        system = (REVISE + KNOWN if noted else REVISE) + (CAST if others else "")
+        system = (REVISE + KNOWN if noted else REVISE) + (CLONES if clones else "") + (CAST if others else "")
 
         def validate(response, ids=ids):
             rows = response.get("d") if isinstance(response, dict) else None
@@ -83,7 +89,8 @@ def revise(requests, voices, instructions, *, cast=(), progress=lambda text: Non
                     problems.append('each changed voice must be [id, description] with an id from "voices"')
                     continue
                 try:
-                    found[ids[row[0]]["voice_id"]] = _plain(row[1], MAX_PROMPT_CHARACTERS)
+                    limit = CLONE_CHANGE_CHARACTERS if ids[row[0]].get("clone_of") else MAX_PROMPT_CHARACTERS
+                    found[ids[row[0]]["voice_id"]] = _plain(row[1], limit)
                 except ValueError as error:
                     problems.append(f"voice {row[0]}: {error}")
             if problems:
