@@ -146,15 +146,18 @@ def _normalize(source, settings):
 
 
 def _timings(chapter):
-    previous = 0
+    previous, previous_start, reach = 0, 0, 0
     if not isinstance(chapter.get("segments"), list):
         raise ValueError("Cached chapter synchronization data is invalid")
     for segment in chapter["segments"]:
         if not isinstance(segment, dict):
             raise ValueError("Cached chapter synchronization data is invalid")
         start, end = segment.get("chapter_start_frame"), segment.get("chapter_end_frame")
-        if (type(start) is not int or type(end) is not int
-                or not previous <= start <= end <= chapter["frames"]):
+        # A crowd's split line: a piece starts before the previous one ends, never before it starts.
+        overlap = segment.get("overlaps_previous", 0)
+        if (type(start) is not int or type(end) is not int or type(overlap) is not int or overlap < 0
+                or not start <= end <= chapter["frames"]
+                or (start != previous - overlap or start < previous_start if "overlaps_previous" in segment else start < reach)):
             raise ValueError("Cached chapter synchronization frame range is invalid")
         if "source_audio_start_frame" in segment or "source_audio_end_frame" in segment:
             audio_start, audio_end = (segment.get("source_audio_start_frame"),
@@ -200,7 +203,8 @@ def _timings(chapter):
                 raise ValueError("Cached simultaneous speaker timing is invalid")
         if "censorship" in segment:
             _censorship_timing(segment, chapter.get("sample_rate"))
-        previous = end
+        # The next piece overlaps this one; anything else starts after every piece of the line.
+        previous, previous_start, reach = end, start, max(reach, end)
 
 
 def _censorship_timing(segment, sample_rate):

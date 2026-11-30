@@ -97,6 +97,38 @@ class EnsembleResolutionTests(unittest.TestCase):
         self.assertEqual(lane_recipe({"segment": dict(row, simultaneous_mode="layered")}), "lead")
         self.assertEqual(resolve_chapter([row], {}, "c"), {})
 
+    def test_a_split_line_deals_its_voices_in_turn_and_the_next_line_opens_with_the_next_voice(self):
+        from epub_tts_narrator.renderer.ensemble_plan import piece_resolution
+        voices = cast_voices(["v1", "v2"], mode="split")
+        resolved = resolve_chapter([line("a"), line("b")], voices, "chapter-0001")
+        self.assertEqual(voices_of(resolved["a"]), ["voice_group", "v1", "v2"])
+        self.assertEqual(voices_of(resolved["b"]), ["v1", "v2", "voice_group"])
+        self.assertIsNone(resolved["a"]["recipe"])
+        piece = piece_resolution(resolved["a"], 1, 3, "chunk-x")
+        self.assertEqual(voices_of(piece), ["v1"])
+        self.assertTrue(1 / 3 <= piece["piece"]["overlap"] <= 0.5)
+        self.assertEqual(piece_resolution(resolved["a"], 0, 3, "chunk-x")["piece"]["overlap"], 0.0)
+        chunk = {"segment": line("a"), "ensemble": piece}
+        self.assertEqual(validate_resolution(chunk), [{"role_id": "group_dialogue", "voice_id": "v1"}])
+        with self.assertRaisesRegex(ValueError, "piece"):
+            validate_resolution({"segment": line("a"), "ensemble": resolved["a"]})
+        too_many = dict(piece, performers=resolved["a"]["performers"])
+        with self.assertRaisesRegex(ValueError, "piece"):
+            validate_resolution({"segment": line("a"), "ensemble": too_many})
+
+    def test_a_crowds_line_is_cut_after_sentences_and_long_sentences_at_their_clauses(self):
+        from epub_tts_narrator.renderer.bundle import split_pieces
+        text = ("Did you see that? He just walked through the wall, I swear it, and nobody even blinked. "
+                "Call the guard.")
+        self.assertEqual([text[a:b] for a, b in split_pieces(text, 400)],
+                         ["Did you see that? ", "He just walked through the wall, ", "I swear it, ",
+                          "and nobody even blinked. ", "Call the guard."])
+        self.assertEqual(split_pieces("what?", 400), [(0, 5)])
+        self.assertEqual([("Mr. Smith left. Go.")[a:b] for a, b in split_pieces("Mr. Smith left. Go.", 400)],
+                         ["Mr. Smith left. ", "Go."], "an abbreviation ends no sentence")
+        refused = split_pieces("Stop it. Now.", 400, keeps=lambda start, end: False)
+        self.assertEqual(refused, [(0, 13)], "a cut that would split a control is not made")
+
     def test_a_chapter_service_checks_a_resolution_without_the_cast(self):
         voices = cast_voices(["v1", "v2"])
         row = line("a")
@@ -113,8 +145,9 @@ GROUP_TEXT = "“We are ready. Let us begin, and let every lantern on the long r
 GROUP_SPOKEN = GROUP_TEXT.strip("“”")
 
 
-def ensemble_bundle(root, ensemble):
-    """The example book with a second chapter where a chorus speaks, cast as ``ensemble``."""
+def ensemble_bundle(root, ensemble, text=None):
+    """The example book with a second chapter where a chorus speaks ``text``, cast as ``ensemble``."""
+    GROUP_TEXT = text or globals()["GROUP_TEXT"]
     document = read_json(EXAMPLE / "reviewed.json")
     tag = " the chorus said in unison."
     block_id = "b000007"
@@ -188,9 +221,9 @@ class EnsembleWorkflowTests(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
 
-    def bundle(self, ensemble):
+    def bundle(self, ensemble, text=None):
         self.group_spoken = GROUP_SPOKEN
-        return ensemble_bundle(self.root, ensemble)
+        return ensemble_bundle(self.root, ensemble, text)
 
     def config(self):
         config = deepcopy(DEFAULTS)
@@ -239,6 +272,43 @@ class EnsembleWorkflowTests(unittest.TestCase):
         group = read_json(self.root / "output" / "sync.json")["segments"][0]
         self.assertEqual(group["ensemble"]["mode"], "unison")
         self.assertFalse(any("mixes" in path for path in verifier.calls), "the mix is never recognized")
+
+    def test_a_split_line_is_pieces_each_one_voices_ordinary_take_overlapping_in_the_chapter(self):
+        bundle = self.bundle({"members": ["voice_chorus_1", "voice_chorus_2"], "mode": "split", "basis": "user"})
+        plan = make_plan(bundle, self.config())
+        self.assertEqual(plan["errors"], [])
+        pieces = [chunk for chunk in plan["chapters"][0]["chunks"] if chunk.get("ensemble")]
+        self.assertEqual([chunk["spoken_text"] for chunk in pieces],
+                         ["“We are ready. ", "Let us begin, ",
+                          "and let every lantern on the long road burn until morning comes,”"])
+        performers = [chunk_speakers(chunk)[0]["voice_id"] for chunk in pieces]
+        self.assertEqual(performers, ["voice_chorus", "voice_chorus_1", "voice_chorus_2"])
+        self.assertEqual([chunk["ensemble"]["piece"]["index"] for chunk in pieces], [0, 1, 2])
+        self.assertEqual(len({chunk["chunk_id"] for chunk in pieces}), 3)
+        engine = LaneEngine()
+        render(bundle, self.config(), engine, LaneVerifier(engine), notify=lambda _: None)
+        acceptances = read_json(self.root / "output" / "verification.json")
+        self.assertFalse(any("speaker_lanes" in item for item in acceptances), "every piece is an ordinary take")
+        timings = [item for item in read_json(self.root / "output" / "sync.json")["segments"]
+                   if item.get("ensemble", {}).get("mode") == "split"]
+        self.assertEqual(len(timings), 3)
+        for before, after in zip(timings, timings[1:]):
+            length = before["chapter_end_frame"] - before["chapter_start_frame"]
+            self.assertLess(after["chapter_start_frame"], before["chapter_end_frame"], "it starts before the last ends")
+            self.assertEqual(after["chapter_start_frame"], before["chapter_end_frame"] - after["overlaps_previous"])
+            self.assertTrue(length / 3 - 2 <= after["overlaps_previous"] <= length / 2 + 2)
+        # A second render reuses the composed chapter, whose overlapping timings still check out.
+        again = LaneEngine()
+        render(bundle, self.config(), again, LaneVerifier(again), notify=lambda _: None)
+        self.assertEqual(again.speech_calls, [])
+
+    def test_a_split_line_with_one_sentence_is_the_same_words_staggered(self):
+        bundle = self.bundle({"members": ["voice_chorus_1", "voice_chorus_2"], "mode": "split", "basis": "user"},
+                             "“What?”")
+        plan = make_plan(bundle, self.config())
+        [chunk] = [chunk for chunk in plan["chapters"][0]["chunks"] if chunk.get("ensemble")]
+        self.assertEqual((chunk["ensemble"]["mode"], chunk["ensemble"]["recipe"], len(chunk_speakers(chunk))),
+                         ("staggered", "babble", 3))
 
     def test_a_pool_line_is_one_members_ordinary_take(self):
         bundle = self.bundle({"members": ["voice_chorus_1", "voice_chorus_2"], "mode": "pool", "basis": "user"})

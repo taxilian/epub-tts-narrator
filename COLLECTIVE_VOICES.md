@@ -129,7 +129,7 @@ Contract rules (`contracts.py`):
 - **Pool voices.** `member_of` must name an ensemble voice that lists that pool voice. Pool voices belong to no character. Pool voices are written only by a person's cast-screen action (scope `ensembles`), never by analysis.
 - **Per-line overrides.** Segment `ensemble` is allowed only on rows whose voice is an ensemble. `members` must be a subset of the ensemble's members. Analysis-made overrides need evidence; user ones do not.
 - **Group membership.** `group.members` must be existing characters. Each needs evidence placing it in the group (a name match is not evidence).
-- Modes: `single | unison | alternate | pool | staggered | layered`. `single` speaks every line in the lead voice, which is today's behaviour. It is the safe default when a person declines a collective sound.
+- Modes: `single | unison | alternate | pool | staggered | layered | split`. `split` is a crowd talking: each line shared out piece by piece (sentences, long sentences at clauses) among the voices, each piece starting before the last ends (`renderer/bundle.split_pieces`, `renderer/assembly.compose_chapter`); a one-piece line falls back to `staggered` (babble). `single` speaks every line in the lead voice, which is today's behaviour. It is the safe default when a person declines a collective sound.
 
 ### 5.2 Analysis: deciding from source evidence
 
@@ -143,7 +143,8 @@ Scope: the narrator read (the default strategy), like voice changes. Consensus-p
    - "one of them … the other finished/completed" → `alternate`;
    - "one of the others / another / someone (of the group)" → `pool` with a new slot;
    - "the Dryad / she (continuing)" after a pool line → the same slot;
-   - "repeating / babble / swelled / echoed back / overlapping" → `staggered`;
+   - "repeating / swelled / echoed back / one after another" → `staggered` ("the masses repeated", saying back what was said, is no such cue);
+   - "muttered / grumbled / babbled / chattered / clamored / jeered / overlapping / talking at once" → `split`; a group takes the mode most of its tags state, and a line whose own tag states another gets it as its `mode`;
    - "half of them / some of them" → a `members` subset;
    - "a murmur as of many voices" before one named speaker → that speaker's group, `layered`.
    A cue applies only when its subject is the line's own speaker. Narration that merely mentions a crowd is not a cue. These are the same subject rules `speech_cues` already enforces.
@@ -173,6 +174,7 @@ Expansion happens in `bundle.chunk_speakers`, which already returns performer la
 | Mode | Lanes | Verification | History |
 |---|---|---|---|
 | `single`, `pool`, `alternate` | one: the resolved member | ordinary | an ordinary turn of that member's voice: hears and joins its history |
+| `split` | one per piece of the line, each the next member in turn | ordinary, per piece | each piece an ordinary turn of its member's voice; pieces overlap in the chapter |
 | `unison`, `staggered`, `layered` | one per member, or the line's `lanes` hint (a deterministic subset that always includes the lead), capped by `[render] max_ensemble_lanes` (default and ceiling 8) | each lane independently, unchanged; the mix is never put through ASR | each lane hears its own voice's history and does not join it (today's rule) |
 
 The mix is generalized from `mix_speakers` to a versioned **mix recipe**, a closed named set like the voice-effect presets. The recipe name, parameters and `RECIPE_VERSION` are part of the mixture cache key:

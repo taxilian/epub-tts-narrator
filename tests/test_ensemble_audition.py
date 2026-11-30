@@ -29,15 +29,15 @@ class ToneEngine:
         return {}
 
 
-def session(root, mode="unison", accepted=("v0", "v1", "v2")):
+def session(root, mode="unison", accepted=("v0", "v1", "v2"), text="“We are here,”"):
     profiles = {"v0": {"id": "v0", "ensemble": {"members": ["v1", "v2"], "mode": mode, "basis": "user"}},
                 "v1": {"id": "v1", "member_of": "v0"}, "v2": {"id": "v2", "member_of": "v0"}}
     engine = ToneEngine()
     fake = SimpleNamespace(
         _profile=lambda voice_id: profiles[voice_id],
         store=SimpleNamespace(directory=root, load=lambda voice_id: {"voice_id": voice_id} if voice_id in accepted else None),
-        bundle={"chapters": [{"rows": [{"id": "s1", "kind": "dialogue", "voice_id": "v0", "text": "“We are here,”",
-                                        "start": 0, "end": 14, "block_id": "b1"}]}]},
+        bundle={"chapters": [{"rows": [{"id": "s1", "kind": "dialogue", "voice_id": "v0", "text": text,
+                                        "start": 0, "end": len(text), "block_id": "b1"}]}]},
         config={"render": {"sample_rate": RATE, "seed": 7}},
         _get_engine=lambda: engine, _locked=nullcontext,
         _draft=lambda voice_id, selected: {"reference_text": "An audition."})
@@ -77,6 +77,14 @@ class EnsembleAuditionTests(unittest.TestCase):
     def test_a_one_voice_mode_plays_the_voices_one_after_another(self):
         fake, _ = session(self.root, mode="pool")
         self.assertGreater(frames(CastingSession.hear_ensemble(fake, "v0")), 3 * RATE // 2)
+
+    def test_a_split_crowd_shares_out_its_line_and_each_piece_overlaps_the_last(self):
+        fake, engine = session(self.root, mode="split", text="“Look there. Who is it? Run!”")
+        path = CastingSession.hear_ensemble(fake, "v0")
+        self.assertEqual([(text, voice) for text, voice, _ in engine.calls],
+                         [("Look there.", "v0"), ("Who is it?", "v1"), ("Run!", "v2")])
+        self.assertLess(frames(path), 3 * RATE // 2, "the pieces overlap")
+        self.assertGreater(frames(path), RATE // 2)
 
     def test_the_murmur_preview_is_ten_seconds_of_quiet_talk(self):
         fake, engine = session(self.root)

@@ -13,7 +13,11 @@ plan resolves the line here into its performers:
   another slot, so adding a member moves only the slots that now prefer it.
   A line with no slot is a new individual, never the previous line's voice;
 * ``alternate``: members take turns through a run of the group's consecutive
-  lines (another speaker's line ends the run).
+  lines (another speaker's line ends the run);
+* ``split``: the members in the order its pieces are dealt to them (``make_plan``
+  cuts the line and gives each piece chunk its own one-performer resolution
+  with ``piece``); the order turns on by one for each of the group's split lines
+  in a run, so consecutive lines do not open with the same voice.
 
 Every resolution is deterministic from the book, the cast and the chapter, so
 the same plan always names the same voices, and a changed membership moves
@@ -104,6 +108,14 @@ def resolve_chapter(rows, voices, chapter_id):
             performers = [assigned[slot]]
             if not isinstance(slot, str):
                 resolution["slot"] = slot
+        elif mode == "split":
+            count = override.get("lanes")
+            chosen_lanes = _lane_subset(lanes, count, voice_id, row["id"]) if count else lanes
+            if last_speaker != voice_id:
+                turns[voice_id] = 0
+            turn = turns.get(voice_id, 0) % len(chosen_lanes)
+            performers = chosen_lanes[turn:] + chosen_lanes[:turn]
+            turns[voice_id] = turns.get(voice_id, 0) + 1
         elif mode == "alternate":
             if last_speaker != voice_id:
                 turns[voice_id] = 0
@@ -153,7 +165,41 @@ def validate_resolution(chunk):
             or len({item["voice_id"] for item in performers}) != len(performers)):
         raise ValueError("Invalid collective voice performers")
     several = len(performers) > 1
+    if value["mode"] == "split":
+        # One piece of a crowd's line, said by one of its voices (``make_plan``).
+        piece = value.get("piece")
+        if (value.get("recipe") is not None or not isinstance(piece, dict)
+                or set(piece) != {"index", "count", "overlap"} or len(performers) != 1
+                or type(piece["index"]) is not int or type(piece["count"]) is not int
+                or not 0 <= piece["index"] < piece["count"] or piece["count"] < 2
+                or type(piece["overlap"]) is not float or not 0 <= piece["overlap"] <= 0.5):
+            raise ValueError("Invalid collective voice piece")
+        return deepcopy(performers)
+    if "piece" in value:
+        raise ValueError("Invalid collective voice piece")
     if several != (value.get("recipe") is not None) or several and (
             value["mode"] not in LANE_MODES or value["recipe"] not in RECIPES):
         raise ValueError("Invalid collective voice mix recipe")
     return deepcopy(performers)
+
+
+def split_line(resolution):
+    """Whether a line's resolution splits it among its performers (before ``make_plan`` cuts it)."""
+    return isinstance(resolution, dict) and resolution.get("mode") == "split" and "piece" not in resolution
+
+
+def piece_resolution(resolution, index, count, chunk_id):
+    """The resolution of piece ``index`` of ``count``: the next performer in turn, and how far the piece
+    reaches back into the previous one (a third to a half of it, fixed by the piece's chunk ID)."""
+    performers = resolution["performers"]
+    overlap = 0.0 if index == 0 else round(1 / 3 + (int(digest([chunk_id, "overlap"])[:8], 16) % 1000) / 6000, 3)
+    return dict(deepcopy(resolution), performers=[deepcopy(performers[index % len(performers)])],
+                piece={"index": index, "count": count, "overlap": float(overlap)})
+
+
+def fallback_resolution(resolution):
+    """A split line with one piece: the same words staggered by all its performers."""
+    from ..ensembles import SPLIT_FALLBACK
+    mode, recipe = SPLIT_FALLBACK
+    result = dict(deepcopy(resolution), mode=mode, recipe=recipe if len(resolution["performers"]) > 1 else None)
+    return result

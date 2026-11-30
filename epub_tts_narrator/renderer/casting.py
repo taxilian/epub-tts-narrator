@@ -1074,6 +1074,11 @@ class CastingSession:
                 if row.get("voice_id") == voice_id and row.get("kind") in {"dialogue", "thought", "letter"}]
         line = build_spoken(rows[0])[0].strip().strip("\"“”‘’'") if rows else ""
         line = line or self._draft(voice_id, self.store.load(voice_id))["reference_text"]
+        from .bundle import split_pieces
+        mode = chosen["mode"]
+        pieces = [line[start:end].strip() for start, end in split_pieces(line, 400)] if mode == "split" else []
+        if mode == "split" and len(pieces) < 2:
+            mode = "staggered"  # one piece: the same words staggered, as rendering does
         rate = self.config["render"]["sample_rate"]
         directory = self.store.directory / "ensemble-auditions"
         directory.mkdir(parents=True, exist_ok=True)
@@ -1081,7 +1086,8 @@ class CastingSession:
         with self._locked():
             takes = []
             for number, lane in enumerate(lanes):
-                texts = lane_texts(number, 2) if murmur else [line]
+                texts = (lane_texts(number, 2) if murmur else
+                         pieces[number::len(lanes)] if mode == "split" else [line])
                 lane_takes = []
                 for index, text in enumerate(texts):
                     path = directory / descriptive_audio_filename(
@@ -1112,10 +1118,19 @@ class CastingSession:
         if murmur:
             loop = build_loop(takes, key, rate, 2800.0)
             mixed = loop[:int(10 * rate)]
-        elif chosen["mode"] in LANE_MODES:
+        elif mode == "split":
+            # Each piece by the next voice, starting before the one before ends (as a chapter is composed).
+            from .assembly import _overlay
+            mixed, start, length = array("h"), 0, 0
+            for index in range(len(pieces)):
+                take = takes[index % len(lanes)][index // len(lanes)]
+                start = start + length - round(0.4 * length)
+                _overlay(mixed, take.tobytes(), start)
+                length = len(take)
+        elif mode in LANE_MODES:
             sources = [lane_takes[0] for lane_takes in takes]
             plan = plan_lanes([{"audio_sha256": digest(list(source))} for source in sources], sources,
-                              recipe_for(chosen["mode"], chosen.get("mix")), rate)
+                              recipe_for(mode, chosen.get("mix") if mode == chosen["mode"] else None), rate)
             mixed, _, _ = mix_arrays(sources, plan, rate)
         else:
             gap = array("h", [0] * int(0.4 * rate))

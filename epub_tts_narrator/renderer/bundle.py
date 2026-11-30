@@ -246,6 +246,42 @@ def ranges(indices):
     return result
 
 
+SPLIT_LONG_WORDS = 10   # a crowd's sentence longer than this is shared out at its clauses
+SPLIT_MIN_WORDS = 3     # neither side of a clause cut is shorter than this
+
+
+def _words(text):
+    return len(re.findall(r"[^\W_][\w'’-]*", text))
+
+
+def split_pieces(text, maximum, *, keeps=lambda start, end: True):
+    """Contiguous spans of a crowd's line for its voices to share (ensemble mode ``split``).
+
+    Cut after each sentence; a sentence longer than ``SPLIT_LONG_WORDS`` words is also cut at its
+    clauses (; : , and dashes) when both sides keep ``SPLIT_MIN_WORDS`` words. ``keeps(start, end)``
+    refuses a cut that would split something (a pronunciation or a scoped control), and a piece longer
+    than ``maximum`` characters is cut further as any chunk is (``split_text``)."""
+    cuts = {match.end() for match in _SENTENCE_CUT.finditer(text)
+            if match.end() < len(text) and not _ABBREVIATION.search(text[:match.start() + 1])}
+    sentences = sorted({0, *cuts, len(text)})
+    for start, end in zip(sentences, sentences[1:]):
+        if _words(text[start:end]) <= SPLIT_LONG_WORDS:
+            continue
+        for pattern in (_CLAUSE_CUT, _PHRASE_CUT):
+            for match in pattern.finditer(text, start, end):
+                point = match.end()
+                before = max([start, *(cut for cut in cuts if cut < point)])
+                after = min([end, *(cut for cut in cuts if cut > point)])
+                if point < end and min(_words(text[before:point]), _words(text[point:after])) >= SPLIT_MIN_WORDS:
+                    cuts.add(point)
+    edges = [0, *sorted(cut for cut in cuts if keeps(0, cut) and _words(text[cut:]) and _words(text[:cut])),
+             len(text)]
+    spans = []
+    for start, end in zip(edges, edges[1:]):
+        spans.extend((start + low, start + high) for low, high in split_text(text[start:end], maximum))
+    return spans or [(0, len(text))]
+
+
 def is_silent_control(text: str) -> bool:
     """Return whether exact chunk text is a deliberate no-speech control.
 
@@ -316,6 +352,22 @@ def collective_summary(bundle, chapters):
             **({"murmurs": murmurs} if murmurs else {}), **({"murmurs_waiting": waiting} if waiting else {})}
 
 
+def _keeps(performance, spoken):
+    """``keeps(start, end)`` for ``split_pieces``: a cut must leave every scoped control whole."""
+    if not performance or not performance.get("controls"):
+        return lambda start, end: True
+    from ..performance_plan import slice_performance
+
+    def keeps(start, end):
+        try:
+            slice_performance(performance, spoken, 0, end)
+            slice_performance(performance, spoken, end, len(spoken))
+        except ValueError:
+            return False
+        return True
+    return keeps
+
+
 def make_plan(bundle, config):
     from .book_context import resolve_book_config
     config = resolve_book_config(bundle, config)
@@ -374,12 +426,16 @@ def make_plan(bundle, config):
                              "chunks": [], "ignored": True})
             continue
         chunks = []
+        split_last = {}  # group voice -> the voice of its last split piece in this chapter
         from .ensemble_plan import resolve_chapter
         ensembles = resolve_chapter(item["rows"], cast_voices, f"chapter-{number:04d}")
         for row in item["rows"]:
             spoken, _ = build_spoken(row)
             resolution = ensembles.get(row["id"])
-            speakers = chunk_speakers({"segment": row, **({"ensemble": resolution} if resolution else {})})
+            from .ensemble_plan import split_line
+            # A line to split is resolved piece by piece below; until then its speakers are all its voices.
+            speakers = (deepcopy(resolution["performers"]) if split_line(resolution) else
+                        chunk_speakers({"segment": row, **({"ensemble": resolution} if resolution else {})}))
             if not is_silent_control(spoken) and not speakers:
                 errors.append(f"Missing voice for segment {row['id']}; resolve attribution before synthesis")
             spans = list(split_text(spoken, settings["max_chunk_chars"])) or [(0, 0)]
@@ -388,7 +444,23 @@ def make_plan(bundle, config):
             performance = merge_row_pronunciations(row, performance, pronunciations,
                 matches=with_tagged_names(row, pronunciations, matches, named))
             spans = protected_spans(spoken, spans, performance, settings["max_chunk_chars"])
-            for start, end in spans:
+            from .ensemble_plan import fallback_resolution, piece_resolution, split_line
+            pieces = None
+            if split_line(resolution):
+                # A crowd talking: its voices share the line, piece by piece (ensemble mode ``split``).
+                spans = protected_spans(spoken, split_pieces(spoken, settings["max_chunk_chars"],
+                                                             keeps=_keeps(performance, spoken)),
+                                        performance, settings["max_chunk_chars"])
+                if len(spans) < 2 or len(resolution["performers"]) < 2:
+                    resolution = fallback_resolution(resolution)
+                else:
+                    order = resolution["performers"]
+                    if split_last.get(row["voice_id"]) == order[0]["voice_id"]:
+                        order = order[1:] + order[:1]  # the last line's last voice does not open this one
+                    resolution = dict(resolution, performers=order)
+                    pieces = len(spans)
+                speakers = chunk_speakers({"segment": row, "ensemble": resolution}) if pieces is None else speakers
+            for piece_index, (start, end) in enumerate(spans):
                 speech = spoken[start:end]
                 chunk = {
                     "segment": row, "spoken_text": speech, "spoken_start": start, "spoken_end": end,
@@ -397,12 +469,20 @@ def make_plan(bundle, config):
                 }
                 identity = {"source": chunk_identity_fingerprint(bundle["manifest"]),
                             "segment": row["id"], "start": start, "end": end, "spoken_text": speech}
+                piece = None
+                if pieces is not None:
+                    piece = piece_resolution(resolution, piece_index, pieces,
+                                             digest(dict(identity, piece=piece_index)))
+                    split_last[row["voice_id"]] = piece["performers"][0]["voice_id"]
                 if row["id"] in revoiced or resolution is not None:
                     # A collective voice's performers are part of its line's identity, so
                     # take marks and choices never move to another member.
-                    identity["speakers"] = sorted(speaker["voice_id"] for speaker in speakers)
+                    identity["speakers"] = sorted(speaker["voice_id"] for speaker in
+                                                  (piece["performers"] if piece else speakers))
+                if piece is not None:
+                    identity["piece"] = [piece_index, pieces]
                 if resolution is not None:
-                    chunk["ensemble"] = deepcopy(resolution)
+                    chunk["ensemble"] = deepcopy(piece or resolution)
                 chunk["chunk_id"] = digest(identity)[:32]
                 bind_chunk_performance(chunk, performance, sparse=performances is None)
                 if not chunk["silent_control"]:

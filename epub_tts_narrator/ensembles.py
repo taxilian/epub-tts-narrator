@@ -23,9 +23,14 @@ from __future__ import annotations
 
 from typing import Any
 
-MODES = ("single", "unison", "alternate", "pool", "staggered", "layered")
+MODES = ("single", "unison", "alternate", "pool", "staggered", "layered", "split")
 # Modes heard as several takes at once; the others speak one voice per line.
 LANE_MODES = frozenset({"unison", "staggered", "layered"})
+# ``split``: a crowd talking. Each line is cut into pieces (sentences, long sentences at their clauses),
+# each piece said by the next of the group's voices, every piece starting before the one before ends
+# (``renderer.bundle.split_pieces``, ``renderer.assembly.compose_chapter``). A line with one piece is
+# heard as the same words staggered instead.
+SPLIT_FALLBACK = ("staggered", "babble")
 SCALES = ("pair", "few", "several", "many", "crowd")
 SCALE_VOICES = {"pair": 2, "few": 3, "several": 4, "many": 6, "crowd": 8}
 MAX_VOICES = 8

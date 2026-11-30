@@ -44,8 +44,14 @@ _CROWD = re.compile(r"\b(?:crowd|throng|multitude|legions?|hundreds|thousands|ho
                     r"dozens|mob|assembl(?:y|ed)|gathered|masses|mass of|armies|horde|sea of)\b", re.IGNORECASE)
 _SEVERAL = re.compile(r"\b(?:several|some of|a few|many)\b", re.IGNORECASE)
 _HALF = re.compile(r"\bhalf of\b", re.IGNORECASE)
-_STAGGER = re.compile(r"\b(?:repeating|repeated|babble|babbling|echo(?:ed|ing) (?:back|again)|swell(?:ed|ing)|"
-                      r"overlapping|one after another)\b", re.IGNORECASE)
+# The same words again and again, one voice after another ("all repeating", "echoed back"). "The masses
+# repeated" (saying back what someone said) is no such cue: they say it together.
+_STAGGER = re.compile(r"\b(?:repeating|echo(?:ed|ing) (?:back|again)|swell(?:ed|ing)|one after another)\b",
+                      re.IGNORECASE)
+# A crowd talking, each saying part of it over the others (ensemble mode ``split``).
+_TALK = re.compile(r"\b(?:mutter(?:ed|ing)|grumbl(?:ed|ing)|babbl(?:e|ed|ing)|chatter(?:ed|ing)|"
+                   r"clamou?r(?:ed|ing)?|jeer(?:ed|ing)|heckl(?:ed|ing)|overlapping|over (?:one another|each other)|"
+                   r"all talking|talking at once)\b", re.IGNORECASE)
 _UNISON = re.compile(r"\b(?:in unison|as one|in chorus|together|chorused|intoned|chanted|all at once)\b",
                      re.IGNORECASE)
 _PRONOUN = re.compile(r"^(?:he|she|it)$", re.IGNORECASE)
@@ -139,6 +145,14 @@ def _tags(document):
     return found
 
 
+def _tag_mode(text):
+    """The mode a tag states outright: unison, staggered or split; else None."""
+    for pattern, mode in ((_STAGGER, "staggered"), (_UNISON, "unison"), (_TALK, "split")):
+        if pattern.search(text):
+            return mode
+    return None
+
+
 def _quote(text, clause):
     """The clause as it stands in the block (evidence must be an exact substring)."""
     piece = " ".join(clause.split()).strip(" ,;:—–-")
@@ -193,10 +207,12 @@ def propose_groups(document):
             continue
         size = _size(heads)
         scale = _scale(heads, size)
-        joined = " ".join(clause for row in rows for _, _, clause in tags[row["id"]])
-        if _STAGGER.search(joined):
-            mode = "staggered"
-        elif counted["member"] > counted["plural"] and not _UNISON.search(joined):
+        # The way most of its tags say it speaks; one line said otherwise gets its own mode below.
+        stated = [mode for row in rows for _, _, clause in tags[row["id"]] if (mode := _tag_mode(clause))]
+        order = ("staggered", "unison", "split")
+        if stated:
+            mode = max(order, key=lambda name: (stated.count(name), -order.index(name)))
+        elif counted["member"] > counted["plural"]:
             mode = "pool"
         else:
             mode = "unison"
@@ -252,6 +268,9 @@ def _line_cues(rows, tags, texts, group, own, changes):
             override["mode"] = "pool"
             slot += 1
             override["slot"] = slot
+        elif kind == "plural" and (line := _tag_mode(text)) and line != group["proposed_mode"]:
+            # This line's own tag says how it is said ("muttered" in a chanting crowd, "as one" in a talking one).
+            override["mode"] = line
         previous = row["id"]
         if override:
             row["ensemble"] = dict(override, basis="explicit",

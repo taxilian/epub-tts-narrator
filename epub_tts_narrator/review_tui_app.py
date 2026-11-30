@@ -366,7 +366,7 @@ class ReviewTuiApp(VimKeysMixin, CapturePrintMixin, App):
                 return
             if mode == "default":
                 return self.refresh_all(controller.set_line_voices())
-            if mode in {"unison", "staggered", "layered"}:
+            if mode in {"unison", "staggered", "layered", "split"}:
                 options = [(None, "All of the group's voices")] + choice["voices"]
                 self.push_screen(MultiChoiceScreen(
                     "Which voices say this line? Space marks several", options),

@@ -351,6 +351,34 @@ def _copy_frames(audio, start, end, destination, path):
     return end - start
 
 
+class _Frames:
+    """Collects PCM16 frames in memory (a crowd's line, mixed before it is written)."""
+
+    def __init__(self):
+        self.data = bytearray()
+
+    def writeframesraw(self, data):
+        self.data += data
+
+
+def _overlay(mix, data, offset):
+    """Add PCM16 ``data`` into ``mix`` (an ``array('h')``) from ``offset``, clipped to 16 bits."""
+    from array import array
+    samples = array("h")
+    samples.frombytes(bytes(data))
+    if len(mix) < offset + len(samples):
+        mix.extend([0] * (offset + len(samples) - len(mix)))
+    for index, value in enumerate(samples, offset):
+        total = mix[index] + value
+        mix[index] = 32767 if total > 32767 else -32768 if total < -32768 else total
+
+
+def _piece(clip):
+    """A split line's piece (``ensemble.piece``: index, count, overlap), else None."""
+    value = (clip.get("ensemble") or {}).get("piece") if isinstance(clip.get("ensemble"), dict) else None
+    return value if isinstance(value, dict) else None
+
+
 def compose_chapter(clips: Sequence[dict], output_wav: str | Path, *,
                     sample_rate: int = 44100, paragraph_pause_ms: float = 400,
                     blank_pause_ms: float = 600, bracket_pause_ms: float = 120,
@@ -375,6 +403,12 @@ def compose_chapter(clips: Sequence[dict], output_wav: str | Path, *,
     With ``level_takes`` each take is moved toward the chapter's speech
     level beyond ``take_level_tolerance_db`` (``take_levels``) on a gained
     copy; the result reports what was measured and applied as ``take_levels``.
+
+    The pieces of a crowd's split line (``ensemble.piece``) overlap: each
+    starts its ``overlap`` fraction of the previous piece before that one
+    ends, with no pause between them, and they are summed (clipped to 16
+    bits) before the line is written. Its timing says so in
+    ``overlaps_previous`` (frames).
     """
     _rate(sample_rate)
     paragraph_frames = _pause_frames(paragraph_pause_ms, sample_rate)
@@ -396,6 +430,7 @@ def compose_chapter(clips: Sequence[dict], output_wav: str | Path, *,
     target.parent.mkdir(parents=True, exist_ok=True)
     timings, cursor, pending_pause, previous_tail = [], 0, 0, 0
     pending_punctuation = 0
+    group = None  # a split line being mixed: {"segment", "origin", "mix", "next", "count", "end", "tail"}
     level_report = None
     take_gains = {}
     if level_takes:
@@ -415,8 +450,23 @@ def compose_chapter(clips: Sequence[dict], output_wav: str | Path, *,
                     remaining -= count
                 cursor += frames
 
+            from array import array
+
+            def flush():
+                # The mixed line goes out whole; its pieces' timings already point into it.
+                nonlocal group, previous_tail
+                if group is not None:
+                    destination.writeframesraw(group["mix"].tobytes())
+                    previous_tail = group["tail"]
+                    group = None
+
             for clip_index, clip in enumerate(clips):
                 row = clip["segment"]
+                piece = _piece(clip) if clip.get("wav_path") is not None else None
+                overlapping = (piece is not None and group is not None and group["segment"] == row["id"]
+                               and piece["index"] == group["next"])
+                if group is not None and not overlapping:
+                    flush()
                 spoken = row.get("spoken_text", row["text"])
                 start, end = clip["spoken_start"], clip["spoken_end"]
                 if (type(start) is not int or type(end) is not int
@@ -479,11 +529,18 @@ def compose_chapter(clips: Sequence[dict], output_wav: str | Path, *,
                         pause_edits = [edit for edit in pause_edits
                                        if edges["start"] <= edit["source_frame"] < edges["end"]
                                        and edit["source_frame"] + edit.get("remove_frames", 0) <= edges["end"]]
-                    silence(max(0, max(pending_pause, pending_punctuation)
-                                - previous_tail - edges["leading"]))
+                    if not overlapping:
+                        silence(max(0, max(pending_pause, pending_punctuation)
+                                    - previous_tail - edges["leading"]))
                     pending_pause = 0
                     pending_punctuation = 0
                 first_frame = cursor
+                if overlapping:
+                    # It starts its overlap of the previous piece before that piece ends.
+                    reach = round(piece["overlap"] * (group["end"] - group["start"]))
+                    first_frame = group["end"] - reach
+                if piece is not None and (overlapping or piece["index"] == 0):
+                    real, destination = destination, _Frames()
                 if clip.get("wav_path") is not None:
                     count = 0
                     write_masks, read_path = masked_lanes, source
@@ -523,8 +580,19 @@ def compose_chapter(clips: Sequence[dict], output_wav: str | Path, *,
                                 if edit.get("insert_frames"):
                                     destination.writeframesraw(b"\x00\x00" * edit["insert_frames"])
                                     count += edit["insert_frames"]
-                    cursor += count
-                    previous_tail = edges["trailing"]
+                    if piece is not None and (overlapping or piece["index"] == 0):
+                        frames, destination = destination, real
+                        if group is None:
+                            group = {"segment": row["id"], "origin": first_frame, "mix": array("h"),
+                                     "count": piece["count"], "tail": 0}
+                        _overlay(group["mix"], frames.data, first_frame - group["origin"])
+                        group.update(next=piece["index"] + 1, start=first_frame, end=first_frame + count)
+                        if first_frame + count >= group["origin"] + len(group["mix"]):
+                            group["tail"] = edges["trailing"]
+                        cursor = group["origin"] + len(group["mix"])
+                    else:
+                        cursor += count
+                        previous_tail = edges["trailing"]
                 timing = {
                     "chunk_id": clip["chunk_id"], "segment_id": row["id"],
                     "block_id": row["block_id"], "voice_id": row.get("voice_id"),
@@ -533,9 +601,12 @@ def compose_chapter(clips: Sequence[dict], output_wav: str | Path, *,
                     "source_ranges": deepcopy(ranges),
                     "spoken_text": clip["spoken_text"],
                     "spoken_start": start, "spoken_end": end,
-                    "chapter_start_frame": first_frame, "chapter_end_frame": cursor,
+                    "chapter_start_frame": first_frame,
+                    "chapter_end_frame": first_frame + count if group is not None and piece is not None else cursor,
                     "no_speech": clip.get("wav_path") is None,
                 }
+                if overlapping:
+                    timing["overlaps_previous"] = timings[-1]["chapter_end_frame"] - first_frame
                 if edges is not None:
                     timing.update(source_audio_start_frame=edges["start"],
                                   source_audio_end_frame=edges["end"])
@@ -582,7 +653,9 @@ def compose_chapter(clips: Sequence[dict], output_wav: str | Path, *,
                         chapter_end_frame=first_frame + lane["end_frame"]) for lane in lanes]
                     timing["mix"] = deepcopy(clip["mix"])
                 timings.append(timing)
-                if normalize_pauses:
+                if group is not None and piece is not None and piece["index"] + 1 < piece["count"]:
+                    pass  # no pause inside a crowd's line: the next piece overlaps this one
+                elif normalize_pauses:
                     pending_punctuation = max(pending_punctuation, punctuation_pause(
                         clip["spoken_text"], sentence_frames, clause_frames))
                 if end == len(spoken) and row.get("break_after") == "paragraph":
@@ -590,6 +663,7 @@ def compose_chapter(clips: Sequence[dict], output_wav: str | Path, *,
                 if (end == len(spoken) and performance.get("kind") == "bracketed"
                         and performance.get("exit") is True):
                     pending_pause = max(pending_pause, bracket_frames)
+            flush()
             # Empty scripts deliberately remain frame-empty and are skipped
             # during packaging. A real chapter keeps its final paragraph pause.
             if cursor:

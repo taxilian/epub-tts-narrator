@@ -77,6 +77,17 @@ class GroupProposalTests(unittest.TestCase):
         self.assertTrue(_personal("Silas", text))
         self.assertFalse(_plural_name("Silas", text), "a name the book writes is not read as a plural")
 
+    def test_a_muttering_crowd_is_split_among_its_voices_and_a_crowd_saying_words_back_says_them_together(self):
+        _, groups, lines, _ = proposed([("crowd", "the crowd", ())], [
+            [("“He cheated. Everyone saw it.” ", "crowd"), ("the crowd muttered.", None)],
+            [("“Throw him out!” ", "crowd"), ("the villagers grumbled.", None)],
+            [("“Hail!” ", "crowd"), ("the villagers shouted as one.", None)]])
+        self.assertEqual(groups["crowd"]["proposed_mode"], "split")
+        self.assertEqual(lines["b3:0"]["mode"], "unison", "a line its own tag says is said as one")
+        _, groups, _, _ = proposed([("crowd", "Crowd", ())], [
+            [("“Hail! Hail!” ", "crowd"), ("the masses repeated below me.", None)]])
+        self.assertEqual(groups["crowd"]["proposed_mode"], "unison", "saying back what was said is no staggering")
+
     def test_a_one_person_name_needs_repeated_plural_tags(self):
         _, groups, _, _ = proposed([("nobles", "Arendish noble", ())], [
             [("“Who rules us?” ", "nobles"), ("the nobles asked.", None)]])

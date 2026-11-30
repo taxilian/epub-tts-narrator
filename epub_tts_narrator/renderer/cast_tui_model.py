@@ -259,6 +259,7 @@ MODE_WORDS = {
     "pool": "each unnamed member keeps their own voice through a chapter",
     "staggered": "the same words, voices entering one after another",
     "layered": "one clear voice with the others under it",
+    "split": "a crowd talking: each says part of the line, starting before the last one finishes",
 }
 
 
