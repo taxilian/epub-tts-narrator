@@ -18,7 +18,7 @@ import json
 from pathlib import Path
 import sys
 
-from ..character_merge import (carried_voice, character_lines, character_roles, combined_names, first_line,
+from ..character_merge import (changed_voices, carried_voice, character_lines, character_roles, combined_names, first_line,
                                kept_records_for, merge_document, name_key, receipt, remap_decisions,
                                resolve_character, segment_speakers)
 from ..pipeline import fingerprint
@@ -32,6 +32,7 @@ _VOICE_SETTINGS = {
     "voice-clips.json": ("reference_clips", "reference clip count"),
     "character-notes.json": ("character_notes", "your character notes"),
     "voice-accent-assignment-notes.json": ("notes_sha256", "notes an accent was assigned with"),
+    "voice-clones.json": ("clones", "voice clone choice"),
 }
 _ALIASES = "voice-aliases.json"
 _GROUPS = "voice-accent-groups.json"
@@ -71,6 +72,7 @@ class MergePlan:
     kept_first: str = ""
     absorbed_first: str = ""
     origins: dict = field(default_factory=dict)  # {character ID: the earliest book with it}, for the two entries
+    into: str = ""  # the kept entry's changed voice the absorbed lines go to, described; "" for its main voice
 
     @property
     def names(self):
@@ -119,11 +121,17 @@ def _sidecar_changes(path, original, candidate, absorbed_voice, kept_voice):
         values = record.get(field_name) if isinstance(record, dict) else None
         if not isinstance(values, dict):
             raise ValueError(f"Invalid {name}; fix or remove it before merging characters")
-        if absorbed_voice in values:
+        rebased = {voice: value for voice, value in values.items()
+                   if field_name == "clones" and isinstance(value, dict) and value.get("voice_id") == absorbed_voice}
+        if absorbed_voice in values or rebased:
             updated = deepcopy(record)
-            updated[field_name].pop(absorbed_voice)
+            updated[field_name].pop(absorbed_voice, None)
+            for voice, value in rebased.items():
+                # A voice a person made from the absorbed voice is made from the kept voice now.
+                updated[field_name][voice] = dict(value, voice_id=kept_voice)
             records[name] = updated
-            dropped.append(label)
+            if absorbed_voice in values:
+                dropped.append(label)
     target = path / _ALIASES
     if _regular(target):
         from .voice_bindings import validate_aliases
@@ -246,8 +254,13 @@ def _resolve(document, registry, text):
             raise error from None
 
 
-def plan_merge(bundle, config, first, second, *, keep=None, name=None, store=None):
-    """Work out the whole merge without writing anything; ``describe(plan)`` shows it."""
+def plan_merge(bundle, config, first, second, *, keep=None, name=None, store=None, into_voice=None):
+    """Work out the whole merge without writing anything; ``describe(plan)`` shows it.
+
+    ``into_voice`` is one of the kept character's changed voices (``character_merge.changed_voices``):
+    the absorbed entry's lines go to it instead of the kept entry's main voice (Teeth, the dragon
+    inside Wes, into Wesley's dragon-man voice). Naming one keeps that voice's character.
+    """
     from ..analysis_directory import _completed_directory
     from ..analysis_revision import related_directories
     directory = Path(bundle["directory"]).resolve()
@@ -299,6 +312,16 @@ def plan_merge(bundle, config, first, second, *, keep=None, name=None, store=Non
             kept = one
             reason = (("both have accepted voices; " if owned else "")
                       + ("it has more lines" if lines[one["id"]] > lines[other["id"]] else "it was named first"))
+    if into_voice is not None:
+        owner = next((row for row in (one, other)
+                      if row["id"] in here and into_voice in changed_voices(document, row["id"])), None)
+        if owner is None:
+            raise ValueError(f"{into_voice} is not a changed voice of {one['name']} or {other['name']}")
+        if kept["id"] != owner["id"]:
+            if fixed:
+                raise ValueError(f"{kept['name']} comes from an earlier book ({fixed}), so it must be kept; "
+                                 f"{owner['name']}'s changed voice cannot take its lines")
+            kept, reason = owner, "its changed voice takes the other entry's lines"
     absorbed = other if kept is one else one
     if absent and absent[0]["id"] != kept["id"]:
         raise ValueError(f"{absent[0]['name']} is not in this book and {kept['name']} comes from an earlier book too; "
@@ -308,7 +331,8 @@ def plan_merge(bundle, config, first, second, *, keep=None, name=None, store=Non
     name = kept["name"] if name is None else name.strip()
     if name_key(name) not in {name_key(item) for item in combined_names(kept, absorbed)}:
         raise ValueError(f"The merged name must be one of: " + ", ".join(combined_names(kept, absorbed)))
-    merged = merge_document(document, receipt(kept["id"], absorbed["id"], name, kept_records=taken))
+    merged = merge_document(document, receipt(kept["id"], absorbed["id"], name, kept_records=taken,
+                                              into_voice_id=into_voice))
     books = [_book_change(directory, document, merged, absorbed["id"], took_in=taken is not None)]
     for path in paths:
         if path == directory:
@@ -325,7 +349,10 @@ def plan_merge(bundle, config, first, second, *, keep=None, name=None, store=Non
         later_name = (name if name_key(name) in {name_key(item) for item in
                                                  combined_names(later_kept, characters[absorbed["id"]])}
                       else later_kept["name"])
-        candidate = merge_document(later, receipt(kept["id"], absorbed["id"], later_name, kept_records=records))
+        # A later book has the changed voice only when it carries that state too.
+        later_into = into_voice if into_voice in changed_voices(later, kept["id"]) else None
+        candidate = merge_document(later, receipt(kept["id"], absorbed["id"], later_name, kept_records=records,
+                                                  into_voice_id=later_into))
         books.append(_book_change(path, later, candidate, absorbed["id"], took_in=records is not None))
     earlier = [book["book"].get("title") or book["source_fingerprint"][:12] for book in registry["books"][:-1]
                if any(row["id"] == absorbed["id"] for row in book["cast"]["characters"])]
@@ -335,7 +362,15 @@ def plan_merge(bundle, config, first, second, *, keep=None, name=None, store=Non
                      absorbed_voice=_describe_state(states[absorbed["id"]]), books=books, earlier=earlier, fixed=fixed,
                      kept_first="" if taken else first_line(document, kept["id"]),
                      absorbed_first=first_line(document, absorbed["id"]),
-                     origins={row["id"]: origins[row["id"]] for row in (kept, absorbed) if row["id"] in origins})
+                     origins={row["id"]: origins[row["id"]] for row in (kept, absorbed) if row["id"] in origins},
+                     into=_changed_label(document, kept, into_voice) if into_voice else "")
+
+
+def _changed_label(document, character, voice_id):
+    """"Wesley's changed voice (condition: dragon-man Battleform)" for the merge's description."""
+    voice = next(row for row in document["cast"]["voices"] if row["id"] == voice_id)
+    derived = voice["derived_from"]
+    return f"{character['name']}'s changed voice ({derived.get('kind')}: {derived.get('instruction')})"
 
 
 def _describe_state(state):
@@ -374,7 +409,8 @@ def describe(plan):
         prefix = "  This book" if book is selected else f"  Later book {book.title}"
         if book.took_in:
             prefix += f" (gains {plan.name} in place of {absorbed['name']})"
-        detail = f"{book.moved_lines} line(s) move to {plan.name}'s voice and will be rendered again"
+        target = plan.into if plan.into and book is selected else f"{plan.name}'s voice"
+        detail = f"{book.moved_lines} line(s) move to {target} and will be rendered again"
         if book.joined_lines:
             detail += f"; {book.joined_lines} passage(s) they spoke together become one voice"
         lines.append(f"{prefix}: {detail}.")

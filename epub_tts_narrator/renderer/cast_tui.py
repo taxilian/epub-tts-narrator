@@ -706,8 +706,8 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
             plan = self._attempt(lambda: self.controller.merge_plan(row, other))
             if plan is None:
                 return
-            if plan.fixed:
-                # A character from an earlier book is always the one kept: nothing to choose.
+            if plan.fixed or getattr(plan, "into", ""):
+                # A character from an earlier book, or the owner of the chosen changed voice, is always kept.
                 self._confirm(plan.text + "\n\nSave this merge?",
                               lambda: self._attempt(lambda: self.controller.merge(plan)), title="Merge characters?")
                 return

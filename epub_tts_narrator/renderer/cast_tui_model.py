@@ -718,8 +718,33 @@ class CastController:
                              "so it cannot be merged or renamed")
         return found
 
+    def _changed_owner(self, row):
+        """The character whose changed voice (``derived_from`` its main voice, from the analysis) ``row`` is, else None."""
+        derived = row.get("derived_from") if isinstance(row, dict) else None
+        if not isinstance(derived, dict) or derived.get("basis") == "user":
+            return None
+        from ..character_merge import changed_voices
+        document = self.session.bundle
+        for character in document["cast"]["characters"]:
+            if row["voice_id"] in changed_voices(document, character["id"]):
+                return character
+        return None
+
     def merge_options(self, row):
-        """``[(voice_id, label)]``: the other characters this one could be the same person as."""
+        """``[(voice_id, label)]``: the other characters this one could be the same person as.
+
+        Another character's changed voice (Wesley's dragon-man voice) is offered too: choosing
+        it merges this character into that one, its lines going to the changed voice. On a
+        changed voice's own row, the characters that could be merged into it are offered.
+        """
+        owner = self._changed_owner(row)
+        if owner is not None:
+            row = self.row(owner["voice_id"]) or {"voice_id": owner["voice_id"]}
+            return [(value, text) for value, text in self._merge_options(row)
+                    if not (self.row(value) or {}).get("derived_from")]
+        return self._merge_options(row)
+
+    def _merge_options(self, row):
         self.character(row)
         characters = {character["voice_id"]: character for character in self.session.bundle["cast"]["characters"]}
         lines = {}
@@ -738,6 +763,16 @@ class CastController:
             text = f"{label(other)} — {status}, {lines.get(other['voice_id'], 0)} line(s)"
             if description:
                 text += " · " + (description if len(description) <= 60 else description[:59].rstrip() + "…")
+            options.append((other["voice_id"], f"{text}  ({other['voice_id']})"))
+        own = self.character(row)
+        for other in self._rows:
+            owner = self._changed_owner(other)
+            if owner is None or owner["id"] == own["id"]:
+                continue
+            derived = other["derived_from"]
+            text = (f"{owner['name']}'s changed voice ({derived.get('kind')}: {derived.get('instruction')}) — "
+                    f"{label(row)} becomes {owner['name']}, its lines in that voice, "
+                    f"{lines.get(other['voice_id'], 0)} line(s) there now")
             options.append((other["voice_id"], f"{text}  ({other['voice_id']})"))
         # Characters only earlier books have: this entry may be one of them under another name.
         for character, title in self._earlier_characters():
@@ -763,9 +798,19 @@ class CastController:
         ``other`` may instead be the ID of a character only an earlier book has (``merge_options``).
         """
         from .character_merge_command import plan_merge
+        into = None
+        for side in (row, other):
+            owner = self._changed_owner(side)
+            if owner is not None:
+                # A changed voice stands for its character; the other entry's lines go to that voice.
+                into = side["voice_id"]
+                if side is row:
+                    row = self.row(owner["voice_id"]) or {"voice_id": owner["voice_id"]}
+                else:
+                    other = owner["id"]
         return plan_merge(self.session.bundle, self.session.config, self.character(row)["id"],
                           other if isinstance(other, str) else self.character(other)["id"], keep=None if keep is None else self.character(keep)["id"],
-                          store=self.session.store)
+                          store=self.session.store, into_voice=into)
 
     def merge(self, plan):
         """Publish a planned merge; the screen reopens on the merged cast once it is saved."""

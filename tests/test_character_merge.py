@@ -495,6 +495,43 @@ class CharacterMergeTests(unittest.TestCase):
             resolve_character(build("x", "X", [("a", "Sam", ()), ("b", "Sam", ())], [[("Hi.", None)]]), "Sam")
 
 
+class MergeIntoChangedVoiceTests(unittest.TestCase):
+    """Teeth, the dragon inside Wes, merged into Wesley's dragon-man voice: its lines go to that voice."""
+
+    def document(self):
+        document = build("solo", "Solo", [("a", "Ann", ()), ("b", "Bea", ()), ("c", "Cy", ())],
+                         [[("“Rawr.”", "c")], [("“Both!”", ("a", "b"))], [("Calm.", None)]])
+        document["cast"]["voices"].append({"id": "v_b_beast", "description": "Bea, changed.", "traits": [],
+                                           "derived_from": {"voice_id": "v_b", "kind": "condition",
+                                                            "instruction": "growly, deep",
+                                                            "evidence": [{"block_id": "b3", "quote": "Calm"}]}})
+        document["cast"]["roles"].append({"id": "b_beast", "kind": "dialogue", "character_id": "b",
+                                          "voice_id": "v_b_beast", "description": "Bea, changed."})
+        self.assertEqual(validate_document(document), [])
+        return document
+
+    def test_the_absorbed_lines_go_to_the_changed_voice_and_publication_recomputes_it(self):
+        from epub_tts_narrator.character_merge import changed_voices, validate_character_merge
+        document = self.document()
+        self.assertEqual(list(changed_voices(document, "b")), ["v_b_beast"])
+        merged = merge_document(document, receipt("b", "c", "Bea", into_voice_id="v_b_beast"))
+        self.assertEqual((merged["segments"][0]["role_id"], merged["segments"][0]["voice_id"]),
+                         ("b_beast", "v_b_beast"))
+        self.assertEqual((merged["segments"][1]["simultaneous_speakers"]),
+                         [{"role_id": "a_talk", "voice_id": "v_a"}, {"role_id": "b_talk", "voice_id": "v_b"}],
+                         "the kept entry's own lines stay on its main voice")
+        self.assertNotIn("c", {row["id"] for row in merged["cast"]["characters"]})
+        self.assertIn("Cy", next(row for row in merged["cast"]["characters"] if row["id"] == "b")["aliases"])
+        self.assertEqual(merged["provenance"]["character_merges"][-1]["into_voice_id"], "v_b_beast")
+        validate_character_merge(document, merged)
+        plain = merge_document(document, receipt("b", "c", "Bea"))
+        self.assertEqual(plain["segments"][0]["voice_id"], "v_b", "without it, the main voice as before")
+
+    def test_only_a_changed_voice_of_the_kept_character_is_accepted(self):
+        with self.assertRaisesRegex(ValueError, "not one of Ann's changed voices"):
+            merge_document(self.document(), receipt("a", "c", "Ann", into_voice_id="v_b_beast"))
+
+
 class CastMergeActionTests(unittest.TestCase):
     def controller(self, *, active=False):
         from epub_tts_narrator.renderer.cast_tui_model import CastController
@@ -513,6 +550,31 @@ class CastMergeActionTests(unittest.TestCase):
         self.addCleanup(controller.close)
         controller.refresh()
         return controller
+
+    def test_another_characters_changed_voice_is_offered_and_its_own_row_offers_the_characters(self):
+        from epub_tts_narrator.renderer.cast_tui_model import CastController
+        bundle = {"cast": {"characters": [{"id": "c1", "name": "Wesley", "voice_id": "v1", "description": ""},
+                                          {"id": "c2", "name": "Teeth", "voice_id": "v2", "description": ""}],
+                           "voices": [{"id": "v1"}, {"id": "v2"},
+                                      {"id": "v1_x2", "derived_from": {"voice_id": "v1", "kind": "condition",
+                                                                       "instruction": "dragon-man"}}],
+                           "roles": [{"id": "r1", "character_id": "c1", "voice_id": "v1", "kind": "dialogue"},
+                                     {"id": "r1x", "character_id": "c1", "voice_id": "v1_x2", "kind": "dialogue"},
+                                     {"id": "r2", "character_id": "c2", "voice_id": "v2", "kind": "dialogue"}]},
+                  "chapters": [{"rows": [{"voice_id": "v2"}, {"voice_id": "v1_x2"}]}]}
+        derived = {"voice_id": "v1", "kind": "condition", "instruction": "dragon-man"}
+        session = SimpleNamespace(bundle=bundle, config={}, store=None, rows=lambda: [
+            {"voice_id": "v1", "label": "Wesley", "characters": ["Wesley"], "candidates": [], "selected": None},
+            {"voice_id": "v2", "label": "Teeth", "characters": ["Teeth"], "candidates": [], "selected": None},
+            {"voice_id": "v1_x2", "label": "Wesley (condition)", "characters": [], "candidates": [],
+             "selected": None, "derived_from": derived}])
+        controller = CastController(session, SimpleNamespace(stop=lambda: None), describe_error=str)
+        self.addCleanup(controller.close)
+        controller.refresh()
+        offered = dict(controller.merge_options(controller.row("v2")))
+        self.assertIn("v1_x2", offered)
+        self.assertIn("Wesley's changed voice (condition: dragon-man) — Teeth becomes Wesley", offered["v1_x2"])
+        self.assertEqual([value for value, _ in controller.merge_options(controller.row("v1_x2"))], ["v2"])
 
     def test_only_characters_own_voices_are_offered_and_a_merge_waits_for_jobs(self):
         controller = self.controller()

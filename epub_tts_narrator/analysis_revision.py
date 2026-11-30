@@ -165,7 +165,7 @@ _REVISION_SIDECARS = {
     "character-merge": frozenset({"audition-scripts.json", "voice-aliases.json", "voice-traits.json",
                                   "voice-accents.json", "voice-accent-assignments.json",
                                   "voice-accent-groups.json", "voice-clips.json", "character-notes.json",
-                                  "voice-accent-assignment-notes.json"}),
+                                  "voice-accent-assignment-notes.json", "voice-clones.json"}),
 }
 
 
