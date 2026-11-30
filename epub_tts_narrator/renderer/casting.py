@@ -197,6 +197,17 @@ def _recovery_inputs(request):
     return result
 
 
+def _pcm16_at(path, rate):
+    """Whether ``path`` is a mono 16-bit PCM WAV at ``rate`` (what previews mix); False when absent or another format."""
+    import wave
+    from .stored_audio import open_wave
+    try:
+        with open_wave(path) as stream:
+            return stream.getsampwidth() == 2 and stream.getframerate() == rate and stream.getnchannels() == 1
+    except (OSError, EOFError, wave.Error, ValueError):
+        return False
+
+
 def _about_voice(method):
     """Run a per-voice method with its log lines saying whose voice it is."""
     import functools
@@ -1020,9 +1031,24 @@ class CastingSession:
                 for index, text in enumerate(texts):
                     path = directory / descriptive_audio_filename(
                         "ensemble-audition-take", lane, f"n{index}", digest([lane, text])[:12], suffix=".wav")
-                    if not path.exists():
-                        engine.synthesize(text, self.store.load(lane), path, seed=self.config["render"]["seed"],
-                                          direction="talking quietly to a neighbour" if murmur else "")
+                    if not _pcm16_at(path, rate):
+                        # The engine writes its own format (Drama 3: float32 at its own rate); the
+                        # preview mixes 16-bit PCM at the render rate, as rendering does after normalizing.
+                        raw = directory / descriptive_audio_filename(
+                            "ensemble-audition-engine-output", lane, f"n{index}", digest([lane, text])[:12],
+                            suffix=".wav")
+                        if path.exists():
+                            path.replace(raw)  # left by an earlier preview in the engine's format
+                        if not raw.exists():
+                            engine.synthesize(text, self.store.load(lane), raw, seed=self.config["render"]["seed"],
+                                              direction="talking quietly to a neighbour" if murmur else "")
+                        if _pcm16_at(raw, rate):
+                            raw.replace(path)
+                        else:
+                            from .assembly import normalize_clip
+                            normalize_clip(raw, path, sample_rate=rate,
+                                           ffmpeg=self.config["render"].get("ffmpeg", "ffmpeg"))
+                            raw.unlink(missing_ok=True)
                     lane_takes.append(_samples(path))
                 takes.append(lane_takes)
         key = digest([voice_id, lanes, murmur, line, chosen.get("mode"), chosen.get("mix")])[:16]

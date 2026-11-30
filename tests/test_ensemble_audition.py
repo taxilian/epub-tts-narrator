@@ -3,6 +3,7 @@
 from contextlib import nullcontext
 import math
 from pathlib import Path
+import shutil
 import struct
 import tempfile
 from types import SimpleNamespace
@@ -43,6 +44,17 @@ def session(root, mode="unison", accepted=("v0", "v1", "v2")):
     return fake, engine
 
 
+class FloatEngine(ToneEngine):
+    """Writes what Drama 3 does: 32-bit float WAV (format 3) at its own sample rate."""
+
+    def synthesize(self, text, voice, path, *, seed, direction=""):
+        self.calls.append((text, voice["voice_id"], direction))
+        import soundfile
+        samples = [0.3 * math.sin(2 * math.pi * 220 * index / 16000) for index in range(8000)]
+        soundfile.write(str(path), samples, 16000, subtype="FLOAT")
+        return {}
+
+
 def frames(path):
     with wave.open(str(path), "rb") as stream:
         return stream.getnframes()
@@ -72,6 +84,25 @@ class EnsembleAuditionTests(unittest.TestCase):
         self.assertIn("murmur-audition", path.name)
         self.assertEqual(frames(path), 10 * RATE)
         self.assertTrue(all(direction == "talking quietly to a neighbour" for _, _, direction in engine.calls))
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "FFmpeg converts the engine's float takes")
+    def test_float_takes_are_converted_before_mixing_also_when_an_earlier_preview_left_one(self):
+        fake, _ = session(self.root)
+        engine = FloatEngine()
+        fake._get_engine = lambda: engine
+        fake.config["render"]["ffmpeg"] = shutil.which("ffmpeg")
+        directory = self.root / "ensemble-auditions"
+        directory.mkdir()
+        from epub_tts_narrator.renderer.audio_naming import descriptive_audio_filename
+        from epub_tts_narrator.renderer.common import digest
+        left = directory / descriptive_audio_filename("ensemble-audition-take", "v1", "n0",
+                                                      digest(["v1", "We are here,"])[:12], suffix=".wav")
+        engine.synthesize("We are here,", {"voice_id": "v1"}, left, seed=1)  # the failed run's float file
+        path = CastingSession.hear_ensemble(fake, "v0")
+        with wave.open(str(path), "rb") as stream:
+            self.assertEqual((stream.getsampwidth(), stream.getframerate()), (2, RATE))
+        self.assertEqual(len(engine.calls), 3, "the left-over take is converted, not made again")
+        self.assertEqual(sorted(item.name for item in directory.iterdir() if "engine-output" in item.name), [])
 
     def test_every_voice_needs_an_accepted_take_first(self):
         fake, _ = session(self.root, accepted=("v0", "v1"))
