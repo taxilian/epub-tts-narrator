@@ -728,11 +728,28 @@ class CastController:
                       for index, option in enumerate(options)], options)
         return self._submit(f"Find voices for {label(row)} in other books", run, row)
 
-    def copy_book_voice(self, row, option):
-        voice_id = row["voice_id"]
-        return self._submit(f"Give {label(row)} {option['label']}'s voice from {option['book']}",
-                            lambda: self.session.copy_book_voice(voice_id, option["directory"], option["voice_id"]),
-                            row)
+    def join_plan(self, row, option):
+        """What choosing ``option`` does: its ``text`` is shown before ``join`` saves it."""
+        return self.session.join_plan(row["voice_id"], option)
+
+    def join(self, row, plan):
+        """Save a ``join_plan``: one character in the other book's voice, else only its recording copied in.
+
+        Joining characters rewrites books, so it waits for no other work and no render of them;
+        the screen then reopens on the saved cast."""
+        if plan.merge is None:
+            return self._submit(f"Give {label(row)} {plan.option['label']}'s voice from {plan.option['book']}",
+                                lambda: self.session.join(plan, progress=self.log), row)
+        reason = self.blocked("merge", plan.paths)
+        if reason:
+            raise ValueError(reason)
+
+        def run():
+            if self.session.join(plan, progress=self.log):
+                self.reopen = True
+                self.log(f"{label(row)} is now {plan.option['label']} from {plan.option['book']}; reopening the cast")
+        return self.jobs.submit(f"Make {label(row)} {plan.option['label']} from {plan.option['book']}", run,
+                                scope={"voice": [row["voice_id"], plan.option["voice_id"]]})
 
     # Merging two characters ---------------------------------------------------
 

@@ -280,24 +280,40 @@ class CastAppTests(unittest.IsolatedAsyncioTestCase):
                 ("stop_sharing", ("v-fay",), {}),
             ])
 
-    async def test_f_gives_a_voice_a_recording_another_book_chose_after_a_confirmation(self):
+    async def test_f_makes_an_entry_another_books_character_after_a_confirmation(self):
         async with self.app.run_test(size=(160, 45)) as pilot:
             await self.select(pilot, "v-ben")
             await pilot.press("F")
             await self.settle(pilot)
             self.assertIsInstance(self.app.screen, ChoiceScreen)
             self.assertIn("Zandramas — Book Three  (same name)", str(self.app.screen.options))
+            await pilot.press("enter")  # Zandramas from Book Three: one character
+            self.assertIsInstance(self.app.screen, ConfirmScreen)
+            self.assertIn("Ben becomes Zandramas", str(self.app.screen.message))
+            await pilot.press("y")
+            await self.settle(pilot)
+            self.assertEqual(self.session.calls, [("book_voice_options", ("v-ben",), {}),
+                                                  ("join_plan", ("v-ben", "v-zan"), {}),
+                                                  ("join", ("v-zan",), {})])
+            self.assertTrue(self.app.controller.reopen, "the cast changed: the screen reopens on the saved book")
+
+    async def test_f_copies_a_recording_when_the_voices_are_not_one_character(self):
+        async with self.app.run_test(size=(160, 45)) as pilot:
+            await self.select(pilot, "v-ben")
+            await pilot.press("F")
+            await self.settle(pilot)
             await pilot.press("down", "enter")  # Overseer from Book Two
             self.assertIsInstance(self.app.screen, ConfirmScreen)
             await pilot.press("y")
             await self.settle(pilot)
-            self.assertEqual(self.session.calls, [("book_voice_options", ("v-ben",), {}),
-                                                  ("copy_book_voice", ("v-ben", "/books/book-2", "v-ove"), {})])
+            self.assertEqual(self.session.calls[-1], ("join", ("v-ove",), {}))
+            self.assertFalse(self.app.controller.reopen)
+            calls = len(self.session.calls)
             await self.select(pilot, "v-fay")
             await pilot.press("F")
             await self.settle(pilot)
             self.assertNotIsInstance(self.app.screen, ChoiceScreen, "a shared voice stops sharing first")
-            self.assertEqual(len(self.session.calls), 2)
+            self.assertEqual(len(self.session.calls), calls)
 
     async def test_k_clones_a_voice_from_another_with_a_typed_direction_and_stops_it(self):
         async with self.app.run_test(size=(160, 45)) as pilot:

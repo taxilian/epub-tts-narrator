@@ -73,6 +73,7 @@ class MergePlan:
     absorbed_first: str = ""
     origins: dict = field(default_factory=dict)  # {character ID: the earliest book with it}, for the two entries
     into: str = ""  # the kept entry's changed voice the absorbed lines go to, described; "" for its main voice
+    later: str = ""  # the later book the kept entry comes from (cast F), when neither this book nor an earlier one has it
 
     @property
     def names(self):
@@ -262,6 +263,35 @@ def _earlier_records(registry, character_id):
     raise ValueError(f"{character_id} is in no earlier book of this series")
 
 
+def _later_records(paths, loaded, directory, character_id):
+    """``(character, records, title)``: a character only later books of the series have, as this book takes it in.
+
+    The records come from the first later book that has it; its voice keeps its voice ID, so the
+    later books' lines keep their speaker and voice."""
+    document, registry = loaded[directory][0], loaded[directory][1]
+    if any(row["id"] == character_id for row in document["cast"]["characters"]):
+        raise ValueError(f"{character_id} is in this book already; merge it here (J)")
+    for book in registry["books"][:-1]:
+        if any(row["id"] == character_id for row in book["cast"]["characters"]):
+            raise ValueError(f"{character_id} is in an earlier book ({book['book'].get('title') or ''}) already")
+    for path in paths:
+        if path == directory:
+            continue
+        later = loaded[path][0]
+        character = next((row for row in later["cast"]["characters"] if row["id"] == character_id), None)
+        if character is None:
+            continue
+        voice = next(row for row in later["cast"]["voices"] if row["id"] == character["voice_id"])
+        carried = {key: deepcopy(value) for key, value in character.items()
+                   if key not in {"evidence", "series_identity"}}
+        carried["evidence"] = []
+        series_id = later["provenance"].get("series", {}).get("series_id") or registry["series_id"]
+        records = {"character": carried, "voice": carried_voice(voice, series_id=series_id,
+                                                                source_fingerprint=fingerprint(later["source"]))}
+        return character, records, later["source"]["book"].get("title") or path.name
+    raise ValueError(f"{character_id} is in no later book of this series")
+
+
 def _resolve(document, registry, text):
     """The character a person means: this book's, else one only an earlier book has."""
     try:
@@ -276,8 +306,14 @@ def _resolve(document, registry, text):
             raise error from None
 
 
-def plan_merge(bundle, config, first, second, *, keep=None, name=None, store=None, into_voice=None):
+def plan_merge(bundle, config, first, second, *, keep=None, name=None, store=None, into_voice=None, later=False):
     """Work out the whole merge without writing anything; ``describe(plan)`` shows it.
+
+    ``later``: ``second`` is the ID of a character only later books of the series have (cast F: book 1's
+    cowled shadow is the Zandramas book 3 casts). It is kept, with its character and voice IDs, taken into
+    this book from the first later book that has it; ``first`` (this book's entry) is merged into it, in
+    this book and in every later book that carries it. Books that already have it keep their lines as they
+    are. The merged name defaults to this book's name for the entry.
 
     ``into_voice`` is one of the kept character's changed voices (``character_merge.changed_voices``):
     the absorbed entry's lines go to it instead of the kept entry's main voice (Teeth, the dragon
@@ -290,7 +326,14 @@ def plan_merge(bundle, config, first, second, *, keep=None, name=None, store=Non
     hashes = {str(path): hashlib.sha256((path / "manifest.json").read_bytes()).hexdigest() for path in paths}
     loaded = {path: _completed_directory(path) for path in paths}
     document, registry = loaded[directory][0], loaded[directory][1]
-    one, other = _resolve(document, registry, first), _resolve(document, registry, second)
+    later_title, taken_later = "", None
+    if later:
+        if keep is not None or into_voice is not None:
+            raise ValueError("A later book's character is always the one kept, in its own voice")
+        one = resolve_character(document, first)
+        other, taken_later, later_title = _later_records(paths, loaded, directory, second)
+    else:
+        one, other = _resolve(document, registry, first), _resolve(document, registry, second)
     here = {row["id"] for row in document["cast"]["characters"]}
     absent = [row for row in (one, other) if row["id"] not in here]
     if len(absent) == 2:
@@ -308,13 +351,19 @@ def plan_merge(bundle, config, first, second, *, keep=None, name=None, store=Non
         for row in book["cast"]["characters"]:
             origins.setdefault(row["id"], book["book"].get("title") or book["source_fingerprint"][:12])
     inherited = [row for row in (one, other) if row["id"] in origins]
+    if later and inherited:
+        raise ValueError(f"{one['name']} comes from an earlier book ({origins[one['id']]}); make it "
+                         f"{other['name']} there, so the whole series has one character")
     fixed = ""
     chosen = None
     if keep is not None:
         chosen = _resolve(document, registry, keep)
         if chosen["id"] not in {one["id"], other["id"]}:
             raise ValueError(f"--keep must name one of the two characters being merged, not {chosen['name']!r}")
-    if len(inherited) == 1:
+    if later:
+        kept, reason = other, f"it is {later_title}'s character, whose voice and lines there stay as they are"
+        origins[other["id"]] = later_title
+    elif len(inherited) == 1:
         kept = inherited[0]
         if chosen is not None and chosen["id"] != kept["id"]:
             raise ValueError(f"{kept['name']} comes from an earlier book ({origins[kept['id']]}), so it must be kept; "
@@ -355,9 +404,9 @@ def plan_merge(bundle, config, first, second, *, keep=None, name=None, store=Non
     if absent and absent[0]["id"] != kept["id"]:
         raise ValueError(f"{absent[0]['name']} is not in this book and {kept['name']} comes from an earlier book too; "
                          "merge them in an earlier book that has both")
-    # A character only an earlier book has is taken into this book with its voice.
-    taken = _earlier_records(registry, kept["id"]) if absent else None
-    name = kept["name"] if name is None else name.strip()
+    # A character only an earlier (or, for cast F, a later) book has is taken into this book with its voice.
+    taken = taken_later if later else (_earlier_records(registry, kept["id"]) if absent else None)
+    name = (absorbed["name"] if later else kept["name"]) if name is None else name.strip()
     if name_key(name) not in {name_key(item) for item in combined_names(kept, absorbed)}:
         raise ValueError(f"The merged name must be one of: " + ", ".join(combined_names(kept, absorbed)))
     merged = merge_document(document, receipt(kept["id"], absorbed["id"], name, kept_records=taken,
@@ -392,12 +441,13 @@ def plan_merge(bundle, config, first, second, *, keep=None, name=None, store=Non
                if any(row["id"] == absorbed["id"] for row in book["cast"]["characters"])]
     return MergePlan(directory=directory, paths=paths, hashes=hashes, kept=kept, absorbed=absorbed, name=name,
                      reason=reason, kept_lines=lines[kept["id"]], absorbed_lines=lines[absorbed["id"]],
-                     kept_voice=_describe_state(states[kept["id"]]),
+                     kept_voice=(f"the voice {later_title} recorded" if later
+                                 else _describe_state(states[kept["id"]])),
                      absorbed_voice=_describe_state(states[absorbed["id"]]), books=books, earlier=earlier, fixed=fixed,
                      kept_first="" if taken else first_line(document, kept["id"]),
                      absorbed_first=first_line(document, absorbed["id"]),
                      origins={row["id"]: origins[row["id"]] for row in (kept, absorbed) if row["id"] in origins},
-                     into=_changed_label(merged, kept, into_voice) if into_voice else "")
+                     into=_changed_label(merged, kept, into_voice) if into_voice else "", later=later_title)
 
 
 def merged_voice(document, voice_id):

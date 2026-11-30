@@ -198,8 +198,8 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
         Binding("d", "share", "Share", tooltip="Use another voice's recording for this voice"),
         Binding("D", "stop_sharing", "Unshare", show=False, tooltip="Stop sharing (this book's own link only)"),
         Binding("F", "from_book", "From book", show=False,
-                tooltip="Use a voice another book of the series recorded (e.g. a disguised character "
-                        "a later book names): copied in, with its accent; lines unchanged"),
+                tooltip="This entry is a character another book of the series has (e.g. a disguised "
+                        "character a later book names): one character, in that book's voice, which moves here"),
         Binding("K", "clone", "Clone from", show=False,
                 tooltip="Make this voice by cloning another voice's recording, with your direction"),
         Binding("J", "merge", "Same as", show=False,
@@ -669,15 +669,13 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
                 def chosen(index):
                     if index is None:
                         return
-                    option = options[index]
-                    self._confirm(
-                        f"{label(row)} will use {option['label']}'s recorded voice from {option['book']}: the "
-                        "recording is copied into this book and accepted, with that voice's accent cue, speech "
-                        "traits and description. Who speaks each line stays as it is. Its lines are rendered "
-                        "again (here and in later books that inherit this voice); the other book is unchanged. "
-                        "The current take stays in Takes, so a accepts it again.",
-                        lambda: self._attempt(lambda: self.controller.copy_book_voice(row, option)),
-                        title="Use a voice from another book?")
+                    plan = self._attempt(lambda: self.controller.join_plan(row, options[index]))
+                    if plan is None or (plan.merge is not None and self._refused("merge", plan.paths)):
+                        return
+                    self._confirm(plan.text + "\n\nSave this?",
+                                  lambda: self._attempt(lambda: self.controller.join(row, plan)),
+                                  title=("Make them one character?" if plan.merge is not None
+                                         else "Use a voice from another book?"))
                 self.push_screen(ChoiceScreen(f"Which voice from another book should {label(row)} use?", choices,
                                               help_text="Same names first · type to filter · Enter chooses · "
                                                         "Escape cancels"), chosen)

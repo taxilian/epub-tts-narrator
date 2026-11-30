@@ -492,6 +492,31 @@ class VoiceStore:
         self._write_selection(voice_id, pointer)
         return self.load(voice_id)
 
+    def withdraw(self, voice_id, expected_asset_hash):
+        """Give up this book's own choice so the nearest earlier book's applies again, under the caller's lock.
+
+        Only a selected candidate's pointer is removed (``expected_asset_hash`` must be the one
+        selected); every candidate stays, so selecting one brings it back. A voice an earlier
+        book must answer for has to resolve there with the same recording (cast F moves a
+        later book's recording into an earlier book, which the later one then inherits).
+        """
+        voice_id = self.canonical_id(voice_id)
+        pointer = self._read_selection(voice_id)
+        if (pointer is None or pointer.get("state", "selected") != "selected"
+                or pointer["asset_hash"] != expected_asset_hash):
+            raise ValueError("Active voice changed; reload before giving up this book's choice")
+        local = self._read_binding(voice_id, pointer["candidate_id"])
+        inherited = None
+        for store in self.parents:
+            binding, marker = store._resolve_local(voice_id)
+            if marker is not None or binding is not None:
+                inherited = binding
+                break
+        if inherited is None or inherited.get("reference_sha256") != local.get("reference_sha256"):
+            raise ValueError("No earlier book has this recording; this book keeps its own choice")
+        self._selection_path(voice_id).unlink()
+        return self.load(voice_id)
+
     def _publish(self, voice_id, profile, wav_path, reference_text, engine_identity,
                  report, metadata, *, candidate_id):
         if (not isinstance(report, dict) or report.get("passed") is not True or

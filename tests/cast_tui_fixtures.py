@@ -1,6 +1,7 @@
 """A recording stand-in for CastingSession and AudioPlayer, for casting-screen tests."""
 
 from copy import deepcopy
+from types import SimpleNamespace
 
 
 def take(candidate_id, *, selected=False, inherited=False, passed=True, clips=None):
@@ -106,8 +107,16 @@ class FakeSession:
                 {"directory": "/books/book-2", "book": "Book Two", "position": 1, "voice_id": "v-ove",
                  "label": "Overseer", "reference_sha256": "ove", "same_name": False}]
 
-    def copy_book_voice(self, voice_id, directory, source_voice_id):
-        self._call("copy_book_voice", voice_id, directory, source_voice_id)
+    def join_plan(self, voice_id, option):
+        self._call("join_plan", voice_id, option["voice_id"])
+        # A character's voice joins the other book's character; another voice is only copied.
+        joined = option["voice_id"] == "v-zan"
+        return SimpleNamespace(option=option, merge=object() if joined else None, paths=[option["directory"]],
+                               text=("Ben becomes Zandramas" if joined else "Ben uses Overseer's recording"))
+
+    def join(self, plan, progress=None):
+        self._call("join", plan.option["voice_id"])
+        return plan.merge is not None
 
     def clone_voice(self, voice_id, base_voice_id, instruction):
         self._call("clone_voice", voice_id, base_voice_id, instruction)

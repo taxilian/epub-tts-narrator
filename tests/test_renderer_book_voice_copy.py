@@ -1,8 +1,14 @@
-"""Cast F: a voice takes the recording another book of the series chose, copied in (book_voice_copy.py)."""
+"""Cast F: an entry becomes another book's character in that book's voice, or a voice takes a recording (book_voice_copy.py)."""
 
 import contextlib
+import json
 from pathlib import Path
 import unittest
+
+from epub_tts_narrator.analysis_directory import continuation_registry, publish_directory
+from epub_tts_narrator.cli import export_bundle
+from epub_tts_narrator.renderer.bundle import load_bundle
+from epub_tts_narrator.series import link_analysis
 
 from epub_tts_narrator.renderer.book_context import resolve_book_config
 from epub_tts_narrator.renderer.book_voice_copy import series_books
@@ -10,6 +16,7 @@ from epub_tts_narrator.renderer.common import file_hash
 from epub_tts_narrator.renderer.speech_traits import (accent_cues, accent_overrides, save_accent,
                                                       save_speech_traits, speech_trait_overrides)
 import test_book_voice_workflow as book_fixtures
+from test_series import fixture, propose
 
 
 @unittest.skipUnless(book_fixtures.FFMPEG, "FFmpeg is required for fixture voice normalization")
@@ -50,6 +57,8 @@ class BookVoiceCopyTests(book_fixtures.BookFixture):
             self.assertEqual([(Path(option["directory"]).name, option["voice_id"]) for option in options],
                              [("book-02", self.character)])
             self.assertEqual(options[0]["book"], "Journey 2")
+            self.assertIsNone(session.join_plan(self.narrator, options[0]).merge,
+                              "narration is no character: its recording is only copied")
             result = session.copy_book_voice(self.narrator, options[0]["directory"], self.character)
             row = next(row for row in session.rows() if row["voice_id"] == self.narrator)
         selected = row["selected"]
@@ -96,6 +105,98 @@ class BookVoiceCopyTests(book_fixtures.BookFixture):
             with self.assertRaisesRegex(ValueError, "stop sharing"):
                 session.book_voice_options(self.narrator)
 
+
+@unittest.skipUnless(book_fixtures.FFMPEG, "FFmpeg is required for fixture voice normalization")
+class LaterCharacterTests(book_fixtures.BookFixture):
+    """Book 1's Mara is Zara, whom book 2 casts as a new character and book 3 brings back."""
+
+    def stranger(self, number, parent, returning=None):
+        directory = self.root / f"book-{number:02}"
+        document = json.loads(json.dumps(fixture()).replace("Mara", "Zara"))
+        document["source"]["book"].update(id=f"book-{number}", title=f"Journey {number}")
+        document["source"]["blocks"][1]["text"] = f"They left Journey {number}."
+        for segment in document["segments"]:
+            if segment["block_id"] == "b2":
+                segment.update(text=document["source"]["blocks"][1]["text"],
+                               end=len(document["source"]["blocks"][1]["text"]))
+        if returning is not None:
+            propose(document, returning)
+        registry = continuation_registry(parent["directory"], document["source"])
+        publish_directory(link_analysis(document, registry), registry, directory, export_bundle,
+                          continue_from=parent["directory"])
+        return load_bundle(directory)
+
+    def setUp(self):
+        super().setUp()
+        self.first = self.publish(1)
+        self.second = self.stranger(2, self.first)
+        self.third = self.stranger(3, self.second, returning=self.second["cast"]["characters"][0]["id"])
+        self.mara = self.first["cast"]["characters"][0]
+        self.zara = self.second["cast"]["characters"][0]
+        self.assertNotEqual(self.mara["id"], self.zara["id"])
+        self.assertEqual(self.third["cast"]["characters"][0]["id"], self.zara["id"])
+        with contextlib.closing(self.session(self.first)) as session:
+            session.generate_missing()
+        with contextlib.closing(self.session(self.second)) as session:
+            session.generate_missing()
+            self.recording = session.store.load(self.zara["voice_id"])
+        config = resolve_book_config(self.second, self.config)
+        save_accent(self.second, config, self.zara["voice_id"], "Russian accent")
+        save_speech_traits(self.second, config, self.zara["voice_id"], "Harsh rasp, slow deliberate delivery.")
+
+    def speakers(self, directory):
+        document = json.loads((Path(directory) / "analysis.json").read_text(encoding="utf-8"))
+        return document, [(segment["id"], segment.get("role_id"), segment.get("voice_id"))
+                          for segment in document["segments"]]
+
+    def test_an_entry_becomes_a_later_books_character_whose_voice_moves_to_this_book(self):
+        later = {book["directory"]: self.speakers(book["directory"]) for book in (self.second, self.third)}
+        with contextlib.closing(self.session(self.first)) as session:
+            option = next(option for option in session.book_voice_options(self.mara["voice_id"])
+                          if option["voice_id"] == self.zara["voice_id"])
+            self.assertEqual((option["book"], option["character_id"]), ("Journey 2", self.zara["id"]))
+            plan = session.join_plan(self.mara["voice_id"], option)
+            self.assertTrue(plan.move)
+            self.assertIn("Mara becomes Zara from Journey 2", plan.text)
+            self.assertIn("takes are reused", plan.text)
+            self.assertTrue(session.join(plan))
+        merged = load_bundle(self.first["directory"])
+        # One series character: Zara's character and voice IDs, under this book's name for her.
+        (character,) = merged["cast"]["characters"]
+        self.assertEqual((character["id"], character["voice_id"], character["name"]),
+                         (self.zara["id"], self.zara["voice_id"], "Mara"))
+        self.assertIn("Zara", character["aliases"])
+        self.assertIn(("s2", "mara", self.zara["voice_id"]), self.speakers(self.first["directory"])[1])
+        # The later books' lines keep their speaker and voice.
+        for directory, (document, speakers) in later.items():
+            self.assertEqual(self.speakers(directory)[1], speakers)
+            self.assertEqual(self.speakers(directory)[0]["cast"], document["cast"])
+        # The recording now belongs to book 1; book 2 and book 3 inherit the very same recording from it.
+        own = self.store(merged).load(self.zara["voice_id"])
+        self.assertFalse(own["inherited"])
+        self.assertEqual(own["reference_sha256"], self.recording["reference_sha256"])
+        self.assertTrue(Path(own["reference_audio"]).is_relative_to(Path(self.first["directory"]) / "voices"))
+        for book in (self.second, self.third):
+            inherited = self.store(book).load(self.zara["voice_id"])
+            self.assertTrue(inherited["inherited"])
+            self.assertEqual(inherited["asset_hash"], own["asset_hash"])
+        # Book 2's own take stays a candidate to choose again there.
+        self.assertIn(self.recording["candidate_id"],
+                      [item["candidate_id"] for item in self.store(self.second).list_candidates(self.zara["voice_id"])])
+        config = resolve_book_config(merged, self.config)
+        self.assertEqual(accent_overrides(merged, config)[self.zara["voice_id"]], "Russian accent")
+        self.assertEqual(speech_trait_overrides(merged, config)[self.zara["voice_id"]],
+                         "Harsh rasp, slow deliberate delivery.")
+
+    def test_an_entry_becomes_an_earlier_books_character_in_its_inherited_voice(self):
+        with contextlib.closing(self.session(self.second)) as session:
+            option = next(option for option in session.book_voice_options(self.zara["voice_id"])
+                          if option["character_id"] == self.mara["id"])
+            plan = session.join_plan(self.zara["voice_id"], option)
+        # The earlier character is kept, as merge-characters keeps one; its recording already reaches book 2.
+        self.assertFalse(plan.move)
+        self.assertEqual((plan.merge.kept["id"], plan.merge.absorbed["id"]), (self.mara["id"], self.zara["id"]))
+        self.assertIn("already reaches this book", plan.text)
 
 if __name__ == "__main__":
     unittest.main()

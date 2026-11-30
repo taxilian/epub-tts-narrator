@@ -849,6 +849,18 @@ class CastingSession:
         self._copyable(voice_id)
         return voice_options(self.bundle, self.config, voice_id, store=self.store)
 
+    def join_plan(self, voice_id, option):
+        """What choosing ``option`` (from ``book_voice_options``) for ``voice_id`` does (``book_voice_copy.plan_join``)."""
+        from .book_voice_copy import plan_join
+        self._validate_paths()
+        self._copyable(voice_id)
+        return plan_join(self.bundle, self.config, voice_id, option, store=self.store)
+
+    def join(self, plan, progress=None):
+        """Do a ``join_plan``; True when the cast changed, so a screen reopens on the saved book."""
+        from .book_voice_copy import apply_join
+        return apply_join(self, plan, progress=progress or self.notify)
+
     def _copyable(self, voice_id):
         profile = self._profile(voice_id)
         if profile.get("derived_from"):
@@ -869,7 +881,7 @@ class CastingSession:
         description it was made with becomes this voice's draft. The other book,
         the analysis and the lines are unchanged; the old take stays a candidate.
         """
-        from .book_voice_copy import copied_creation, source_voice
+        from .book_voice_copy import source_voice
         from .speech_traits import save_accent, save_speech_traits
         self._validate_paths()
         profile = self._copyable(voice_id)
@@ -881,11 +893,7 @@ class CastingSession:
             selected = self.store.load(voice_id)
             if selected is not None and selected.get("reference_sha256") == binding.get("reference_sha256"):
                 raise ValueError(f"This voice already uses that recording of {source['label']}")
-            self.notify(f"Copying {source['label']}'s voice from {source['book']}")
-            candidate = self.store.publish_candidate(
-                voice_id, deepcopy(profile), binding["reference_audio"], binding["reference_text"],
-                deepcopy(binding["created_with"]), deepcopy(binding["verification"]),
-                copied_creation(source, directory, source_voice_id), candidate_id=uuid.uuid4().hex)
+            candidate = self._copy_recording(voice_id, deepcopy(profile), source, directory, source_voice_id)
             accepted = self._accept_locked(voice_id, candidate["candidate_id"])
             save_accent(self.bundle, self.config, voice_id, source["accent"])
             if source["speech_traits"]:
@@ -896,6 +904,34 @@ class CastingSession:
             self._samples.clear()
         return {"voice_id": voice_id, "candidate_id": candidate["candidate_id"], "book": source["book"],
                 "label": source["label"], "accent": source["accent"], "speech_traits": source["speech_traits"]}
+
+    def _copy_recording(self, voice_id, profile, source, directory, source_voice_id):
+        from .book_voice_copy import copied_creation
+        binding = source["binding"]
+        self.notify(f"Copying {source['label']}'s voice from {source['book']}")
+        return self.store.publish_candidate(
+            voice_id, profile, binding["reference_audio"], binding["reference_text"],
+            deepcopy(binding["created_with"]), deepcopy(binding["verification"]),
+            copied_creation(source, directory, source_voice_id), candidate_id=uuid.uuid4().hex)
+
+    def take_book_recording(self, directory, voice_id):
+        """Make a later book's own recording of ``voice_id`` this book's accepted take of the same voice ID.
+
+        Cast F, before this book's entry becomes that later book's character: the voice need not
+        be in this book's cast yet. Copied byte for byte (``copy_book_voice``) and accepted;
+        nothing is done when this book already has that recording as its own.
+        """
+        from .book_voice_copy import source_voice
+        self._validate_paths()
+        source = source_voice(self.config, directory, voice_id)
+        binding = source["binding"]
+        with self._locked():
+            selected = self.store.load(voice_id)
+            if (selected is not None and not selected.get("inherited")
+                    and selected.get("reference_sha256") == binding.get("reference_sha256")):
+                return selected
+            candidate = self._copy_recording(voice_id, deepcopy(binding.get("profile")), source, directory, voice_id)
+            return self._accept_locked(voice_id, candidate["candidate_id"])
 
     def set_reference_clips(self, voice_id, count):
         """Choose how many clips this voice records next time; ``None`` uses the default."""
