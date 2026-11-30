@@ -1938,10 +1938,9 @@ def add_voice_variants(cast, ledger, *, registry=None, source=None, profiles=Non
             base_voice.update(_state_profile(profiles, final["id"], base_voice,
                                              f"Later ({final['kind']}): {final['instruction']}."))
             first = changes[0]
-            # The clone is made from the end-of-book voice, so its change says what is undone.
             default_roles[row["id"]] = add(
                 row, base_role, base_voice, "start", start_profile, first,
-                f"earlier, before the {first['kind']} change; not yet: {first['instruction']}",
+                start_profile["description"] or f"before: {first['instruction']}",
                 f"Earlier in the book, before the {first['kind']} change.", through_end=False)
         else:
             base_voice.update(start_profile)

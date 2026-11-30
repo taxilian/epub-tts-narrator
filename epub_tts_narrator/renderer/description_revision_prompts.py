@@ -25,7 +25,7 @@ CAST = """
 # Added only when some voice in the request is cloned from another voice (``derived_from``), so requests without
 # clones keep their request identity.
 CLONES = """
-"clones": {id: name of the voice it is cloned from}. Such a voice is not designed from nothing: it is made by cloning that voice's recording, so its "description" is the change it is cloned with ("older and rougher, slower"; "earlier, before the age change; not yet: deeper"). Revise it as a change from that voice, in the same few words: say how it differs, not the whole voice. It never names an accent (the clone keeps the voice's accent unless the listener chooses another), and it is at most 240 characters."""
+"clones": {id: name of the voice it is cloned from}. Such a voice is not designed from nothing: it is made by cloning that voice's recording, so its "description" is the change it is cloned with, sent to the voice model as short tags, one per comma-separated part ("older, rougher, slower" becomes [older][rougher][slower]). Revise it as such a list of short positive audible qualities the clone should have, and keep it light: two to four parts of a few words each, no sentences, no negations, no part that only makes sense beside another. It never names an accent (the accent goes first as its own tag), and it is at most 240 characters."""
 
 # The instructions the cast screen sends after a person saves notes about a character.
 FOLLOW_NOTES = ("Make the description agree with what the listener knows about this character (\"known\"): its "

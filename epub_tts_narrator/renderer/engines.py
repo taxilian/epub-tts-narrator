@@ -30,8 +30,8 @@ from typing import Any, Protocol
 from ..spoken_text import MAX_DELIVERY_CHARACTERS
 from .audio_naming import temporary_audio_prefix
 from .drama3_design import (
-    CLONE_TEMPLATE_SHA256, CLONE_TEMPLATE_VERSION, DESIGN_TEMPLATE_SHA256, DESIGN_TEMPLATE_VERSION,
-    generate_described_clone, generate_scene_voice, validate_scene_fields,
+    DESIGN_TEMPLATE_SHA256, DESIGN_TEMPLATE_VERSION,
+    generate_scene_voice, validate_scene_fields,
 )
 from .drama3_models import DEFAULT_DRAMA3_MODEL, DRAMA3_MODELS, get_drama3_model
 from .frame_budget import frame_budget
@@ -851,45 +851,6 @@ class Drama3MLXEngine(HistorySynthesis):
             "design_template_sha256": DESIGN_TEMPLATE_SHA256,
             "design_prompt": prompt_audit,
         }
-
-    def clones_from_description(self):
-        """Whether ``clone_voice`` can describe a changed speaker beside its base recording (always, here)."""
-        return True
-
-    def clone_voice(
-        self, description: str, text: str, voice: dict[str, Any], output_path: Path, *, seed: int,
-    ) -> dict[str, Any]:
-        """Speak ``text`` as the person in ``voice``'s recording, changed as ``description`` says.
-
-        The recording is Reference 1 and the changed speaker is described in
-        the same system turn (``drama3_design.build_clone_prompt``), instead of
-        bracket tags in the line, which only colour delivery.
-        """
-        text = _text(text, "Sample text")
-        _seed(seed)
-        try:
-            validate_scene_fields(description, text)
-        except ValueError as exc:
-            raise EngineError(str(exc)) from exc
-        output_path = Path(output_path)
-        if output_path.exists():
-            raise EngineError(f"Audio output already exists: {output_path}")
-        model = self._load()
-        reference = self._reference(voice)
-        try:
-            segment, prompt_audit = self._mlx(
-                generate_described_clone, model, reference, description, text, seed=seed,
-                temperature=self.temperature, top_p=self.top_p, top_k=self.top_k,
-                max_new_tokens=frame_budget(text, self.max_new_tokens or 2048))
-            metadata = self._save_segment(segment, model, text, output_path)
-        except EngineError:
-            raise
-        except Exception as exc:
-            raise EngineError(f"Drama 3 clone failed: {exc}") from exc
-        return {**metadata, "seed": seed, "synthesis_text": text, "direction": description,
-                "direction_applied": True, "applied_control": "described_clone",
-                "clone_template_version": CLONE_TEMPLATE_VERSION, "clone_template_sha256": CLONE_TEMPLATE_SHA256,
-                "clone_prompt": prompt_audit}
 
 def format_dialogue(turns: list[dict[str, Any]]) -> tuple[str, list[dict[str, Any]], dict[str, Any]]:
     """Build identical request-local speaker tags for local and HTTP rendering."""

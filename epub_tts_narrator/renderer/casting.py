@@ -391,7 +391,7 @@ class CastingSession:
                 # A clone's "prompt" is the change it is cloned with (e edits it), never its description:
                 # the one its recording was made with, else the analysis's or a person's.
                 made = creation.get("derived_from") if isinstance(creation.get("derived_from"), dict) else {}
-                prompt = made.get("change") or derived["instruction"]
+                prompt = made.get("instruction") or derived["instruction"]
             if prompt is None:
                 prompt = _default_voice_prompt(profile)
             from .samples import MissingSampleScript

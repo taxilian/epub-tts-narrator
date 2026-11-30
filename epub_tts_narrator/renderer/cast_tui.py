@@ -106,6 +106,11 @@ class RevisionScreen(Dialog):
         self.dismiss(None)
 
 
+# How a clone's change is sent (``workflow.derived_direction``), for the dialogs that edit one.
+CLONE_HELP = ("Each comma-separated part becomes its own tag after the voice's accent cue, e.g. \"older, rougher, "
+              "slower\" → [accent][older][rougher][slower]. Keep it light: two to four short audible qualities, "
+              "no sentences or negations; at most 240 characters.")
+
 REVISE_SCOPES = (("this", "This voice"), ("chosen", "Voices I choose… (revised together)"),
                  ("untaken", "Every voice without an accepted take"), ("all", "Every voice"))
 
@@ -575,6 +580,8 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
                             "description": "Now taken from the voice description. "}.get(row.get("accent_source"), ""))
                          + ("Pre-filled from the voice description. " if not row.get("accent")
                                                 and row.get("accent_suggestion") else "") + help_text)
+        elif field == "prompt" and row.get("derived_from"):
+            help_text = CLONE_HELP + " Applies the next time this voice is cloned (g). " + help_text
         elif field in {"prompt", "reference_text"}:
             help_text = "Applies the next time this voice is generated. " + help_text
 
@@ -674,9 +681,8 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
                     self._attempt(lambda: self.controller.clone(row, base, text))
             self.push_screen(TextEditScreen(
                 f"How should {label(row)} differ from {label(base)}'s voice?", start,
-                help_text="e.g. \"the same voice, older and rougher, slower\" or \"a younger brother: lighter, "
-                          "quicker\". g then clones it from that voice's recording; its accent follows that "
-                          "voice unless you choose one (A). At most 240 characters. Ctrl+S saves · Escape cancels"),
+                help_text=CLONE_HELP + " g then clones it from that voice's recording; its accent follows "
+                          "that voice unless you choose one (A). Ctrl+S saves · Escape cancels"),
                 typed)
         self.push_screen(ChoiceScreen(f"Clone {label(row)} from which voice?", options), chosen)
 

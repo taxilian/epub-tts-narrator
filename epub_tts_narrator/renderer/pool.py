@@ -1149,32 +1149,6 @@ class RenderPool:
                 return {**metadata, "render_worker": worker.settings["name"], "worker_engine": engine.identity}
         return self._local_runtime.run(create)
 
-    def _local_worker(self):
-        worker = next((worker for worker in self._workers if worker.local), None)
-        return worker if worker is not None and self._switched_state(worker) is None else None
-
-    def clones_from_description(self):
-        """A changed voice is described beside its base recording only by a local worker that can."""
-        worker = self._local_worker()
-        if worker is None:
-            return False
-        check = getattr(worker.engine(), "clones_from_description", None)
-        return bool(callable(check) and check())
-
-    def clone_voice(self, description, text, voice, output_path, *, seed):
-        worker = self._local_worker()
-        if worker is None:
-            raise EngineError("Cloning a changed voice needs the local render node turned on (o).")
-
-        def clone():
-            with self.local_lock:
-                engine = worker.engine()
-                if requires_mlx(engine):
-                    self._local_runtime.initialize_mlx()
-                metadata = engine.clone_voice(description, text, voice, output_path, seed=seed)
-                return {**metadata, "render_worker": worker.settings["name"], "worker_engine": engine.identity}
-        return self._local_runtime.run(clone)
-
     def close(self):
         # The workflow drains its executor before the CLI closes model instances.
         if self._closed:

@@ -1350,74 +1350,48 @@ def _verified_take(text, generate, directory, request, verifier, config, *, noti
     raise SpeechVerificationFailed(failure, request=request, report=last_report or {})
 
 
-DERIVED_VOICE_VERSION = 2  # 2: the change is described beside the base recording
+DERIVED_VOICE_VERSION = 2  # 2: the accent cue and every part of the change are separate tags
 
 
-def derived_direction(derived_from, instruction=None):
-    """The synthesis direction that turns the base voice into its changed self:
-    the analysis's instruction, or the user's edited one from the cast menu."""
+def derived_direction(derived_from, instruction=None, accent=None):
+    """The synthesis direction that turns the base voice into its changed self, in the line-direction form.
+
+    The change is the analysis's instruction or a person's edited one (the cast
+    menu's ``e``). Like every rendered line (``performance_compiler.direction_tags``),
+    the voice's accent cue goes first and each part of the change is its own
+    tag: ``[thick Scottish accent][older][rougher][slower]``. Sentences are
+    parts too, so a change written as a description ("Male, light and bright.
+    Quick and eager.") never becomes one long bracket.
+    """
     # Storytelling wording, never a minor's age: also the better acting direction.
     raw = instruction if isinstance(instruction, str) and instruction.strip() else derived_from["instruction"]
     text = safe_voice_description(re.sub(r"[\[<]", "(", re.sub(r"[\]>]", ")", raw)))
-    return " ".join(text.split())[:240]
-
-
-def clone_change(derived_from, instruction=None):
-    """The change a clone is made with, in plain words: a person's edited direction, else the analysis's.
-
-    It goes into the clone's character description (``drama3_design.clone_description``),
-    so brackets become parentheses; it is never sent to a hosted designer.
-    """
-    raw = instruction if isinstance(instruction, str) and instruction.strip() else derived_from["instruction"]
-    return " ".join(re.sub(r"[\[<]", "(", re.sub(r"[\]>]", ")", raw)).split())
-
-
-def described_clone(engine):
-    """Whether ``engine`` describes a changed speaker beside the base recording (``clone_voice``)."""
-    from .engines import EngineError
-    check = getattr(engine, "clones_from_description", None)
-    try:
-        return bool(callable(check) and check() and callable(getattr(engine, "clone_voice", None)))
-    except EngineError:
-        return False
+    text = re.sub(r"\s*[.!?]+(?:\s+|$)", ", ", " ".join(text.split())).strip(" ,;")
+    text = ", ".join(part.strip() for part in re.split(r"[,;]", text) if part.strip())[:240].rstrip(" ,")
+    cue = " ".join(str(accent or "").split())
+    return f"{cue}; {text}" if cue else text
 
 
 def derive_voice_take(engine, verifier, config, base, profile, text, directory, *, series_id, voice_id,
                       notify=print, resume_attempt=None, nonce=None, instruction=None, accent=None):
     """Clone a changed voice from ``base``'s reference recording.
 
-    Drama 3 is given the base recording as its reference and, in the same
-    system turn, the speaker described as that person changed: the change,
-    how the voice should now sound (its description) and its accent
-    (``drama3_design.clone_description``). An engine that cannot (a remote-only
-    pool, a plugin) still speaks the change as a line direction, which only
-    colours delivery, and says so. The take passes the same reference
-    verification as any designed voice. Returns (wav, accepted, request,
-    metadata) for publication.
+    The engine speaks ``text`` in the base voice with the voice's accent cue and
+    the change as separate tags (``derived_direction``), the form every
+    rendered line uses, and the take passes the same reference verification as
+    any designed voice. Returns (wav, accepted, request, metadata) for publication.
     """
     derived = profile["derived_from"]
-    described = described_clone(engine)
-    if described:
-        from .drama3_design import clone_description
-        sound = profile.get("description", "")
-        if accent and accent.casefold() not in sound.casefold():
-            sound = f"{sound.rstrip('. ')}; speaks with {accent}" if sound else f"Speaks with {accent}"
-        direction = clone_description(clone_change(derived, instruction), sound)
-    else:
-        direction = derived_direction(derived, instruction)
-        notify("Note: this engine cannot describe a changed voice beside its base recording, so the change is "
-               "only a line direction and mostly changes delivery; turn on the local Drama 3 node to clone it.")
+    direction = derived_direction(derived, instruction, accent)
     request = {"kind": "derive_voice", "version": DERIVED_VOICE_VERSION, "engine": engine.identity,
                "series_id": series_id, "voice_id": voice_id, "profile": profile, "text": text,
                "base": {"voice_id": base["voice_id"], "reference_sha256": base["reference_sha256"]},
-               "direction": direction, "described": described, "base_seed": config["render"]["seed"]}
+               "direction": direction, "base_seed": config["render"]["seed"]}
     if nonce is not None:
         request["nonce"] = nonce
     directory = Path(directory) / digest(request)
 
     def generate(path, seed):
-        if described:
-            return {**engine.clone_voice(direction, text, base, path, seed=seed), "description_applied": True}
         return {**engine.synthesize(text, base, path, seed=seed, direction=direction),
                 "description_applied": True}
 
@@ -1430,13 +1404,13 @@ def derive_voice_take(engine, verifier, config, base, profile, text, directory, 
         "method": "derived_clone", "description_applied": True,
         "derived_from": {"voice_id": base["voice_id"], "reference_sha256": base["reference_sha256"],
                          "kind": derived["kind"], "direction": direction,
-                         "change": clone_change(derived, instruction),
-                         "method": "described_clone" if described else "line_direction"},
+                         # The change as written (the cast menu's ``e`` starts from it).
+                         "instruction": instruction if isinstance(instruction, str) and instruction.strip()
+                         else derived["instruction"]},
         "requested_description": profile["description"], "requested_reference_text": text,
         "reference_text": reference_text, "engine": engine.identity,
-        "note": ("Cloned from the base voice's reference with the changed speaker described beside it; "
-                 if described else "Cloned from the base voice's reference with the change as a line direction; ")
-                + "listening determines suitability.",
+        "note": "Cloned from the base voice's reference with the change as its direction; "
+                "listening determines suitability.",
         "seed": accepted["seed"], "request_hash": accepted["request_hash"],
         "verifier": deepcopy(verifier.identity), "quality": deepcopy(config["quality"]),
         "validation_key": make_validation_key(reference_text, verifier, config["quality"], purpose="reference"),
