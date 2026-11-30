@@ -738,6 +738,10 @@ class CastingSession:
         existing alias must not redirect its former target and unrelated rows.
         Existing dependents of the source do follow its new target. Recordings,
         drafts, and character identities remain intact for explicit reversal.
+
+        The shared voice starts with the target's accent cue, saved as its own
+        choice so ``A`` can still change it apart from the target; an accent a
+        person already chose for it is kept.
         """
         from .book_aliases import edit_book_aliases
         from ..voice_profile_guard import require_valid_profiles
@@ -753,12 +757,20 @@ class CastingSession:
         require_valid_profiles(self.bundle["directory"])
         # This operation acquires the book-policy and local voice-store locks
         # itself. Wrapping it in _locked would attempt the same lock twice.
+        from .speech_traits import accent_cues, accent_overrides, save_accent
+        chosen = accent_overrides(self.bundle, self.config, include_cleared=True)
+        target_cue = accent_cues(self.bundle, self.config, store=self.store).get(target_voice_id) or ""
         result = edit_book_aliases(self.bundle, self.config,
                                    assignments=((voice_id, target_voice_id),))
         self._samples.clear()
+        accent = {"accent": chosen[voice_id], "accent_kept": True} if voice_id in chosen else None
+        if accent is None:
+            # The book-local accent file has its own lock; the voice store is left as the sharing left it.
+            save_accent(self.bundle, self.config, voice_id, target_cue)
+            accent = {"accent": target_cue, "accent_kept": False}
         after = {item: self.store.canonical_id(item) for item in self._profiles}
         return {**result, "voice_id": voice_id, "target_voice_id": target_voice_id,
-                "canonical_voice_id": after[voice_id],
+                "canonical_voice_id": after[voice_id], **accent,
                 "affected_voice_ids": [item for item in self._profiles if before[item] != after[item]]}
 
     def stop_sharing(self, voice_id):

@@ -111,6 +111,21 @@ class PersonCloneTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "at most 240"):
             session.clone_voice("voice_lena", "voice_mara", "   ")
 
+    def test_a_shared_voice_starts_with_its_targets_accent_and_can_be_given_its_own(self):
+        session = self.session()
+        save_accent(self.bundle, session.config, "voice_mara", "Texan accent")
+        result = session.share_voice("voice_lena", "voice_mara")
+        self.assertEqual((result["accent"], result["accent_kept"]), ("Texan accent", False))
+        self.assertEqual(accent_cues(self.bundle, session.config)["voice_lena"], "Texan accent")
+        save_accent(self.bundle, session.config, "voice_lena", "light Irish accent")
+        self.assertEqual(accent_cues(self.bundle, session.config)["voice_lena"], "light Irish accent",
+                         "still its own choice after sharing")
+        self.assertEqual(accent_cues(self.bundle, session.config)["voice_mara"], "Texan accent")
+        session.stop_sharing("voice_lena")
+        again = session.share_voice("voice_lena", "voice_mara")
+        self.assertEqual((again["accent"], again["accent_kept"]), ("light Irish accent", True),
+                         "an accent a person chose is kept")
+
     def test_a_shared_voice_must_stop_sharing_before_it_is_cloned(self):
         session = self.session()
         session.share_voice("voice_lena", "voice_mara")

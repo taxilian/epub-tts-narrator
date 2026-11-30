@@ -646,8 +646,9 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
         def chosen(target_id):
             if target_id is not None:
                 target = self.controller.row(target_id)
-                self._confirm(f"{label(row)} will use {label(target)}'s recorded voice. "
-                              "No new sample is generated; D undoes this.",
+                self._confirm(f"{label(row)} will use {label(target)}'s recorded voice and, unless you chose "
+                              f"{label(row)}'s accent yourself, its accent cue too (A changes it for {label(row)} "
+                              "alone). No new sample is generated; D undoes the sharing.",
                               lambda: self._attempt(lambda: self.controller.share(row, target)))
         self.push_screen(ChoiceScreen(f"Which voice should {label(row)} use?", options), chosen)
 
