@@ -62,6 +62,27 @@ class ChooserDecisionTests(unittest.TestCase):
         self.assertEqual(result["segments"][1]["role_id"], "lena")
         self.assertEqual(result["segments"][1]["attribution"]["basis"], "user")
 
+    def test_voices_are_listed_by_how_recently_they_spoke_and_more_context_widens_the_story(self):
+        from epub_tts_narrator.speaker_decisions import VIEW_PARAGRAPHS, by_recency
+        document = unsettled_lines(12)
+        result, views = self.decide(document, [{"action": "assign", "roles": ["lena"]}, {"action": "more"},
+                                               {"action": "more"}, {"action": "assign", "roles": ["mara"]}]
+                                    + [{"action": "skip"}] * 10)
+        second = views[1]
+        since = {role["role_id"]: role["since"] for role in second["roles"]}
+        self.assertEqual(since["lena"], 1, "Lena spoke in the paragraph just before")
+        self.assertGreater(since["mara"], since["lena"], "Mara spoke earlier, at the book's start")
+        self.assertEqual([role["role_id"] for role in second["roles"]], ["narrator", "mara", "lena"],
+                         "the view keeps cast order, which fixes each voice's colour")
+        ordered = by_recency([{"id": role["role_id"], "voice_id": role["voice_id"]} for role in second["roles"]],
+                             {role["voice_id"]: role["since"] for role in second["roles"] if role["since"] is not None})
+        self.assertEqual([role["id"] for role in ordered], ["lena", "narrator", "mara"])
+        self.assertEqual(views[2]["segment_id"], second["segment_id"], "M asks the same passage again")
+        self.assertGreater(len(views[2]["paragraphs"]), len(second["paragraphs"]))
+        self.assertGreaterEqual(len(views[3]["paragraphs"]), len(views[2]["paragraphs"]), "until the book runs out")
+        self.assertLessEqual(len(second["paragraphs"]), 2 * VIEW_PARAGRAPHS + 1)
+        self.assertEqual(result["segments"][-11]["role_id"], "mara")
+
     def test_a_refused_group_is_asked_again_with_the_reason(self):
         document = missing()
         add_lena(document)
@@ -239,6 +260,14 @@ class SpeakerScreenTests(unittest.IsolatedAsyncioTestCase):
                          [{"action": "assign", "roles": ["mara", "lena"]}])
         self.assertEqual(await self.answer("s"), [{"action": "skip"}])
         self.assertEqual(await self.answer("escape"), [{"action": "stop"}])
+
+    async def test_m_asks_for_more_context_and_the_together_dialog_filters_and_keeps_marks(self):
+        self.assertEqual(await self.answer("m"), [{"action": "more"}])
+        # Mara marked, then Lena found by filtering: both stay marked.
+        self.assertEqual(await self.answer("t", "space", "slash", *"len", "down", "space", "enter"),
+                         [{"action": "assign", "roles": ["mara", "lena"]}])
+        self.assertEqual(await self.answer("t", "slash", *"zzz", "down", "space", "enter"), [],
+                         "nothing matches: nothing is marked and nothing is assigned")
 
     async def test_b_goes_back_only_when_there_is_a_previous_passage(self):
         previous = {"number": 1, "answer": "Mara", "text": "“Hello.”"}

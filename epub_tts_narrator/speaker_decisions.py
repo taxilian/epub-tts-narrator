@@ -67,7 +67,8 @@ def _context_runs(block, segments, labels, start, end, *, tail=False, limit=1000
     return visible
 
 
-VIEW_PARAGRAPHS = 8
+VIEW_PARAGRAPHS = 8  # on each side of the passage in the full-screen chooser; M adds as many again
+LINE_PARAGRAPHS = 2  # on each side in the line prompt; M adds twice as many
 
 
 def _view_runs(block, segments, start, end, *, target=False):
@@ -88,6 +89,29 @@ def _view_runs(block, segments, start, end, *, target=False):
     return [dict(run, text=_display(run["text"])) for run in runs if run["text"].strip()]
 
 
+def paragraphs_since(document, item):
+    """``{voice_id: paragraphs back}``: how far before ``item`` each voice last spoke (0: earlier in its paragraph).
+
+    Counted over the book as it stands, this run's answers included; a voice
+    that has not spoken before the passage is left out.
+    """
+    positions = {block["id"]: index for index, block in enumerate(document["source"]["blocks"])}
+    here, last = positions[item["block_id"]], {}
+    for segment in document["segments"]:
+        if segment["id"] == item["id"]:
+            break
+        speakers = segment.get("simultaneous_speakers") or [{"voice_id": segment.get("voice_id")}]
+        for speaker in speakers:
+            if speaker.get("voice_id"):
+                last[speaker["voice_id"]] = positions[segment["block_id"]]
+    return {voice_id: here - position for voice_id, position in last.items()}
+
+
+def by_recency(roles, since):
+    """``roles`` with the voices that spoke most recently first; the rest after them, in their own order."""
+    return sorted(roles, key=lambda role: (role["voice_id"] not in since, since.get(role["voice_id"], 0)))
+
+
 def passage_view(document, item, *, number, total, labels, suggestions, roles, paragraphs=VIEW_PARAGRAPHS,
                  previous=None):
     """What a full-screen chooser shows for one passage, as plain data.
@@ -100,7 +124,11 @@ def passage_view(document, item, *, number, total, labels, suggestions, roles, p
     voices apart in the menu; ``names`` are the short names for the story.
     ``previous`` is the passage before it in this run (``number``, its
     ``answer`` so far, a short ``text``), offered as Back; None at the first.
+    Each role carries ``since``: how many paragraphs back its voice last spoke
+    (``paragraphs_since``; None when it has not), which orders the list of
+    every voice; ``roles`` itself stays in cast order, which fixes each voice's colour.
     """
+    since = paragraphs_since(document, item)
     blocks = document["source"]["blocks"]
     characters = {row["id"]: row for row in document["cast"]["characters"]}
     position = next(index for index, block in enumerate(blocks) if block["id"] == item["block_id"])
@@ -109,8 +137,9 @@ def passage_view(document, item, *, number, total, labels, suggestions, roles, p
     rows = {}
     for segment in document["segments"]:
         rows.setdefault(segment["block_id"], []).append(segment)
+    # More context than usual (the chooser's M) reaches into the chapters around it.
     nearby = [index for index in range(max(0, position - paragraphs), min(len(blocks), position + paragraphs + 1))
-              if blocks[index]["chapter_id"] == block["chapter_id"]]
+              if paragraphs > VIEW_PARAGRAPHS or blocks[index]["chapter_id"] == block["chapter_id"]]
     shown, target = [], 0
     for index in nearby:
         neighbor = blocks[index]
@@ -128,7 +157,7 @@ def passage_view(document, item, *, number, total, labels, suggestions, roles, p
             "suggestions": [{"role_id": row["role_id"], "label": _display(labels[row["role_id"]]),
                              "reason": _display(row.get("reason") or "")} for row in suggestions],
             "roles": [{"role_id": role["id"], "label": _display(labels[role["id"]]), "kind": role["kind"],
-                       "voice_id": role["voice_id"]} for role in roles],
+                       "voice_id": role["voice_id"], "since": since.get(role["voice_id"])} for role in roles],
             "labels": {role_id: _display(label) for role_id, label in labels.items()},
             "names": {role["id"]: _display(_role_label(role, characters, document["source"]["book"],
                                                        document["cast"]["voices"]))
@@ -644,10 +673,10 @@ def prompt_speaker_decisions(document, *, book_path=None, input_stream=None, out
 
     def choose_on_screen(item, index, total, suggestions):
         """One passage on the full-screen chooser: "done", "skip", "back" or "stop"."""
-        number, error = index + 1, None
+        number, error, around = index + 1, None, VIEW_PARAGRAPHS
         while True:
             view = passage_view(result, item, number=number, total=total, labels=labels,
-                                suggestions=suggestions, roles=all_roles(),
+                                suggestions=suggestions, roles=all_roles(), paragraphs=around,
                                 previous=previous_answer(index))
             view["names"].update({role_id: _display(records["character"]["name"]) for role_id, records in earlier.items()
                                   if role_id not in roles_by_id})
@@ -655,6 +684,10 @@ def prompt_speaker_decisions(document, *, book_path=None, input_stream=None, out
             view["later"] = _review_command(book_path)
             answer = chooser(view)
             action = answer.get("action") if isinstance(answer, dict) else "stop"
+            if action == "more":
+                around += VIEW_PARAGRAPHS
+                error = None
+                continue
             if action == "back":
                 error = go_back(index)
                 if error:
@@ -705,39 +738,53 @@ def prompt_speaker_decisions(document, *, book_path=None, input_stream=None, out
         number = index + 1
         block_index = positions[item["block_id"]]
         block = blocks[block_index]
-        say()
-        say("─" * width)
-        prose(f"Passage {number}/{total} — {result['source']['book']['title']}")
-        chapter = next(row for row in result["source"]["chapters"] if row["id"] == block["chapter_id"])
-        prose(chapter["title"])
-        before = [(neighbor, 0, len(neighbor["text"])) for neighbor in blocks[max(0, block_index - 2):block_index]
-                  if neighbor["chapter_id"] == block["chapter_id"]]
-        after = [(neighbor, 0, len(neighbor["text"])) for neighbor in blocks[block_index + 1:block_index + 3]
-                 if neighbor["chapter_id"] == block["chapter_id"]]
-        if block["text"][:item["start"]]:
-            before.append((block, 0, item["start"]))
-        if block["text"][item["end"]:]:
-            after.insert(0, (block, item["end"], len(block["text"])))
-        say()
-        context(before, tail=True)
-        prose(f"PASSAGE TO ASSIGN — {item['end'] - item['start']} characters", style="target")
-        prose(item["text"], indent="> ", style="target")
-        say()
-        context(after)
-        prose("Your choice changes only the marked passage; surrounding assignments stay as shown.")
+
+        def show_passage(around):
+            """The passage with ``around`` paragraphs on each side (past the chapter's edges once widened with M)."""
+            say()
+            say("─" * width)
+            prose(f"Passage {number}/{total} — {result['source']['book']['title']}")
+            chapter = next(row for row in result["source"]["chapters"] if row["id"] == block["chapter_id"])
+            prose(chapter["title"])
+
+            def near(neighbor):
+                return around > LINE_PARAGRAPHS or neighbor["chapter_id"] == block["chapter_id"]
+            before = [(neighbor, 0, len(neighbor["text"]))
+                      for neighbor in blocks[max(0, block_index - around):block_index] if near(neighbor)]
+            after = [(neighbor, 0, len(neighbor["text"]))
+                     for neighbor in blocks[block_index + 1:block_index + 1 + around] if near(neighbor)]
+            if block["text"][:item["start"]]:
+                before.append((block, 0, item["start"]))
+            if block["text"][item["end"]:]:
+                after.insert(0, (block, item["end"], len(block["text"])))
+            say()
+            context(before, tail=True)
+            prose(f"PASSAGE TO ASSIGN — {item['end'] - item['start']} characters", style="target")
+            prose(item["text"], indent="> ", style="target")
+            say()
+            context(after)
+            prose("Your choice changes only the marked passage; surrounding assignments stay as shown.")
+        around = LINE_PARAGRAPHS
+        show_passage(around)
         if jev_client is not None:
             say("\nRanking likely speakers with JEV…")
         suggestions = likely(item)
         shortlist = [choosable(suggestion["role_id"]) for suggestion in suggestions]
         previous = previous_answer(index)
         expanded = False
+        # Every voice, the ones that spoke most recently before this passage first.
+        since = paragraphs_since(result, item)
+        everyone = by_recency(all_roles(), since)
 
         def show_menu():
             say()
             if expanded:
-                say("All voices")
-                for choice, role in enumerate(all_roles(), 1):
-                    prose(f"{choice}. {labels[role['id']]}", indent="  ")
+                say("All voices, most recently heard first")
+                for choice, role in enumerate(everyone, 1):
+                    back = since.get(role["voice_id"])
+                    heard = ("" if back is None else " — this paragraph" if back == 0
+                             else f" — {back} paragraph{'s' if back != 1 else ''} back")
+                    prose(f"{choice}. {labels[role['id']]}{heard}", indent="  ")
                 say("  B. Back to likely speakers")
             elif shortlist:
                 say("Most likely speakers")
@@ -751,6 +798,7 @@ def prompt_speaker_decisions(document, *, book_path=None, input_stream=None, out
             if not expanded:
                 say(f"  O. Other — show all {len(all_roles())} voices")
             say("  N. New voice — define a new character")
+            prose("M. More context — show more of the story around it", indent="  ")
             if previous is not None and not expanded:
                 prose(f"B. Back to passage {previous['number']} (now: {previous['answer']}) — change that answer",
                       indent="  ")
@@ -758,9 +806,9 @@ def prompt_speaker_decisions(document, *, book_path=None, input_stream=None, out
         show_menu()
         while True:
             back = "" if previous is None else ", B = previous passage"
-            controls = "B = back, N = new voice, Q = save and stop" if expanded else (
-                f"Enter = 1, O = Other, N = new voice{back}, Q = save and stop" if shortlist
-                else f"O = Other, N = new voice{back}, Q = save and stop")
+            controls = "B = back, N = new voice, M = more context, Q = save and stop" if expanded else (
+                f"Enter = 1, O = Other, N = new voice, M = more context{back}, Q = save and stop" if shortlist
+                else f"O = Other, N = new voice, M = more context{back}, Q = save and stop")
             print(f"Speaker number(s), {controls}: ", end="", file=output_stream, flush=True)
             try:
                 answer = input_stream.readline()
@@ -774,6 +822,11 @@ def prompt_speaker_decisions(document, *, book_path=None, input_stream=None, out
                 return "stop"
             if answer in {"o", "other"}:
                 expanded = True
+                show_menu()
+                continue
+            if answer in {"m", "more"}:
+                around += 2 * LINE_PARAGRAPHS
+                show_passage(around)
                 show_menu()
                 continue
             if answer == "b" and expanded:
@@ -800,7 +853,7 @@ def prompt_speaker_decisions(document, *, book_path=None, input_stream=None, out
                                                               "role": deepcopy(role)}}
                 save_journal("running")
                 return "done"
-            visible_roles = all_roles() if expanded else shortlist
+            visible_roles = everyone if expanded else shortlist
             if answer == "" and not expanded and shortlist:
                 answer = "1"
             parts = [part.strip() for part in answer.split(",")]

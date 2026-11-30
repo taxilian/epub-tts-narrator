@@ -429,9 +429,15 @@ class SpeakerDecisionTests(unittest.TestCase):
                 segment["voice_id"] = "v1"
         result, output = self.decide(document, "o\n1\n")
         self.assertIn("1. Mara (narrator)", output)
-        self.assertIn("2. Mara\n", output)
+        self.assertIn("2. Mara — this paragraph\n", output)
         self.assertEqual(result["segments"][1]["role_id"], "narrator")
         self.assertEqual(result["segments"][1]["kind"], "narration")
+
+    def test_m_shows_more_of_the_story_on_the_line_prompt(self):
+        result, output = self.decide(missing(), "m\n1\n")
+        self.assertIn("M. More context", output)
+        self.assertEqual(output.count("PASSAGE TO ASSIGN"), 2, "the passage is shown again, wider")
+        self.assertEqual(result["segments"][1]["role_id"], "mara")
 
     def test_author_narration_is_named_from_book_metadata_in_full_cast(self):
         document = missing()
