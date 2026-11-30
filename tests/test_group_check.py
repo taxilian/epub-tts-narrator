@@ -92,6 +92,29 @@ class GroupCheckTests(unittest.TestCase):
         self.assertNotIn("group", self.nobles())
         self.assertGreater(len(client.calls), 1, "the model was asked to repair its answer")
 
+    def test_a_group_named_speaker_without_a_usable_tag_is_asked_about_and_how_it_speaks_is_kept(self):
+        document = build("onlookers", "Onlookers", [("onlookers", "Onlookers", ()), ("wes", "Wes", ())], [
+            [("Wes spoke. ", None), ("“Brace yourselves,” ", "wes"), ("Wes said.", None)],
+            [("My comment was greeted with over a dozen people blinking and asking ", None),
+             ("“what?”", "onlookers"), (" before the ground shifted.", None)]])
+        self.assertEqual([(character["name"], blocks) for character, blocks in unclear(document)],
+                         [("Onlookers", ["b2"])], "no tag says one person, so the model is asked")
+
+        class How(GroupClient):
+            def complete(self, system, payload):
+                self.calls.append(deepcopy(payload))
+                return {"r": [[item["id"], "y", int(item["text"].splitlines()[0].split("|")[0]),
+                               "over a dozen people blinking and asking", "staggered"] for item in payload["items"]]}
+        from epub_tts_narrator.group_check import check_groups
+        from epub_tts_narrator.pipeline import CachedRequests
+        with tempfile.TemporaryDirectory() as cache:
+            client = How(set())
+            found = check_groups(document, CachedRequests(client, Path(cache)), unclear(document))
+        [(number, quote, block, how)] = found.values()
+        self.assertEqual((quote, how), ("over a dozen people blinking and asking", "staggered"))
+        from epub_tts_narrator.rerun_review_prompts import GROUP_CHECK
+        self.assertIn('"staggered"', GROUP_CHECK)
+
     def test_nothing_is_asked_when_no_character_is_unclear(self):
         document = build("plain", "Plain", [("mara", "Mara", ())], [[("“Hello,” ", "mara"), ("she said.", None)]])
         self.assertEqual(unclear(document), [])

@@ -24,34 +24,47 @@ from pathlib import Path
 import sys
 
 BATCH = 25
+HOW = ("unison", "staggered", "pool")
 
 
 def unclear(document):
-    """``[(character, [block ids])]``: characters with a plural tag that did not qualify as groups."""
-    from .group_proposals import _effective, _personal, _plural_name, _tags
+    """``[(character, [block ids])]``: characters the tags leave undecided.
+
+    A name of one person with a plural tag that did not qualify as a group, and a name that names several
+    ("Crowd", "Onlookers") whose lines carry no tag saying who speaks ("“Hail!” came the shout", "asking
+    “what?”"), so the tags never showed it."""
+    from .group_proposals import _effective, _own_words, _personal, _plural_name, _tags, book_text
+    from .speech_cues import SPOKEN
     tags = _tags(document)
+    text = book_text(document)
     roles = {role["id"]: role.get("character_id") for role in document["cast"]["roles"]}
     voices = {voice["id"]: voice for voice in document["cast"]["voices"]}
     lines = {}
     for row in document["segments"]:
         character = roles.get(row.get("role_id") or "")
-        if character and row["id"] in tags:
+        if character and row.get("kind") in SPOKEN and not row.get("simultaneous_speakers"):
             lines.setdefault(character, []).append(row)
     result = []
     for character in document["cast"]["characters"]:
         if ("group" in character or "ensemble" in voices.get(character["voice_id"], {})
-                or _personal(character["name"]) or _plural_name(character["name"])):
+                or _personal(character["name"], text)):
             continue
-        own = set()
-        plural = [row["block_id"] for row in lines.get(character["id"], [])
-                  if any(_effective(kind, head, own) == "plural" for kind, head, _ in tags[row["id"]])]
+        rows = lines.get(character["id"], [])
+        if _plural_name(character["name"], text):
+            own = _own_words(character)
+            kinds = [_effective(kind, head, own) for row in rows for kind, head, _ in tags.get(row["id"], [])]
+            if rows and "singular" not in kinds:
+                result.append((character, list(dict.fromkeys(row["block_id"] for row in rows))[:4]))
+            continue
+        plural = [row["block_id"] for row in rows
+                  if any(_effective(kind, head, set()) == "plural" for kind, head, _ in tags.get(row["id"], []))]
         if plural:
             result.append((character, list(dict.fromkeys(plural))[:4]))
     return result
 
 
 def check_groups(document, requests, candidates, *, workers=1):
-    """``{character_id: (paragraph number, quote, block)}`` for entries the model says are groups."""
+    """``{character_id: (paragraph number, quote, block, how)}`` for entries the model says are groups."""
     from .narrator_read import _item_row, _numbers, _parallel, _render_blocks, _unwrap
     from .rerun_review_prompts import GROUP_CHECK, GROUP_REVIEW_VERSION
     numbers = _numbers(document["source"])
@@ -74,7 +87,7 @@ def check_groups(document, requests, candidates, *, workers=1):
         def validate(response):
             answers = _unwrap(response.get("r")) if isinstance(response, dict) else None
             if not isinstance(answers, list):
-                raise ValueError('response must be {"r":[[item_id,"y",N,quote]|[item_id,"n"]|[item_id,"?"]]}')
+                raise ValueError('response must be {"r":[[item_id,"y",N,quote,how]|[item_id,"n"]|[item_id,"?"]]}')
             result = {}
             for answer in answers:
                 answer = _item_row(answer, "k")
@@ -84,13 +97,16 @@ def check_groups(document, requests, candidates, *, workers=1):
                     result[answer[0]] = None
                     continue
                 if len(answer) < 4 or answer[1] != "y" or type(answer[2]) is not int:
-                    raise ValueError(f'{answer[0]}: give [item_id,"y",N,quote], [item_id,"n"] or [item_id,"?"]')
+                    raise ValueError(f'{answer[0]}: give [item_id,"y",N,quote,how], [item_id,"n"] or [item_id,"?"]')
                 block = shown.get(answer[2])
                 if block is None:
                     raise ValueError(f"{answer[0]}: paragraph {answer[2]} is not in this request; cite a paragraph shown here")
                 if not isinstance(answer[3], str) or not answer[3].strip() or answer[3].strip() not in block["text"]:
                     raise ValueError(f"{answer[0]}: the quote must be exact text from paragraph {answer[2]}")
-                result[answer[0]] = (answer[2], answer[3].strip(), block)
+                how = answer[4] if len(answer) > 4 else "unison"
+                if how not in HOW:
+                    raise ValueError(f'{answer[0]}: how must be one of {", ".join(HOW)}')
+                result[answer[0]] = (answer[2], answer[3].strip(), block, how)
             missing = sorted(set(by_id) - set(result))
             if missing:
                 raise ValueError("missing answers for items: " + ", ".join(missing[:20]))
@@ -136,11 +152,11 @@ def review_group_tags(directory, config, client_factory, progress, *, recheck_ca
     for character in revised["cast"]["characters"]:
         if character["id"] not in confirmed:
             continue
-        _, quote, block = confirmed[character["id"]]
+        _, quote, block, how = confirmed[character["id"]]
         size = _size([quote])
         scale = _scale([quote], size)
         character["group"] = {"size": size, "scale": scale, "members": [],
-                              "proposed_voices": proposed_voices(size, scale), "proposed_mode": "unison",
+                              "proposed_voices": proposed_voices(size, scale), "proposed_mode": how,
                               "basis": "analysis", "evidence": [{"block_id": block["id"], "quote": quote}]}
         names.append(character["name"])
     directories = related_directories([directory])

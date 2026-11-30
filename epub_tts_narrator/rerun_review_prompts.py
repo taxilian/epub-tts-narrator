@@ -87,13 +87,13 @@ NARRATION_SPANS_POV = f"""You mark whose point of view each stretch of an audiob
 Return {{"r":[[N,who,M,quote]]}}. who is the cast id of the character whose point of view the narration follows from paragraph N on (whose thoughts, perceptions and feelings it reports from the inside), and quote a short exact quote from paragraph M (any paragraph of that stretch in "text") that shows it; [N,"-"] when from paragraph N the narration follows no single cast member (a title page, a poem, an epigraph, a document, an omniscient or shifting narration) or the notes say the book's main narrator reads it; [N,"?"] as below.
 {_SPANS_RULES}"""
 
-GROUP_REVIEW_VERSION = "1"
+GROUP_REVIEW_VERSION = "2"
 
 GROUP_CHECK = f"""You check audiobook cast entries whose lines are sometimes tagged as said by several people.
 {_DATA}
 
 Each item gives an entry (name|aliases) and numbered paragraphs (N|text) with its lines.
-{{"r":[[item_id,"y",N,quote]]}} when the text shows this entry is several people who speak together or as one (a group, a crowd, a council, a chorus), with a short exact quote from paragraph N that shows several people speaking; [item_id,"n"] when the entry is one person (a plural tag then belongs to a different line or speaker); [item_id,"?"] when these paragraphs do not show it. A name alone is no evidence either way: only what the text says about who speaks."""
+{{"r":[[item_id,"y",N,quote,how]]}} when the text shows this entry is several people who speak together or as one (a group, a crowd, a council, a chorus), with a short exact quote from paragraph N that shows several people speaking, and how they say its lines: "unison" (the same words at once, as a chant or a shout), "staggered" (the same words from many people, each starting a little apart, as a crowd each asking "what?") or "pool" (one member at a time); [item_id,"n"] when the entry is one person (a plural tag then belongs to a different line or speaker); [item_id,"?"] when these paragraphs do not show it. A name alone is no evidence either way: only what the text says about who speaks."""
 
 JOINT_REVIEW_VERSION = "1"
 

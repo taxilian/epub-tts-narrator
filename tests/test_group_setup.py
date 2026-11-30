@@ -87,6 +87,15 @@ class SettingUpTests(unittest.TestCase):
         unsized = group("pool") | {"scale": None}
         self.assertEqual(suggested_voices(document, {"voice_id": "v_dryads", "group": unsized}), 3)
 
+    def test_a_crowd_shouting_as_one_gets_the_crowd_mix(self):
+        document = book(mode="unison", slots=False)
+        dryads = next(item for item in document["cast"]["characters"] if item["id"] == "dryads")
+        dryads["group"]["scale"] = "crowd"
+        candidate, _ = set_up(document)
+        lead = next(voice for voice in candidate["cast"]["voices"] if voice["id"] == dryads["voice_id"])
+        self.assertEqual((lead["ensemble"]["mode"], lead["ensemble"]["mix"]), ("unison", "crowd"))
+        self.assertEqual(validate_document(candidate), [])
+
     def test_a_persons_ensemble_or_decline_is_never_set_up_again_and_it_is_idempotent(self):
         once, _ = set_up(book())
         twice, done = set_up(once)

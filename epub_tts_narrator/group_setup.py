@@ -173,7 +173,9 @@ def set_up(document):
         voice = next(item for item in candidate["cast"]["voices"] if item["id"] == character["voice_id"])
         why = _broken(candidate, character, voice) if "ensemble" in voice else None
         voices, mode = _wanted(candidate, character)
-        candidate, added = with_ensemble(candidate, character["voice_id"], voices=voices, mode=mode,
+        # A crowd shouting as one is heard with the crowd's wider spread, not a chorus's.
+        mix = "crowd" if mode == "unison" and character["group"].get("scale") == "crowd" else None
+        candidate, added = with_ensemble(candidate, character["voice_id"], voices=voices, mode=mode, mix=mix,
                                          basis="analysis")
         done.append((character["name"], voices, mode, added, why))
     return candidate, done

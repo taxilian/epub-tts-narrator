@@ -41,7 +41,10 @@ _MEMBER_START = re.compile(r"^(?:one of|another|someone|somebody|a voice|one\b|t
 _SINGULAR_PRONOUN = re.compile(r"^(?:he|she|i)\b", re.IGNORECASE)
 COLLECTIVE_NOUNS = frozenset("""crowd throng chorus choir council assembly mob congregation company group gathering
 audience herd flock pack legion legions men women people children folk crew guards soldiers band troop troupe
-horde squad retinue entourage""".split())
+horde squad retinue entourage army armies host multitude masses""".split())
+# Words for an amount of people or voices: "a mass of voices", "a handful of guards" (only before "of" and a plural).
+QUANTITY_NOUNS = frozenset("""mass number handful dozen dozens score scores hundreds thousands sea wave rush
+murmur clamor clamour babble roar""".split()) | COLLECTIVE_NOUNS
 _ARTICLES = frozenset({"the", "a", "an"})
 
 
@@ -54,7 +57,10 @@ _BARE_MEMBER = re.compile(r"^(?:one of (?:them|the two|the pair)|the other|the s
 
 
 _TAG_NEXT = frozenset("""him her them us me you back again together in as at with to then quickly almost finally
-once aloud loudly softly quietly""".split())
+once aloud loudly softly quietly below above behind beneath around across from over under near nearby outside
+inside ahead down up out through into toward towards along all""".split())
+# An inverted tag with a verb of coming ("came the chorus", "rose a voice"): the subject follows, after an article.
+_ARRIVING = re.compile(r"^(?:came|comes|rose|rises)\s+(?=(?:the|a|an)\b)", re.IGNORECASE)
 _ONGOING = frozenset({"began", "begins", "continued", "continues", "finished", "finishes",
                       "agreed", "agrees", "offered", "offers"})
 
@@ -82,12 +88,13 @@ def tag_subject(clause):
     arose and declared") or a long description is no plain tag and gives None.
     """
     text = _LEAD.sub("", clause.strip()).strip(" ,;:—–-\"“”")
-    verb = _VERB.search(text)
+    arriving = _ARRIVING.match(text)
+    verb = arriving or _VERB.search(text)
     if verb is None:
         return None
-    inverted = _INVERTED.match(text)
+    inverted = arriving or _INVERTED.match(text)
     if inverted:
-        head = re.split(r"[,.;!?]|\b(?:in|as|with|to|and then)\b", text[inverted.end():], maxsplit=1)[0]
+        head = re.split(r"[,.;!?]|\b(?:in|as|with|to|from|and then)\b", text[inverted.end():], maxsplit=1)[0]
         after = text[inverted.end() + len(head):]
     else:
         head, after = text[:verb.start()], text[verb.end():]
@@ -114,6 +121,8 @@ def subject_kind(clause):
     if _MEMBER_START.match(head):
         return "member"
     words = [word.casefold() for word in _WORD.findall(head)]
+    if _amount_of_many(head):
+        return "plural"
     if not _PLURAL_START.match(head):
         # "the Father of the Gods", "the man with white eyes": the head noun comes first.
         words = [word.casefold() for word in _WORD.findall(
@@ -121,7 +130,20 @@ def subject_kind(clause):
     if (_PLURAL_START.match(head) or _NAME_PAIR.match(head) or _AFTER_VERB_JOINT.match(after)
             or (words and words[0] in _ARTICLES and (words[-1] in COLLECTIVE_NOUNS or _plural_noun(words[-1])))):
         return "plural"
+    if _ARRIVING.match(_LEAD.sub("", clause.strip()).strip(" ,;:—–-\"“”")):
+        return None  # "came the reply": what arrives may be no speaker at all
     return "singular" if words else None
+
+
+def _amount_of_many(head):
+    """"a mass of voices", "a chorus of small voices", "a handful of the guards": an amount of several."""
+    parts = re.split(r"\bof\b", head, maxsplit=1, flags=re.IGNORECASE)
+    if len(parts) != 2:
+        return False
+    before = [word.casefold() for word in _WORD.findall(parts[0])]
+    after = [word.casefold() for word in _WORD.findall(parts[1])]
+    return (len(before) >= 2 and before[0] in _ARTICLES and before[-1] in QUANTITY_NOUNS
+            and bool(after) and (after[-1] in COLLECTIVE_NOUNS or _plural_noun(after[-1])))
 
 
 def _plural_noun(word):

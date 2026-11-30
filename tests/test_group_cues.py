@@ -23,6 +23,18 @@ def kinds(paragraphs, **options):
     return [(warning["segment_id"], warning["kind"]) for warning in group_warnings(data)]
 
 
+class GroupTagFormTests(unittest.TestCase):
+    def test_a_place_after_the_verb_an_arriving_tag_and_an_amount_of_voices_say_several_speak(self):
+        self.assertEqual(subject_kind("the masses repeated below me."), "plural")
+        self.assertEqual(subject_kind("came the chorus."), "plural")
+        self.assertEqual(subject_kind("a mass of voices answered me, along with mental shouts and whoops."), "plural")
+        self.assertEqual(subject_kind("a handful of the guards shouted."), "plural")
+        self.assertEqual(subject_kind("came a voice from the dark."), "member")
+        self.assertIsNone(subject_kind("came the reply."), "what arrives may be no speaker at all")
+        self.assertEqual(subject_kind("a man of letters said."), "singular")
+        self.assertIsNone(subject_kind("They began pulling him away."))
+
+
 class SubjectTests(unittest.TestCase):
     def test_a_tags_subject_says_how_many_speak(self):
         for clause, expected in (

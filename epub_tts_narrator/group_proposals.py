@@ -41,7 +41,7 @@ VERSION = 1
 NUMBERS = {"two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
            "eleven": 11, "twelve": 12, "dozen": 12, "both": 2, "pair": 2, "twins": 2}
 _CROWD = re.compile(r"\b(?:crowd|throng|multitude|legions?|hundreds|thousands|host|army|everyone|everybody|"
-                    r"dozens|mob|assembl(?:y|ed)|gathered)\b", re.IGNORECASE)
+                    r"dozens|mob|assembl(?:y|ed)|gathered|masses|mass of|armies|horde|sea of)\b", re.IGNORECASE)
 _SEVERAL = re.compile(r"\b(?:several|some of|a few|many)\b", re.IGNORECASE)
 _HALF = re.compile(r"\bhalf of\b", re.IGNORECASE)
 _STAGGER = re.compile(r"\b(?:repeating|repeated|babble|babbling|echo(?:ed|ing) (?:back|again)|swell(?:ed|ing)|"
@@ -58,20 +58,38 @@ def _head_noun(name):
     return words[-1].split("-")[-1] if words else ""
 
 
-def _plural_name(name):
-    """A name that itself names several ("Dryad girls", "eunuch chorus", "Bear-cultists", "the seven")."""
+def book_text(document):
+    return "\n".join(block["text"] for block in document["source"]["blocks"])
+
+
+def _label(name, text):
+    """A name the analysis gave that is no name in the book: the book never writes it, or writes it only in
+    lowercase ("Onlookers" for "over a dozen people"; "Army" where the book says "the army")."""
+    if text is None or not name.strip():
+        return False
+    if not re.search(rf"(?<!\w){re.escape(name)}(?!\w)", text):
+        return True
+    return name.lower() != name and bool(re.search(rf"(?<!\w){re.escape(name.lower())}(?!\w)", text))
+
+
+def _plural_name(name, text=None):
+    """A name that itself names several ("Dryad girls", "eunuch chorus", "Bear-cultists", "the seven").
+
+    With the book's ``text``, a capitalized label the book does not use as a name counts as common words."""
     words = _WORD.findall(name)
     head = _head_noun(name)
-    common = head.islower() or any(word.islower() for word in words)
+    common = head.islower() or any(word.islower() for word in words) or _label(name, text)
     return bool(head) and (head.casefold() in COLLECTIVE_NOUNS or (common and _plural_noun(head.casefold()))
                            or any(NUMBERS.get(word.casefold(), 0) > 1 for word in words))
 
 
-def _personal(name):
-    """A person's name ("Beltira", "Taur Urgas"): every word capitalized and no plural head noun."""
+def _personal(name, text=None):
+    """A person's name ("Beltira", "Taur Urgas"): every word capitalized and no plural head noun.
+
+    With the book's ``text``, a label the book does not write as a name ("Onlookers", "Army") is none."""
     words = _WORD.findall(name)
     return (bool(words) and all(word[:1].isupper() for word in words) and words[0].casefold() != "the"
-            and not _plural_name(name) and not _head_noun(name).islower())
+            and not _plural_name(name, text) and not _head_noun(name).islower() and not _label(name, text))
 
 
 def _size(heads):
@@ -136,6 +154,7 @@ def propose_groups(document):
     voices = {voice["id"]: voice for voice in cast["voices"]}
     texts = {block["id"]: block["text"] for block in candidate["source"]["blocks"]}
     tags = _tags(candidate)
+    text = book_text(candidate)
     lines = {}
     for row in candidate["segments"]:
         role = roles.get(row.get("role_id") or "")
@@ -146,9 +165,9 @@ def propose_groups(document):
         if "group" in character or "ensemble" in voices.get(character["voice_id"], {}):
             continue
         rows = lines.get(character["id"], [])
-        if not rows or _personal(character["name"]):
+        if not rows or _personal(character["name"], text):
             continue
-        plural_name = _plural_name(character["name"])
+        plural_name = _plural_name(character["name"], text)
         own = _own_words(character) if plural_name else set()
         counted = {"plural": 0, "member": 0, "singular": 0}
         evidence, heads = [], []

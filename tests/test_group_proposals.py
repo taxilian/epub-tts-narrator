@@ -50,12 +50,32 @@ class GroupProposalTests(unittest.TestCase):
     def test_one_persons_lines_and_a_named_twin_are_never_proposed(self):
         _, groups, _, _ = proposed([("farmer", "stout farmer", ()), ("beltira", "Beltira", ()),
                                     ("rabbas", "Rabbas", ())], [
+            [("Beltira and Belkira came in.", None)],  # a person's name is one the book writes
             [("“Good day,” ", "farmer"), ("the farmer said.", None)],
             [("“Come in,” ", "farmer"), ("the farmer said.", None)],
             [("“The Guide,” ", "beltira"), ("the twins said in unison.", None)],
             [("“The Bear,” ", "beltira"), ("they said together.", None)],
             [("“Never,” ", "rabbas"), ("Rabbas protested.", None)]])
         self.assertEqual(groups, {})
+
+    def test_a_crowd_or_army_named_by_the_analysis_is_proposed_from_its_tags(self):
+        # The quote markup names unnamed speakers itself ("Crowd", "Army"); the book writes "the army".
+        _, groups, _, _ = proposed([("crowd", "Crowd", ()), ("army", "Army", ())], [
+            [("The army waited.", None)],
+            [("“Hail! Hail!” ", "crowd"), ("the masses repeated below me.", None)],
+            [("“Hail! Hail!” ", "crowd"), ("came the chorus.", None)],
+            [("“Ready!” ", "army"), ("a mass of voices answered me.", None)]])
+        self.assertEqual((groups["crowd"]["scale"], groups["crowd"]["proposed_voices"]), ("crowd", 8))
+        self.assertEqual((groups["army"]["scale"], groups["army"]["proposed_mode"]), ("crowd", "unison"))
+
+    def test_a_capitalized_label_the_book_never_writes_is_no_personal_name(self):
+        from epub_tts_narrator.group_proposals import _personal, _plural_name
+        text = "Over a dozen people blinked. Silas waved. The army marched."
+        self.assertFalse(_personal("Onlookers", text))
+        self.assertTrue(_plural_name("Onlookers", text))
+        self.assertFalse(_personal("Army", text), "the book writes it as a common word")
+        self.assertTrue(_personal("Silas", text))
+        self.assertFalse(_plural_name("Silas", text), "a name the book writes is not read as a plural")
 
     def test_a_one_person_name_needs_repeated_plural_tags(self):
         _, groups, _, _ = proposed([("nobles", "Arendish noble", ())], [
