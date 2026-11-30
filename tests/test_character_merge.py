@@ -532,6 +532,102 @@ class MergeIntoChangedVoiceTests(unittest.TestCase):
             merge_document(self.document(), receipt("a", "c", "Ann", into_voice_id="v_b_beast"))
 
 
+class EarlierChangedVoiceTests(unittest.TestCase):
+    """Book 1 merged Fang (the beast inside Mara) into Mara's changed voice; book 2's read made its own Fang."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name).resolve()
+        self.paths = [root / "book-1", root / "book-2"]
+        first = build("beast-book-1", "The Lantern", [("mara", "Mara", ()), ("fang", "Fang", ())],
+                      [[("Mara waved. ", None), ("“Hello,”", "mara")], [("Fang growled, ", None), ("“Rawr.”", "fang")],
+                       [("Her voice deepened.", None)]])
+        first["cast"]["voices"].append({"id": "v_mara_beast", "description": "Mara, changed.", "traits": [],
+                                        "derived_from": {"voice_id": "v_mara", "kind": "condition",
+                                                         "instruction": "growly, deep",
+                                                         "evidence": [{"block_id": "b3", "quote": "voice deepened"}]}})
+        first["cast"]["roles"].append({"id": "mara_beast", "kind": "dialogue", "character_id": "mara",
+                                       "voice_id": "v_mara_beast", "description": "Mara, changed."})
+        one = link_analysis(first, fresh_registry(self.paths[0]))
+        publish_directory(one, fresh_registry(self.paths[0]), self.paths[0], export_bundle)
+        self.mara = next(row for row in one["cast"]["characters"] if row["name"] == "Mara")
+        self.changed = next(voice["id"] for voice in one["cast"]["voices"] if "derived_from" in voice)
+        second = build("beast-book-2", "The Return", [("mara", "Mara", ()), ("fang", "Fang", ())],
+                       [[("Mara smiled. ", None), ("“Back,”", "mara")], [("Fang snarled, ", None), ("“Mine.”", "fang")],
+                        [("“Grr,”", "fang")]])
+        registry = continuation_registry(self.paths[0], second["source"])
+        second["cast"]["characters"][0]["series_identity"] = {
+            "character_id": self.mara["id"], "basis": "context", "review_required": False,
+            "reason": "Mara returns.", "evidence": [{"block_id": "b1", "quote": "Mara smiled."}]}
+        two = link_analysis(second, registry)
+        publish_directory(two, registry, self.paths[1], export_bundle, continue_from=self.paths[0])
+        self.store = SimpleNamespace(canonical_id=lambda voice: voice, load=lambda voice: None)
+        plan = plan_merge(load_bundle(self.paths[0]), None, "Fang", "Mara", store=self.store,
+                          into_voice=self.changed)
+        apply_merge(plan, progress=lambda _: None)
+        book_two = _completed_directory(self.paths[1])[0]
+        self.fang = next(row for row in book_two["cast"]["characters"] if row["name"] == "Fang")
+        self.assertNotIn(self.changed, {voice["id"] for voice in book_two["cast"]["voices"]},
+                         "book 2 has no line in Mara's changed voice of its own")
+
+    def assert_fang_speaks_in_maras_changed_voice(self):
+        merged, registry, _ = _completed_directory(self.paths[1])
+        self.assertEqual([row["id"] for row in merged["cast"]["characters"]], [self.mara["id"]])
+        self.assertIn("Fang", merged["cast"]["characters"][0]["aliases"])
+        voice = next(voice for voice in merged["cast"]["voices"] if voice["id"] == self.changed)
+        self.assertEqual((voice["derived_from"]["voice_id"], voice["derived_from"]["evidence"]),
+                         (self.mara["voice_id"], []), "taken in from book 1, citing none of its text")
+        self.assertEqual(voice["series_origin"]["kind"], "series_casting_reuse")
+        spoken = [segment["voice_id"] for segment in merged["segments"] if segment["kind"] != "narration"]
+        self.assertEqual(spoken, [self.mara["voice_id"], self.changed, self.changed])
+        self.assertEqual(merged["provenance"]["character_merges"][-1]["into_voice_id"], self.changed)
+        self.assertEqual(validate_document(merged), [])
+        validate_registry(registry)
+        plan = make_plan(load_bundle(self.paths[1]), renderer_config())
+        self.assertIn(self.changed, {chunk["segment"].get("voice_id") for chapter in plan["chapters"] for chunk in chapter["chunks"]},
+                      "the render speaks Fang's lines in the changed voice")
+
+    def test_cast_j_offers_an_earlier_books_changed_voice_and_brings_it_in(self):
+        from epub_tts_narrator.renderer.cast_tui_model import CastController
+        bundle = load_bundle(self.paths[1])
+        session = SimpleNamespace(bundle=bundle, config=None, store=self.store, rows=lambda: [
+            {"voice_id": row["voice_id"], "label": row["name"], "characters": [row["name"]], "candidates": [],
+             "selected": None} for row in bundle["cast"]["characters"]])
+        controller = CastController(session, SimpleNamespace(stop=lambda: None), describe_error=str)
+        self.addCleanup(controller.close)
+        controller.refresh()
+        options = dict(controller.merge_options(controller.row(self.fang["voice_id"])))
+        self.assertIn("Mara's changed voice (condition: growly, deep) — from The Lantern", options[self.changed])
+        plan = controller.merge_plan(controller.row(self.fang["voice_id"]), self.changed)
+        self.assertEqual(plan.kept["id"], self.mara["id"])
+        self.assertIn("2 line(s) move to Mara's changed voice (condition: growly, deep)", plan.text)
+        apply_merge(plan, progress=lambda _: None)
+        self.assert_fang_speaks_in_maras_changed_voice()
+
+    def test_rerun_cast_review_pairs_a_name_an_earlier_book_gave_a_character_and_reuses_its_changed_voice(self):
+        import contextlib
+        from unittest.mock import patch
+        from epub_tts_narrator import cast_review
+        from epub_tts_narrator.config import DEFAULTS
+        from test_cast_review import ReviewClient, Store
+        own = next(row for row in _completed_directory(self.paths[1])[0]["cast"]["characters"]
+                   if row["id"] == self.mara["id"])
+        self.assertNotIn("Fang", own["aliases"], "book 2's Mara never had the name; book 1's merge gave it")
+        client = ReviewClient(verdict="y")
+        config = {"analysis": deepcopy(DEFAULTS["analysis"]),
+                  "provider": {"model": "test-model", "base_url": "https://example.invalid"}}
+        output = StringIO()
+        with (patch.object(cast_review, "_renderer_context", return_value={"notes": {}, "store": Store()}),
+              contextlib.redirect_stdout(output), contextlib.redirect_stderr(StringIO())):
+            changed = cast_review.review_cast(self.paths[1], config, None, lambda settings: client,
+                                              lambda message: None, interactive=False)
+        self.assertTrue(changed, output.getvalue())
+        check = next(call for call in client.calls if call["mode"] == "cast_review_same_person")
+        self.assertIn("Fang", check["items"][0]["a"] + check["items"][0]["b"])
+        self.assert_fang_speaks_in_maras_changed_voice()
+
+
 class CastMergeActionTests(unittest.TestCase):
     def controller(self, *, active=False):
         from epub_tts_narrator.renderer.cast_tui_model import CastController

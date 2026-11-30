@@ -774,6 +774,14 @@ class CastController:
                     f"{label(row)} becomes {owner['name']}, its lines in that voice, "
                     f"{lines.get(other['voice_id'], 0)} line(s) there now")
             options.append((other["voice_id"], f"{text}  ({other['voice_id']})"))
+        # Changed voices only earlier books have (book 2's dragon-man Wesley): the merge brings one in.
+        for voice, owner, title in self._earlier_changed_voices():
+            if owner["id"] == own["id"]:
+                continue
+            derived = voice["derived_from"]
+            text = (f"{owner['name']}'s changed voice ({derived.get('kind')}: {derived.get('instruction')}) — "
+                    f"from {title}; {label(row)} becomes {owner['name']}, its lines in that voice")
+            options.append((voice["id"], f"{text}  ({voice['id']})"))
         # Characters only earlier books have: this entry may be one of them under another name.
         for character, title in self._earlier_characters():
             description = " ".join(character.get("description", "").split())
@@ -783,22 +791,36 @@ class CastController:
             options.append((character["id"], f"{text}  ({character['voice_id']})"))
         return options
 
-    def _earlier_characters(self):
+    def _saved(self):
         from pathlib import Path
         from ..analysis_directory import _completed_directory
-        from .character_merge_command import earlier_characters
         if not self.session.bundle.get("directory"):
-            return []  # a cast not loaded from a saved book has no earlier books
+            return None  # a cast not loaded from a saved book has no earlier books
         document, registry, _ = _completed_directory(Path(self.session.bundle["directory"]))
-        return earlier_characters(registry, document)
+        return document, registry
+
+    def _earlier_characters(self):
+        from .character_merge_command import earlier_characters
+        saved = self._saved()
+        return earlier_characters(saved[1], saved[0]) if saved else []
+
+    def _earlier_changed_voices(self):
+        from .character_merge_command import earlier_changed_voices
+        saved = self._saved()
+        return earlier_changed_voices(saved[1], saved[0]) if saved else []
 
     def merge_plan(self, row, other, keep=None):
         """The planned merge of two rows' characters (``keep``: a row, else the default survivor).
 
-        ``other`` may instead be the ID of a character only an earlier book has (``merge_options``).
+        ``other`` may instead be the ID of a character only an earlier book has, or of a changed voice only an
+        earlier book has (``merge_options``).
         """
         from .character_merge_command import plan_merge
         into = None
+        if isinstance(other, str):
+            carried = next((owner for voice, owner, _ in self._earlier_changed_voices() if voice["id"] == other), None)
+            if carried is not None:
+                into, other = other, carried["id"]
         for side in (row, other):
             owner = self._changed_owner(side)
             if owner is not None:

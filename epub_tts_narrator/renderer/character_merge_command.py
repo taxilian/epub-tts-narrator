@@ -18,7 +18,7 @@ import json
 from pathlib import Path
 import sys
 
-from ..character_merge import (changed_voices, carried_voice, character_lines, character_roles, combined_names, first_line,
+from ..character_merge import (changed_voices, carried_voice, earlier_changed_voice, character_lines, character_roles, combined_names, first_line,
                                kept_records_for, merge_document, name_key, receipt, remap_decisions,
                                resolve_character, segment_speakers)
 from ..pipeline import fingerprint
@@ -226,6 +226,28 @@ def earlier_characters(registry, document):
     return found
 
 
+def earlier_changed_voices(registry, document):
+    """``[(voice record, character, book title)]``: changed voices earlier books gave this book's characters
+    that this book has no line in (book 2's dragon-man Wesley, in book 3), nearest book first.
+
+    Each record is as this book takes it in (``character_merge.earlier_changed_voice``); a merge may send
+    another entry's lines to one (``plan_merge(into_voice=…)``)."""
+    characters = {row["voice_id"]: row for row in document["cast"]["characters"]}
+    have = {voice["id"] for voice in document["cast"]["voices"]}
+    found = []
+    for book in reversed(registry["books"][:-1]):
+        title = book["book"].get("title") or book["source_fingerprint"][:12]
+        for voice in book["cast"]["voices"]:
+            derived = voice.get("derived_from")
+            owner = characters.get(derived.get("voice_id")) if isinstance(derived, dict) else None
+            if owner is None or voice["id"] in have:
+                continue
+            have.add(voice["id"])
+            found.append((earlier_changed_voice(voice, series_id=registry["series_id"],
+                                                source_fingerprint=book["source_fingerprint"]), owner, title))
+    return found
+
+
 def _earlier_records(registry, character_id):
     """The nearest earlier book's records of ``character_id``, as a book without it takes them in."""
     for book in reversed(registry["books"][:-1]):
@@ -312,9 +334,16 @@ def plan_merge(bundle, config, first, second, *, keep=None, name=None, store=Non
             kept = one
             reason = (("both have accepted voices; " if owned else "")
                       + ("it has more lines" if lines[one["id"]] > lines[other["id"]] else "it was named first"))
+    into_record = None
     if into_voice is not None:
         owner = next((row for row in (one, other)
                       if row["id"] in here and into_voice in changed_voices(document, row["id"])), None)
+        if owner is None:
+            # A changed voice only an earlier book has: it comes into this book with the merge.
+            owner, into_record = next(((character, record) for record, character, _ in
+                                       earlier_changed_voices(registry, document)
+                                       if record["id"] == into_voice and character["id"] in {one["id"], other["id"]}),
+                                      (None, None))
         if owner is None:
             raise ValueError(f"{into_voice} is not a changed voice of {one['name']} or {other['name']}")
         if kept["id"] != owner["id"]:
@@ -332,7 +361,7 @@ def plan_merge(bundle, config, first, second, *, keep=None, name=None, store=Non
     if name_key(name) not in {name_key(item) for item in combined_names(kept, absorbed)}:
         raise ValueError(f"The merged name must be one of: " + ", ".join(combined_names(kept, absorbed)))
     merged = merge_document(document, receipt(kept["id"], absorbed["id"], name, kept_records=taken,
-                                              into_voice_id=into_voice))
+                                              into_voice_id=into_voice, into_voice_record=into_record))
     books = [_book_change(directory, document, merged, absorbed["id"], took_in=taken is not None)]
     for path in paths:
         if path == directory:
@@ -349,10 +378,15 @@ def plan_merge(bundle, config, first, second, *, keep=None, name=None, store=Non
         later_name = (name if name_key(name) in {name_key(item) for item in
                                                  combined_names(later_kept, characters[absorbed["id"]])}
                       else later_kept["name"])
-        # A later book has the changed voice only when it carries that state too.
-        later_into = into_voice if into_voice in changed_voices(later, kept["id"]) else None
+        # A later book has the changed voice when it carries that state too, or takes it in as this book does.
+        later_into, later_record = None, None
+        if into_voice in changed_voices(later, kept["id"]):
+            later_into = into_voice
+        elif (into_voice is not None and into_voice not in {voice["id"] for voice in later["cast"]["voices"]}
+              and later_kept["voice_id"] == merged_voice(merged, into_voice)["derived_from"]["voice_id"]):
+            later_into, later_record = into_voice, (into_record or carried_change(merged, into_voice))
         candidate = merge_document(later, receipt(kept["id"], absorbed["id"], later_name, kept_records=records,
-                                                  into_voice_id=later_into))
+                                                  into_voice_id=later_into, into_voice_record=later_record))
         books.append(_book_change(path, later, candidate, absorbed["id"], took_in=records is not None))
     earlier = [book["book"].get("title") or book["source_fingerprint"][:12] for book in registry["books"][:-1]
                if any(row["id"] == absorbed["id"] for row in book["cast"]["characters"])]
@@ -363,13 +397,23 @@ def plan_merge(bundle, config, first, second, *, keep=None, name=None, store=Non
                      kept_first="" if taken else first_line(document, kept["id"]),
                      absorbed_first=first_line(document, absorbed["id"]),
                      origins={row["id"]: origins[row["id"]] for row in (kept, absorbed) if row["id"] in origins},
-                     into=_changed_label(document, kept, into_voice) if into_voice else "")
+                     into=_changed_label(merged, kept, into_voice) if into_voice else "")
+
+
+def merged_voice(document, voice_id):
+    return next(row for row in document["cast"]["voices"] if row["id"] == voice_id)
+
+
+def carried_change(merged, voice_id):
+    """``voice_id``'s changed voice from a merged book, as a later book without it takes it in."""
+    series_id = merged["provenance"].get("series", {}).get("series_id")
+    return earlier_changed_voice(merged_voice(merged, voice_id), series_id=series_id,
+                                 source_fingerprint=fingerprint(merged["source"]))
 
 
 def _changed_label(document, character, voice_id):
     """"Wesley's changed voice (condition: dragon-man Battleform)" for the merge's description."""
-    voice = next(row for row in document["cast"]["voices"] if row["id"] == voice_id)
-    derived = voice["derived_from"]
+    derived = merged_voice(document, voice_id)["derived_from"]
     return f"{character['name']}'s changed voice ({derived.get('kind')}: {derived.get('instruction')})"
 
 

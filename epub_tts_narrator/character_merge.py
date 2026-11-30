@@ -28,7 +28,8 @@ from .pipeline import fingerprint
 VERSION = 1
 SPOKEN_KINDS = {"dialogue", "thought", "letter"}
 _RECEIPT_FIELDS = {"version", "kept_character_id", "absorbed_character_id", "name"}
-_RECORD_FIELDS = _RECEIPT_FIELDS | {"into_voice_id", "kept_records", "kept_voice_id", "absorbed_voice_id", "absorbed_names",
+_MERGE_FIELDS = _RECEIPT_FIELDS | {"kept_records", "into_voice_id", "into_voice_record"}
+_RECORD_FIELDS = _RECEIPT_FIELDS | {"into_voice_id", "into_voice_record", "kept_records", "kept_voice_id", "absorbed_voice_id", "absorbed_names",
                                     "role_map", "revoiced_segments", "source_fingerprint",
                                     "cast_fingerprint_before", "cast_fingerprint_after", "basis"}
 
@@ -105,15 +106,21 @@ def combined_names(kept, absorbed):
     return names
 
 
-def receipt(kept_character_id, absorbed_character_id, name, *, kept_records=None, into_voice_id=None):
+def receipt(kept_character_id, absorbed_character_id, name, *, kept_records=None, into_voice_id=None,
+            into_voice_record=None):
     """A merge as recorded; ``into_voice_id`` is one of the kept character's changed voices
-    (``derived_from`` its main voice) that the absorbed entry's lines go to, instead of its main voice."""
+    (``derived_from`` its main voice) that the absorbed entry's lines go to, instead of its main voice.
+
+    ``into_voice_record``: that changed voice as an earlier book has it (``earlier_changed_voice``), when this
+    book has no state of its own in that voice; it is taken into this book with the merge."""
     record = {"version": VERSION, "kept_character_id": kept_character_id,
               "absorbed_character_id": absorbed_character_id, "name": name}
     if kept_records is not None:
         record["kept_records"] = deepcopy(kept_records)
     if into_voice_id is not None:
         record["into_voice_id"] = into_voice_id
+    if into_voice_record is not None:
+        record["into_voice_record"] = deepcopy(into_voice_record)
     return record
 
 
@@ -127,6 +134,13 @@ def changed_voices(document, character_id):
                and voice["derived_from"].get("voice_id") == character["voice_id"]}
     return {role["voice_id"]: role for role in document["cast"].get("roles", [])
             if role.get("character_id") == character_id and role["voice_id"] in derived}
+
+
+def earlier_changed_voice(voice, *, series_id, source_fingerprint):
+    """An earlier book's changed voice as a later book takes it in: casting-only, citing none of that book's text."""
+    voice = carried_voice(voice, series_id=series_id, source_fingerprint=source_fingerprint)
+    voice["derived_from"]["evidence"] = []
+    return voice
 
 
 def carried_voice(voice, *, series_id, source_fingerprint):
@@ -171,7 +185,7 @@ def merge_document(document, merge):
     kept character and voice records when this book (a later book in the
     series) has only the absorbed entry.
     """
-    _require(isinstance(merge, dict) and set(merge) <= _RECEIPT_FIELDS | {"kept_records", "into_voice_id"}
+    _require(isinstance(merge, dict) and set(merge) <= _MERGE_FIELDS
              and merge.get("version") == VERSION, "the merge receipt is not version 1")
     result = deepcopy(document)
     cast = result["cast"]
@@ -210,8 +224,17 @@ def merge_document(document, merge):
                    and voice["derived_from"].get("through_end") is True for voice in voices.values())
     _require(not (ends_changed(kept_voice) and ends_changed(absorbed_voice)),
              "both end the book in a changed voice; keep only one of those states first")
-    into = merge.get("into_voice_id")
-    if into is not None:
+    into, carried = merge.get("into_voice_id"), merge.get("into_voice_record")
+    if carried is not None:
+        # An earlier book's changed voice of the kept character, which this book has no line in yet.
+        derived = carried.get("derived_from") if isinstance(carried, dict) else None
+        _require(into is not None and carried.get("id") == into and into not in voices
+                 and isinstance(derived, dict) and derived.get("voice_id") == kept_voice
+                 and "series_origin" in carried,
+                 f"{into} is not one of {kept['name']}'s changed voices from an earlier book")
+        cast["voices"].append(deepcopy(carried))
+        voices[into] = cast["voices"][-1]
+    elif into is not None:
         _require(into in changed_voices(result, kept_id),
                  f"{into} is not one of {kept['name']}'s changed voices")
     # The absorbed entry's lines go to the kept entry's main voice, or to the changed voice chosen.
@@ -320,7 +343,7 @@ def validate_character_merge(original, candidate, *, earlier_character_ids=froze
             and after[-1].get("kept_character_id") not in earlier_character_ids):
         raise ValueError("Invalid character-merge revision: a character from an earlier book must be kept, "
                          "with the new entry merged into it")
-    expected = merge_document(original, {key: after[-1][key] for key in (_RECEIPT_FIELDS | {"kept_records", "into_voice_id"})
+    expected = merge_document(original, {key: after[-1][key] for key in _MERGE_FIELDS
                                          if key in after[-1]})
     if candidate != expected:
         differences = sorted(key for key in set(candidate) | set(expected) if candidate.get(key) != expected.get(key))

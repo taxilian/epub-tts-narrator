@@ -22,6 +22,13 @@ Characters only earlier books of the series have join the comparison
 analysis never matched (book 1's "First Voice" as book 2's "Hissing Shadow"),
 and a person's notes about them, kept in the earlier book, are sent too. A
 merge with one keeps the earlier book's character and takes it into this book.
+A character this book shares with earlier books is compared under every name
+those books give it too (``with_series_names``): book 2's merge made "Teeth"
+one of Wesley's names, so book 3's own "Teeth" entry is paired with Wesley.
+When a person merged an entry of that name into one of the character's changed
+voices in an earlier book (``provenance.character_merges`` ``into_voice_id``),
+this merge sends the lines to that voice too (``earlier_into``), bringing it
+in from the earlier book when this book has no line in it.
 
 A pair the text shows is one person is merged at once through
 ``merge-characters``' plan and publication (``character_merge_command``:
@@ -108,6 +115,49 @@ def with_earlier_characters(document, registry):
             have.add(row["voice_id"])
             extra_voices.append(voices[row["voice_id"]])
     return dict(document, cast=dict(document["cast"], characters=characters, voices=extra_voices))
+
+
+def with_series_names(document, registry):
+    """``document`` for comparing only (never saved): each entry an earlier book has also carries the names
+    those books give it (book 2's merge made "Teeth" one of Wesley's names; book 3's Wesley lacks it)."""
+    from .character_merge import name_key
+    known = {}
+    for book in registry["books"][:-1]:
+        for row in book["cast"]["characters"]:
+            known.setdefault(row["id"], []).extend(_names(row))
+    characters, changed = [], False
+    for row in document["cast"]["characters"]:
+        have, extra = {name_key(name) for name in _names(row)}, []
+        for name in known.get(row["id"], []):
+            if name_key(name) not in have:
+                have.add(name_key(name))
+                extra.append(name)
+        if extra:
+            row, changed = dict(row, aliases=[*row.get("aliases", []), *extra]), True
+        characters.append(row)
+    return dict(document, cast=dict(document["cast"], characters=characters)) if changed else document
+
+
+def earlier_into(directory, kept_id, absorbed):
+    """The changed voice a person sent an entry named like ``absorbed`` to when merging it into ``kept_id`` in an
+    earlier book of the series (nearest book first), else None."""
+    from .analysis_directory import _completed_directory, continuation_directories
+    from .character_merge import name_key
+    wanted = {name_key(name) for name in _names(absorbed)}
+    try:
+        ancestors = continuation_directories(directory)
+    except ValueError:
+        return None
+    for path in ancestors:
+        try:
+            merges = _completed_directory(path)[0]["provenance"].get("character_merges", [])
+        except (ValueError, OSError):
+            continue
+        for merge in reversed(merges):
+            if (merge.get("basis") == "user" and merge.get("into_voice_id") and merge.get("kept_character_id") == kept_id
+                    and wanted & {name_key(name) for name in merge.get("absorbed_names", [])}):
+                return merge["into_voice_id"]
+    return None
 
 
 def overlap_pairs(document, earlier):
@@ -391,7 +441,7 @@ def review_cast(directory, config, config_path, client_factory, progress, *, int
     directory = Path(directory).resolve()
     interactive = (sys.stdin.isatty() and sys.stdout.isatty()) if interactive is None else interactive
     saved, registry, _ = _completed_directory(directory)
-    document = with_earlier_characters(saved, registry)
+    document = with_series_names(with_earlier_characters(saved, registry), registry)
     if len(document["cast"]["characters"]) < 2:
         return False
     if not config["provider"]["model"]:
@@ -443,9 +493,17 @@ def review_cast(directory, config, config_path, client_factory, progress, *, int
         if a == b:
             continue
         from .renderer.bundle import load_bundle
+        rows_ = {row["id"]: row for row in document["cast"]["characters"]}
+        into = (earlier_into(directory, a, rows_[b]) if b in rows_ else None) or \
+            (earlier_into(directory, b, rows_[a]) if a in rows_ else None)
         try:
-            plan = plan_merge(load_bundle(directory), None, a, b,
-                              store=context["store"] if context else _UnknownVoices())
+            store = context["store"] if context else _UnknownVoices()
+            try:
+                plan = plan_merge(load_bundle(directory), None, a, b, store=store, into_voice=into)
+            except ValueError:
+                if into is None:
+                    raise
+                plan = plan_merge(load_bundle(directory), None, a, b, store=store)
         except ValueError as error:
             print(f"Cast review: {names.get(a, a)} and {names.get(b, b)} may be one person, but they cannot be "
                   f"merged here: {error}")
