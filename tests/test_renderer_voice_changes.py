@@ -177,6 +177,22 @@ class DerivedVoiceCastingTests(unittest.TestCase):
         row = next(row for row in fresh.rows() if row["voice_id"] == "voice_mara_young")
         self.assertEqual(row["prompt"], "a small girl, high and light", "the change, never the voice's description")
 
+    def test_every_line_of_a_derived_voice_opens_with_its_accent_and_its_change(self):
+        from epub_tts_narrator.renderer.performance_compiler import direction_tags
+        from epub_tts_narrator.renderer.speech_traits import save_accent
+        from epub_tts_narrator.renderer.workflow import line_cues
+        session = self.session()
+        save_accent(self.bundle, session.config, "voice_mara", "thick Scottish accent")
+        cues = line_cues(self.bundle, session.config, store=session.store)
+        self.assertEqual(cues["voice_mara"], "thick Scottish accent", "the original voice is not changed")
+        self.assertEqual(direction_tags(cues["voice_mara_young"]),
+                         "[thick Scottish accent][A female][high and light]")
+        # A voice sharing the derived voice's recording is that voice; only its accent cue may differ.
+        save_accent(self.bundle, session.config, "voice_lena", "light Irish accent")
+        session.share_voice("voice_lena", "voice_mara_young")
+        cues = line_cues(self.bundle, session.config, store=session.store)
+        self.assertEqual(direction_tags(cues["voice_lena"]), "[light Irish accent][A female][high and light]")
+
     def test_rendering_creates_the_base_voice_first_and_then_clones_from_it(self):
         session = self.session()
         profile = next(voice for voice in self.bundle["cast"]["voices"] if voice["id"] == "voice_mara_young")

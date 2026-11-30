@@ -1372,6 +1372,39 @@ def derived_direction(derived_from, instruction=None, accent=None):
     return f"{cue}; {text}" if cue else text
 
 
+def line_cues(bundle, config, *, store=None):
+    """What opens every rendered line of each voice: its accent cue and, for a derived voice, its change.
+
+    Drama 3 does not reliably carry a style from a reference recording alone
+    (the accent cue opens every line for that reason), so a clone's change
+    ("growly, deep, raspy") would otherwise reach only the sample it was cloned
+    from. It goes after the accent cue as separate tags
+    (``[Texan accent][growly][deep][raspy]``), then the line's own direction.
+    The change is the one the voice's accepted clone was made with, else the
+    analysis's or a person's (``voice_clones``).
+    """
+    from .speech_traits import accent_cues
+    from .voice_clones import cast_voices
+    cues = dict(accent_cues(bundle, config, store=store))
+    profiles = {profile["id"]: profile for profile in cast_voices(bundle, config)}
+
+    def change_of(voice_id):
+        derived = profiles.get(voice_id, {}).get("derived_from")
+        if not isinstance(derived, dict):
+            return None
+        selected = store.load(voice_id) if store is not None else None
+        made = ((selected or {}).get("creation") or {}).get("derived_from")
+        return derived, made.get("instruction") if isinstance(made, dict) else None
+    for voice_id in profiles:
+        # A voice using a derived voice's recording (cast d) speaks with its change too, after its own accent.
+        source = voice_id if voice_id in profiles and isinstance(profiles[voice_id].get("derived_from"), dict) else (
+            store.canonical_id(voice_id) if store is not None else voice_id)
+        found = change_of(source)
+        if found is not None:
+            cues[voice_id] = derived_direction(found[0], found[1], cues.get(voice_id))
+    return {voice_id: cue for voice_id, cue in cues.items() if cue}
+
+
 def derive_voice_take(engine, verifier, config, base, profile, text, directory, *, series_id, voice_id,
                       notify=print, resume_attempt=None, nonce=None, instruction=None, accent=None):
     """Clone a changed voice from ``base``'s reference recording.
@@ -1898,7 +1931,7 @@ def make_render_plan(bundle, config, *, multi_speaker=True, single_speaker_parag
     from .speech_traits import accent_cues, bind_plan_speech_traits
     accents = config.get("_accent_snapshot")
     if accents is None:
-        accents = accent_cues(bundle, config)
+        accents = line_cues(bundle, config)
     if accents:
         plan = bind_plan_speech_traits(plan, bundle["cast"], overrides=accents, profile_traits=False)
     from .performance_runtime import bind_traits
@@ -1977,8 +2010,8 @@ def _preflight(bundle, config, *, chapters_only=False, multi_speaker=True,
     from .speech_traits import accent_cues, speech_trait_overrides
     config["_speech_traits_snapshot"] = speech_trait_overrides(bundle, config)
     store = voice_store(bundle, config) if voice_store_override is None else voice_store_override
-    # Accent cues bind into every line of their voice (make_render_plan).
-    config["_accent_snapshot"] = accent_cues(bundle, config, store=store)
+    # Accent cues, and a derived voice's change after its cue, bind into every line of their voice (make_render_plan).
+    config["_accent_snapshot"] = line_cues(bundle, config, store=store)
     # Learned recognizer variants live beside the analysis (heard_variants.py).
     # Only the path is carried, so copies of this config stay plain data.
     config["_heard_variants_directory"] = (
