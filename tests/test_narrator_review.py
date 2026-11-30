@@ -243,6 +243,13 @@ class NarratorReviewTests(AttributionCLIHarness):
         self.assertEqual(view["moved"], sum(row["changed"] for row in view["sections"]))
         self.assertGreater(view["moved"], 0)
         self.assertTrue(all(row["quote"] for row in view["sections"] if row["pov"]))
+        # Each part that changes says who reads it now and who would, with a passage that changes.
+        for row in view["sections"]:
+            self.assertEqual(sum(count for _, _, count in row["changes"]), row["changed"])
+            self.assertTrue(all(now != later for now, later, _ in row["changes"]))
+            self.assertEqual(bool(row["example"]), bool(row["changed"]))
+        moved = next(row for row in view["sections"] if row["changed"])
+        self.assertIn("narration voice", moved["changes"][0][0] + moved["changes"][0][1])
         with screen_host(ScreenHost("a")):
             changed, output = self.review(PointOfViewClient(), answer="")
         self.assertTrue(changed, output)

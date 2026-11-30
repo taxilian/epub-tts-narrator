@@ -572,6 +572,54 @@ class ReviewApp:
                        + ". The next render or assemble uses it (spoken ending, tags, file name).")
         return True
 
+    def chapter_title(self, chapter_index=None):
+        """The title chapter ``chapter_index`` (default: the selected one) has now, and the one its file gives it."""
+        from .chapter_partitions import script_partitions
+        from .chapter_titles import _without_choices
+        index = self.chapter_index if chapter_index is None else chapter_index
+        return (script_partitions(self.document)[index]["title"],
+                script_partitions(_without_choices(self.document))[index]["title"])
+
+    def set_chapter_title(self, chapter_index, title):
+        """Rename one chapter now (empty ``title``: back to its file's title); returns whether it was saved.
+
+        Saved separately from pending attribution edits, like a chapter ignore;
+        the next render or assemble retags its audio (nothing is rendered again).
+        """
+        from .chapter_partitions import script_partitions
+        from .chapter_titles import with_titles
+        part = script_partitions(self.document)[chapter_index]
+        if not part["block_ids"]:
+            self.notice = "This chapter has no text to name"
+            return False
+        try:
+            candidate = with_titles(self.document, {part["block_ids"][0]: (title or "").strip() or None},
+                                    basis="user")
+        except ValueError as exc:
+            self.notice = "Not saved: " + _flat(exc)
+            return False
+        if candidate == self.document:
+            self.notice = "The chapter's title is unchanged"
+            return True
+        messages = []
+        try:
+            result = self._revise({self.directory: candidate}, directories=self.directories,
+                                  expected_manifest_hashes=self.expected_manifest_hashes,
+                                  scope="chapter-titles", progress=messages.append)
+        except (ValueError, OSError) as exc:
+            self.notice = "Save failed: " + _flat(exc)
+            return False
+        self.document = candidate
+        self.expected_manifest_hashes = self._manifest_hashes()
+        self.canonical_manifest_hash = self._canonical_manifest_hash()
+        self.progress.extend(messages)
+        backup = result.get("backup_directory") if isinstance(result, dict) else None
+        if backup:
+            self.progress.append("Original analysis files and revision journal: " + str(backup))
+        self.notice = (f"Chapter {chapter_index + 1} is now “{_flat(script_partitions(candidate)[chapter_index]['title'])}”. "
+                       "The next render or assemble retags its audio; nothing is rendered again.")
+        return True
+
     def _open_book(self):
         self.book_cursor = 0
         self.return_view = self.view

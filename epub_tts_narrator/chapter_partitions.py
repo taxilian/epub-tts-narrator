@@ -79,4 +79,12 @@ def script_partitions(document, *, prefer_source_titles=True):
                 "heading_block_id": heading["id"] if heading is not None else None,
                 "block_ids": [block["id"] for block in chapter_blocks[start:end]],
             })
+    # Titles a person or the analysis chose (``chapter_titles``), keyed by each chapter's first paragraph.
+    from .chapter_titles import chosen
+    choices = chosen(document.get("provenance"))
+    if choices:
+        for part in result:
+            entry = choices.get(part["block_ids"][0]) if part["block_ids"] else None
+            if entry is not None:
+                part["title"] = entry["value"]
     return result

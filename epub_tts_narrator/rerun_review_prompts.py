@@ -148,6 +148,18 @@ Input: "title" = the book's title; "text" = numbered paragraphs (N|text) from it
 Return {{"a":[[name,N,quote]]}} with each author of this book that the text names, each with a short exact quote from paragraph N that contains the name and shows it is this book's author: a byline ("by NAME"), a copyright notice ("Copyright © 2002 by NAME"), "Other books by NAME", "About the author" followed by the name. Give the name as the book prints it, in normal capitalization. An editor, translator, illustrator, cover artist, publisher or a co-author of only other books listed is not an author of this book.
 Return {{"a":[]}} when these paragraphs do not show who wrote this book. Never guess from the title, the story, or your own knowledge of books."""
 
+CHAPTER_TITLE_VERSION = "1"
+
+# Chapters whose EPUB title does not tell them apart: ``chapter_titles.review_chapter_titles``.
+CHAPTER_TITLE_CHECK = f"""You find the heading each chapter of a book opens with, so its audiobook chapter can be named by it.
+{_DATA}
+
+"chapters": each has an "id", the "title" its file gives it (often the book's own title or a file name, which does not name the chapter), and "text": its first numbered paragraphs (N|text).
+{{"r":[[id,N],[id,N,N+1],[id,"-"]]}} for every chapter:
+N when paragraph N is the chapter's heading as the book prints it: its number, its name, or both ("Chapter 1: Leaving Scent", "Prologue:", "ONE", "Afterword", "The Dark Woods"). N and N+1 when the heading is printed on two lines ("Chapter 7" then "The Crossing").
+"-" when none of these paragraphs is a heading: the chapter starts with its story, a title page, or other front or back matter.
+A heading is a short line set apart before the text, not a sentence of the story, a line of dialogue, an epigraph, a point-of-view label ("Chris' Perspective"), or a system message."""
+
 KNOWN_SPEAKER_VERSION = "1"
 
 # Unassigned lines with a character the book knows, but not in its cast, named beside them: ``known_speakers``.

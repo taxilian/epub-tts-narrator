@@ -128,6 +128,7 @@ It opens full screen: the book's rendered chapters on the left — the same chap
 - `e` (or F2) reassigns the passage to existing cast members, the likely speakers first. Space marks two or more for a line said together (simultaneous speech); "Unresolved" clears the assignment.
 - `d` (or F3) edits its delivery direction (at most 240 characters), and `r` (or F4) turns its review flag on or off.
 - `w` lists only one voice's lines, across every chapter: choose a voice (each shows how many lines it has; type to filter), and the chapter list keeps only chapters where it reads, with its line count, and the passages only its lines. `w` then "All passages" lists everything again. Useful for finding why a character who should be silent has lines (full-screen view only; `--plain` has no filter).
+- `n` renames the highlighted chapter (empty puts back its file's title). It saves at once; the next `render` or `assemble` uses the name without rendering anything again. `analyze BOOK` also names chapters whose title is the book's title or a file name by the heading they open with.
 - `b` changes the book's title or author (several authors separated by `;`). It saves at once and is used by the next `render` or `assemble`: the spoken opening and ending, the M4B's tags and its file name.
 - `S` (or Ctrl+S) saves. `q` asks before throwing unsaved edits away.
 

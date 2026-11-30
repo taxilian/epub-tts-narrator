@@ -76,6 +76,8 @@ class ReviewTuiApp(VimKeysMixin, CapturePrintMixin, App):
         Binding("i,I", "ignore", "Ignore", tooltip="Ignore the chapter in the next render and assemble, or restore it"),
         Binding("h,H", "show_ignored", "Ignored", show=False, tooltip="Show or hide ignored chapters"),
         Binding("w", "whose", "Voice's lines", tooltip="List only one voice's lines, in every chapter (w again: all)"),
+        Binding("n", "rename_chapter", "Rename chapter",
+                tooltip="Rename the highlighted chapter (empty: its file's title); saved at once"),
         Binding("b,B", "book", "Title/author",
                 tooltip="Change the book's title or author (saved at once; used by the next render or assemble)"),
         Binding("escape", "back", "Chapters", show=False, tooltip="Back to the chapter list"),
@@ -512,6 +514,26 @@ class ReviewTuiApp(VimKeysMixin, CapturePrintMixin, App):
         self.push_screen(ConfirmScreen(
             f"{action} chapter {index + 1}? This saves now and applies to the next render and assemble; "
             "unsaved attribution edits are unchanged.", title=f"{action} chapter {index + 1}", yes=action), chosen)
+
+    def action_rename_chapter(self):
+        if not self._chapter_keys:
+            return
+        controller = self.controller
+        index = controller.chapter_index
+        current, original = controller.chapter_title(index)
+
+        def check(text):
+            if text.strip():
+                from .chapter_titles import check_title
+                check_title(text)
+
+        def chosen(text):
+            if text is not None:
+                self.refresh_all(controller.set_chapter_title(index, text))
+        self.push_screen(TextEditScreen(
+            f"Chapter {index + 1}'s title", current, validate=check, single_line=True,
+            help_text=f"Saved at once · empty: the title its file gives it (“{_flat(original)}”) · the next render "
+                      "or assemble retags its audio, nothing rerenders · Escape cancels"), chosen)
 
     def action_book(self):
         controller = self.controller

@@ -187,19 +187,54 @@ class NarratorScreen(QuestionScreen):
         if view["notes"]:
             yield Static(Text("Your notes: " + view["notes"]), classes="question-why")
         yield Static(Text(view["summary"]), classes="question-summary")
-        rows = Text()
-        width = max((len(row["label"]) for row in view["sections"]), default=0)
-        for index, row in enumerate(view["sections"]):
-            if index:
-                rows.append("\n")
-            rows.append(row["label"].ljust(width + 2))
-            rows.append(row["reader"], style="bold" if row["pov"] else "dim")
-            if row["changed"]:
-                rows.append(f"  {row['changed']} passage(s) change", style="yellow")
-            if row["quote"]:
-                rows.append(f"\n{' ' * (width + 2)}“{row['quote']}”", style="dim italic")
-        yield Static(Text("Parts of the book and who reads their narration", style="dim"))
-        yield Static(rows, classes="narrator-sections")
+        changed = [row for row in view["sections"] if row["changed"]]
+        kept = [row for row in view["sections"] if not row["changed"]]
+        if changed:
+            rows = Text()
+            for index, group in enumerate(_runs(view["sections"])):
+                first, last = group[0], group[-1]
+                if index:
+                    rows.append("\n\n")
+                rows.append(first["label"] + (f"  to  {last['label']}" if last is not first else ""), style="bold")
+                rows.append(f"   told by {first['reader']}", style="dim")
+                totals = {}
+                for row in group:
+                    for now, later, count in row.get("changes") or [("its reader now", "another reader",
+                                                                      row["changed"])]:
+                        totals[(now, later)] = totals.get((now, later), 0) + count
+                for (now, later), count in totals.items():
+                    rows.append(f"\n  {count} passage(s): ", style="yellow")
+                    rows.append("now ", style="dim")
+                    rows.append(now)
+                    rows.append("  →  ", style="dim")
+                    rows.append(later, style="bold")
+                example = next((row.get("example") for row in group if row.get("example")), "")
+                if example:
+                    rows.append(f"\n  e.g. “{example}”", style="dim italic")
+                quote = next((row["quote"] for row in group if row["quote"]), "")
+                if quote:
+                    rows.append(f"\n  why: “{quote}”", style="dim italic")
+            yield Static(Text("What changes: each part, who reads its narration now, and who would", style="dim"))
+            yield Static(rows, classes="narrator-sections")
+        if kept:
+            readers = sorted({row["reader"] for row in kept})
+            yield Static(Text(f"{len(kept)} other part(s) keep their reader ({', '.join(readers)}).", style="dim"))
+
+
+def _runs(rows):
+    """The parts that change, neighbouring ones with the same teller and the same changes shown as one."""
+    groups, previous = [], None
+    for row in rows:
+        if not row["changed"]:
+            previous = None
+            continue
+        key = (row["reader"], tuple((now, later) for now, later, _ in row.get("changes", [])))
+        if previous == key:
+            groups[-1].append(row)
+        else:
+            groups.append([row])
+        previous = key
+    return groups
 
 
 class JointLineScreen(QuestionScreen):

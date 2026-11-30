@@ -63,8 +63,14 @@ GENDER = {"title": "Is Mara's voice the right gender?", "name": "Mara", "aliases
           "voice": "A voice already exists."}
 NARRATOR = {"title": "Read narration in the point-of-view character's voice?", "notes": "Scenes change.",
             "summary": "2 narration passage(s) would be read in a different voice and rendered again.", "moved": 2,
-            "sections": [{"label": "Opening", "reader": "Mara", "pov": True, "quote": "Mara", "changed": 2},
-                         {"label": "Opening, part 2", "reader": "main narrator", "pov": False, "quote": "", "changed": 0}]}
+            "sections": [{"label": "Opening, paragraph 1", "reader": "Mara", "pov": True, "quote": "Mara", "changed": 2,
+                          "changes": [("Tom (main narration voice)", "Mara (own narration voice)", 2)],
+                          "example": "The forge was cold."},
+                         {"label": "Opening, paragraph 9", "reader": "Mara", "pov": True, "quote": "", "changed": 1,
+                          "changes": [("Tom (main narration voice)", "Mara (own narration voice)", 1)],
+                          "example": "She left."},
+                         {"label": "Chapter 2: Embers, paragraph 1", "reader": "main narrator", "pov": False,
+                          "quote": "", "changed": 0, "changes": [], "example": ""}]}
 
 
 class QuestionScreenTests(unittest.IsolatedAsyncioTestCase):
@@ -122,8 +128,13 @@ class QuestionScreenTests(unittest.IsolatedAsyncioTestCase):
     async def test_narrator_applies_or_leaves(self):
         def sections(screen):
             text = str(screen.query_one(".narrator-sections").render())
-            self.assertIn("Opening, part 2", text)
-            self.assertIn("2 passage(s) change", text)
+            # What changes, from what to what, shown once for neighbouring parts with the same change.
+            self.assertIn("Opening, paragraph 1  to  Opening, paragraph 9", text)
+            self.assertIn("3 passage(s): now Tom (main narration voice)  →  Mara (own narration voice)", text)
+            self.assertIn("“The forge was cold.”", text)
+            self.assertNotIn("Chapter 2: Embers", text, "a part that keeps its reader is only counted")
+            rest = " ".join(str(item.render()) for item in screen.query("Static"))
+            self.assertIn("1 other part(s) keep their reader (main narrator).", rest)
 
         self.assertEqual(await self.answer("NarratorScreen", NARRATOR, check=sections), [])
         self.assertEqual(await self.answer("NarratorScreen", NARRATOR, "a"), ["a"])

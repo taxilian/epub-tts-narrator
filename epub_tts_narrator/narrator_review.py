@@ -435,36 +435,71 @@ def current_tellers(document, first):
     return owners
 
 
-def _where(block, document):
-    from .narrator_read import _numbers
-    title = next((chapter["title"] for chapter in document["source"]["chapters"]
-                  if block["id"] in chapter["block_ids"]), "")
-    return f"{title or 'the book'}, paragraph {_numbers(document['source'])[block['id']]}"
+def _where(block, document, partitions=None):
+    """"Chapter 1: Leaving Scent, paragraph 12": the chapter as the audiobook names it, and the paragraph in it."""
+    from .chapter_partitions import script_partitions
+    for part in partitions if partitions is not None else script_partitions(document):
+        if block["id"] in part["block_ids"]:
+            return f"{part['title'] or 'the book'}, paragraph {part['block_ids'].index(block['id']) + 1}"
+    return "the book"
+
+
+def reader_label(document, segment):
+    """Who reads ``segment`` and in which of their voices: "Wesley (main narration voice)"."""
+    roles = {role["id"]: role for role in document["cast"]["roles"]}
+    names = {row["id"]: row["name"] for row in document["cast"]["characters"]}
+    role = roles.get(segment.get("role_id")) or {}
+    who = names.get(role.get("character_id"))
+    if role.get("id") == MAIN:
+        return f"{who} (main narration voice)" if who else "the main narration voice"
+    if role.get("kind") == "narration":
+        return f"{who} (own narration voice)" if who else "a narration voice"
+    if who:
+        return f"{who} ({role.get('kind', 'speaking')} voice)"
+    return segment.get("role_id") or "no reader"
 
 
 def span_rows(document, revised, spans, main):
-    """One row per stretch with one teller: where it starts, who reads it, its quote, how many passages change."""
+    """One row per stretch with one teller: where it starts, who reads it, its quote, how many passages change.
+
+    ``changes`` lists, for the passages that change, who reads them now and who
+    would afterwards (``[(now, after, count)]``); ``example`` is the first of them.
+    """
+    from .chapter_partitions import script_partitions
+    partitions = script_partitions(document)
     names = {row["id"]: row["name"] for row in document["cast"]["characters"]}
     blocks = document["source"]["blocks"]
     starts = [span["start"] for span in spans]
     after = {segment["id"]: segment for segment in revised["segments"]}
     changed = {}
     for segment in document["segments"]:
-        if after.get(segment["id"]) != segment:
-            changed[segment["block_id"]] = changed.get(segment["block_id"], 0) + 1
+        new = after.get(segment["id"])
+        if new != segment:
+            moves = changed.setdefault(segment["block_id"], [])
+            now, later = reader_label(document, segment), reader_label(revised, new) if new is not None else "removed"
+            if now == later and new is not None:
+                # The same reader on another voice (a narration given a voice of its own).
+                now, later = f"{now}, voice {segment.get('voice_id')}", f"{later}, voice {new.get('voice_id')}"
+            moves.append((now, later, segment["text"]))
     rows, index = [], 0
     for position, span in enumerate(spans):
         end = starts[position + 1] if position + 1 < len(spans) else None
-        count = 0
+        moves = []
         while index < len(blocks) and blocks[index]["id"] != end:
-            count += changed.get(blocks[index]["id"], 0)
+            moves += changed.get(blocks[index]["id"], [])
             index += 1
         block = next(item for item in blocks if item["id"] == span["start"])
         teller = span["narrator"]
         reader = names.get(teller if teller is not None else main, "main narrator")
         quote = next((item["quote"] for item in span.get("evidence", [])), "")
-        rows.append({"label": _where(block, document), "reader": reader,
-                     "pov": teller is not None and teller != main, "quote": quote, "changed": count})
+        counts = {}
+        for now, later, _ in moves:
+            counts[(now, later)] = counts.get((now, later), 0) + 1
+        example = " ".join(moves[0][2].split()) if moves else ""
+        rows.append({"label": _where(block, document, partitions), "reader": reader,
+                     "pov": teller is not None and teller != main, "quote": quote, "changed": len(moves),
+                     "changes": [(now, later, count) for (now, later), count in counts.items()],
+                     "example": example[:117] + "…" if len(example) > 120 else example})
     return rows
 
 
@@ -622,6 +657,8 @@ def review_narrators(directory, config, client_factory, progress, *, instruction
     print("Narrator check: " + ('who the "I" of each part is:' if first else "whose point of view each part follows:"))
     for row in rows:
         print(f"  {row['label']}: {row['reader']}" + (f" (“{row['quote']}”)" if row["quote"] else ""))
+        for now, later, count in row["changes"]:
+            print(f"    {count} passage(s): now {now} → {later}")
     if upgradable_roles(document):
         print("Narrator check: each point-of-view narrator now gets its own voice, linked to the character's "
               "recording and accent (its narration keeps its own continuity).")

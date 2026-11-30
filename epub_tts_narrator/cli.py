@@ -530,12 +530,15 @@ def main(argv=None, *, in_shell=False):
                 original_manifest_hash = hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest()
             # Each check is announced in the log and the status lines ("Check 3 of 10: ...").
             from .author_review import needs_author, review_author
+            from .chapter_titles import review_chapter_titles, unhelpful
             from .narrator_review import first_person
-            planned = [*(["author"] if needs_author(original) else []), "splits", "cast", "names", *(["character-splits"] if args.instructions else []), "genders",
+            planned = [*(["author"] if needs_author(original) else []),
+                       *(["chapter-titles"] if unhelpful(original) else []), "splits", "cast", "names", *(["character-splits"] if args.instructions else []), "genders",
                        *(["narrators"] if args.instructions or original["provenance"].get("narrator_review")
                          or first_person(original) else []),
                        "groups", "joint-lines", "attribution", "known-speakers", "directions"]
             labels = {"author": "who wrote the book (its EPUB names no author)",
+                      "chapter-titles": "chapters whose title does not name them",
                       "splits": "paragraphs whose speech and narration are divided wrongly",
                       "cast": "cast entries that are one person",
                       "names": "characters listed by a description whose name the book gives",
@@ -568,6 +571,13 @@ def main(argv=None, *, in_shell=False):
             if "author" in planned:
                 check("author")
                 if free(lambda: review_author(directory, config, provider_client, progress), "author"):
+                    original = _completed_directory(directory)[0]
+                    original_manifest_hash = hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest()
+            # Chapters named by the book's title or a file name are named by the heading they open with.
+            if "chapter-titles" in planned:
+                check("chapter-titles")
+                if free(lambda: review_chapter_titles(directory, config, provider_client, progress),
+                        "chapter-titles"):
                     original = _completed_directory(directory)[0]
                     original_manifest_hash = hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest()
             # A saved split made before quotation marks were read the current way
@@ -1077,6 +1087,9 @@ def main(argv=None, *, in_shell=False):
                     from .author_review import review_author
                     _when_free(lambda: review_author(args.output, config, provider_client, progress),
                                "who wrote the book")
+                    from .chapter_titles import review_chapter_titles
+                    _when_free(lambda: review_chapter_titles(args.output, config, provider_client, progress),
+                               "the chapter titles")
                     # Its proposed groups are set up as several voices, as the checks would.
                     from .group_setup import set_up_groups, unset_groups
                     if unset_groups(document) and _when_free(

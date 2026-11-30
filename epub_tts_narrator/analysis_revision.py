@@ -306,10 +306,10 @@ def revise_directories(revisions, *, directories=None, expected_manifest_hashes=
     """Publish a revision, coordinating manual decisions with profile refreshes."""
     if scope not in {"attribution", "source-edit", "voice-profiles", "speaker-decisions", "character-merge",
                      "narrators", "character-rename", "ensembles", "group-proposals", "character-split",
-                     "book-details", "known-speakers"}:
+                     "book-details", "chapter-titles", "known-speakers"}:
         raise ValueError("Revision scope must be attribution, source-edit, voice-profiles, speaker-decisions, "
                          "character-merge, narrators, character-rename, ensembles, group-proposals, "
-                         "character-split, book-details, or known-speakers")
+                         "character-split, book-details, chapter-titles, or known-speakers")
     if speaker_decision_inputs is not None and scope != "speaker-decisions":
         raise ValueError("speaker_decision_inputs are accepted only for speaker-decisions revisions")
     if reserved_update_locks is not None and scope == "speaker-decisions":
@@ -376,6 +376,8 @@ def _revise_directories(revisions, *, directories=None, expected_manifest_hashes
     (``narrator_review.validate_narrator_revision``).
     ``"book-details"`` accepts only a new ``provenance.book_details`` (a
     title or authors chosen over the EPUB's; ``book_details``).
+    ``"chapter-titles"`` accepts only a new ``provenance.chapter_titles``
+    (chapter titles chosen over the EPUB's; ``chapter_titles``).
     ``"character-rename"`` accepts exactly the renames newly recorded in
     ``provenance.character_renames`` (``character_rename.validate_character_rename``)
     with the audition and accent-group name sidecars.
@@ -459,6 +461,12 @@ def _revise_directories(revisions, *, directories=None, expected_manifest_hashes
                 validate_book_details_revision(document, candidate)
             elif candidate != document:
                 raise ValueError("A title or author change may change only the selected book")
+        elif scope == "chapter-titles":
+            if path in revisions:
+                from .chapter_titles import validate_chapter_titles_revision
+                validate_chapter_titles_revision(document, candidate)
+            elif candidate != document:
+                raise ValueError("A chapter title change may change only the selected book")
         elif scope == "character-split":
             if path in revisions:
                 from .character_split import validate_character_split
@@ -526,7 +534,7 @@ def _revise_directories(revisions, *, directories=None, expected_manifest_hashes
             _rebind_auditions(path, document, candidate, added_voices, sidecars, names, original_hashes)
         if readiness(candidate)["errors"]:
             raise ValueError("Cannot publish an invalid speaker revision")
-        if (scope not in {"attribution", "narrators", "character-rename", "book-details"} and path in revisions
+        if (scope not in {"attribution", "narrators", "character-rename", "book-details", "chapter-titles"} and path in revisions
                 and (reason := _render_active(path))):
             raise BookBusy(f"Rendering is active; finish it before revising analysis: {path} ({reason})")
     locks = []
@@ -621,7 +629,7 @@ def _revise_directories(revisions, *, directories=None, expected_manifest_hashes
         for path in paths:
             if any(_hash(path / name) != checksum for name, checksum in original_hashes[path].items()):
                 raise ValueError(f"Analysis changed before publication: {path}")
-            if (scope not in {"attribution", "narrators", "character-rename", "book-details"} and path in revisions
+            if (scope not in {"attribution", "narrators", "character-rename", "book-details", "chapter-titles"} and path in revisions
                     and (reason := _render_active(path))):
                 raise BookBusy(f"Rendering started during revision: {path} ({reason})")
         # A reservation destroyed or replaced after entry cannot write: each
