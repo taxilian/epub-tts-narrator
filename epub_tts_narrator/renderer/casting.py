@@ -387,9 +387,11 @@ class CastingSession:
                     if selected else self.config["voices"]["reference_text"])
             prompt = creation.get("requested_description")
             derived = profile.get("derived_from") if isinstance(profile.get("derived_from"), dict) else None
-            if prompt is None and derived:
-                # A clone's "prompt" is the direction it is cloned with; E edits it.
-                prompt = derived["instruction"]
+            if derived:
+                # A clone's "prompt" is the change it is cloned with (e edits it), never its description:
+                # the one its recording was made with, else the analysis's or a person's.
+                made = creation.get("derived_from") if isinstance(creation.get("derived_from"), dict) else {}
+                prompt = made.get("change") or derived["instruction"]
             if prompt is None:
                 prompt = _default_voice_prompt(profile)
             from .samples import MissingSampleScript
@@ -1488,11 +1490,16 @@ class CastingSession:
         self._save_draft(voice_id, draft)
         voice_id = self.store.canonical_id(voice_id)
         nonce = uuid.uuid4().hex
+        from .speech_traits import accent_cues
+        try:
+            accent = accent_cues(self.bundle, self.config, store=self.store).get(voice_id)
+        except (ValueError, OSError):
+            accent = None
         wav, accepted, _request, metadata = derive_voice_take(
             engine, verifier, self.config, base, profile, text,
             Path(self.config["render"]["work_dir"]) / "casting-candidates",
             series_id=self.store.series_id, voice_id=voice_id, notify=self.notify, nonce=nonce,
-            instruction=draft["prompt"])
+            instruction=draft["prompt"], accent=accent)
         metadata.update(candidate_id=nonce, created_at=datetime.now(timezone.utc).isoformat(),
                         sample_source=deepcopy(draft["sample_source"]))
         return self.store.publish_candidate(voice_id, deepcopy(profile), wav, metadata["reference_text"],

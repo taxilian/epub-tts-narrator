@@ -1203,7 +1203,9 @@ class NarratedAnalyzeTests(unittest.TestCase):
         self.assertEqual(young["derived_from"]["voice_id"], jon["voice_id"])
         self.assertFalse(young["derived_from"]["through_end"])
         self.assertEqual(young["description"], f"A clear male voice number {start[1:]}.")
-        self.assertEqual(young["derived_from"]["instruction"], young["description"])
+        # Cloned from the grown voice, so its change says what is undone; its own sound is its description.
+        self.assertEqual(young["derived_from"]["instruction"],
+                         "earlier, before the age change; not yet: a grown man now, deeper")
         self.assertEqual(rows['"Can you hear me?"']["voice_effect"]["preset"], "helmet")
         self.assertNotIn("voice_effect", rows['"Visor up,"'])     # the line's own exception
         self.assertNotIn("voice_effect", rows['"Better,"'])       # after the helmet came off

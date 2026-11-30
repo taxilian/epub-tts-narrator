@@ -1350,7 +1350,7 @@ def _verified_take(text, generate, directory, request, verifier, config, *, noti
     raise SpeechVerificationFailed(failure, request=request, report=last_report or {})
 
 
-DERIVED_VOICE_VERSION = 1
+DERIVED_VOICE_VERSION = 2  # 2: the change is described beside the base recording
 
 
 def derived_direction(derived_from, instruction=None):
@@ -1362,26 +1362,62 @@ def derived_direction(derived_from, instruction=None):
     return " ".join(text.split())[:240]
 
 
+def clone_change(derived_from, instruction=None):
+    """The change a clone is made with, in plain words: a person's edited direction, else the analysis's.
+
+    It goes into the clone's character description (``drama3_design.clone_description``),
+    so brackets become parentheses; it is never sent to a hosted designer.
+    """
+    raw = instruction if isinstance(instruction, str) and instruction.strip() else derived_from["instruction"]
+    return " ".join(re.sub(r"[\[<]", "(", re.sub(r"[\]>]", ")", raw)).split())
+
+
+def described_clone(engine):
+    """Whether ``engine`` describes a changed speaker beside the base recording (``clone_voice``)."""
+    from .engines import EngineError
+    check = getattr(engine, "clones_from_description", None)
+    try:
+        return bool(callable(check) and check() and callable(getattr(engine, "clone_voice", None)))
+    except EngineError:
+        return False
+
+
 def derive_voice_take(engine, verifier, config, base, profile, text, directory, *, series_id, voice_id,
-                      notify=print, resume_attempt=None, nonce=None, instruction=None):
+                      notify=print, resume_attempt=None, nonce=None, instruction=None, accent=None):
     """Clone a changed voice from ``base``'s reference recording.
 
-    The engine speaks ``text`` in the base voice with the change as its
-    direction ("the same person earlier in the book, as a small boy..."), and the
-    take passes the same reference verification as any designed voice. Returns
-    (wav, accepted, request, metadata) for publication.
+    Drama 3 is given the base recording as its reference and, in the same
+    system turn, the speaker described as that person changed: the change,
+    how the voice should now sound (its description) and its accent
+    (``drama3_design.clone_description``). An engine that cannot (a remote-only
+    pool, a plugin) still speaks the change as a line direction, which only
+    colours delivery, and says so. The take passes the same reference
+    verification as any designed voice. Returns (wav, accepted, request,
+    metadata) for publication.
     """
     derived = profile["derived_from"]
-    direction = derived_direction(derived, instruction)
+    described = described_clone(engine)
+    if described:
+        from .drama3_design import clone_description
+        sound = profile.get("description", "")
+        if accent and accent.casefold() not in sound.casefold():
+            sound = f"{sound.rstrip('. ')}; speaks with {accent}" if sound else f"Speaks with {accent}"
+        direction = clone_description(clone_change(derived, instruction), sound)
+    else:
+        direction = derived_direction(derived, instruction)
+        notify("Note: this engine cannot describe a changed voice beside its base recording, so the change is "
+               "only a line direction and mostly changes delivery; turn on the local Drama 3 node to clone it.")
     request = {"kind": "derive_voice", "version": DERIVED_VOICE_VERSION, "engine": engine.identity,
                "series_id": series_id, "voice_id": voice_id, "profile": profile, "text": text,
                "base": {"voice_id": base["voice_id"], "reference_sha256": base["reference_sha256"]},
-               "direction": direction, "base_seed": config["render"]["seed"]}
+               "direction": direction, "described": described, "base_seed": config["render"]["seed"]}
     if nonce is not None:
         request["nonce"] = nonce
     directory = Path(directory) / digest(request)
 
     def generate(path, seed):
+        if described:
+            return {**engine.clone_voice(direction, text, base, path, seed=seed), "description_applied": True}
         return {**engine.synthesize(text, base, path, seed=seed, direction=direction),
                 "description_applied": True}
 
@@ -1393,11 +1429,14 @@ def derive_voice_take(engine, verifier, config, base, profile, text, directory, 
         **accepted.get("engine_metadata", {}),
         "method": "derived_clone", "description_applied": True,
         "derived_from": {"voice_id": base["voice_id"], "reference_sha256": base["reference_sha256"],
-                         "kind": derived["kind"], "direction": direction},
+                         "kind": derived["kind"], "direction": direction,
+                         "change": clone_change(derived, instruction),
+                         "method": "described_clone" if described else "line_direction"},
         "requested_description": profile["description"], "requested_reference_text": text,
         "reference_text": reference_text, "engine": engine.identity,
-        "note": "Cloned from the base voice's reference with the change as its direction; "
-                "listening determines suitability.",
+        "note": ("Cloned from the base voice's reference with the changed speaker described beside it; "
+                 if described else "Cloned from the base voice's reference with the change as a line direction; ")
+                + "listening determines suitability.",
         "seed": accepted["seed"], "request_hash": accepted["request_hash"],
         "verifier": deepcopy(verifier.identity), "quality": deepcopy(config["quality"]),
         "validation_key": make_validation_key(reference_text, verifier, config["quality"], purpose="reference"),
@@ -1613,9 +1652,16 @@ def ensure_voice(store, voice_id, profile, engine, verifier, config, work, *, no
                     break
                 except MissingSampleScript:
                     continue
+        accent = None
+        if bundle is not None:
+            try:
+                from .speech_traits import accent_cues
+                accent = accent_cues(bundle, config, store=store).get(requested_id)
+            except (ValueError, OSError):
+                accent = None
         wav, accepted, _request, metadata = derive_voice_take(
             engine, verifier, config, base, profile, text, candidate_root, series_id=store.series_id,
-            voice_id=voice_id, notify=notify)
+            voice_id=voice_id, notify=notify, accent=accent)
         return store.publish(voice_id, profile, wav, metadata["reference_text"], binding_identity,
                              accepted["report"], metadata)
     owned_designer = None
