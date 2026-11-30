@@ -280,6 +280,29 @@ class CastAppTests(unittest.IsolatedAsyncioTestCase):
                 ("stop_sharing", ("v-fay",), {}),
             ])
 
+    async def test_k_clones_a_voice_from_another_with_a_typed_direction_and_stops_it(self):
+        async with self.app.run_test(size=(160, 45)) as pilot:
+            await self.select(pilot, "v-ben")
+            await pilot.press("K")
+            self.assertIsInstance(self.app.screen, ChoiceScreen)
+            # Only voices made on their own are offered: not the analysis's changed voice of Ava.
+            self.assertNotIn("v-ava-old", str(self.app.screen.options))
+            await pilot.press("A", "v", "a", "enter")
+            self.assertIsInstance(self.app.screen, TextEditScreen)
+            self.app.screen.query_one(TextArea).text = "older and rougher"
+            await pilot.press("ctrl+s")
+            await self.settle(pilot)
+            self.assertEqual(self.session.calls, [("clone_voice", ("v-ben", "v-ava", "older and rougher"), {})])
+            await pilot.press("K")
+            await pilot.press("enter")  # the first choice now: stop cloning
+            self.assertIsInstance(self.app.screen, ConfirmScreen)
+            await pilot.press("y")
+            await self.settle(pilot)
+            self.assertEqual(self.session.calls[-1], ("stop_cloning", ("v-ben",), {}))
+            await self.select(pilot, "v-ava-old")
+            await pilot.press("K")
+            self.assertNotIsInstance(self.app.screen, ChoiceScreen, "the analysis's clone is edited with e")
+
     async def test_a_failed_job_is_retried_with_r_while_the_screen_stays_open(self):
         async with self.app.run_test(size=(160, 45)) as pilot:
             self.session.fail["regenerate"] = ValueError("Gemini quota exceeded")

@@ -73,7 +73,7 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(sections["Reference clips"], ("3 (default)", "c"))
         derived = {title: value for title, value, _ in self.controller.details(self.row("v-ava-old"))}
         self.assertIn("Clone direction", derived)
-        self.assertEqual(derived["Derived from"], "v-ava")
+        self.assertEqual(derived["Derived from"], "Ava (v-ava)")
         shared = {title: value for title, value, _ in self.controller.details(self.row("v-fay"))}
         self.assertTrue(shared["Shared"].startswith("Uses the voice of Ava"))
 

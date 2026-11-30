@@ -42,7 +42,8 @@ def undecided(bundle, config, voice_ids=None):
                 if traits and trait_accent(traits, _book_terms(bundle))}
     from .voice_bindings import linked_voices
     linked = linked_voices(bundle["cast"])
-    profiles = {profile["id"]: profile for profile in bundle["cast"]["voices"]}
+    from .voice_clones import cast_voices  # a voice a person cloned follows its base voice
+    profiles = {profile["id"]: profile for profile in cast_voices(bundle, config)}
     result = []
     for voice_id in (voice_ids if voice_ids is not None else list(profiles)):
         profile = profiles.get(voice_id, {})

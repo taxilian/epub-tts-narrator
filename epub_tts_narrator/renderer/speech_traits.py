@@ -254,7 +254,8 @@ def accent_cues(bundle, config, *, store=None):
     linked = linked_voices(bundle["cast"])
     cues = {}
     derived = {}
-    for profile in bundle["cast"]["voices"]:
+    from .voice_clones import cast_voices
+    for profile in cast_voices(bundle, config):
         voice_id = profile["id"]
         if voice_id in chosen:
             cue = chosen[voice_id]

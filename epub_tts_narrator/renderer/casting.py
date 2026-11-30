@@ -245,7 +245,9 @@ class CastingSession:
             or any(isinstance((self.config.get(name) or {}).get("api_key"), str)
                    and self.config[name]["api_key"].strip() for name in ("gemini", "elevenlabs")))
         self._closed = False
-        self._profiles = {voice["id"]: deepcopy(voice) for voice in bundle["cast"]["voices"]}
+        # A person's clones (voice_clones.py, cast K) make a voice derived_from another like the analysis's.
+        from .voice_clones import cast_voices
+        self._profiles = {voice["id"]: deepcopy(voice) for voice in cast_voices(self.bundle, self.config)}
         if len(self._profiles) != len(bundle["cast"]["voices"]):
             raise ValueError("Duplicate voice ID in cast")
         speaking = speaking_voices(bundle)
@@ -671,11 +673,16 @@ class CastingSession:
             roles = [role for role in cast["roles"] if role.get("voice_id") == voice_id]
             derived = profile.get("derived_from") if isinstance(profile.get("derived_from"), dict) else None
             label = self.voice_label(voice_id)
-            clone_stale = False
+            clone_stale = clone_pending = False
             if derived and selected is not None:
                 cloned = selected.get("creation", {}).get("derived_from", {})
+                # A voice a person chose to clone keeps the recording it had until a clone is accepted.
+                clone_pending = not isinstance(cloned, dict) or cloned.get("voice_id") is None
                 base_now = self.store.load(derived.get("voice_id"))
-                clone_stale = bool(base_now and cloned.get("reference_sha256") != base_now.get("reference_sha256"))
+                clone_stale = bool(not clone_pending and base_now
+                                   and cloned.get("reference_sha256") != base_now.get("reference_sha256"))
+            # A changed voice shares its main voice's notes; a voice a person cloned keeps its own character's.
+            notes_from = (derived or {}).get("voice_id") if (derived or {}).get("basis") != "user" else None
             own = next((character for character in cast["characters"] if character.get("voice_id") == voice_id), None)
             rows.append({
                 "voice_id": voice_id,
@@ -687,6 +694,7 @@ class CastingSession:
                 "member_of": profile.get("member_of"),
                 "derived_from": deepcopy(derived),
                 "clone_stale": clone_stale,
+                "clone_pending": clone_pending,
                 "characters": characters,
                 "roles": [role["id"] for role in roles],
                 "description": profile["description"],
@@ -703,13 +711,13 @@ class CastingSession:
                 **draft,
                 "accent_suggestion": suggest_accent(draft.get("prompt") or profile["description"]),
                 # A person's own knowledge of the character (character_notes.py); a changed voice uses its main voice's.
-                "notes": deepcopy(notes.get(voice_id) or notes.get((derived or {}).get("voice_id")) or {}),
+                "notes": deepcopy(notes.get(voice_id) or notes.get(notes_from) or {}),
                 # How each of the character's names is said (``pronounce``), for the cast screen's w.
                 "pronunciations": _pronunciations(_name_words(
                     [name for character in cast["characters"] if character.get("voice_id") == voice_id
                      for name in [character["name"], *character.get("aliases", [])]]
                     + (notes.get(voice_id) or {}).get("names", [])), readings),
-                "notes_source": ("" if not (notes.get(voice_id) or notes.get((derived or {}).get("voice_id")))
+                "notes_source": ("" if not (notes.get(voice_id) or notes.get(notes_from))
                                  else "main voice" if voice_id not in notes
                                  else "this book" if voice_id in own_notes else "earlier book"),
                 "selected": selected,
@@ -773,6 +781,41 @@ class CastingSession:
         after = {item: self.store.canonical_id(item) for item in self._profiles}
         return {**result, "voice_id": voice_id, "canonical_voice_id": after[voice_id],
                 "affected_voice_ids": [item for item in self._profiles if before[item] != after[item]]}
+
+    def clone_voice(self, voice_id, base_voice_id, instruction):
+        """Make ``voice_id`` by cloning ``base_voice_id``'s recording with ``instruction`` (``voice_clones``).
+
+        Its recording, if any, stays in use until a clone is accepted; the
+        direction becomes its draft's prompt, which ``e`` edits and ``g`` clones with.
+        """
+        from .voice_clones import derived_profile, save_clone
+        self._validate_paths()
+        self._profile(voice_id)
+        self._profile(base_voice_id)
+        with self._locked():
+            clone = save_clone(self.bundle, self.config, voice_id, base_voice_id, instruction,
+                               canonical_id=self.store.canonical_id)
+            self._profiles[voice_id] = derived_profile(self._profiles[voice_id], clone)
+            self._samples.clear()
+            draft = self._draft(voice_id, self.store.load(voice_id))
+            self._save_draft(voice_id, {**draft, "prompt": clone["instruction"]})
+        return {"voice_id": voice_id, "derived_from": deepcopy(self._profiles[voice_id]["derived_from"])}
+
+    def stop_cloning(self, voice_id):
+        """Make a voice a person cloned a voice of its own again: designed from its description next time."""
+        from .voice_clones import stop_clone
+        self._validate_paths()
+        profile = self._profile(voice_id)
+        if (profile.get("derived_from") or {}).get("basis") != "user":
+            raise ValueError("This voice is not cloned by a person's choice")
+        with self._locked():
+            stop_clone(self.bundle, self.config, voice_id)
+            original = next(voice for voice in self.bundle["cast"]["voices"] if voice["id"] == voice_id)
+            self._profiles[voice_id] = deepcopy(original)
+            self._samples.clear()
+            draft = self._draft(voice_id, self.store.load(voice_id))
+            self._save_draft(voice_id, {**draft, "prompt": _default_voice_prompt(self._profiles[voice_id])})
+        return {"voice_id": voice_id}
 
     def set_reference_clips(self, voice_id, count):
         """Choose how many clips this voice records next time; ``None`` uses the default."""

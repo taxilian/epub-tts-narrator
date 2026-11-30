@@ -192,6 +192,8 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
                 tooltip="Switch to the book's accent plan (as accents BOOK shows it); v there switches back"),
         Binding("d", "share", "Share", tooltip="Use another voice's recording for this voice"),
         Binding("D", "stop_sharing", "Unshare", show=False, tooltip="Stop sharing (this book's own link only)"),
+        Binding("K", "clone", "Clone from", show=False,
+                tooltip="Make this voice by cloning another voice's recording, with your direction"),
         Binding("J", "merge", "Same as", show=False,
                 tooltip="This character is the same character as another: merge the two cast entries into one"),
         Binding("N", "rename", "Rename", show=False,
@@ -641,6 +643,42 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
                               "No new sample is generated; D undoes this.",
                               lambda: self._attempt(lambda: self.controller.share(row, target)))
         self.push_screen(ChoiceScreen(f"Which voice should {label(row)} use?", options), chosen)
+
+    def action_clone(self):
+        row = self._require_row()
+        if row is None:
+            return
+        options = self._attempt(lambda: self.controller.clone_options(row))
+        if options is None:
+            return
+        chosen_clone = bool(row.get("derived_from"))  # only a person's clone gets this far
+        if chosen_clone:
+            options = [("", "Stop cloning: design this voice from its own description")] + options
+        if not options:
+            self.notify("No voice made on its own to clone from", severity="warning")
+            return
+
+        def chosen(base_id):
+            if base_id is None:
+                return
+            if base_id == "":
+                self._confirm(f"{label(row)} will be designed from its own description again; "
+                              "its current recording stays in use until a new one is accepted.",
+                              lambda: self._attempt(lambda: self.controller.stop_cloning(row)))
+                return
+            base = self.controller.row(base_id)
+            start = row["prompt"] if chosen_clone else ""
+
+            def typed(text):
+                if text and text.strip():
+                    self._attempt(lambda: self.controller.clone(row, base, text))
+            self.push_screen(TextEditScreen(
+                f"How should {label(row)} differ from {label(base)}'s voice?", start,
+                help_text="e.g. \"the same voice, older and rougher, slower\" or \"a younger brother: lighter, "
+                          "quicker\". g then clones it from that voice's recording; its accent follows that "
+                          "voice unless you choose one (A). At most 240 characters. Ctrl+S saves · Escape cancels"),
+                typed)
+        self.push_screen(ChoiceScreen(f"Clone {label(row)} from which voice?", options), chosen)
 
     def action_merge(self):
         row = self._require_row()

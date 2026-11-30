@@ -584,7 +584,8 @@ def prepare_accents(bundle, config, config_path, *, notify=print):
         return None
     from .character_notes import character_notes
     known = character_notes(bundle, config)
-    entries = voice_entries(bundle, parent_bundles(config), known)
+    from .voice_clones import with_clones
+    entries = voice_entries(with_clones(bundle, config), parent_bundles(config), known)
     chosen, fixed = _fixed(bundle, config, entries)
     pending = [voice_id for voice_id in entries if voice_id not in fixed]
     if not pending:

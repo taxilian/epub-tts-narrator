@@ -3448,7 +3448,8 @@ def _render(bundle, config, engine, verifier, *, notify, chapters_only, voice_st
             raise RenderBlocked(f"Could not check the takes in use for a steady tone: {exc}") from exc
         if tonal:
             notify(f"Rendering {len(tonal)} passage(s) again whose take carries a steady high-pitched tone.")
-        profiles = {voice["id"]: voice for voice in bundle["cast"]["voices"]}
+        from .voice_clones import cast_voices  # a person's clones are made from their base voices
+        profiles = {voice["id"]: voice for voice in cast_voices(bundle, config)}
         voice_lock = store.lock()
         store.persist_aliases()
         designer = None

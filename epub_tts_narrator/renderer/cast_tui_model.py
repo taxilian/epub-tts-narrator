@@ -83,6 +83,8 @@ def voice_status(row, active=None):
         return "missing", "no voice yet; g generates one"
     if row.get("derived_from"):
         base = row["derived_from"].get("voice_id")
+        if row.get("clone_pending"):
+            return "derived", f"to be cloned from {base}; g clones it (its own recording is used until then)"
         stale = "; its main voice changed since cloning" if row.get("clone_stale") else ""
         return "derived", f"cloned from {base}{stale}"
     if canonical(row) != row["voice_id"]:
@@ -185,6 +187,7 @@ def detail_sections(row, rows, status, note):
     """``[(title, text, key)]`` describing one voice; ``key`` names the edit key or ''."""
     by_id = {other["voice_id"]: other for other in rows}
     derived = bool(row.get("derived_from"))
+    chosen_clone = derived and row["derived_from"].get("basis") == "user"  # a person's clone (K)
     users = [label(other) for other in voice_users(row, rows)]
     if canonical(row) != row["voice_id"]:
         target = by_id.get(canonical(row))
@@ -223,7 +226,7 @@ def detail_sections(row, rows, status, note):
         ("Voice ID", row["voice_id"], ""),
         ("Characters", ", ".join(row.get("characters", [])) or "—", ""),
         ("Your notes", "(the group's notes: add them to the group)" if row.get("member_of") else notes_text,
-         "" if derived or row.get("member_of") else "n"),
+         "" if (derived and not chosen_clone) or row.get("member_of") else "n"),
         ("Pronunciations", "; ".join(f"{word}: {reading}" for word, reading in (row.get("pronunciations") or {}).items())
          or "(no names to pronounce: w types a word)", "w"),
         *([("Check", conflict, "")] if conflict else []),
@@ -242,7 +245,10 @@ def detail_sections(row, rows, status, note):
         *([("Several voices", ensemble_text(row, by_id), "C")] if ensemble_text(row, by_id) else []),
     ]
     if derived:
-        sections.insert(3, ("Derived from", str(row["derived_from"].get("voice_id")), ""))
+        base_id = row["derived_from"].get("voice_id")
+        base = label(by_id[base_id]) + f" ({base_id})" if base_id in by_id else str(base_id)
+        sections.insert(3, ("Derived from", base + ("; your choice (K changes or stops it)" if chosen_clone else ""),
+                            "K" if chosen_clone else ""))
     return sections
 
 
@@ -674,6 +680,28 @@ class CastController:
         voice_id = row["voice_id"]
         return self._submit(f"Stop sharing for {label(row)}",
                             lambda: self.session.stop_sharing(voice_id), row)
+
+    # Cloning one voice from another (voice_clones.py) ---------------------------
+
+    def clone_options(self, row):
+        """``[(voice_id, text)]`` the voices ``row`` may be cloned from: voices made on their own."""
+        if row.get("derived_from") and row["derived_from"].get("basis") != "user":
+            raise ValueError(f"{label(row)} is already cloned from its main voice by the analysis; "
+                             "e edits its clone direction")
+        if canonical(row) != row["voice_id"]:
+            raise ValueError(f"{label(row)} uses another voice's recording; stop sharing it (D) before cloning it")
+        return [(other["voice_id"], f"{label(other)}  ({other['voice_id']})") for other in self.rows
+                if other["voice_id"] != row["voice_id"] and not other.get("derived_from")
+                and canonical(other) == other["voice_id"]]
+
+    def clone(self, row, base, instruction):
+        voice_id, base_id = row["voice_id"], base["voice_id"]
+        return self._submit_save(f"Clone {label(row)} from {label(base)}'s voice",
+                                 lambda: self.session.clone_voice(voice_id, base_id, instruction), row)
+
+    def stop_cloning(self, row):
+        voice_id = row["voice_id"]
+        return self._submit_save(f"Stop cloning {label(row)}", lambda: self.session.stop_cloning(voice_id), row)
 
     # Merging two characters ---------------------------------------------------
 

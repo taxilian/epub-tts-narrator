@@ -979,7 +979,8 @@ def _main(argv=None, *, in_shell=False):
                                   args.transcript.read_text(encoding="utf-8"), config, engine, verifier)
             print(f"Saved immutable voice {result['voice_id']}: {result['reference_audio']}")
         elif args.command == "create-voices":
-            profiles = {voice["id"]: voice for voice in bundle["cast"]["voices"]}
+            from .voice_clones import cast_voices
+            profiles = {voice["id"]: voice for voice in cast_voices(bundle, config)}
             lock = store.lock()
             try:
                 store.persist_aliases()

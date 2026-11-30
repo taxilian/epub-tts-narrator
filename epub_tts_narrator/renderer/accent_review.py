@@ -49,7 +49,9 @@ class AccentPlanner:
         self.base_notes = instructions if instructions is not None else assignment.guidance(bundle, self.config)
         from .character_notes import character_notes, stale_assignments
         self.known = character_notes(bundle, self.config)  # what a person noted about characters
-        self.entries = assignment.voice_entries(bundle, assignment.parent_bundles(self.config), self.known)
+        from .voice_clones import with_clones  # a voice a person cloned takes its base voice's accent
+        self.entries = assignment.voice_entries(with_clones(bundle, self.config),
+                                                assignment.parent_bundles(self.config), self.known)
         _, self.fixed = assignment._fixed(bundle, self.config, self.entries, own_only=True)
         self.pending = [voice_id for voice_id in self.entries if voice_id not in self.fixed]
         # Characters whose notes changed since their accent was assigned: undecided until this plan is saved.

@@ -99,6 +99,17 @@ class FakeSession:
     def stop_sharing(self, voice_id):
         self._call("stop_sharing", voice_id)
 
+    def clone_voice(self, voice_id, base_voice_id, instruction):
+        self._call("clone_voice", voice_id, base_voice_id, instruction)
+        row = next(row for row in self._rows if row["voice_id"] == voice_id)
+        row.update(derived_from={"voice_id": base_voice_id, "kind": "person", "instruction": instruction,
+                                 "basis": "user"}, prompt=instruction)
+
+    def stop_cloning(self, voice_id):
+        self._call("stop_cloning", voice_id)
+        row = next(row for row in self._rows if row["voice_id"] == voice_id)
+        row["derived_from"] = None
+
     def set_reference_clips(self, voice_id, count):
         self._call("set_reference_clips", voice_id, count)
 
