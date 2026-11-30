@@ -99,6 +99,16 @@ class FakeSession:
     def stop_sharing(self, voice_id):
         self._call("stop_sharing", voice_id)
 
+    def book_voice_options(self, voice_id):
+        self._call("book_voice_options", voice_id)
+        return [{"directory": "/books/book-3", "book": "Book Three", "position": 2, "voice_id": "v-zan",
+                 "label": "Zandramas", "reference_sha256": "zan", "same_name": True},
+                {"directory": "/books/book-2", "book": "Book Two", "position": 1, "voice_id": "v-ove",
+                 "label": "Overseer", "reference_sha256": "ove", "same_name": False}]
+
+    def copy_book_voice(self, voice_id, directory, source_voice_id):
+        self._call("copy_book_voice", voice_id, directory, source_voice_id)
+
     def clone_voice(self, voice_id, base_voice_id, instruction):
         self._call("clone_voice", voice_id, base_voice_id, instruction)
         row = next(row for row in self._rows if row["voice_id"] == voice_id)

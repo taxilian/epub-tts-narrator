@@ -703,6 +703,36 @@ class CastController:
         voice_id = row["voice_id"]
         return self._submit_save(f"Stop cloning {label(row)}", lambda: self.session.stop_cloning(voice_id), row)
 
+    # A voice another book of the series chose (book_voice_copy.py) ---------------
+
+    def book_voice_options(self, row, on_ready):
+        """Find the recordings the series' other books chose, as a job (reading every book takes a while).
+
+        ``on_ready([(index, text)], options)`` is called from the job's thread;
+        ``options[index]`` is what ``copy_book_voice`` takes.
+        """
+        if row.get("derived_from"):
+            raise ValueError(f"{label(row)} is cloned from another voice; "
+                             + ("stop cloning it (K) first" if row["derived_from"].get("basis") == "user"
+                                else "a changed voice follows its main voice"))
+        if canonical(row) != row["voice_id"]:
+            raise ValueError(f"{label(row)} uses another voice's recording; stop sharing it (D) first")
+        voice_id = row["voice_id"]
+
+        def run():
+            self.log("Looking for voices in the series' other books")
+            options = self.session.book_voice_options(voice_id)
+            on_ready([(index, f"{option['label']} — {option['book']}"
+                              + ("  (same name)" if option["same_name"] else "") + f"  ({option['voice_id']})")
+                      for index, option in enumerate(options)], options)
+        return self._submit(f"Find voices for {label(row)} in other books", run, row)
+
+    def copy_book_voice(self, row, option):
+        voice_id = row["voice_id"]
+        return self._submit(f"Give {label(row)} {option['label']}'s voice from {option['book']}",
+                            lambda: self.session.copy_book_voice(voice_id, option["directory"], option["voice_id"]),
+                            row)
+
     # Merging two characters ---------------------------------------------------
 
     def character(self, row):

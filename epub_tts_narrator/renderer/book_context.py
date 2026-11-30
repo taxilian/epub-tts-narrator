@@ -53,6 +53,26 @@ def resolve_book_config(bundle, config, *, output=None, work_dir=None, epub=None
     return result
 
 
+def config_for_book(config, bundle):
+    """``config`` resolved for ``bundle``, also when it was resolved for another book of the series.
+
+    Book-directory analyses keep their voices, render work and output in their
+    own directory, so the same settings resolve again for the other book.
+    """
+    directory = str(Path(bundle["directory"]).resolve())
+    if config.get("_book_directory") in (None, directory):
+        return resolve_book_config(bundle, config)
+    if not config.get("_book_local_voices"):
+        raise ValueError("Another book's voices can be read only when each book keeps its own voice store")
+    result = deepcopy(config)
+    for key in ("_book_directory", "_voice_parents", "_book_local_voices"):
+        result.pop(key, None)
+    result["voices"]["directory"] = result["voices"]["series_id"] = None
+    for key in ("work_dir", "output_dir", "epub"):
+        result["render"][key] = None
+    return resolve_book_config(bundle, result)
+
+
 def validate_book_paths(bundle, config):
     """Permit book-owned subdirectories while protecting source and ancestors."""
     directory = Path(bundle["directory"]).resolve()

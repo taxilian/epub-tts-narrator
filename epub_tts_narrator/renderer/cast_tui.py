@@ -197,6 +197,9 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
                 tooltip="Switch to the book's accent plan (as accents BOOK shows it); v there switches back"),
         Binding("d", "share", "Share", tooltip="Use another voice's recording for this voice"),
         Binding("D", "stop_sharing", "Unshare", show=False, tooltip="Stop sharing (this book's own link only)"),
+        Binding("F", "from_book", "From book", show=False,
+                tooltip="Use a voice another book of the series recorded (e.g. a disguised character "
+                        "a later book names): copied in, with its accent; lines unchanged"),
         Binding("K", "clone", "Clone from", show=False,
                 tooltip="Make this voice by cloning another voice's recording, with your direction"),
         Binding("J", "merge", "Same as", show=False,
@@ -651,6 +654,38 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
                               "alone). No new sample is generated; D undoes the sharing.",
                               lambda: self._attempt(lambda: self.controller.share(row, target)))
         self.push_screen(ChoiceScreen(f"Which voice should {label(row)} use?", options), chosen)
+
+    def action_from_book(self):
+        row = self._require_row()
+        if row is None:
+            return
+
+        def ready(choices, options):
+            def ask():
+                if not choices:
+                    self.notify("No other book of this series has a voice of its own to give it", severity="warning")
+                    return
+
+                def chosen(index):
+                    if index is None:
+                        return
+                    option = options[index]
+                    self._confirm(
+                        f"{label(row)} will use {option['label']}'s recorded voice from {option['book']}: the "
+                        "recording is copied into this book and accepted, with that voice's accent cue, speech "
+                        "traits and description. Who speaks each line stays as it is. Its lines are rendered "
+                        "again (here and in later books that inherit this voice); the other book is unchanged. "
+                        "The current take stays in Takes, so a accepts it again.",
+                        lambda: self._attempt(lambda: self.controller.copy_book_voice(row, option)),
+                        title="Use a voice from another book?")
+                self.push_screen(ChoiceScreen(f"Which voice from another book should {label(row)} use?", choices,
+                                              help_text="Same names first · type to filter · Enter chooses · "
+                                                        "Escape cancels"), chosen)
+            try:
+                self.call_from_thread(ask)
+            except RuntimeError:
+                pass  # The screen closed before the list was ready.
+        self._attempt(lambda: self.controller.book_voice_options(row, ready))
 
     def action_clone(self):
         row = self._require_row()

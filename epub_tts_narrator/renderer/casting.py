@@ -842,6 +842,61 @@ class CastingSession:
             self._save_draft(voice_id, {**draft, "prompt": _default_voice_prompt(self._profiles[voice_id])})
         return {"voice_id": voice_id}
 
+    def book_voice_options(self, voice_id):
+        """Recordings the series' other books chose for their voices, for ``voice_id`` (``book_voice_copy``)."""
+        from .book_voice_copy import voice_options
+        self._validate_paths()
+        self._copyable(voice_id)
+        return voice_options(self.bundle, self.config, voice_id, store=self.store)
+
+    def _copyable(self, voice_id):
+        profile = self._profile(voice_id)
+        if profile.get("derived_from"):
+            raise ValueError("This voice is cloned from another voice; a changed voice follows its main voice, "
+                             "and a clone you chose (K) stops with K first")
+        if self.store.canonical_id(voice_id) != voice_id:
+            raise ValueError("This voice uses another voice's recording; stop sharing it (D) first")
+        return profile
+
+    @_about_voice
+    def copy_book_voice(self, voice_id, directory, source_voice_id):
+        """Give ``voice_id`` the recording another book of the series chose for ``source_voice_id``.
+
+        The recording is copied byte for byte as a new take of this voice (its
+        transcript, verification and engine record kept, ``creation.copied_from_book``
+        saying where it came from) and accepted as ``accept`` does. Its accent
+        cue and speech traits become this book's choices for this voice, and the
+        description it was made with becomes this voice's draft. The other book,
+        the analysis and the lines are unchanged; the old take stays a candidate.
+        """
+        from .book_voice_copy import copied_creation, source_voice
+        from .speech_traits import save_accent, save_speech_traits
+        self._validate_paths()
+        profile = self._copyable(voice_id)
+        if Path(directory).resolve() == Path(self.bundle["directory"]).resolve():
+            raise ValueError("Choose a voice from another book; d shares a voice of this book")
+        source = source_voice(self.config, directory, source_voice_id)
+        binding = source["binding"]
+        with self._locked():
+            selected = self.store.load(voice_id)
+            if selected is not None and selected.get("reference_sha256") == binding.get("reference_sha256"):
+                raise ValueError(f"This voice already uses that recording of {source['label']}")
+            self.notify(f"Copying {source['label']}'s voice from {source['book']}")
+            candidate = self.store.publish_candidate(
+                voice_id, deepcopy(profile), binding["reference_audio"], binding["reference_text"],
+                deepcopy(binding["created_with"]), deepcopy(binding["verification"]),
+                copied_creation(source, directory, source_voice_id), candidate_id=uuid.uuid4().hex)
+            accepted = self._accept_locked(voice_id, candidate["candidate_id"])
+            save_accent(self.bundle, self.config, voice_id, source["accent"])
+            if source["speech_traits"]:
+                save_speech_traits(self.bundle, self.config, voice_id, source["speech_traits"])
+            draft = self._draft(voice_id, accepted)
+            prompt = source["prompt"][:MAX_PROMPT_CHARACTERS]
+            self._save_draft(voice_id, {**draft, "prompt": prompt})
+            self._samples.clear()
+        return {"voice_id": voice_id, "candidate_id": candidate["candidate_id"], "book": source["book"],
+                "label": source["label"], "accent": source["accent"], "speech_traits": source["speech_traits"]}
+
     def set_reference_clips(self, voice_id, count):
         """Choose how many clips this voice records next time; ``None`` uses the default."""
         from .voice_clip_counts import save_clip_count
