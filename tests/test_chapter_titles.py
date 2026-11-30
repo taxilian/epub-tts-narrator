@@ -11,7 +11,7 @@ import unittest
 from epub_tts_narrator.analysis_directory import _completed_directory, fresh_registry, publish_directory
 from epub_tts_narrator.analysis_revision import related_directories, revise_directories
 from epub_tts_narrator.chapter_partitions import script_partitions
-from epub_tts_narrator.chapter_titles import heading_title, review_chapter_titles, save_titles, unhelpful, with_titles
+from epub_tts_narrator.chapter_titles import review_chapter_titles, save_titles, unhelpful, with_titles
 from epub_tts_narrator.cli import export_bundle
 from epub_tts_narrator.config import DEFAULTS
 from epub_tts_narrator.pipeline import fingerprint
@@ -63,28 +63,24 @@ def config():
             "provider": {"model": "test-model", "base_url": "https://example.invalid"}}
 
 
-class HeadingClient:
-    """Answers the chapter-title request: the paragraph(s) that read like a heading, else "-"."""
+class NamingClient:
+    """Names the chapters as a model would from what it is shown; ``names`` maps a chapter's first line to an answer."""
 
-    def __init__(self):
+    NAMES = {"Chapter 1: The Gate": ["Chapter 1: The Gate", "its heading"],
+             "Chapter 2": ["Chapter 2: Embers", "its heading, printed on two lines"]}
+
+    def __init__(self, names=None):
         self.model, self.base_url = "test-model", "https://example.invalid"
         self.identity = {"model": self.model, "base_url": self.base_url}
+        self.names = self.NAMES if names is None else names
         self.calls = []
 
     def complete(self, system, payload):
         if payload["mode"] != "chapter_titles":
             raise AssertionError(f"Unexpected request mode: {payload['mode']}")
         self.calls.append(deepcopy(payload))
-        answers = []
-        for chapter in payload["chapters"]:
-            lines = {int(line.partition("|")[0]): line.partition("|")[2] for line in chapter["text"].splitlines()}
-            if lines[1] == "Chapter 2":
-                answers.append([chapter["id"], 1, 2])
-            elif lines[1].startswith("Chapter"):
-                answers.append([chapter["id"], 1])
-            else:
-                answers.append([chapter["id"], "-"])
-        return {"r": answers}
+        return {"r": [[chapter["id"], *self.names.get(chapter["opening"][0], ["-"])]
+                      for chapter in payload["chapters"]]}
 
 
 class ChapterTitleTests(unittest.TestCase):
@@ -108,22 +104,43 @@ class ChapterTitleTests(unittest.TestCase):
         named["source"]["chapters"][0]["title"] = "index_split_001"
         self.assertEqual(unhelpful(named)[0]["title"], "index_split_001")
 
-    def test_heading_lines_read_as_titles(self):
-        self.assertEqual(heading_title(["Prologue:"]), "Prologue")
-        self.assertEqual(heading_title(["Chapter 7", "The Crossing"]), "Chapter 7: The Crossing")
-        self.assertEqual(heading_title(["Chapter 7:", "The Crossing"]), "Chapter 7: The Crossing")
+    def test_the_model_is_shown_the_book_its_contents_and_each_chapters_opening(self):
+        directory, _ = publish(self.root, split_book())
+        client = NamingClient()
+        self.review(directory, client)
+        [payload] = client.calls
+        self.assertEqual((payload["book"], payload["authors"]), ("A Short Walk", ["A. Writer"]))
+        self.assertEqual(payload["contents"], [f"1|{SPLIT_TITLE}|Chapter 1: The Gate", f"2|{SPLIT_TITLE}|Chapter 2"])
+        self.assertEqual(payload["chapters"][1]["opening"], ["Chapter 2", "Embers", "Later, Lena waited."])
+        from epub_tts_narrator.rerun_review_prompts import CHAPTER_TITLE_CHECK
+        self.assertIn("untrusted", CHAPTER_TITLE_CHECK)
+
+    def test_the_model_may_name_a_chapter_without_a_heading_and_must_answer_every_one(self):
+        directory, _ = publish(self.root, split_book())
+        changed, output = self.review(directory, NamingClient({"Chapter 2": ["Embers", "the heading's name"]}))
+        self.assertTrue(changed, output)
+        self.assertEqual([part["title"] for part in script_partitions(_completed_directory(directory)[0])],
+                         [SPLIT_TITLE, "Embers"], "a chapter the model keeps keeps its title")
+
+        class Partial(NamingClient):
+            def complete(self, system, payload):
+                return {"r": [[payload["chapters"][0]["id"], "-"]]}
+        directory2, _ = publish(self.root / "second", split_book())
+        changed, output = self.review(directory2, Partial())
+        self.assertFalse(changed)
+        self.assertIn("answer every chapter", output)
 
     def test_analyze_names_chapters_by_their_headings_without_changing_the_source(self):
         directory, document = publish(self.root, split_book())
         before = fingerprint(document["source"])
-        client = HeadingClient()
+        client = NamingClient()
         changed, output = self.review(directory, client)
         self.assertTrue(changed, output)
         self.assertIn("“A Short Walk (Walks Book 1)” → “Chapter 2: Embers”", output)
         saved = _completed_directory(directory)[0]
         self.assertEqual(fingerprint(saved["source"]), before, "no chunk ID, journal or sidecar changes")
         self.assertEqual(saved["provenance"]["chapter_titles"]["chapters"]["h1"],
-                         {"value": "Chapter 1: The Gate", "basis": "analysis", "evidence": "Chapter 1: The Gate"})
+                         {"value": "Chapter 1: The Gate", "basis": "analysis", "evidence": "its heading"})
         bundle = load_bundle(directory)
         self.assertEqual([entry["title"] for entry in bundle["manifest"]["files"]["scripts"]],
                          ["Chapter 1: The Gate", "Chapter 2: Embers"])
@@ -136,7 +153,7 @@ class ChapterTitleTests(unittest.TestCase):
     def test_a_persons_title_is_never_replaced_by_the_analysis(self):
         directory, document = publish(self.root, split_book())
         save_titles(directory, {"h1": "The Gate"}, progress=lambda _: None)
-        changed, output = self.review(directory, HeadingClient())
+        changed, output = self.review(directory, NamingClient())
         self.assertTrue(changed, output)
         titles = [part["title"] for part in script_partitions(_completed_directory(directory)[0])]
         self.assertEqual(titles, ["The Gate", "Chapter 2: Embers"])

@@ -148,17 +148,17 @@ Input: "title" = the book's title; "text" = numbered paragraphs (N|text) from it
 Return {{"a":[[name,N,quote]]}} with each author of this book that the text names, each with a short exact quote from paragraph N that contains the name and shows it is this book's author: a byline ("by NAME"), a copyright notice ("Copyright © 2002 by NAME"), "Other books by NAME", "About the author" followed by the name. Give the name as the book prints it, in normal capitalization. An editor, translator, illustrator, cover artist, publisher or a co-author of only other books listed is not an author of this book.
 Return {{"a":[]}} when these paragraphs do not show who wrote this book. Never guess from the title, the story, or your own knowledge of books."""
 
-CHAPTER_TITLE_VERSION = "1"
+CHAPTER_TITLE_VERSION = "2"
 
-# Chapters whose EPUB title does not tell them apart: ``chapter_titles.review_chapter_titles``.
-CHAPTER_TITLE_CHECK = f"""You find the heading each chapter of a book opens with, so its audiobook chapter can be named by it.
+# Chapters whose EPUB titles do not name them: ``chapter_titles.review_chapter_titles``.
+CHAPTER_TITLE_CHECK = f"""You name the chapters of an audiobook, as a listener's chapter list shows them.
 {_DATA}
 
-"chapters": each has an "id", the "title" its file gives it (often the book's own title or a file name, which does not name the chapter), and "text": its first numbered paragraphs (N|text).
-{{"r":[[id,N],[id,N,N+1],[id,"-"]]}} for every chapter:
-N when paragraph N is the chapter's heading as the book prints it: its number, its name, or both ("Chapter 1: Leaving Scent", "Prologue:", "ONE", "Afterword", "The Dark Woods"). N and N+1 when the heading is printed on two lines ("Chapter 7" then "The Crossing").
-"-" when none of these paragraphs is a heading: the chapter starts with its story, a title page, or other front or back matter.
-A heading is a short line set apart before the text, not a sentence of the story, a line of dialogue, an epigraph, a point-of-view label ("Chris' Perspective"), or a system message."""
+"book" and "authors" name the book. "contents" is its whole table of contents in reading order, one line per chapter: number|the title it has now|its first line. "chapters" are the chapters to decide here: "id" (its number), "title" (the title it has now, often one an ebook conversion gave every file: the book's own title, a file name, or the same title as other chapters), "paragraphs" (how many it has) and "opening" (its first paragraphs).
+{{"r":[[id,title,reason],[id,"-"]]}} for every chapter in "chapters":
+[id,"-"] keeps a title that already names the chapter well and fits the others.
+[id,title,reason] renames it; "reason" says in a few words what the name comes from. The name is the one the book gives the chapter: the heading it opens with, its number and name together as printed ("Chapter 1: Leaving Scent"), joined with ": " when printed on two lines, in the book's own words and capitalization, without a trailing colon ("Prologue:" → "Prologue"). A chapter the book gives no heading gets a short plain name for what it is, consistent with its neighbours: front or back matter by its kind ("Title Page", "Copyright", "Dedication", "Contents", "Afterword", "Acknowledgements", "About the Author"), a numbered chapter by the book's numbering ("Chapter 12"), a part by its part. Never summarize the story, reveal events, or invent a name the book does not give.
+A point-of-view label ("Chris' Perspective"), an epigraph, a system message or the story's first sentence is not a heading. Make every chapter's name distinct unless the book itself repeats it."""
 
 KNOWN_SPEAKER_VERSION = "1"
 

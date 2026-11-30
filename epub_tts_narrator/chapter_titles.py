@@ -3,11 +3,13 @@
 A conversion tool often gives every file of a book the book's own title (a
 Calibre split: "Brace For the Wolves (Challenger's Call Book 2)" for every
 chapter) or a file name ("index_split_003"), while each chapter opens with its
-real heading ("Chapter 1: Leaving Scent"). ``analyze BOOK`` finds chapters
-whose title does not tell them apart (``unhelpful``) and names them by the
-heading line they open with (``review_chapter_titles``: the model points at
-the line, which must be one of the chapter's own opening paragraphs); a person
-renames any chapter in ``review-ui`` (``t``).
+real heading ("Chapter 1: Leaving Scent"). When ``analyze BOOK`` finds a
+chapter whose title does not tell it apart (``unhelpful``), the model names the
+book's chapters (``review_chapter_titles``): it is given the book's title and
+authors, the whole table of contents (each chapter's number, title and first
+line) and each chapter's opening paragraphs, and decides each chapter's name,
+or keeps its title, saying why. A person renames any chapter in ``review-ui``
+(``n``).
 
 A choice is kept in ``provenance.chapter_titles``, never written into
 ``source.chapters``: the source fingerprint binds chunk IDs, series history,
@@ -36,7 +38,9 @@ import unicodedata
 VERSION = 1
 BASES = ("user", "analysis")
 MAX_TITLE_CHARS = 200
-HEADING_CANDIDATES = 3  # opening paragraphs a heading may be in
+HEADING_CANDIDATES = 3  # opening paragraphs listed with a nominated chapter
+OPENING_CHARS = 1500  # of each chapter's opening the model reads
+BATCH_CHARS = 60000  # of openings per request (every request carries the whole table of contents)
 _STEM = re.compile(r"(?:[a-z]+[_\-.]?)*\d+(?:[_\-.]\d+)*", re.IGNORECASE)
 _EMPTY = {"", "unknown", "untitled", "start", "cover", "chapter", "text"}
 
@@ -70,7 +74,7 @@ def validate_record(record):
         if check_title(entry["value"]) != entry["value"]:
             raise ValueError("provenance.chapter_titles values must be clean, nonempty titles")
         if "evidence" in entry and not (isinstance(entry["evidence"], str) and entry["evidence"].strip()):
-            raise ValueError("provenance.chapter_titles evidence must be the heading line it was read from")
+            raise ValueError("provenance.chapter_titles evidence must say why the analysis chose the title")
 
 
 def chosen(provenance):
@@ -197,55 +201,99 @@ def unhelpful(document):
     return found
 
 
-def heading_title(lines):
-    """The title a heading printed on one or two lines reads as ("Prologue:" → "Prologue")."""
-    lines = [line.strip() for line in lines]
-    if len(lines) == 2:
-        first = lines[0].rstrip()
-        text = f"{first} {lines[1]}" if first.endswith((":", "—", "-", "–")) else f"{first}: {lines[1]}"
-    else:
-        text = lines[0]
-    return check_title(text.rstrip(" :;,—–-") or text)
+def _opening(paragraphs, limit=OPENING_CHARS):
+    """A chapter's first paragraphs, whole, up to about ``limit`` characters (the last one cut short)."""
+    shown, used = [], 0
+    for text in paragraphs:
+        if used >= limit:
+            break
+        piece = text if used + len(text) <= limit else text[:max(limit - used, 80)].rstrip() + "…"
+        shown.append(piece)
+        used += len(piece)
+    return shown
 
 
-def find_headings(items, run):
-    """``{key: (title, heading lines)}`` for the chapters whose opening paragraphs include their heading."""
+def chapter_items(document):
+    """Every display chapter with text, as the model is shown it: its number, its file's title, its opening.
+
+    ``fixed`` marks a title a person chose (shown for context, never renamed).
+    """
+    from .chapter_partitions import script_partitions
+    blocks = {block["id"]: block for block in document["source"]["blocks"]}
+    choices = chosen(document.get("provenance"))
+    items = []
+    for number, (part, plain) in enumerate(zip(script_partitions(document),
+                                               script_partitions(_without_choices(document))), 1):
+        texts = [" ".join(blocks[block_id]["text"].split()) for block_id in part["block_ids"]
+                 if blocks[block_id]["text"].strip()]
+        if not texts:
+            continue
+        key = part["block_ids"][0]
+        person = (choices.get(key) or {}).get("basis") == "user"
+        items.append({"key": key, "number": number, "title": part["title"] if person else plain["title"],
+                      "fixed": person, "paragraphs": len(texts), "opening": _opening(texts)})
+    return items
+
+
+def name_chapters(document, run, *, batch_chars=BATCH_CHARS):
+    """``{key: (title, reason)}``: the chapters the model renames, with why; the others keep their titles.
+
+    The model sees the book's title and authors, the whole table of contents
+    (each chapter's number, its title and its first line) and, for the chapters
+    it decides in this request, their opening paragraphs.
+    """
+    from .book_details import document_book
     from .narrator_read import _unwrap
     from .rerun_review_prompts import CHAPTER_TITLE_CHECK, CHAPTER_TITLE_VERSION
-    if not items:
-        return {}
-    numbered = {item["key"]: {number: text for number, (_, text) in enumerate(item["paragraphs"], 1)}
-                for item in items}
-    payload = {"mode": "chapter_titles", "v": CHAPTER_TITLE_VERSION,
-               "chapters": [{"id": item["key"], "title": item["title"],
-                             "text": "\n".join(f"{number}|{text}" for number, text in numbered[item["key"]].items())}
-                            for item in items]}
+    items = chapter_items(document)
+    book = document_book(document)
+    contents = [f"{item['number']}|{item['title']}{' (chosen by a listener)' if item['fixed'] else ''}|"
+                f"{item['opening'][0][:100]}" for item in items]
+    batches, current, size = [], [], 0
+    for item in (item for item in items if not item["fixed"]):
+        cost = sum(len(text) for text in item["opening"]) + 200
+        if current and size + cost > batch_chars:
+            batches.append(current)
+            current, size = [], 0
+        current.append(item)
+        size += cost
+    if current:
+        batches.append(current)
+    found = {}
+    for batch in batches:
+        by_id = {str(item["number"]): item for item in batch}
+        payload = {"mode": "chapter_titles", "v": CHAPTER_TITLE_VERSION, "book": book.get("title") or "",
+                   "authors": book.get("authors") or [], "contents": contents,
+                   "chapters": [{"id": str(item["number"]), "title": item["title"], "paragraphs": item["paragraphs"],
+                                 "opening": item["opening"]} for item in batch]}
 
-    def validate(response):
-        answers = _unwrap(response.get("r")) if isinstance(response, dict) else None
-        if not isinstance(answers, list):
-            raise ValueError('response must be {"r":[[id,N],[id,N,N+1],[id,"-"]]}')
-        found = {}
-        for answer in answers:
-            if not (isinstance(answer, list) and answer and answer[0] in numbered):
-                raise ValueError("each answer must start with a chapter id shown here")
-            key, rest = answer[0], answer[1:]
-            if rest == ["-"]:
-                continue
-            if not (1 <= len(rest) <= 2 and all(type(number) is int and number in numbered[key] for number in rest)
-                    and (len(rest) == 1 or rest[1] == rest[0] + 1)):
-                raise ValueError(f"{key}: give the heading's paragraph number N (or N and N+1 for a heading on two "
-                                 "lines) from that chapter's paragraphs, or \"-\"")
-            lines = [numbered[key][number] for number in rest]
-            if any(len(line) > MAX_TITLE_CHARS for line in lines):
-                raise ValueError(f"{key}: paragraph {rest[0]} is too long to be a heading")
-            found[key] = (heading_title(lines), lines)
-        return found
-    return run(CHAPTER_TITLE_CHECK, payload, validate)
+        def validate(response, by_id=by_id):
+            answers = _unwrap(response.get("r")) if isinstance(response, dict) else None
+            if not isinstance(answers, list):
+                raise ValueError('response must be {"r":[[id,title,reason],[id,"-"]]}')
+            named, seen = {}, set()
+            for answer in answers:
+                if not (isinstance(answer, list) and answer and str(answer[0]) in by_id):
+                    raise ValueError("each answer must start with the id of a chapter shown in \"chapters\"")
+                item = by_id[str(answer[0])]
+                seen.add(str(answer[0]))
+                if answer[1:] == ["-"]:
+                    continue
+                if not (len(answer) == 3 and isinstance(answer[1], str) and isinstance(answer[2], str)
+                        and answer[2].strip()):
+                    raise ValueError(f"chapter {answer[0]}: give [id, title, reason] or [id, \"-\"]")
+                title = check_title(answer[1])
+                if title != item["title"]:
+                    named[item["key"]] = (title, " ".join(answer[2].split())[:300])
+            if seen != set(by_id):
+                raise ValueError("answer every chapter in \"chapters\": " + ", ".join(sorted(set(by_id) - seen)))
+            return named
+        found.update(run(CHAPTER_TITLE_CHECK, payload, validate))
+    return found
 
 
 def review_chapter_titles(directory, config, client_factory, progress, *, recheck_cache=None):
-    """``analyze BOOK``: name chapters whose title does not tell them apart by their heading line; True when saved."""
+    """``analyze BOOK``: when some chapter's title does not name it, the model names the book's chapters; True when saved."""
     from .analysis_directory import _completed_directory
     from .analysis_progress import analysis_cache_directory
     from .analysis_revision import related_directories
@@ -254,44 +302,43 @@ def review_chapter_titles(directory, config, client_factory, progress, *, rechec
     receipt = {str(path): hashlib.sha256((path / "manifest.json").read_bytes()).hexdigest()
                for path in related_directories([directory])}
     document = _completed_directory(directory)[0]
-    items = unhelpful(document)
-    if not items:
+    nominated = unhelpful(document)
+    if not nominated:
         return False
     if not config["provider"]["model"]:
-        print(f"Chapter titles: {len(items)} chapter(s) have a title that does not tell them apart; set "
-              "provider.model to name them by their headings, or rename them in review-ui (t).")
+        print(f"Chapter titles: {len(nominated)} chapter(s) have a title that does not name them; set "
+              "provider.model to have them named, or rename them in review-ui (n).")
         return False
     settings = config["analysis"]
     client = client_factory(config["provider"])
-    print(f"Chapter titles: {len(items)} chapter(s) are named “{items[0]['title']}”"
-          + (" and the like" if len({fold(item['title']) for item in items}) > 1 else "")
-          + f"; reading their opening paragraphs for their headings with {client.model} at {client.base_url}; "
-            "those paragraphs will be sent to this endpoint.", file=sys.stderr)
+    print(f"Chapter titles: {len(nominated)} chapter(s) are named “{nominated[0]['title']}”"
+          + (" and the like" if len({fold(item['title']) for item in nominated}) > 1 else "")
+          + f"; asking {client.model} at {client.base_url} to name the book's chapters from its table of contents "
+            "and each chapter's opening paragraphs, which will be sent to this endpoint.", file=sys.stderr)
     requests = CachedRequests(client, recheck_cache or analysis_cache_directory(directory, settings["cache_dir"]),
                               repair_attempts=settings["repair_attempts"],
                               max_request_chars=settings["max_request_chars"], progress=progress)
     from .provider import ProviderError
     try:
-        found = find_headings(items, requests.run)
+        found = name_chapters(document, requests.run,
+                              batch_chars=min(BATCH_CHARS, settings["max_request_chars"] // 2))
     except ValueError as error:
         print(f"Chapter titles: the model gave no usable answer ({error}).")
         return False
     except ProviderError as error:
         print(f"Chapter titles: the model could not be asked ({error}); rerunning analyze tries again.")
         return False
-    changes = {key: title for key, (title, _) in found.items()
-               if title != (chosen(document["provenance"]).get(key) or {}).get("value")}
+    saved = chosen(document["provenance"])
+    changes = {key: title for key, (title, _) in found.items() if title != (saved.get(key) or {}).get("value")}
     if not changes:
-        print("Chapter titles: " + ("no chapter opens with a heading to name it by; review-ui renames them (t)."
-                                    if not found else "every chapter already has its heading's name."))
+        print("Chapter titles: the model kept every chapter's title; review-ui renames them (n).")
         return False
-    save_titles(directory, changes, basis="analysis", evidence={key: " / ".join(found[key][1]) for key in changes},
+    save_titles(directory, changes, basis="analysis", evidence={key: found[key][1] for key in changes},
                 document=document, expected_manifest_hashes=receipt, progress=print)
-    titles = {item["key"]: item["title"] for item in items}
+    from .chapter_partitions import script_partitions
+    before = {part["block_ids"][0]: part["title"] for part in script_partitions(document) if part["block_ids"]}
     for key, title in changes.items():
-        print(f"Chapter titles: “{titles[key]}” → “{title}”")
-    left = len(items) - len(found)
-    print(f"Chapter titles: {len(changes)} chapter(s) renamed by their headings"
-          + (f"; {left} without a heading keep their title" if left else "")
-          + ". review-ui renames any chapter (t); the next render or assemble uses the names (nothing rerenders).")
+        print(f"Chapter titles: “{before[key]}” → “{title}” ({found[key][1]})")
+    print(f"Chapter titles: {len(changes)} chapter(s) renamed. review-ui renames any chapter (n); the next render "
+          "or assemble uses the names (nothing rerenders).")
     return True
