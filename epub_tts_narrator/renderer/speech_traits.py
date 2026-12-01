@@ -336,16 +336,21 @@ def accent_cues(bundle, config, *, store=None):
     choice means no cue) wins, then an accent named in vocal traits a person
     set (``voice-traits.json``, ``trait_accent``). Otherwise the book-wide accent assignment
     (``accent_assignment.py``: the cast grouped by origin, one real accent per
-    group). A voice with neither uses the accent its description names
-    (``suggest_accent``): the description that designed its saved recording,
-    or, before it is made, the one that will. A derived voice (a character's
-    later state) or a linked one (``voice_bindings.linked_voices``, such as a
-    point-of-view narrator's) without its own choice keeps its character's cue.
+    group). An assignment made with other character notes than the voice
+    has now (``character_notes.stale_assignments``, e.g. notes a person
+    edits after renaming the character) is still the voice's accent until it
+    is reassigned (``accents BOOK``, or ``prepare_accents`` before a render):
+    the voice never loses its accent in between. A voice with neither uses
+    the accent its description names (``suggest_accent``): the description
+    that designed its saved recording, or, before it is made, the one that
+    will. A derived voice (a character's later state) or a linked one
+    (``voice_bindings.linked_voices``, such as a point-of-view narrator's)
+    without its own choice keeps its character's cue.
     """
     from .accent_assignment import assigned_accents
     chosen = accent_overrides(bundle, config, include_cleared=True)
     chosen_traits = speech_trait_overrides(bundle, config)
-    assigned = assigned_accents(bundle, config)
+    assigned = assigned_accents(bundle, config, current=False)
     if store is None and (config.get("voices") or {}).get("directory"):
         from .book_context import voice_store
         store = voice_store(bundle, config)

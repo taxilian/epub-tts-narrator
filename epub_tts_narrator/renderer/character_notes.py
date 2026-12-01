@@ -20,7 +20,11 @@ They reach the two places that decide how a character sounds:
   passages that mention the character by those names. Each saved
   assignment records the notes it was made with
   (``ASSIGNMENT_NOTES_FILENAME``), so changing a character's notes makes
-  that character's accent undecided again (``stale_assignments``);
+  that character's accent due to be decided again (``stale_assignments``):
+  the next ``accents BOOK`` or render reassigns it, and a voice not yet
+  recorded is not designed before then. Until it is reassigned the voice
+  keeps the accent it had (``speech_traits.accent_cues``), so notes a person
+  edits (after renaming the character, say) never leave it without one;
 - voice design: description revisions (``description_revision.revise``)
   and refreshes (``voice_prompt_refresh``) receive them, and the cast
   screen offers to revise a voice's description to agree after notes are

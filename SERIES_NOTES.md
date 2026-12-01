@@ -126,7 +126,7 @@ Several things people explained are decisions with an obvious structured home, a
 And some instructions point at tool behaviour to fix instead of notes to keep:
 
 - New characters whose origin matches an earlier book's origin group should join it without being told to follow series patterns.
-- A rename must keep the character's accent (reported in Soulship 7; to be reproduced).
+- A rename must keep the character's accent (reported in Soulship 7). *Fixed (2026-12-01): the rename itself kept it; the character notes the person saved right after renaming made the accent assignment stale, and a stale assignment gave no cue until accents were assigned again. A stale assignment now stays the voice's accent until it is reassigned (`speech_traits.accent_cues`); the cast shows it as due for reassignment.*
 - A chorus that the text attributes to known party members should be split among them, or asked about, instead of becoming a group character. *Implemented (2026-12-01): `COLLECTIVE_VOICES.md` §10, the joint-line check runs first and a group waits for it.*
 
 ## 8. Moving existing notes over

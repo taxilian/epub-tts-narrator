@@ -656,8 +656,10 @@ class CastingSession:
         from .speech_traits import earlier_books
         accent_books = earlier_books(self.bundle, self.config, store=self.store)
         from .accent_assignment import assigned_accents
-        assigned = assigned_accents(self.bundle, self.config)
-        from .character_notes import character_notes, own_character_notes
+        # An assignment made with other notes is still the voice's accent until reassigned (``accent_cues``).
+        assigned = assigned_accents(self.bundle, self.config, current=False)
+        from .character_notes import character_notes, own_character_notes, stale_assignments
+        notes_changed = stale_assignments(self.bundle, self.config)
         notes = character_notes(self.bundle, self.config)
         own_notes = own_character_notes(self.bundle, self.config)
         readings = _name_readings(self.bundle["directory"])
@@ -722,6 +724,9 @@ class CastingSession:
                 "accent_source": ("chosen" if voice_id in chosen_accents else "" if not accents.get(voice_id)
                                   else "assigned" if accents[voice_id] in {assigned.get(voice_id), assigned.get((derived or {}).get("voice_id"))}
                                   else "description"),
+                # Assigned with other notes than the character has now: reassigned by accents BOOK or the next render.
+                "accent_notes_changed": voice_id not in chosen_accents and voice_id in notes_changed
+                                        and accents.get(voice_id) == assigned.get(voice_id),
                 "reference_clips": dict(zip(("count", "source"), clip_choice(
                     self.bundle, self.config, voice_id, canonical_id=self.store.canonical_id,
                     overrides=clip_counts)), designer_records_several=several_clips),
@@ -953,8 +958,9 @@ class CastingSession:
         """Save a person's notes about a voice's character for this book (``{}`` clears inherited notes).
 
         Nothing is regenerated. A character whose accent was assigned with
-        other notes has an undecided accent until it is reassigned
-        (``accents BOOK``, or before a render for a recorded voice).
+        other notes keeps that accent but is due to be reassigned with these
+        notes (``accents BOOK``, or before a render for a recorded voice);
+        until then a voice not yet recorded is not designed.
         """
         self._profile(voice_id)
         from .character_notes import save_character_notes

@@ -142,6 +142,9 @@ class AccentNotesTests(BookTestCase):
         self.assertNotIn(voice_id, assigned_accents(self.bundle, self.config))
         self.assertEqual(assigned_accents(self.bundle, self.config)[other], "Welsh accent")
         self.assertEqual(accent_readiness.undecided(self.bundle, self.config), [voice_id])
+        # Until it is reassigned the voice keeps the accent it had, never none.
+        from epub_tts_narrator.renderer.speech_traits import accent_cues
+        self.assertEqual(accent_cues(self.bundle, self.config)[voice_id], "Welsh accent")
         again = FakeRequests(everyone("Persian", "Mallorea"))
         self.prepare(again)
         payload = again.calls[0][1]
@@ -290,9 +293,18 @@ class CastingSessionNotesTests(unittest.TestCase):
         session = CastingSession(bundle, config, notify=lambda _: None)
         self.addCleanup(session.close)
         voice_id = bundle["cast"]["characters"][0]["voice_id"]
+        accent_assignment.save_assignments(bundle, config, {voice_id: "Welsh accent"})
+        row = next(row for row in session.rows() if row["voice_id"] == voice_id)
+        self.assertFalse(row["accent_notes_changed"])
         session.save_notes(voice_id, ZANDRAMAS)
         row = next(row for row in session.rows() if row["voice_id"] == voice_id)
         self.assertEqual((row["notes"], row["notes_source"]), (ZANDRAMAS, "this book"))
+        # The accent it was assigned stays, shown as due to be reassigned with the notes.
+        self.assertEqual((row["accent"], row["accent_source"], row["accent_notes_changed"]),
+                         ("Welsh accent", "assigned", True))
+        accent_text = next(text for title, text, _ in detail_sections(row, [row], "", "")
+                           if title.startswith("Accent cue"))
+        self.assertIn("your notes changed since it was assigned", accent_text)
         self.assertTrue((directory / notes_module.NOTES_FILENAME).is_file())
         # The cast screen's accent view (v) reviews this same book, with these notes.
         controller = CastController(session, FakePlayer(), describe_error=str)
