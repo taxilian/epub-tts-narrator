@@ -62,6 +62,24 @@ def ensemble(voice: dict[str, Any] | None) -> dict[str, Any] | None:
     return value if isinstance(value, dict) else None
 
 
+def solo_in_earlier_books(books, fingerprint=None) -> set[str]:
+    """Character IDs earlier books of the series cast in one voice: a later book never makes them several.
+
+    ``books``: series registry books (``registry["books"]``); the book whose ``source_fingerprint`` is
+    ``fingerprint`` (the current one) is left out. A character whose voice was already several voices
+    in an earlier book keeps its ensemble and is not listed.
+    """
+    solo, collective = set(), set()
+    for book in books or ():
+        if fingerprint is not None and book.get("source_fingerprint") == fingerprint:
+            continue
+        voices = {voice["id"]: voice for voice in book["cast"]["voices"]}
+        for character in book["cast"]["characters"]:
+            chosen = ensemble(voices.get(character.get("voice_id")))
+            (collective if chosen and chosen.get("members") else solo).add(character["id"])
+    return solo - collective
+
+
 def lanes_of(voice: dict[str, Any]) -> list[str]:
     """The ensemble's voices in lane order: the lead (the voice itself), then its members."""
     value = ensemble(voice) or {}

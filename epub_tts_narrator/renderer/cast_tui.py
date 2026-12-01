@@ -730,7 +730,7 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
         """Say why ``action`` could not be saved now, before any of its dialogs opens; True when refused."""
         reason = self._attempt(lambda: self.controller.blocked(action, directories))
         if reason:
-            self.notify(reason, severity="warning")
+            self.notify(reason, severity="warning", timeout=10)
         return bool(reason)
 
     def action_merge(self):
@@ -808,6 +808,10 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
         shown = self._attempt(lambda: self.controller.ensemble_view(row))
         if shown is None:
             return
+        listen = bool(shown["ensemble"] and shown["ensemble"].get("members"))
+        # Say why a save would be refused before any menu opens, unless there is something to listen to.
+        if not listen and self._refused("ensemble"):
+            return
         from .cast_tui_model import MODE_WORDS
         from ..ensembles import DEFAULT_RECIPES
         quote = f" The book: “{shown['evidence'][0]}”." if shown["evidence"] else ""
@@ -815,9 +819,16 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
         proposal = " (proposed from the book)" if (shown["group"] or {}).get("proposed_voices") else ""
         start = [("own", f"Give it its own {shown['voices']} voices, {shown['mode']}{proposal}"),
                  ("set", "Choose how many voices and how they speak"), ("single", "Keep it as one voice")]
-        if shown["ensemble"] and shown["ensemble"].get("members"):
+        if listen:
             start = [("hear", "Listen to a line in all its voices"), ("murmur", "Listen to its murmur"),
                      ("set", "Change its voices"), ("single", "Keep it as one voice")]
+        if shown.get("earlier"):
+            # A character an earlier book cast in one voice keeps one voice: only undoing a setup is offered.
+            start = [choice for choice in start if choice[0] in {"hear", "murmur", "single"}]
+            if not (shown["group"] or shown["ensemble"]):
+                self.notify(f"{shown['name']} is one voice in {shown['earlier']}; a character from an earlier "
+                            "book of the series keeps one voice", severity="warning", timeout=10)
+                return
 
         def started(choice):
             if choice in {"hear", "murmur"}:

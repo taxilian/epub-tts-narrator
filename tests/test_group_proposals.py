@@ -77,6 +77,34 @@ class GroupProposalTests(unittest.TestCase):
         self.assertTrue(_personal("Silas", text))
         self.assertFalse(_plural_name("Silas", text), "a name the book writes is not read as a plural")
 
+    def test_a_person_called_by_a_name_whose_surname_looks_plural_is_no_group(self):
+        # The book writes only "Weylin", so "Weylin Fellas" reads as a label with a plural head; his own
+        # tags name him, a person, never one of a group's members.
+        _, groups, _, _ = proposed([("weylin", "Weylin Fellas", ())], [
+            [("“Songs,” ", "weylin"), ("Weylin added.", None)],
+            [("“Even instruments,” ", "weylin"), ("Weylin said.", None)],
+            [("“Not here,” ", "weylin"), ("said Weylin.", None)]])
+        self.assertEqual(groups, {})
+
+    def test_a_character_earlier_books_cast_in_one_voice_is_never_proposed(self):
+        paragraphs = [[("“We are the Gods,” ", "farmhands"), ("they said in unison.", None)],
+                      [("“Bless this house,” ", "farmhands"), ("the seven responded.", None)]]
+        document = build("groups", "Groups", [("farmhands", "seven masked farmhands", ())], paragraphs)
+        candidate, changes = propose_groups(document, solo={"farmhands"})
+        self.assertEqual(changes, [])
+        self.assertNotIn("group", candidate["cast"]["characters"][0])
+
+    def test_earlier_books_one_voice_characters_are_those_never_several_there(self):
+        from epub_tts_narrator.ensembles import solo_in_earlier_books
+        def book(fingerprint, characters, voices):
+            return {"source_fingerprint": fingerprint, "cast": {"characters": characters, "voices": voices}}
+        books = [book("one", [{"id": "weylin", "voice_id": "v1"}, {"id": "horde", "voice_id": "v2"}],
+                      [{"id": "v1"}, {"id": "v2", "ensemble": {"members": ["v2-pool-2"], "mode": "unison"}}]),
+                 book("two", [{"id": "weylin", "voice_id": "v1"}, {"id": "mara", "voice_id": "v3"}],
+                      [{"id": "v1"}, {"id": "v3"}])]
+        self.assertEqual(solo_in_earlier_books(books), {"weylin", "mara"})
+        self.assertEqual(solo_in_earlier_books(books, "two"), {"weylin"}, "the current book is left out")
+
     def test_a_muttering_crowd_is_split_among_its_voices_and_a_crowd_saying_words_back_says_them_together(self):
         _, groups, lines, _ = proposed([("crowd", "the crowd", ())], [
             [("“He cheated. Everyone saw it.” ", "crowd"), ("the crowd muttered.", None)],
@@ -196,6 +224,44 @@ class SavedBookProposalTests(unittest.TestCase):
         self.assertEqual((chorus["group"]["basis"], chorus["group"]["proposed_mode"]), ("analysis", "unison"))
         self.assertTrue(any("cast screen (C)" in line for line in said))
         self.assertFalse(review_groups(self.path, said.append), "nothing more to propose")
+
+    def test_a_rerun_withdraws_an_analysis_group_of_a_character_earlier_books_cast_in_one_voice(self):
+        from unittest.mock import patch
+        from epub_tts_narrator.analysis_directory import _completed_directory
+        from epub_tts_narrator.group_proposals import review_groups
+        from epub_tts_narrator.group_setup import set_up
+        from epub_tts_narrator.analysis_revision import revise_directories
+        review_groups(self.path, lambda _: None)
+        document = _completed_directory(self.path)[0]
+        candidate, done = set_up(document)
+        revise_directories({self.path: candidate}, scope="ensembles", progress=lambda _: None)
+        chorus = next(row for row in candidate["cast"]["characters"] if row["name"] == "eunuch chorus")
+        self.assertTrue(any(voice.get("member_of") == chorus["voice_id"] for voice in candidate["cast"]["voices"]))
+        said = []
+        with patch("epub_tts_narrator.ensembles.solo_in_earlier_books", return_value={chorus["id"]}):
+            self.assertTrue(review_groups(self.path, said.append))
+        after = _completed_directory(self.path)[0]
+        row = next(item for item in after["cast"]["characters"] if item["id"] == chorus["id"])
+        voice = next(item for item in after["cast"]["voices"] if item["id"] == chorus["voice_id"])
+        self.assertNotIn("group", row)
+        self.assertNotIn("ensemble", voice)
+        self.assertFalse(any(item.get("member_of") == chorus["voice_id"] for item in after["cast"]["voices"]))
+        self.assertTrue(any("Back to one voice" in line for line in said))
+        with patch("epub_tts_narrator.ensembles.solo_in_earlier_books", return_value={chorus["id"]}):
+            self.assertFalse(review_groups(self.path, said.append), "not proposed again")
+
+    def test_a_persons_decline_is_never_withdrawn(self):
+        from unittest.mock import patch
+        from epub_tts_narrator.analysis_directory import _completed_directory
+        from epub_tts_narrator.group_proposals import withdrawable
+        review_groups_path = self.path
+        from epub_tts_narrator.group_proposals import review_groups
+        review_groups(review_groups_path, lambda _: None)
+        document = _completed_directory(self.path)[0]
+        chorus = next(row for row in document["cast"]["characters"] if row["name"] == "eunuch chorus")
+        next(voice for voice in document["cast"]["voices"] if voice["id"] == chorus["voice_id"])["ensemble"] = {
+            "members": [], "mode": "single", "basis": "user"}
+        self.assertEqual(withdrawable(document, {chorus["id"]}), [])
 
     def test_the_proposal_scope_accepts_nothing_but_proposals(self):
         from epub_tts_narrator.analysis_directory import _completed_directory

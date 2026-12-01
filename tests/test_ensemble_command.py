@@ -106,6 +106,16 @@ class EnsembleCommandTests(unittest.TestCase):
         plan = make_plan(load_bundle(self.path), renderer_config())
         self.assertEqual(plan["collective_voices"]["proposed"], [])
 
+    def test_a_character_earlier_books_cast_in_one_voice_can_only_be_kept_as_one_voice(self):
+        from unittest.mock import patch
+        from epub_tts_narrator.renderer import ensemble_command
+        with patch.object(ensemble_command, "from_earlier_book", return_value="Book One"):
+            with self.assertRaisesRegex(ValueError, "one voice in Book One"):
+                plan_ensemble(load_bundle(self.path), self.chorus, voices=4, mode="unison")
+            self.assertEqual(ensemble_command.view(load_bundle(self.path), self.chorus)["earlier"], "Book One")
+            apply(plan_decline(load_bundle(self.path), self.chorus), progress=lambda _: None)
+        self.assertIsNone(ensemble_command.from_earlier_book(load_bundle(self.path), {"id": "nobody"}))
+
     def test_a_plan_is_refused_when_the_book_changed_after_it_was_made(self):
         plan = plan_ensemble(load_bundle(self.path), self.chorus, voices=3, mode="unison")
         apply(plan_decline(load_bundle(self.path), self.chorus), progress=lambda _: None)

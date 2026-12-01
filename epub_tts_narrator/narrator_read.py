@@ -2421,8 +2421,13 @@ def narrated_analyze(source, client, cache_dir, *, series_registry=None, policy=
         # Groups the tags show (a chorus, a crowd, unnamed members) are proposed; the saved book's
         # checks then set them up as several voices (group_setup; COLLECTIVE_VOICES.md §5.2). A chorus in a
         # scene where cast characters speak waits: the joint-line check first asks whether they say it.
+        from .ensembles import solo_in_earlier_books
         from .group_proposals import propose_groups
-        proposed, group_changes = propose_groups({"source": source, "cast": cast, "segments": segments})
+        # A character earlier books cast in one voice is never made several voices here.
+        solo_earlier = solo_in_earlier_books((series_registry or {}).get("books"))
+        solo = {f"char_{row['id']}" for row in ledger["characters"] if row.get("series") in solo_earlier}
+        proposed, group_changes = propose_groups({"source": source, "cast": cast, "segments": segments},
+                                                 solo=solo)
         cast, segments = proposed["cast"], proposed["segments"]
         # Plural speakers are guarded by their tags (flags only; COLLECTIVE_VOICES.md §6.1).
         from .group_cues import group_warnings

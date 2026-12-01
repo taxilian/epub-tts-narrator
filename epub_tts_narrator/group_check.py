@@ -32,12 +32,12 @@ BATCH = 25
 HOW = ("unison", "staggered", "split", "pool")
 
 
-def unclear(document, settled=()):
+def unclear(document, settled=(), solo=()):
     """``[(character, [block ids])]``: characters the tags leave undecided.
 
     A name of one person with a plural tag that did not qualify as a group, and a name that names several
     ("Crowd", "Onlookers") whose lines carry no tag saying who speaks ("“Hail!” came the shout", "asking
-    “what?”"), so the tags never showed it."""
+    “what?”"), so the tags never showed it. ``solo``: characters earlier books cast in one voice; never asked."""
     from .group_proposals import _effective, _own_words, _personal, _plural_name, _tags, book_text, open_lines
     from .speech_cues import SPOKEN
     tags = _tags(document)
@@ -53,7 +53,7 @@ def unclear(document, settled=()):
     result = []
     for character in document["cast"]["characters"]:
         if ("group" in character or "ensemble" in voices.get(character["voice_id"], {})
-                or _personal(character["name"], text)):
+                or character["id"] in solo or _personal(character["name"], text)):
             continue
         rows = lines.get(character["id"], [])
         if any(row["id"] in waiting for row in rows):
@@ -138,8 +138,10 @@ def review_group_tags(directory, config, client_factory, progress, *, recheck_ca
     from .pipeline import CachedRequests
     directory = Path(directory).resolve()
     original_manifest_hash = hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest()
-    document, _, _ = _completed_directory(directory)
-    candidates = unclear(document, settled)
+    from .ensembles import solo_in_earlier_books
+    from .pipeline import fingerprint
+    document, registry, _ = _completed_directory(directory)
+    candidates = unclear(document, settled, solo_in_earlier_books(registry["books"], fingerprint(document["source"])))
     if not candidates:
         return False
     if not config["provider"]["model"]:

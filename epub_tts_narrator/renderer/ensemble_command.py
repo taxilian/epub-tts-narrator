@@ -60,6 +60,27 @@ def _group(document, voice_id):
     return character
 
 
+def from_earlier_book(bundle, character):
+    """The earlier book that cast ``character`` in one voice, else None: its voice never becomes several."""
+    from ..analysis_directory import _completed_directory
+    from ..ensembles import solo_in_earlier_books
+    from ..pipeline import fingerprint
+    document, registry, _ = _completed_directory(Path(bundle["directory"]).resolve())
+    current = fingerprint(document["source"])
+    if character["id"] not in solo_in_earlier_books(registry["books"], current):
+        return None
+    return next((book["book"].get("title") or "an earlier book" for book in registry["books"]
+                 if book.get("source_fingerprint") != current
+                 and any(item["id"] == character["id"] for item in book["cast"]["characters"])), "an earlier book")
+
+
+def _refuse_earlier(bundle, character):
+    earlier = from_earlier_book(bundle, character)
+    if earlier:
+        raise ValueError(f"{character['name']} is one voice in {earlier}: a character from an earlier book of the "
+                         "series keeps one voice (Keep it as one voice removes groups set up here)")
+
+
 def view(bundle, voice_id):
     """What the ensemble screen shows: the proposal, the current ensemble and choosable characters."""
     cast = bundle["cast"]
@@ -78,6 +99,7 @@ def view(bundle, voice_id):
             "mode": (chosen or {}).get("mode") or (group or {}).get("proposed_mode") or "unison",
             "mix": (chosen or {}).get("mix"),
             "named_members": [member for member in members if member in named],
+            "earlier": from_earlier_book(bundle, character),
             "choosable": [(voice, name) for voice, name in named.items()],
             "evidence": [item["quote"] for item in (group or {}).get("evidence", [])][:3]}
 
@@ -95,6 +117,7 @@ def plan_ensemble(bundle, voice_id, *, voices, mode, mix=None, named=()):
         raise ValueError("More named characters were chosen than the ensemble has voices")
     path, document, receipt = _load(bundle)
     character = _group(document, voice_id)
+    _refuse_earlier(bundle, character)
     by_id = {voice["id"]: voice for voice in document["cast"]["voices"]}
     for member in named:
         owner = next((item for item in document["cast"]["characters"] if item["voice_id"] == member), None)

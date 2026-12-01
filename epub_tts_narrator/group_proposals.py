@@ -35,6 +35,13 @@ as group evidence again. A line left unsure stays a ``group_cues`` flag.
 ``group_setup`` then sets the proposal up as the group's ensemble (cast ``C``
 changes it); characters that already have a group, and lines that already have an
 override, are never touched. Deterministic and idempotent. Stdlib only.
+
+A character an earlier book of the series cast in one voice (``solo``,
+``ensembles.solo_in_earlier_books``) is never proposed: a returning
+character's voice is never turned into several voices. A rerun withdraws such
+a group analysis proposed and set up before this rule (``withdraw_groups``).
+A tag naming someone by a bare capitalized name ("Weylin added") is that
+person, never one of a group's members.
 """
 
 from __future__ import annotations
@@ -252,11 +259,12 @@ def open_lines(document, tags=None):
     return found
 
 
-def propose_groups(document, settled=()):
+def propose_groups(document, settled=(), solo=()):
     """``(candidate, changes)``: ``document`` with analysis's group proposals and line cues added.
 
     ``settled``: IDs of open lines (``open_lines``) the joint-line check found said by none of their scene's
-    speakers, or a person kept with their one speaker. A character with any other open line waits for it."""
+    speakers, or a person kept with their one speaker. A character with any other open line waits for it.
+    ``solo``: character IDs earlier books cast in one voice; they are never proposed."""
     candidate = deepcopy(document)
     cast = candidate["cast"]
     roles = {role["id"]: role for role in cast["roles"]}
@@ -272,7 +280,8 @@ def propose_groups(document, settled=()):
             lines.setdefault(role["character_id"], []).append(row)
     changes = []
     for character in cast["characters"]:
-        if "group" in character or "ensemble" in voices.get(character["voice_id"], {}):
+        if ("group" in character or "ensemble" in voices.get(character["voice_id"], {})
+                or character["id"] in solo):
             continue
         rows = lines.get(character["id"], [])
         if not rows or _personal(character["name"], text) or any(row["id"] in waiting for row in rows):
@@ -326,9 +335,19 @@ def _own_words(character):
             for word in _WORD.findall(name)}
 
 
+_DETERMINERS = frozenset({"the", "a", "an", "one", "another", "each", "some", "that", "this", "these", "those",
+                          "its", "their", "his", "her", "our", "my", "your"})
+
+
 def _effective(kind, head, own):
-    """A tag naming the group's own word ("the Dryad" for "Dryad girls") is one of its members."""
-    words = {word.casefold().removesuffix("s") for word in _WORD.findall(head)}
+    """A tag naming the group's own word ("the Dryad" for "Dryad girls") is one of its members.
+
+    A bare capitalized name ("Weylin added", "said Weylin") names a person, never a member: a surname that
+    looks plural ("Weylin Fellas") does not make that person a group."""
+    found = _WORD.findall(head)
+    if kind == "singular" and found and found[0][:1].isupper() and found[0].casefold() not in _DETERMINERS:
+        return kind
+    words = {word.casefold().removesuffix("s") for word in found}
     return "member" if kind == "singular" and words & own else kind
 
 
@@ -486,6 +505,53 @@ def _murmur_end(by_block, order, place, chapter_of, block_id):
     return by_block[last][-1]["id"]
 
 
+def withdrawable(document, solo):
+    """Characters earlier books cast in one voice that analysis made a group here (its setup, if any, too)."""
+    voices = {voice["id"]: voice for voice in document["cast"]["voices"]}
+    found = []
+    for character in document["cast"]["characters"]:
+        chosen = (voices.get(character["voice_id"]) or {}).get("ensemble")
+        if (character["id"] in solo and (character.get("group") or {}).get("basis") == "analysis"
+                and (chosen is None or chosen.get("basis") == "analysis")):
+            found.append(character)
+    return found
+
+
+def withdraw_groups(directory, document, solo, progress=print):
+    """Withdraw analysis's groups for characters earlier books cast in one voice; their names when saved.
+
+    A person's ensemble choice (``basis: "user"``, a decline included) is never touched. Published through
+    revision scope ``ensembles``: the group, the voice's analysis ensemble and its pool voices go.
+    """
+    import hashlib
+    from .analysis_revision import related_directories, revise_directories
+    found = withdrawable(document, solo)
+    if not found:
+        return []
+    candidate = deepcopy(document)
+    ids = {character["id"] for character in found}
+    leads = {character["voice_id"] for character in found}
+    for character in candidate["cast"]["characters"]:
+        if character["id"] in ids:
+            del character["group"]
+    voices = []
+    for voice in candidate["cast"]["voices"]:
+        if voice.get("member_of") in leads:
+            continue
+        if voice["id"] in leads:
+            voice.pop("ensemble", None)
+        voices.append(voice)
+    candidate["cast"]["voices"] = voices
+    paths = related_directories([directory])
+    hashes = {str(path): hashlib.sha256((path / "manifest.json").read_bytes()).hexdigest() for path in paths}
+    revise_directories({directory: candidate}, directories=paths, expected_manifest_hashes=hashes,
+                       scope="ensembles", progress=progress)
+    names = [character["name"] for character in found]
+    progress("Back to one voice, as in earlier books of the series (a returning character is never several "
+             "voices): " + ", ".join(names) + ".")
+    return names
+
+
 def review_groups(directory, progress=print, settled=()):
     """``analyze BOOK``: propose the groups a saved book's tags show; True when the book changed.
 
@@ -498,12 +564,18 @@ def review_groups(directory, progress=print, settled=()):
     import hashlib
     from pathlib import Path
     from .analysis_revision import _completed_directory, related_directories, revise_directories
+    from .ensembles import solo_in_earlier_books
+    from .pipeline import fingerprint
     directory = Path(directory).resolve()
-    document = _completed_directory(directory)[0]
-    candidate, changes = propose_groups(document, settled)
+    document, registry, _ = _completed_directory(directory)
+    solo = solo_in_earlier_books(registry["books"], fingerprint(document["source"]))
+    withdrawn = withdraw_groups(directory, document, solo, progress)
+    if withdrawn:
+        document, registry, _ = _completed_directory(directory)
+    candidate, changes = propose_groups(document, settled, solo)
     groups = [change["name"] for change in changes if "character_id" in change]
     if not changes:
-        return False
+        return bool(withdrawn)
     paths = related_directories([directory])
     hashes = {str(path): hashlib.sha256((path / "manifest.json").read_bytes()).hexdigest() for path in paths}
     revise_directories({directory: candidate}, directories=paths, expected_manifest_hashes=hashes,
