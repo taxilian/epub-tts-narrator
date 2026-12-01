@@ -373,8 +373,21 @@ class CastAppTests(unittest.IsolatedAsyncioTestCase):
             listed = dict(self.app.screen.rows)
             self.assertIn("Compare", " ".join(listed.values()))
             self.assertIn("D", listed)
+            self.assertIn("Derive this voice from another", listed["K"], "the word the status column uses")
             await pilot.press("escape")
             self.assertNotIsInstance(self.app.screen, KeysScreen)
+
+    async def test_the_keys_screen_scrolls_to_its_last_key_on_a_short_terminal(self):
+        from epub_tts_narrator.tui_widgets import KeysScreen
+        async with self.app.run_test(size=(100, 30)) as pilot:
+            await pilot.press("question_mark")
+            self.assertIsInstance(self.app.screen, KeysScreen)
+            listing = self.app.screen.query_one("#keys-list")
+            self.assertGreater(listing.max_scroll_y, 0, "more keys than lines: the list must scroll")
+            for _ in range(listing.max_scroll_y):
+                await pilot.press("down")
+            await pilot.pause()
+            self.assertEqual(listing.scroll_y, listing.max_scroll_y)
 
     async def test_quit_exits_when_nothing_runs(self):
         async with self.app.run_test(size=(160, 45)) as pilot:

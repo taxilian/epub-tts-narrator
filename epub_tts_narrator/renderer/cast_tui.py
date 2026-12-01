@@ -200,8 +200,9 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
         Binding("F", "from_book", "From book", show=False,
                 tooltip="This entry is a character another book of the series has (e.g. a disguised "
                         "character a later book names): one character, in that book's voice, which moves here"),
-        Binding("K", "clone", "Clone from", show=False,
-                tooltip="Make this voice by cloning another voice's recording, with your direction"),
+        Binding("K", "clone", "Derive from", show=False,
+                tooltip="Derive this voice from another: clone that voice's recording with your direction "
+                        "(e.g. older and rougher); K again changes or stops it"),
         Binding("J", "merge", "Same as", show=False,
                 tooltip="This character is the same character as another: merge the two cast entries into one"),
         Binding("N", "rename", "Rename", show=False,

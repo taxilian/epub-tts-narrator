@@ -358,10 +358,16 @@ class KeysScreen(Dialog):
         for keys, description in self.rows:
             text.append(keys.ljust(width + 2), style="bold")
             text.append(description + "\n")
+        from textual.containers import VerticalScroll
         with Vertical(classes="dialog"):
             yield Label(Text(self.title_text), classes="dialog-title")
-            yield Static(text)
-            yield Static("Escape closes", classes="dialog-help")
+            # A long list scrolls (arrows, j/k, PgUp/PgDn) instead of losing its last keys off the screen.
+            with VerticalScroll(id="keys-list"):
+                yield Static(text)
+            yield Static("Escape closes; arrows scroll", classes="dialog-help")
+
+    def on_mount(self):
+        self.query_one("#keys-list").focus()
 
     def action_close(self):
         self.dismiss(None)
