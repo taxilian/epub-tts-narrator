@@ -2314,7 +2314,8 @@ def narrated_analyze(source, client, cache_dir, *, series_registry=None, policy=
         segments = build_segments(source, cast, spans, labels, extras, ledger, notes, segment_stats,
                                   variant_roles=variant_roles, default_roles=default_roles)
         # Groups the tags show (a chorus, a crowd, unnamed members) are proposed; the saved book's
-        # checks then set them up as several voices (group_setup; COLLECTIVE_VOICES.md §5.2).
+        # checks then set them up as several voices (group_setup; COLLECTIVE_VOICES.md §5.2). A chorus in a
+        # scene where cast characters speak waits: the joint-line check first asks whether they say it.
         from .group_proposals import propose_groups
         proposed, group_changes = propose_groups({"source": source, "cast": cast, "segments": segments})
         cast, segments = proposed["cast"], proposed["segments"]

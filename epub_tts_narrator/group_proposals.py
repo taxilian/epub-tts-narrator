@@ -23,6 +23,15 @@ overrides with the tag as evidence: ``lanes`` for "half of them" / "several of
 them", ``mode`` where one line differs, and pool ``slot``s ("one of the others"
 opens a new individual; "the Dryad" or "she" right after keeps the same one).
 
+A chorus of the scene's own characters is no group: a plural tag ("the
+companions said together") on a line whose scene has two or more other cast
+characters speaking (``scene_speakers``) is ``open``: those characters may be
+the ones saying it, so the character is not proposed while such a line is open.
+The joint-line check (``joint_lines``) asks the model which of them say it and
+gives the line to them (``simultaneous_speakers``); a line it answers is said by
+none of them, or a person keeps with its one speaker, is ``settled`` and counts
+as group evidence again. A line left unsure stays a ``group_cues`` flag.
+
 ``group_setup`` then sets the proposal up as the group's ensemble (cast ``C``
 changes it); characters that already have a group, and lines that already have an
 override, are never touched. Deterministic and idempotent. Stdlib only.
@@ -160,8 +169,94 @@ def _quote(text, clause):
     return piece if piece and piece in text else None
 
 
-def propose_groups(document):
-    """``(candidate, changes)``: ``document`` with analysis's group proposals and line cues added."""
+def scene_speakers(document):
+    """A function ``(row, heads) -> ([role ids], [blocks])`` or None: who may say ``row`` with others.
+
+    The characters the line's tag ``heads`` name ("Garion and Silk said together") come first, then the
+    characters who speak in its scene (its paragraph and the ``SCENE`` before it, in its chapter), nearest
+    first, at most ``MAX_SPEAKERS``. The line's own character is among them unless its name names several
+    people ("Companions", or other characters' names joined, "Mara and Lena": a label for the speakers,
+    never one of them); groups are never. None when fewer
+    than two different voices remain, so nobody in the scene could say it together."""
+    cast = document["cast"]
+    characters = {character["id"]: character for character in cast["characters"]}
+    voices = {voice["id"]: voice for voice in cast["voices"]}
+    text = book_text(document)
+    known = {name.casefold() for character in characters.values()
+             for name in [character["name"], *character.get("aliases", [])] if name.strip()}
+    several = {cid for cid, character in characters.items()
+               if "group" in character or "ensemble" in voices.get(character["voice_id"], {})
+               or _plural_name(character["name"], text) or _joined_names(character["name"], known)}
+    roles = {role["id"]: role for role in cast["roles"]}
+    talking = {}
+    for role in cast["roles"]:
+        if role.get("kind") == "dialogue" and role.get("character_id") in characters:
+            talking.setdefault(role["character_id"], role["id"])
+    names = [(cid, name) for cid, character in characters.items() if cid not in several and cid in talking
+             for name in [character["name"], *character.get("aliases", [])] if name.strip()]
+    blocks = document["source"]["blocks"]
+    position = {block["id"]: index for index, block in enumerate(blocks)}
+    by_block = {}
+    for row in document["segments"]:
+        by_block.setdefault(row["block_id"], []).append(row)
+
+    def speakers(row, heads=()):
+        index = position[row["block_id"]]
+        chapter = blocks[index]["chapter_id"]
+        scene = [block for block in blocks[max(0, index - SCENE):index + 1] if block["chapter_id"] == chapter]
+        found = []
+
+        def add(role_id):
+            if role_id not in found and len(found) < MAX_SPEAKERS:
+                found.append(role_id)
+        for head in heads:
+            for cid, name in names:
+                if re.search(rf"(?<!\w){re.escape(name)}(?!\w)", head):
+                    add(talking[cid])
+        for block in reversed(scene):
+            for other in by_block.get(block["id"], []):
+                role = roles.get(other.get("role_id") or "")
+                if role is not None and role.get("kind") == "dialogue" and role.get("character_id") not in several \
+                        and role.get("character_id") in characters:
+                    add(role["id"])
+        own = roles.get(row.get("role_id") or "")
+        if own is not None and own.get("character_id") not in several and own["id"] not in found:
+            found.insert(0, own["id"])
+        if len({roles[role_id]["voice_id"] for role_id in found}) < 2:
+            return None
+        return found, scene
+    return speakers
+
+
+def _joined_names(name, known):
+    """A name joining other characters' names ("Mara and Lena", "Mara & Lena"): a label for them together."""
+    parts = [part.strip() for part in re.split(r"\s+(?:and|&)\s+|\s*&\s*", name) if part.strip()]
+    return len(parts) >= 2 and all(re.sub(r"^(?:the|both)\s+", "", part, flags=re.IGNORECASE).casefold() in known
+                                   for part in parts)
+
+
+SCENE = 12  # paragraphs before a line whose speakers may say it with its speaker
+MAX_SPEAKERS = 8
+
+
+def open_lines(document, tags=None):
+    """Segment IDs of lines whose plural tag may mean the scene's own speakers together (``scene_speakers``)."""
+    tags = _tags(document) if tags is None else tags
+    speakers = scene_speakers(document)
+    rows = {row["id"]: row for row in document["segments"]}
+    found = set()
+    for segment_id, found_tags in tags.items():
+        heads = [head for kind, head, _ in found_tags if kind == "plural"]
+        if heads and speakers(rows[segment_id], heads) is not None:
+            found.add(segment_id)
+    return found
+
+
+def propose_groups(document, settled=()):
+    """``(candidate, changes)``: ``document`` with analysis's group proposals and line cues added.
+
+    ``settled``: IDs of open lines (``open_lines``) the joint-line check found said by none of their scene's
+    speakers, or a person kept with their one speaker. A character with any other open line waits for it."""
     candidate = deepcopy(document)
     cast = candidate["cast"]
     roles = {role["id"]: role for role in cast["roles"]}
@@ -169,6 +264,7 @@ def propose_groups(document):
     texts = {block["id"]: block["text"] for block in candidate["source"]["blocks"]}
     tags = _tags(candidate)
     text = book_text(candidate)
+    waiting = open_lines(candidate, tags) - set(settled)
     lines = {}
     for row in candidate["segments"]:
         role = roles.get(row.get("role_id") or "")
@@ -179,7 +275,7 @@ def propose_groups(document):
         if "group" in character or "ensemble" in voices.get(character["voice_id"], {}):
             continue
         rows = lines.get(character["id"], [])
-        if not rows or _personal(character["name"], text):
+        if not rows or _personal(character["name"], text) or any(row["id"] in waiting for row in rows):
             continue
         plural_name = _plural_name(character["name"], text)
         own = _own_words(character) if plural_name else set()
@@ -390,8 +486,10 @@ def _murmur_end(by_block, order, place, chapter_of, block_id):
     return by_block[last][-1]["id"]
 
 
-def review_groups(directory, progress=print):
+def review_groups(directory, progress=print, settled=()):
     """``analyze BOOK``: propose the groups a saved book's tags show; True when the book changed.
+
+    ``settled``: the joint-line check's open lines said by none of their scene's speakers (``propose_groups``).
 
     Published through ``analysis_revision`` scope ``group-proposals``, which
     accepts only new analysis groups and new line cues. Proposals change no
@@ -402,7 +500,7 @@ def review_groups(directory, progress=print):
     from .analysis_revision import _completed_directory, related_directories, revise_directories
     directory = Path(directory).resolve()
     document = _completed_directory(directory)[0]
-    candidate, changes = propose_groups(document)
+    candidate, changes = propose_groups(document, settled)
     groups = [change["name"] for change in changes if "character_id" in change]
     if not changes:
         return False

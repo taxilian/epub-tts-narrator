@@ -19,6 +19,12 @@ L later; in the run shell ``rerun_review_tui.JointLineScreen``), and a kept
 line is remembered in the book's ``joint-lines.json`` (by its text) and never
 asked again. Without a terminal it is only listed. Nothing is asked when no
 line is flagged. Answers are cached in the book's request cache.
+
+The scene's speakers are ``group_proposals.scene_speakers``: characters the tag
+names come first, and an entry whose name names several people ("Companions",
+which the read made for the line) is never one of them. This check runs before
+groups are proposed: a line it answers "n" (or a person keeps) is ``settled``,
+so the group proposal may count it (``review_joint_lines(settled=...)``).
 """
 
 from __future__ import annotations
@@ -32,8 +38,6 @@ import sys
 
 BATCH = 20
 KEPT_FILENAME = "joint-lines.json"
-SCENE = 12  # paragraphs before the line whose speakers may say it with its speaker
-MAX_SPEAKERS = 8
 _STAGGER = re.compile(r"\b(?:one after another|in turn|overlapping|echo(?:ed|ing)|babble|babbling)\b", re.IGNORECASE)
 
 
@@ -66,17 +70,14 @@ def keep(directory, row, speakers):
 def candidates(document, kept_lines=None):
     """``[(segment, clause, [role ids], [blocks])]``: flagged lines with the speakers of their scene."""
     from .group_cues import group_warnings
+    from .group_proposals import _tags, scene_speakers
     flags = {warning["segment_id"]: warning for warning in group_warnings(document)
              if warning["kind"] == "plural_tag"}
     if not flags:
         return []
-    roles = {role["id"]: role for role in document["cast"]["roles"]}
     voices = {voice["id"]: voice for voice in document["cast"]["voices"]}
-    blocks = document["source"]["blocks"]
-    position = {block["id"]: index for index, block in enumerate(blocks)}
-    by_block = {}
-    for row in document["segments"]:
-        by_block.setdefault(row["block_id"], []).append(row)
+    tags = _tags(document)
+    speakers = scene_speakers(document)
     result = []
     for row in document["segments"]:
         warning = flags.get(row["id"])
@@ -84,25 +85,16 @@ def candidates(document, kept_lines=None):
             continue
         if voices.get(row.get("voice_id"), {}).get("ensemble"):
             continue
-        index = position[row["block_id"]]
-        chapter = blocks[index]["chapter_id"]
-        scene = [block for block in blocks[max(0, index - SCENE):index + 1] if block["chapter_id"] == chapter]
-        speakers = []
-        for block in reversed(scene):
-            for other in by_block.get(block["id"], []):
-                role = roles.get(other.get("role_id") or "")
-                if (role is not None and role.get("character_id") and role.get("kind") == "dialogue"
-                        and role["id"] not in speakers and len(speakers) < MAX_SPEAKERS):
-                    speakers.append(role["id"])
-        if row["role_id"] not in speakers:
-            speakers.insert(0, row["role_id"])
-        if len({roles[role_id]["voice_id"] for role_id in speakers}) >= 2:
-            result.append((row, warning["clause"], speakers, scene))
+        found = speakers(row, [head for kind, head, _ in tags.get(row["id"], []) if kind == "plural"])
+        if found is not None:
+            result.append((row, warning["clause"], *found))
     return result
 
 
-def check_lines(document, requests, found, *, workers=1):
-    """``{segment_id: ([role ids], paragraph number, quote, block)}`` for lines the model says are joint."""
+def check_lines(document, requests, found, *, workers=1, apart=None):
+    """``{segment_id: ([role ids], paragraph number, quote, block)}`` for lines the model says are joint.
+
+    ``apart`` (a set) receives the IDs of lines the model answers "n": said by none of these speakers together."""
     from .narrator_read import _item_row, _numbers, _parallel, _render_blocks, _unwrap
     from .rerun_review_prompts import JOINT_CHECK, JOINT_REVIEW_VERSION
     numbers = _numbers(document["source"])
@@ -134,7 +126,7 @@ def check_lines(document, requests, found, *, workers=1):
                     raise ValueError("each answer must start with an item id from the request")
                 item = by_id[answer[0]]
                 if answer[1:2] in (["n"], ["?"]):
-                    result[answer[0]] = None
+                    result[answer[0]] = answer[1]
                     continue
                 if len(answer) < 4 or not isinstance(answer[1], list) or type(answer[2]) is not int:
                     raise ValueError(f'{answer[0]}: give [item_id,[speaker numbers],N,quote], [item_id,"n"] or [item_id,"?"]')
@@ -156,7 +148,10 @@ def check_lines(document, requests, found, *, workers=1):
     answers = {}
     for result in _parallel(run, batches, workers):
         answers.update(result)
-    return {item["_row"]["id"]: answers[item["id"]] for item in items if answers.get(item["id"])}
+    if apart is not None:
+        apart.update(item["_row"]["id"] for item in items if answers.get(item["id"]) == "n")
+    return {item["_row"]["id"]: answers[item["id"]] for item in items
+            if isinstance(answers.get(item["id"]), tuple)}
 
 
 def joined(document, confirmed, clauses, *, chosen=()):
@@ -211,11 +206,13 @@ def _decide(view):
 
 
 def review_joint_lines(directory, config, client_factory, progress, *, interactive=None, reconsider_choices=False,
-                       recheck_cache=None, notes=None):
+                       recheck_cache=None, notes=None, settled=None):
     """``analyze BOOK``: give lines the scene's characters say together to all of them; True when saved.
 
     A line a person assigned is only changed when that person says so here, or
     with ``reconsider_choices`` (``--reconsider-choices``), like any other line.
+    ``settled`` (a set) receives the IDs of lines said by none of their scene's speakers: answered "n", or
+    kept by a person with their one speaker (``group_proposals.propose_groups``).
     """
     from .analysis_directory import _completed_directory
     from .analysis_progress import analysis_cache_directory
@@ -227,7 +224,10 @@ def review_joint_lines(directory, config, client_factory, progress, *, interacti
     interactive = (sys.stdin.isatty() and sys.stdout.isatty()) if interactive is None else interactive
     original_manifest_hash = hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest()
     document, _, _ = _completed_directory(directory)
-    found = candidates(document, kept(directory))
+    kept_lines = kept(directory)
+    settled = set() if settled is None else settled
+    settled.update(row["id"] for row in document["segments"] if kept_lines.get(row["id"]) == _text_key(row))
+    found = candidates(document, kept_lines)
     if not found:
         return False
     if not config["provider"]["model"]:
@@ -243,7 +243,7 @@ def review_joint_lines(directory, config, client_factory, progress, *, interacti
                               max_request_chars=settings["max_request_chars"], progress=progress)
     from .series_notes_prompts import noted_requests
     confirmed = check_lines(document, noted_requests(requests, notes), found,
-                            workers=min(5, settings["attribution_workers"]))
+                            workers=min(5, settings["attribution_workers"]), apart=settled)
     if not confirmed:
         print("Joint-line check: no flagged line is said by several of the scene's characters.")
         return False
@@ -264,6 +264,7 @@ def review_joint_lines(directory, config, client_factory, progress, *, interacti
         else:
             if answer == "k":
                 keep(directory, rows[segment_id], speakers)
+                settled.add(segment_id)
             del confirmed[segment_id]
     if not confirmed:
         return False

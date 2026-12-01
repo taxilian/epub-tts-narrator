@@ -115,6 +115,13 @@ class GroupCheckTests(unittest.TestCase):
         from epub_tts_narrator.rerun_review_prompts import GROUP_CHECK
         self.assertIn('"staggered"', GROUP_CHECK)
 
+    def test_a_chorus_of_the_scenes_cast_characters_waits_for_the_joint_line_check(self):
+        from test_group_proposals import COMPANION_SCENE, COMPANIONS
+        document = build("companions", "Companions", COMPANIONS, COMPANION_SCENE)
+        self.assertEqual(unclear(document), [], "never asked whether \"Companions\" is a group while open")
+        self.assertEqual([character["name"] for character, _ in unclear(document, settled={"b4:0"})],
+                         ["Companions"])
+
     def test_nothing_is_asked_when_no_character_is_unclear(self):
         document = build("plain", "Plain", [("mara", "Mara", ())], [[("“Hello,” ", "mara"), ("she said.", None)]])
         self.assertEqual(unclear(document), [])

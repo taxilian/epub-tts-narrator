@@ -124,6 +124,45 @@ class GroupProposalTests(unittest.TestCase):
         self.assertEqual(group_warnings(candidate), [])
 
 
+# Three companions talk; then "the companions said together". The read put that line on a new entry,
+# "Companions", which names several people: the members are the scene's own cast characters.
+COMPANIONS = [("garion", "Garion", ()), ("silk", "Silk", ()), ("barak", "Barak", ()),
+              ("companions", "Companions", ())]
+COMPANION_SCENE = [
+    [("“We ride at dawn,” ", "garion"), ("Garion said.", None)],
+    [("“Then we ride,” ", "silk"), ("Silk agreed.", None)],
+    [("“Agreed,” ", "barak"), ("Barak said.", None)],
+    [("“To the north!” ", "companions"), ("the companions said together.", None)]]
+
+
+class KnownMembersTests(unittest.TestCase):
+    """A chorus of the scene's own characters is theirs to say together, not a new group."""
+
+    def test_a_chorus_of_the_scenes_cast_characters_is_not_proposed_as_a_group(self):
+        candidate, groups, _, _ = proposed(COMPANIONS, COMPANION_SCENE)
+        self.assertEqual(groups, {}, "the companions who spoke are the members; the joint-line check asks")
+        self.assertEqual([flag["kind"] for flag in group_warnings(candidate)], ["plural_tag"],
+                         "the line stays flagged for the joint-line check and a person")
+
+    def test_once_the_scenes_speakers_are_ruled_out_the_group_is_proposed(self):
+        # A crowd chanting while two named characters talk: the joint-line check answers "n" for its line.
+        document = build("cult", "Cult", [("hero", "Garion", ()), ("leader", "Grolim", ()),
+                                          ("cultists", "Cultists", ())], [
+            [("“Stop this,” ", "hero"), ("Garion said.", None)],
+            [("“Never,” ", "leader"), ("the Grolim said.", None)],
+            [("“Torak!” ", "cultists"), ("the cultists intoned in unison.", None)]])
+        candidate, changes = propose_groups(document)
+        self.assertEqual(changes, [], "first the joint-line check asks whether the scene's speakers say it")
+        candidate, changes = propose_groups(document, settled={"b3:0"})
+        cultists = next(row for row in candidate["cast"]["characters"] if row["id"] == "cultists")
+        self.assertEqual((cultists["group"]["basis"], cultists["group"]["proposed_mode"]), ("analysis", "unison"))
+
+    def test_a_chorus_without_other_speakers_in_its_scene_is_still_proposed_at_once(self):
+        _, groups, _, _ = proposed([("cultists", "Cultists", ())], [
+            [("“Torak!” ", "cultists"), ("the cultists intoned in unison.", None)]])
+        self.assertIn("cultists", groups)
+
+
 class SavedBookProposalTests(unittest.TestCase):
     def setUp(self):
         import tempfile

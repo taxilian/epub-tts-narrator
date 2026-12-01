@@ -570,7 +570,7 @@ def main(argv=None, *, in_shell=False):
                        *(["chapter-titles"] if unhelpful(original) else []), "splits", "cast", "names", *(["character-splits"] if notes("character-splits") else []), "genders",
                        *(["narrators"] if notes("narrators") or original["provenance"].get("narrator_review")
                          or first_person(original) or inherits_point_of_view(directory, original) else []),
-                       "groups", "joint-lines", "attribution", "known-speakers", "directions"]
+                       "joint-lines", "groups", "attribution", "known-speakers", "directions"]
             labels = {"author": "who wrote the book (its EPUB names no author)",
                       "chapter-titles": "chapters whose title does not name them",
                       "splits": "paragraphs whose speech and narration are divided wrongly",
@@ -706,16 +706,32 @@ def main(argv=None, *, in_shell=False):
                                              instructions=notes("narrators")), "narrators"):
                 original = _completed_directory(directory)[0]
                 original_manifest_hash = hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest()
+            # A line several of the scene's characters say together ("the voices all shouted", "the companions
+            # said together") is given to all of them, before any group is proposed: a chorus of the scene's own
+            # characters is theirs, never a new group. Lines said by none of them are settled for the group checks.
+            check("joint-lines")
+            from .joint_lines import review_joint_lines
+            settled = set()
+            changed = free(lambda: review_joint_lines(directory, config, provider_client, progress,
+                                                      reconsider_choices=args.reconsider_choices,
+                                                      recheck_cache=fresh("joint-lines"), notes=notes("joint-lines"),
+                                                      settled=settled),
+                           "joint-lines")
+            done("joint-lines")
+            if changed:
+                original = _completed_directory(directory)[0]
+                original_manifest_hash = hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest()
             # Groups the tags show (a chorus, a crowd) are proposed, then set up below (cast C changes them).
             check("groups")
             from .group_proposals import review_groups
-            if free(lambda: review_groups(directory, progress), "groups"):
+            if free(lambda: review_groups(directory, progress, settled), "groups"):
                 original = _completed_directory(directory)[0]
                 original_manifest_hash = hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest()
             # A character the tags leave unclear (one "they said") is asked about; "y" proposes it as a group.
             from .group_check import review_group_tags
             changed = free(lambda: review_group_tags(directory, config, provider_client, progress,
-                                                     recheck_cache=fresh("group-tags"), notes=notes("group-tags")),
+                                                     recheck_cache=fresh("group-tags"), notes=notes("group-tags"),
+                                                     settled=settled),
                            "groups")
             done("group-tags")
             if changed:
@@ -724,17 +740,6 @@ def main(argv=None, *, in_shell=False):
             # Proposed groups are set up as several voices, like the rest of the casting (cast C changes them).
             from .group_setup import set_up_groups
             if free(lambda: set_up_groups(directory, config, provider_client, progress), "groups"):
-                original = _completed_directory(directory)[0]
-                original_manifest_hash = hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest()
-            # A line several of the scene's characters say together ("the voices all shouted") is given to all of them.
-            check("joint-lines")
-            from .joint_lines import review_joint_lines
-            changed = free(lambda: review_joint_lines(directory, config, provider_client, progress,
-                                                      reconsider_choices=args.reconsider_choices,
-                                                      recheck_cache=fresh("joint-lines"), notes=notes("joint-lines")),
-                           "joint-lines")
-            done("joint-lines")
-            if changed:
                 original = _completed_directory(directory)[0]
                 original_manifest_hash = hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest()
             # Every paragraph's speakers and split are checked once, and again after it changes.

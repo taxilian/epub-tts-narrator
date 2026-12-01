@@ -159,6 +159,67 @@ class JointLineTests(unittest.TestCase):
         self.assertEqual(kept(self.path), {})
 
 
+class KnownMembersChorusTests(unittest.TestCase):
+    """"The companions said together" on a "Companions" entry the read made: the companions who spoke say it."""
+
+    def setUp(self):
+        from test_group_proposals import COMPANION_SCENE, COMPANIONS
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.path = Path(temporary.name).resolve() / "book"
+        document = build("companions", "Companions", COMPANIONS, COMPANION_SCENE)
+        linked = link_analysis(document, fresh_registry(self.path))
+        linked["provenance"]["voice_samples"] = {
+            "version": 1, "source_fingerprint": fingerprint(linked["source"]),
+            "cast_fingerprint": fingerprint(linked["cast"]),
+            "scripts": {voice["id"]: deepcopy(AUDITION) for voice in linked["cast"]["voices"]}, "samples": {}}
+        publish_directory(linked, fresh_registry(self.path), self.path, export_bundle)
+        self.config = {"analysis": deepcopy(DEFAULTS["analysis"]),
+                       "provider": {"model": "test-model", "base_url": "https://example.invalid"}}
+
+    def names(self, document, role_ids):
+        roles = {role["id"]: role["character_id"] for role in document["cast"]["roles"]}
+        names = {character["id"]: character["name"] for character in document["cast"]["characters"]}
+        return [names[roles[role_id]] for role_id in role_ids]
+
+    def run_check(self, client, settled):
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            return review_joint_lines(self.path, self.config, lambda settings: client, lambda message: None,
+                                      settled=settled)
+
+    def test_the_label_entry_is_no_choice_and_the_scenes_companions_get_the_line(self):
+        document = _completed_directory(self.path)[0]
+        [(row, _, speakers, _)] = candidates(document)
+        self.assertEqual(sorted(self.names(document, speakers)), ["Barak", "Garion", "Silk"],
+                         "the entry the read made for the line is never one of its speakers")
+        settled = set()
+        self.assertTrue(self.run_check(JointClient([1, 2, 3]), settled))
+        line = next(item for item in _completed_directory(self.path)[0]["segments"] if item["id"] == row["id"])
+        self.assertEqual(sorted(self.names(document, [speaker["role_id"] for speaker in line["simultaneous_speakers"]])),
+                         ["Barak", "Garion", "Silk"])
+        self.assertEqual(settled, set())
+
+    def test_a_line_none_of_them_say_is_settled_and_then_proposed_as_a_group(self):
+        from epub_tts_narrator.group_proposals import review_groups
+        self.assertFalse(review_groups(self.path, lambda message: None), "an open line waits for the joint check")
+        settled = set()
+        self.assertFalse(self.run_check(JointClient(None), settled))
+        self.assertEqual(settled, {"b4:0"})
+        self.assertTrue(review_groups(self.path, lambda message: None, settled))
+        companions = next(row for row in _completed_directory(self.path)[0]["cast"]["characters"]
+                          if row["name"] == "Companions")
+        self.assertEqual(companions["group"]["basis"], "analysis")
+
+    def test_characters_the_tag_names_are_choices_even_when_they_have_not_spoken_in_the_scene(self):
+        document = build("pair", "Pair", [("mara", "Mara", ()), ("lena", "Lena", ()), ("both", "Mara and Lena", ())], [
+            [("“Hello,” ", "mara"), ("Mara said.", None)],
+            [("“Never!” ", "both"), ("Mara and Lena said together.", None)],
+            [("Lena smiled.", None)]])
+        [(_, _, speakers, _)] = candidates(document)
+        self.assertEqual(self.names(document, speakers), ["Mara", "Lena"],
+                         "an entry named for both of them is a label, never a third speaker")
+
+
 class JointLineScreenTests(unittest.IsolatedAsyncioTestCase):
     async def test_the_screen_shows_the_line_and_answers_with_a_letter(self):
         from textual.app import App

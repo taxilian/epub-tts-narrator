@@ -24,7 +24,7 @@ import uuid
 FILENAME = "recheck.json"
 VERSION = 1
 # The rerun's checks, in the order ``analyze BOOK`` runs them.
-STEPS = ("cast", "names", "genders", "group-tags", "joint-lines", "attribution", "known-speakers", "directions")
+STEPS = ("cast", "names", "genders", "joint-lines", "group-tags", "attribution", "known-speakers", "directions")
 NAMES = {"cast": "cast entries that are one person", "names": "names the book gives characters listed by a description",
          "genders": "each character's gender",
          "group-tags": "characters that may be groups", "joint-lines": "lines several characters say together",

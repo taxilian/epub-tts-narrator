@@ -13,6 +13,11 @@ revision scope ``group-proposals``, and a person decides in the cast screen
 (``C``). "n" and "?" change nothing. A person's name is never asked about,
 and nothing is asked when no character is unclear. Answers are cached in the
 book's request cache.
+
+A character with an open line (``group_proposals.open_lines``: a plural tag in
+a scene where other cast characters speak) is not asked about until the
+joint-line check settles it: "the companions said together" is first a question
+of which companions say it, never of whether "Companions" is a group.
 """
 
 from __future__ import annotations
@@ -27,16 +32,17 @@ BATCH = 25
 HOW = ("unison", "staggered", "split", "pool")
 
 
-def unclear(document):
+def unclear(document, settled=()):
     """``[(character, [block ids])]``: characters the tags leave undecided.
 
     A name of one person with a plural tag that did not qualify as a group, and a name that names several
     ("Crowd", "Onlookers") whose lines carry no tag saying who speaks ("“Hail!” came the shout", "asking
     “what?”"), so the tags never showed it."""
-    from .group_proposals import _effective, _own_words, _personal, _plural_name, _tags, book_text
+    from .group_proposals import _effective, _own_words, _personal, _plural_name, _tags, book_text, open_lines
     from .speech_cues import SPOKEN
     tags = _tags(document)
     text = book_text(document)
+    waiting = open_lines(document, tags) - set(settled)
     roles = {role["id"]: role.get("character_id") for role in document["cast"]["roles"]}
     voices = {voice["id"]: voice for voice in document["cast"]["voices"]}
     lines = {}
@@ -50,6 +56,8 @@ def unclear(document):
                 or _personal(character["name"], text)):
             continue
         rows = lines.get(character["id"], [])
+        if any(row["id"] in waiting for row in rows):
+            continue  # the joint-line check asks first whether the scene's speakers say it together
         if _plural_name(character["name"], text):
             own = _own_words(character)
             kinds = [_effective(kind, head, own) for row in rows for kind, head, _ in tags.get(row["id"], [])]
@@ -118,8 +126,10 @@ def check_groups(document, requests, candidates, *, workers=1):
     return {item["_row"]["id"]: answers[item["id"]] for item in items if answers.get(item["id"])}
 
 
-def review_group_tags(directory, config, client_factory, progress, *, recheck_cache=None, notes=None):
-    """``analyze BOOK``: propose groups the model confirms from the book's text; True when saved."""
+def review_group_tags(directory, config, client_factory, progress, *, recheck_cache=None, notes=None, settled=()):
+    """``analyze BOOK``: propose groups the model confirms from the book's text; True when saved.
+
+    ``settled``: open lines the joint-line check found said by none of their scene's speakers (``unclear``)."""
     from .analysis_directory import _completed_directory
     from .analysis_progress import analysis_cache_directory
     from .analysis_revision import related_directories, revise_directories
@@ -129,7 +139,7 @@ def review_group_tags(directory, config, client_factory, progress, *, recheck_ca
     directory = Path(directory).resolve()
     original_manifest_hash = hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest()
     document, _, _ = _completed_directory(directory)
-    candidates = unclear(document)
+    candidates = unclear(document, settled)
     if not candidates:
         return False
     if not config["provider"]["model"]:
