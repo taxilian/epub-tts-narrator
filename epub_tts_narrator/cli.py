@@ -1084,6 +1084,7 @@ def main(argv=None, *, in_shell=False):
                     begin("analyzed")
                     if args.strategy == "narrator":
                         from .narrator_read import narrated_analyze, settings_notes
+                        from .series_notes import for_read as series_notes_for_read
                         known = {}
                         if args.continue_from is not None:
                             # A person's notes about the earlier books' characters go with them.
@@ -1096,6 +1097,8 @@ def main(argv=None, *, in_shell=False):
                             repair_attempts=settings["repair_attempts"],
                             max_request_chars=settings["max_request_chars"], progress=progress,
                             meter_callback=stream_console.set_progress, character_notes=known,
+                            series_notes=(series_notes_for_read(args.continue_from.resolve(), new_book=True)
+                                          if args.continue_from is not None else None),
                             **settings_notes(settings))
                     else:
                         document = analyze(source, client, model_cache, chunk_chars=settings["chunk_chars"],

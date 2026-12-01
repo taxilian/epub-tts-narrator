@@ -1077,6 +1077,36 @@ class NarratedAnalyzeTests(unittest.TestCase):
         self.assertEqual(document["provenance"]["narrator_read"]["hints"],
                          {"cast": "Jon and Mara are siblings.", "attribution": "Elsie often speaks from offstage."})
 
+    def test_a_persons_series_notes_reach_the_read_by_topic(self):
+        from epub_tts_narrator.series_notes_prompts import KNOWLEDGE, PERFORMANCE
+
+        class Recording(NarratorClient):
+            def complete(self, system, payload):
+                self.systems = [*getattr(self, "systems", []), (payload.get("mode"), system)]
+                return super().complete(system, payload)
+
+        plain = Recording()
+        document = self.analyze(plain)
+        self.assertFalse(any("series_notes" in call for call in plain.calls), "no notes: requests as before")
+        self.assertNotIn("series_notes", document["provenance"]["narrator_read"])
+
+        noted = Recording()
+        self.cache = self.cache.parent / "series-noted-cache"
+        notes = [("Jon and Mara are siblings.", ["cast"]), ("Elsie speaks from offstage.", ["speakers"]),
+                 ("System text is read by the narrator.", ["narration"]), ("Elsie sounds hoarse.", ["voices"]),
+                 ("Mara whispers in the library.", ["delivery"])]
+        document = self.analyze(noted, series_notes=notes)
+        sent = {}
+        for call in noted.calls:
+            sent.setdefault(call["mode"], set()).add(call.get("series_notes"))
+        self.assertEqual(sent["narrator_prep"], {"Jon and Mara are siblings.\nSystem text is read by the narrator."})
+        self.assertEqual(sent["narrator_markup"], {"Elsie speaks from offstage.\nMara whispers in the library."})
+        self.assertEqual(sent["narrator_voices"], {"Jon and Mara are siblings.\nElsie sounds hoarse."})
+        systems = dict(noted.systems)
+        self.assertTrue(systems["narrator_prep"].endswith(KNOWLEDGE))
+        self.assertTrue(systems["narrator_voices"].endswith(PERFORMANCE))
+        self.assertEqual(document["provenance"]["narrator_read"]["series_notes"]["count"], 5)
+
     def test_every_designed_voice_states_its_gender(self):
         from epub_tts_narrator.narrator_read import gendered_description
         self.assertEqual(gendered_description("Deep gravelly old voice.", "m"), "Male voice; deep gravelly old voice.")
@@ -1612,6 +1642,9 @@ class NarratorCliTests(unittest.TestCase):
             status, _, stderr = self.run_cli("analyze", first, "-o", book, "--strategy", "narrator")
             self.assertEqual(status, 0, stderr)
             original = json.loads((book / "analysis.json").read_text(encoding="utf-8"))
+            # The book's own notes (book-only ones too) reach the read of its new chapters.
+            from epub_tts_narrator import series_notes
+            series_notes.add(book, "Elsie lives on the stairs.", ["cast"], "book")
             calls_before = sum(len(client.calls) for client in self.clients)
             # No --strategy: the update follows the strategy the book was analyzed with.
             status, stdout, stderr = self.run_cli("analyze", second, "-o", book)
@@ -1626,6 +1659,8 @@ class NarratorCliTests(unittest.TestCase):
                              if call.get("mode", "").startswith("narrator_")))
         self.assertEqual({call.get("hints") for call in sent if call.get("mode") == "narrator_prep"},
                          {"Jon keeps the lighthouse."})
+        self.assertEqual({call.get("series_notes") for call in sent if call.get("mode") == "narrator_prep"},
+                         {"Elsie lives on the stairs."})
         document = json.loads((book / "analysis.json").read_text(encoding="utf-8"))
         update = document["provenance"]["book_updates"][-1]
         self.assertEqual(update["strategy"], "narrator")
@@ -1659,6 +1694,34 @@ class NarratorCliTests(unittest.TestCase):
         jon_one = next(c for c in one["cast"]["characters"] if c["name"] == "Jon")
         jon_two = next(c for c in two["cast"]["characters"] if c["name"] == "Jon")
         return jon_one, jon_two, two
+
+    def test_a_new_book_continuing_a_series_reads_with_the_series_notes_it_inherits(self):
+        from epub_tts_narrator import series_notes
+        first = make_serial_epub(self.root / "one.epub", "One", "book-one", [
+            ("One", ['"You never listen," Jon said.', '"I heard you," Mara said.'])])
+        second = make_serial_epub(self.root / "two.epub", "Two", "book-two", [
+            ("One", ['Jon returned to the lighthouse he once kept. "Back again," Jon said.'])])
+        with patch("epub_tts_narrator.cli.OpenAICompatibleClient", side_effect=self.client):
+            status, _, stderr = self.run_cli("analyze", first, "-o", self.root / "one", "--strategy", "narrator")
+        self.assertEqual(status, 0, stderr)
+        series_notes.add(self.root / "one", "Jon is Mara's brother.", ["speakers"], "series")
+        series_notes.add(self.root / "one", "Mara appears only in book one.", ["cast"], "book")
+        clients = []
+
+        def factory(*args, **kwargs):
+            clients.append(self.client(*args, **kwargs))
+            return clients[-1]
+        with patch("epub_tts_narrator.cli.OpenAICompatibleClient", side_effect=factory):
+            status, stdout, stderr = self.run_cli("analyze", second, "-o", self.root / "two", "--strategy", "narrator",
+                                                  "--continue-from", self.root / "one")
+        self.assertEqual(status, 0, stderr)
+        self.assertIn("inherits: 1", stdout + stderr)
+        calls = [call for client in clients for call in client.calls]
+        markup = {call.get("series_notes") for call in calls if call.get("mode") == "narrator_markup"}
+        self.assertEqual(markup, {"Jon is Mara's brother."})
+        self.assertFalse(any("Mara appears only" in (call.get("series_notes") or "") for call in calls),
+                         "an earlier book's book-only note stays there")
+        self.assertFalse(any(call.get("series_notes") for call in calls if call.get("mode") == "narrator_prep"))
 
     def test_the_voice_a_character_grows_into_is_the_one_later_books_use(self):
         first = make_serial_epub(self.root / "one.epub", "One", "book-one", [

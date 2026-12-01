@@ -370,7 +370,17 @@ The screen lists the notes in effect for the book, with the book each came from;
 
 A check with no notes for its topics sends exactly what it sent before. The whole-cast checks use changed notes on their next run. The paragraph checks (speakers, directions) check only paragraphs not checked since they changed, so after notes change you are asked whether every paragraph of this book, and of later books the change reaches, should be checked again under them: by the `notes` screen after each change (once per visit; `c` asks again any time), and after instructions are kept. A yes is recorded in the book's `series-notes-checks.json`, and that book's next `analyze` checks those paragraphs again with fresh answers (resumable, like `--recheck`). Instructions for one run still check every paragraph once under them. The opening line names any paragraph check made under earlier notes.
 
-Notes do not yet reach a new book's first read or voice design, and `accents --instructions` still joins the accent guidance; those come in later phases of [SERIES_NOTES.md](SERIES_NOTES.md).
+**Notes reach a book's first read.** `analyze NEW.epub --continue-from EARLIER` reads the new book with the series notes it inherits (an earlier book's book-only notes stay there), and the read of a saved book's new or edited chapters, or of paragraphs read again, uses that book's notes in effect. Each request of the narrator read gets the notes of its topics:
+
+| Request | Topics |
+|---|---|
+| prep read (the cast and who tells the narration) | `cast`, `narration` |
+| merge, alias, duplicate and returning-series checks, names | `cast` |
+| quote markup (speakers and directions) | `speakers`, `delivery` |
+| targeted verify and its tie-break | `speakers` |
+| voice design | `cast`, `voices` |
+
+The read records how many notes it used, with their digest (`provenance.narrator_read.series_notes`). The consensus strategy does not read them, and `accents --instructions` still joins the accent guidance; that comes in a later phase of [SERIES_NOTES.md](SERIES_NOTES.md).
 
 The input directory must contain the `series-cast.json` produced by directory analysis. Directory mode rejects `--series` and `analysis.series_registry`; prior context is selected explicitly with `--continue-from`. Identity consensus requires current-source evidence and three approvals for continuity. Names and aliases find candidates but do not establish identity. Without consensus, matching remains restricted to the sole prior character sharing an exact normalized name or alias, with ambiguous matches reviewable.
 

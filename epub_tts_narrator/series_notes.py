@@ -637,3 +637,10 @@ def ask_impact(directory, *, input_fn=input, output=print, this_run=False):
         return False
     mark_impact(found)
     return True
+
+
+def for_read(directory, *, new_book=False):
+    """``[(text, topics)]``: the notes a read of the book at ``directory`` uses (``narrated_analyze``), or with
+    ``new_book`` those a new book continuing it inherits (its series notes, not its book-only ones)."""
+    return [(note["text"], list(note["topics"])) for note in in_effect(directory)
+            if not (new_book and note["scope"] == "book")]

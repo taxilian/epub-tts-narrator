@@ -54,6 +54,17 @@ STAGES = ("prep", "identity_check", "markup", "verify", "voices", "performance")
 CAST_HINT_MODES = frozenset({"narrator_prep", "narrator_merge_check", "narrator_alias_check",
                              "narrator_duplicate_check", "narrator_series_check"})
 ATTRIBUTION_HINT_MODES = frozenset({"narrator_markup", "narrator_verify", "narrator_verify_tiebreak"})
+# Request mode -> the topics of a person's series notes it receives (``series_notes``, SERIES_NOTES.md §5).
+SERIES_NOTE_TOPICS = {
+    "narrator_prep": ("cast", "narration"),
+    "narrator_merge_check": ("cast",), "narrator_alias_check": ("cast",), "narrator_duplicate_check": ("cast",),
+    "narrator_series_check": ("cast",), "name_review_nominate": ("cast",), "name_review_check": ("cast",),
+    "narrator_markup": ("speakers", "delivery"),
+    "narrator_verify": ("speakers",), "narrator_verify_tiebreak": ("speakers",),
+    "narrator_voices": ("cast", "voices"),
+}
+# Modes whose notes say how the book is performed rather than what it means.
+PERFORMANCE_NOTE_MODES = frozenset({"narrator_voices"})
 
 
 def settings_notes(settings):
@@ -63,6 +74,16 @@ def settings_notes(settings):
     cast_review = settings.get("cast_review_notes") or ""
     cast = "\n".join(note for note in [cast_review, *(settings.get("cast_reconciliation_notes") or [])] if note)
     return {"cast_notes": cast, "attribution_notes": settings.get("attribution_review_notes") or cast_review}
+
+
+def series_note_modes(notes):
+    """Request mode -> a person's series notes (``[(text, topics)]``) for the modes whose topics they meet."""
+    found = {}
+    for mode, topics in SERIES_NOTE_TOPICS.items():
+        text = "\n".join(text.strip() for text, note_topics in notes or () if set(topics) & set(note_topics))
+        if text.strip():
+            found[mode] = text
+    return found
 
 
 def hint_modes(cast_notes="", attribution_notes=""):
@@ -80,8 +101,9 @@ class Meter:
     """The narrator read's request gate: adds operator notes, and accounts
     requests per stage from provider usage reports (numbers only)."""
 
-    def __init__(self, client, hints=None):
+    def __init__(self, client, hints=None, series_notes=None):
         self.hints = dict(hints or {})
+        self.series_notes = dict(series_notes or {})
         self.lock = threading.Lock()
         self.local = threading.local()
         self.stats = {stage: {"logical_requests": 0, "provider_calls": 0, "prompt_tokens": 0,
@@ -131,6 +153,11 @@ class Meter:
             hint = self.hints.get(payload.get("mode"))
             if hint:
                 system, payload = system + HINTS, {**payload, "hints": hint}
+            notes = self.series_notes.get(payload.get("mode"))
+            if notes:
+                from .series_notes_prompts import KNOWLEDGE, PERFORMANCE, with_notes
+                system, payload = with_notes(system, payload, notes, framing=(
+                    PERFORMANCE if payload.get("mode") in PERFORMANCE_NOTE_MODES else KNOWLEDGE))
             return requests.run(system, payload, validate)
         finally:
             self.local.stage = None
@@ -2142,7 +2169,7 @@ def build_segments(source, cast, spans, labels, extras, ledger, notes=(), stats=
 def narrated_analyze(source, client, cache_dir, *, series_registry=None, policy=None, workers=1,
                      repair_attempts=1, max_request_chars=200000, prep_window_chars=PREP_WINDOW_CHARS,
                      markup_chars=MARKUP_CHARS, cast_notes="", attribution_notes="", character_notes=None,
-                     progress=lambda message: None, meter_callback=lambda fraction, stage: None):
+                     series_notes=None, progress=lambda message: None, meter_callback=lambda fraction, stage: None):
     """Run the experimental narrator read and return a validated analysis document.
 
     ``cast_notes`` and ``attribution_notes`` are optional operator notes (the
@@ -2150,6 +2177,8 @@ def narrated_analyze(source, client, cache_dir, *, series_registry=None, policy=
     requests and to markup/verification respectively. ``character_notes`` are a
     person's notes about earlier books' characters, by voice ID
     (``renderer/character_notes.series_character_notes``), shown with each one.
+    ``series_notes`` are a person's series notes in effect for the book (``[(text, topics)]``,
+    ``series_notes.for_read``), sent by topic as ``series_notes`` (``SERIES_NOTE_TOPICS``).
     """
     from .contracts import readiness
     from .narration_boundaries import repair_narration_boundaries
@@ -2166,7 +2195,7 @@ def narrated_analyze(source, client, cache_dir, *, series_registry=None, policy=
     requests = CachedRequests(client, cache_dir, repair_attempts=repair_attempts,
                               max_request_chars=max_request_chars, progress=progress)
     hints = hint_modes(cast_notes, attribution_notes)
-    meter = Meter(client, hints)
+    meter = Meter(client, hints, series_note_modes(series_notes))
     started_all = time.monotonic()
     try:
         prior = series_context(series_registry, source)["characters"] if series_registry is not None else []
@@ -2293,6 +2322,8 @@ def narrated_analyze(source, client, cache_dir, *, series_registry=None, policy=
                                   for row in ledger["characters"] for change in row.get("changes", [])],
                 "hints": {kind: notes.strip() for kind, notes in (("cast", cast_notes), ("attribution", attribution_notes))
                           if notes.strip()},
+                **({"series_notes": {"count": len(series_notes), "digest": fingerprint(
+                    [[text, sorted(topics)] for text, topics in series_notes])}} if series_notes else {}),
                 "metrics": metrics,
             },
             "corrections": [],

@@ -68,6 +68,16 @@ class SeriesNotesTests(BookFixture):
         series_notes.remove(self.third, new_id)
         self.assertEqual(self.texts(self.third), [])
 
+    def test_a_new_book_reads_with_the_series_notes_it_inherits(self):
+        series_notes.add(self.first, "Horde all hiss.", ["voices"], "series")
+        series_notes.add(self.second, "Riva appears only in the prologue.", ["cast"], "book")
+        series_notes.add(self.second, "The twins take turns.", ["speakers", "cast"], "series")
+        self.assertEqual(series_notes.for_read(self.second),
+                         [("Horde all hiss.", ["voices"]), ("Riva appears only in the prologue.", ["cast"]),
+                          ("The twins take turns.", ["speakers", "cast"])])
+        self.assertEqual(series_notes.for_read(self.second, new_book=True),
+                         [("Horde all hiss.", ["voices"]), ("The twins take turns.", ["speakers", "cast"])])
+
     def test_notes_are_never_cut_a_full_topic_is_refused_and_nothing_is_written(self):
         with self.assertRaisesRegex(ValueError, "never cut"):
             series_notes.add(self.first, "x" * (series_notes.MAX_NOTE + 1), ["cast"], "series")
