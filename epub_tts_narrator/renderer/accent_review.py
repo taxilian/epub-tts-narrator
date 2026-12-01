@@ -32,6 +32,16 @@ from . import accent_assignment as assignment
 from . import accent_catalog as catalog
 
 
+def _joined(*notes):
+    """Guidance notes joined one per line, each kept whole and once."""
+    return "\n".join(dict.fromkeys(note for note in notes if note))
+
+
+def _too_long(what):
+    return (f"{what} would make the accent guidance longer than {assignment.MAX_NOTES} characters, and it is never "
+            "cut: shorten the saved guidance first (e in the full-screen accent review edits it)")
+
+
 class AccentPlanner:
     """One book's accent plan under review."""
 
@@ -45,8 +55,12 @@ class AccentPlanner:
         self.progress = progress
         if instructions is not None and not 1 <= len(instructions) <= assignment.MAX_NOTES:
             raise ValueError(f"--instructions must contain from 1 to {assignment.MAX_NOTES} characters")
+        self.saved_notes = assignment.guidance(bundle, self.config)  # this book's, else the nearest earlier book's
         self.explicit_guidance = instructions
-        self.base_notes = instructions if instructions is not None else assignment.guidance(bundle, self.config)
+        # Instructions join the saved guidance, never replace it.
+        self.base_notes = _joined(self.saved_notes, instructions) if instructions is not None else self.saved_notes
+        if len(self.base_notes) > assignment.MAX_NOTES:
+            raise ValueError(_too_long("--instructions"))
         from .character_notes import character_notes, stale_assignments
         self.known = character_notes(bundle, self.config)  # what a person noted about characters
         from .voice_clones import with_clones  # a voice a person cloned takes its base voice's accent
@@ -130,7 +144,7 @@ class AccentPlanner:
         if self.explicit_guidance is not None:
             # On a saved plan, --instructions are a revision of it, kept with the book's earlier guidance.
             self.explicit_guidance = None
-            self.base_notes = assignment.guidance(self.bundle, self.config)
+            self.base_notes = self.saved_notes
         return True
 
     # Model requests ---------------------------------------------------------
@@ -151,8 +165,23 @@ class AccentPlanner:
         return self._requests
 
     def _notes(self):
-        notes = dict.fromkeys(note for note in [self.base_notes, *self.revisions] if note)
-        return "\n".join(notes)[-assignment.MAX_NOTES:]
+        """The guidance this plan saves: the base guidance and every instruction given while reviewing, whole."""
+        return _joined(self.base_notes, *self.revisions)
+
+    def guidance(self):
+        """The accent guidance this plan would save."""
+        return self._notes()
+
+    def set_guidance(self, text):
+        """Replace the guidance this plan saves (and later requests use) with a person's edit of it."""
+        text = str(text).strip()
+        if len(text) > assignment.MAX_NOTES:
+            raise ValueError(f"The accent guidance must be at most {assignment.MAX_NOTES} characters; it has {len(text)}")
+        if text == self._notes():
+            return
+        self.base_notes = self.explicit_guidance = text
+        self.revisions = []
+        self.dirty = True
 
     def _ask(self, revise=None):
         if not self.pending:
@@ -173,10 +202,9 @@ class AccentPlanner:
         is saved, for later assignments (``save``)."""
         instructions = " ".join(str(instructions or "").split())
         if instructions:
-            notes = "\n".join(dict.fromkeys(note for note in [self.base_notes, instructions] if note))
+            notes = _joined(self.base_notes, instructions)
             if len(notes) > assignment.MAX_NOTES:
-                raise ValueError(f"Instructions must be at most {assignment.MAX_NOTES} characters with the book's "
-                                 "saved accent guidance")
+                raise ValueError(_too_long("These instructions"))
             self.base_notes = self.explicit_guidance = notes
         self._take(self._ask())
         return self.groups
@@ -186,8 +214,8 @@ class AccentPlanner:
         instructions = " ".join(str(instructions).split())
         if not instructions:
             raise ValueError("Type what to change")
-        if len(instructions) > assignment.MAX_NOTES:
-            raise ValueError(f"Instructions must be at most {assignment.MAX_NOTES} characters")
+        if len(_joined(self._notes(), instructions)) > assignment.MAX_NOTES:
+            raise ValueError(_too_long("These instructions"))
         result = self._ask(revise=(deepcopy(self.groups), instructions))
         self.revisions.append(instructions)
         self._take(result)

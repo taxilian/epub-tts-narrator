@@ -153,6 +153,11 @@ class AccentPickerScreen(ChoiceScreen):
             choices.highlighted = target
 
 
+def assignment_limit():
+    from .accent_assignment import MAX_NOTES
+    return MAX_NOTES
+
+
 class AccentScreen(Screen):
     """The accent review. ``controller`` owns the plan; this screen only displays it.
 
@@ -186,6 +191,8 @@ class AccentScreen(Screen):
         Binding("m", "move", "Move", tooltip="Move a character to another group or a new one"),
         Binding("tab", "switch", "Groups/Members", show=False, tooltip="Switch between groups and members"),
         Binding("n", "propose", "New plan", show=False, tooltip="Ask the model for a fresh plan"),
+        Binding("e", "edit_guidance", "Guidance", show=False,
+                tooltip="Edit the accent guidance saved with the plan (later books in the series inherit it)"),
         Binding("s", "save", "Save", tooltip="Save the accents, groups and reasons"),
     ]
 
@@ -422,6 +429,29 @@ class AccentScreen(Screen):
             help_text="e.g. \"the imperial court should sound Italian\", \"Marn is from the north, keep him with his uncle\", "
                       "\"no upper-class English\". The model revises the whole plan. Ctrl+S sends · Escape cancels"),
             submitted)
+
+    def action_edit_guidance(self):
+        if not self._idle():
+            return
+        planner = self.controller.planner
+        limit = assignment_limit()
+
+        def check(text):
+            if len(text.strip()) > limit:
+                raise ValueError(f"At most {limit} characters; this has {len(text.strip())}")
+
+        def saved(text):
+            if text is not None:
+                error = self.controller.edit(planner.set_guidance, text)
+                if error:
+                    self.notify(error, severity="error")
+                elif planner.dirty:
+                    self.controller.log("Guidance changed: s saves it with the plan; the next i or n request uses it.")
+                    self.render_all()
+        self.app.push_screen(TextEditScreen(
+            f"Accent guidance (at most {limit} characters; later books inherit it)", planner.guidance(),
+            help_text="Your notes and instructions so far, one per line. Remove what no longer applies or repeats. "
+                      "Ctrl+S keeps the edit · Escape cancels", validate=check), saved)
 
     def action_propose(self):
         if not self._idle():

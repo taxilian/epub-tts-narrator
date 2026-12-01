@@ -104,6 +104,41 @@ class PlannerTests(PlannerCase):
         # A first request never carries revision wording.
         self.assertNotIn('"revise"', self.replies.calls[0][0])
 
+    def test_the_guidance_is_never_cut_and_instructions_that_would_overfill_it_are_refused(self):
+        series_rule = "The harbor towns are the series' oldest settlements."
+        accent_assignment.save_guidance(self.bundle, series_rule + " " + "x" * (1940 - len(series_rule)))
+        planner = self.planner(split(("the harbor", "Scottish"), ("inland", "Welsh")),
+                               split(("the harbor", "Irish"), ("inland", "Welsh"), "Told to"))
+        planner.propose()
+        planner.revise("Harbor folk should sound Irish")
+        with self.assertRaisesRegex(ValueError, "never cut"):
+            planner.revise("Inland folk should all sound Welsh, every one")
+        self.assertEqual(len(self.replies.calls), 2)  # the refused revision asked nothing
+        planner.save()
+        saved = guidance(self.bundle, self.config)
+        self.assertTrue(saved.startswith(series_rule))
+        self.assertTrue(saved.endswith("\nHarbor folk should sound Irish"))
+
+    def test_command_line_instructions_join_the_saved_guidance_instead_of_replacing_it(self):
+        accent_assignment.save_guidance(self.bundle, "Harbor folk sound Irish")
+        planner = self.planner(split(("the harbor", "Irish"), ("inland", "Welsh")),
+                               instructions="Inland folk sound Welsh")
+        planner.propose()
+        self.assertEqual(self.replies.calls[0][1]["notes"], "Harbor folk sound Irish\nInland folk sound Welsh")
+        planner.save()
+        self.assertEqual(guidance(self.bundle, self.config), "Harbor folk sound Irish\nInland folk sound Welsh")
+
+    def test_a_person_can_edit_the_guidance_and_it_is_saved_as_edited(self):
+        accent_assignment.save_guidance(self.bundle, "Harbor folk sound Irish\nfix the accents\nfix the accents again")
+        planner = self.planner(split(("the harbor", "Irish"), ("inland", "Welsh")))
+        planner.propose()
+        with self.assertRaises(ValueError):
+            planner.set_guidance("x" * (accent_assignment.MAX_NOTES + 1))
+        planner.set_guidance("  Harbor folk sound Irish \n")
+        self.assertTrue(planner.dirty)
+        planner.save()
+        self.assertEqual(guidance(self.bundle, self.config), "Harbor folk sound Irish")
+
     def test_an_origin_the_series_decided_keeps_its_accent(self):
         planner = self.planner(split(("the harbor", "Scottish"), ("inland", "Welsh")))
         planner.series = {"the harbor": "Scottish accent"}
@@ -410,6 +445,28 @@ class AccentAppTests(unittest.IsolatedAsyncioTestCase):
             await pilot.press("n")
             await pilot.pause()
             self.assertFalse(self.planner.saved)
+
+    async def test_e_edits_the_guidance_the_plan_saves(self):
+        accent_assignment.save_guidance(self.case.bundle, "Harbor folk sound Irish\nfollow the series")
+        from epub_tts_narrator.renderer.accent_tui import AccentApp
+        self.planner = self.case.planner(split(("the harbor", "Scottish"), ("inland", "Welsh")))
+        self.controller = AccentController(self.planner, describe_error=str)
+        self.addCleanup(self.controller.close)
+        self.app = AccentApp(self.controller, title="Fixture Book")
+        async with self.app.run_test(size=(160, 45)) as pilot:
+            await answer_first_plan(self.app, pilot)
+            await self.settle(pilot)
+            await pilot.press("e")
+            await pilot.pause()
+            self.assertIsInstance(self.app.screen, TextEditScreen)
+            editor = self.app.screen.query_one("#editor", TextArea)
+            self.assertEqual(editor.text, "Harbor folk sound Irish\nfollow the series")
+            editor.text = "Harbor folk sound Irish"
+            await pilot.press("ctrl+s")
+            await pilot.pause()
+            self.assertEqual(self.planner.guidance(), "Harbor folk sound Irish")
+            self.planner.save()
+            self.assertEqual(guidance(self.case.bundle, self.case.config), "Harbor folk sound Irish")
 
     async def test_instructions_typed_before_the_first_plan_shape_it_and_escape_asks_nothing(self):
         async with self.app.run_test(size=(160, 45)) as pilot:
