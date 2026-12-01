@@ -5,7 +5,8 @@ Opened by ``speaker_decisions.prompt_speaker_decisions`` inside the run shell
 around the passage scrolls on the left, every voice in its own colour (the
 colours ``review-ui`` uses), and the passage itself highlighted in the middle;
 the menu on the right lists the likely speakers with their reasons, then
-every voice, then the other choices, including Back (``B``) to the previous
+the groups heard together earlier in the chapter (``view["groups"]``, one
+choice each), then every voice, then the other choices, including Back (``B``) to the previous
 passage when the view has one, to change an answer given by mistake. It
 dismisses with the answer ``prompt_speaker_decisions`` expects; nothing here
 changes the book.
@@ -262,7 +263,7 @@ class SpeakerScreen(Dialog):
                                   + view["later"] + "."), id="speaker-later")
 
     def _options(self, text):
-        """Menu entries: likely speakers (numbered), every voice, then the other choices."""
+        """Menu entries: likely speakers (numbered), groups heard earlier, every voice, then the other choices."""
         words = text.casefold().split()
 
         def matches(label):
@@ -283,6 +284,21 @@ class SpeakerScreen(Dialog):
             if row["reason"]:
                 label.append("\n   " + row["reason"], style="dim")
             options.append(Option(label, id=f"role:{row['role_id']}"))
+        # Groups heard together earlier in the chapter, nearest first: one choice assigns them all.
+        groups = [(index, group) for index, group in enumerate(self.view.get("groups") or [])
+                  if matches(group["label"])]
+        if groups and not words:
+            options.append(Option(Text("Heard together earlier in this chapter", style="bold"), disabled=True))
+        for index, group in groups:
+            label = Text()
+            for position, role_id in enumerate(group["roles"]):
+                if position:
+                    label.append(" & ")
+                label.append_text(self._voice_label(role_id, (self.view.get("names") or {}).get(role_id, role_id)))
+            since = group["since"]
+            label.append("  together, " + ("this paragraph" if since == 0
+                                           else f"{since} paragraph{'s' if since != 1 else ''} back"), style="dim")
+            options.append(Option(label, id=f"group:{index}"))
         # Every other voice, the ones heard most recently before the passage first (``since``).
         others = sorted((role for role in self.view["roles"] if role["role_id"] not in suggested
                          and matches(role["label"])),
@@ -383,6 +399,8 @@ class SpeakerScreen(Dialog):
         kind, _, value = identifier.partition(":")
         if kind == "role":
             self.dismiss({"action": "assign", "roles": [value]})
+        elif kind == "group":
+            self.dismiss({"action": "assign", "roles": list(self.view["groups"][int(value)]["roles"])})
         else:
             getattr(self, f"action_{value}")()
 
