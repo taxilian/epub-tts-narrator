@@ -1680,13 +1680,15 @@ class CastingSession:
         conflict = description_conflict(prompt, character_notes(self.bundle, self.config).get(voice_id))
         if conflict:
             self.notify(str(conflict))
-        # The voice is designed with the accent its lines will be cued with, so the recording and the cue agree.
-        from .speech_traits import accent_cues, with_accent
-        accented = with_accent(prompt, accent_cues(self.bundle, self.config, store=self.store).get(voice_id, ""))
-        # A description already at the length limit is designed as written; the cue still opens every line.
-        prompt = accented if len(accented) <= MAX_PROMPT_CHARACTERS else prompt
         text = _validate_text(draft["reference_text"], "Sample text", MAX_REFERENCE_CHARACTERS)
         engine, designer = self._get_engine(), self._get_designer()
+        # The voice is designed with the accent its lines will be cued with, so the recording and the cue agree;
+        # Gemini is asked for a strong one, since a subtle accent is lost when Drama 3 clones its voice.
+        from .speech_traits import accent_cues, with_accent
+        accented = with_accent(prompt, accent_cues(self.bundle, self.config, store=self.store).get(voice_id, ""),
+                               strong=designer_identity(designer).get("engine") == "gemini_voice_design")
+        # A description already at the length limit is designed as written; the cue still opens every line.
+        prompt = accented if len(accented) <= MAX_PROMPT_CHARACTERS else prompt
         # Hosted design receives a description it can accept for any character;
         # the draft keeps the user's own words.
         prompt = designer_prompt(prompt, designer_identity(designer))

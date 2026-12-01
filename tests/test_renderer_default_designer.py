@@ -124,6 +124,23 @@ class DefaultDesignerIntegrationTests(unittest.TestCase):
         self.assertEqual(self.designer.calls, [])
         self.assertEqual(self.factory_calls, [])
 
+    def test_gemini_is_asked_for_a_strong_accent_and_the_local_designer_for_the_chosen_one(self):
+        from epub_tts_narrator.renderer.speech_traits import accent_cues, save_accent
+        session = self.session()
+        save_accent(self.bundle, session.config, "voice_mara", "light Dublin accent")
+        session.ensure_ready("voice_mara")
+        self.assertIn("strong Dublin accent", self.designer.calls[-1]["prompt"],
+                      "a subtle accent in a designed voice is lost when it is cloned")
+        self.assertNotIn("light Dublin", self.designer.calls[-1]["prompt"])
+        self.assertEqual(accent_cues(self.bundle, session.config)["voice_mara"], "light Dublin accent",
+                         "the cue every line opens with stays as chosen")
+        self.config["gemini"]["api_key"] = None
+        local = CastingSession(self.bundle, self.config, engine_factory=lambda _: self.engine,
+                               verifier_factory=lambda *_args, **_kwargs: self.verifier, notify=lambda _: None)
+        self.addCleanup(local.close)
+        local.regenerate("voice_mara")
+        self.assertIn("light Dublin accent", self.engine.calls[-1]["prompt"])
+
     def test_gemini_failure_does_not_silently_create_a_local_voice(self):
         self.designer.error = RuntimeError("Gemini API unavailable")
         session = self.session()

@@ -259,7 +259,26 @@ def trait_accent(traits, terms=frozenset()):
     return suggest_accent(traits, terms)
 
 
-def with_accent(description, cue, terms=frozenset()):
+# Words saying how strong an accent is; a hosted design is asked for a strong one instead.
+_ACCENT_STRENGTH = re.compile(
+    r"^(?:(?:a\s+)?(?:hint|trace|touch|suggestion)\s+of\s+(?:an?\s+)?|(?:very|quite|rather|slightly|somewhat)\s+"
+    r"|(?:light|slight|faint|mild|soft|subtle|gentle|heavy|thick|broad|strong|pronounced|marked|noticeable|"
+    r"unmistakable|distinct)\s+)+", re.IGNORECASE)
+
+
+def strong_accent(cue):
+    """The cue as a strong accent ("light Dublin accent" -> "strong Dublin accent").
+
+    Gemini designs a voice that Drama 3 then clones; a subtle accent in the design is lost in
+    the cloning, so a designed voice is always asked for a strong one.
+    """
+    if not cue:
+        return cue
+    rest = _ACCENT_STRENGTH.sub("", cue.strip()).strip()
+    return f"strong {rest or cue.strip()}"
+
+
+def with_accent(description, cue, terms=frozenset(), *, strong=False):
     """A voice description that names ``cue`` as its accent, for designing the voice.
 
     An accent the description already names is replaced by the cue, so the
@@ -268,10 +287,12 @@ def with_accent(description, cue, terms=frozenset()):
     often drop an accent named only at the end (ElevenLabs' guide: state it
     "in the first sentence to prevent drift"), so "Speaks with a … accent."
     opens a description whose first sentence does not name it. The cue itself
-    already passed the real-accent rules.
+    already passed the real-accent rules. ``strong``: asked as a strong accent (``strong_accent``).
     """
     if not cue or not isinstance(description, str):
         return description
+    if strong:
+        cue = strong_accent(cue)
     named = suggest_accent(description, terms)
     if named and named.casefold() != cue.casefold():
         index = description.casefold().rfind(named.casefold())

@@ -193,6 +193,24 @@ class DesignTests(unittest.TestCase):
                 self.assertEqual(with_accent(description, cue), expected)
 
 
+class StrongAccentTests(unittest.TestCase):
+    def test_a_designed_voice_is_asked_for_a_strong_accent_whatever_strength_the_cue_names(self):
+        from epub_tts_narrator.renderer.speech_traits import strong_accent, with_accent
+        for cue, expected in (("light Dublin accent", "strong Dublin accent"),
+                              ("heavy Brooklyn accent", "strong Brooklyn accent"),
+                              ("Irish accent", "strong Irish accent"),
+                              ("a hint of a Welsh accent", "strong Welsh accent"),
+                              ("very slight lilting Irish accent", "strong lilting Irish accent"),
+                              ("Strong Dublin accent", "strong Dublin accent")):
+            with self.subTest(cue=cue):
+                self.assertEqual(strong_accent(cue), expected)
+        self.assertEqual(with_accent("Low husky voice, unhurried", "light Irish accent", strong=True),
+                         "Speaks with a strong Irish accent. Low husky voice, unhurried")
+        self.assertEqual(with_accent("Rough voice with a thick Welsh accent", "Welsh accent", strong=True),
+                         "Rough voice with a strong Welsh accent")
+        self.assertEqual(with_accent("Bright voice.", "", strong=True), "Bright voice.")
+
+
 class AccentInheritanceTests(unittest.TestCase):
     make_book = test_book_context.BookContextTests.make_book
 

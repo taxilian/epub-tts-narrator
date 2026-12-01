@@ -1695,7 +1695,8 @@ def ensure_voice(store, voice_id, profile, engine, verifier, config, work, *, no
         if isinstance(bundle, dict) and {"directory", "cast", "source"} <= set(bundle):
             # Designed with the accent its lines will be cued with, so the recording and the cue agree.
             from .speech_traits import accent_cues, with_accent
-            prompt = with_accent(prompt, accent_cues(bundle, config, store=store).get(requested_id, ""))
+            prompt = with_accent(prompt, accent_cues(bundle, config, store=store).get(requested_id, ""),
+                                 strong=designer_identity(source).get("engine") == "gemini_voice_design")
         prompt = designer_prompt(prompt, designer_identity(source))
         request = {"kind": "create_voice", "engine": engine.identity, "designer": designer_identity(source),
                    "series_id": store.series_id, "voice_id": voice_id, "profile": profile,
