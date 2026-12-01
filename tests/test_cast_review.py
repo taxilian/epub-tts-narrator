@@ -135,6 +135,27 @@ class CastReviewTests(AttributionCLIHarness):
         self.assertNotIn("[M] merge them", output)
         self.assertNotIn("cast_review_same_person", client.modes())
 
+    def test_a_pair_kept_apart_in_an_earlier_book_is_not_asked_about_again(self):
+        # The earlier book kept Mara and Mara Vell apart under other IDs; this book's entries carry those names.
+        self.make_book(risk=False, prepare=renamed("Mara Vell"))
+        earlier = self.root / "earlier"
+        earlier.mkdir()
+        cast_review.keep_apart(earlier, "series_char_a", "series_char_b", ["Mara Vell", "MARA"])
+        with patch("epub_tts_narrator.analysis_directory.continuation_directories", return_value=[earlier]):
+            self.assertEqual(len(cast_review.kept_apart_records(self.book)), 1)
+            client = ReviewClient()
+            changed, output = self.review(client, voiced={"Mara"}, interactive=True)
+        self.assertFalse(changed)
+        self.assertNotIn("cast_review_same_person", client.modes())
+        self.assertEqual(len(self.cast()), 2)
+
+    def test_names_kept_apart_match_either_way_round_and_by_alias(self):
+        pairs = cast_review.apart_names([{"pair": ["a", "b"], "names": ["Beltira", "Belkira"]},
+                                         {"pair": ["c", "d"], "names": ["Only One"]}])
+        self.assertEqual(len(pairs), 1)
+        self.assertTrue(cast_review.apart_by_name({"belkira"}, {"the twin", "beltira"}, pairs))
+        self.assertFalse(cast_review.apart_by_name({"belkira"}, {"belgarath"}, pairs))
+
     def test_a_later_name_in_a_persons_notes_is_asked_about_even_when_the_text_does_not_say(self):
         self.make_book(risk=False, prepare=renamed("the cowled shadow"))
         notes = {"the cowled shadow": {"names": ["Mara"]}}

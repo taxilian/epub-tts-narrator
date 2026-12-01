@@ -1077,6 +1077,30 @@ class NarratedAnalyzeTests(unittest.TestCase):
         self.assertEqual(document["provenance"]["narrator_read"]["hints"],
                          {"cast": "Jon and Mara are siblings.", "attribution": "Elsie often speaks from offstage."})
 
+    def test_entries_carrying_names_a_person_kept_apart_are_never_merged(self):
+        from epub_tts_narrator.narrator_read import check_duplicates, duplicate_candidates
+        from epub_tts_narrator.narrator_ledger import new_ledger
+        ledger = new_ledger([])
+        ledger["characters"] = [
+            {"id": "1", "name": "Mara", "aliases": [], "series": None, "seen": True, "merged": []},
+            {"id": "2", "name": "Mara Vell", "aliases": [], "series": None, "seen": True, "merged": []}]
+        self.assertEqual(duplicate_candidates(ledger), [("2", "1")])
+        client = NarratorClient()
+        result = check_duplicates(self.source, None, None, ledger, {}, {},
+                                  kept_apart=[(frozenset({"mara"}), frozenset({"mara vell"}))])
+        self.assertEqual(result[3], [], "not asked, not merged")
+        self.assertEqual(client.calls, [])
+        # A merge the prep read made between those names is split back without asking.
+        from epub_tts_narrator.narrator_ledger import merge
+        from epub_tts_narrator.narrator_read import check_merges
+        for row in ledger["characters"]:
+            row.update(voice=[], first=None)
+        merge(ledger, "2", "1", {"block_id": self.source["blocks"][0]["id"], "quote": "x"})
+        merged, outcomes = check_merges(self.source, None, None, ledger,
+                                        kept_apart=[(frozenset({"mara"}), frozenset({"mara vell"}))])
+        self.assertEqual(outcomes, [{"from": "2", "into": "1", "verdict": "kept_apart"}])
+        self.assertEqual(sorted(row["name"] for row in merged["characters"]), ["Mara", "Mara Vell"])
+
     def test_a_persons_series_notes_reach_the_read_by_topic(self):
         from epub_tts_narrator.series_notes_prompts import KNOWLEDGE, PERFORMANCE
 

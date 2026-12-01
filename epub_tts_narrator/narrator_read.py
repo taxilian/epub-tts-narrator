@@ -307,8 +307,18 @@ def prep_read(source, requests, meter, ledger, *, window_chars=PREP_WINDOW_CHARS
     return recheck_aliases(ledger), len(windows)
 
 
-def check_merges(source, requests, meter, ledger, *, workers=1, progress=lambda message: None):
-    """One batched yes/no check of prep merges; rejected or uncertain merges are split back."""
+def _entry_names(row):
+    from .character_merge import name_key
+    return {name_key(name) for name in [row["name"], *row["aliases"]] if name.strip()}
+
+
+def check_merges(source, requests, meter, ledger, *, workers=1, progress=lambda message: None, kept_apart=()):
+    """One batched yes/no check of prep merges; rejected or uncertain merges are split back.
+
+    ``kept_apart`` (``cast_review.apart_names``): names a person kept apart in this series; a merge joining
+    them is split back without asking.
+    """
+    from .cast_review import apart_by_name
     applied = [row for row in ledger["merges"] if row["status"] == "applied"]
     # A merge into an entry that was itself merged later (A into B, then B into C)
     # is covered by the later merge's check; only merges whose result still
@@ -316,8 +326,21 @@ def check_merges(source, requests, meter, ledger, *, workers=1, progress=lambda 
     superseded = [row for row in applied if character(ledger, row["into"]) is None
                   or not any(item["id"] == row["from"] for item in character(ledger, row["into"])["merged"])]
     applied = [row for row in applied if row not in superseded]
+    refused = []
+    for row in applied:
+        target = character(ledger, row["into"])
+        snapshot = next(item for item in target["merged"] if item["id"] == row["from"])
+        rest = dict(target, aliases=[alias for alias in target["aliases"]
+                                     if alias not in {snapshot["name"], *snapshot["aliases"]}])
+        if kept_apart and apart_by_name(_entry_names(snapshot), _entry_names(rest), kept_apart):
+            refused.append(row)
+    for row in refused:
+        ledger = undo_merge(ledger, row["from"], row["into"])
+    applied = [row for row in applied if row not in refused]
+    kept_outcomes = [{"from": row["from"], "into": row["into"], "verdict": "kept_apart"} for row in refused]
     if not applied:
-        return ledger, [{"from": row["from"], "into": row["into"], "verdict": "superseded"} for row in superseded]
+        return ledger, kept_outcomes + [{"from": row["from"], "into": row["into"], "verdict": "superseded"}
+                                        for row in superseded]
     numbers = _numbers(source)
     positions = {block["id"]: index for index, block in enumerate(source["blocks"])}
     items = []
@@ -369,7 +392,7 @@ def check_merges(source, requests, meter, ledger, *, workers=1, progress=lambda 
         if verdict != "y":
             ledger = undo_merge(ledger, row["from"], row["into"])
     outcomes += [{"from": row["from"], "into": row["into"], "verdict": "superseded"} for row in superseded]
-    return ledger, outcomes
+    return ledger, kept_outcomes + outcomes
 
 
 def alias_conflicts(source, ledger, *, limit=2):
@@ -490,9 +513,12 @@ def duplicate_candidates(ledger):
 
 
 def check_duplicates(source, requests, meter, ledger, labels, extras, spans=(), *, workers=1,
-                     progress=lambda message: None):
-    """Batched same-person check for name-overlapping entries; merge only on "y"."""
-    pairs = duplicate_candidates(ledger)
+                     progress=lambda message: None, kept_apart=()):
+    """Batched same-person check for name-overlapping entries; merge only on "y". Entries carrying names a
+    person kept apart (``kept_apart``) are not asked about."""
+    from .cast_review import apart_by_name
+    pairs = [pair for pair in duplicate_candidates(ledger) if not (kept_apart and apart_by_name(
+        _entry_names(character(ledger, pair[0])), _entry_names(character(ledger, pair[1])), kept_apart))]
     if not pairs:
         return ledger, labels, extras, []
     numbers = _numbers(source)
@@ -2169,7 +2195,8 @@ def build_segments(source, cast, spans, labels, extras, ledger, notes=(), stats=
 def narrated_analyze(source, client, cache_dir, *, series_registry=None, policy=None, workers=1,
                      repair_attempts=1, max_request_chars=200000, prep_window_chars=PREP_WINDOW_CHARS,
                      markup_chars=MARKUP_CHARS, cast_notes="", attribution_notes="", character_notes=None,
-                     series_notes=None, progress=lambda message: None, meter_callback=lambda fraction, stage: None):
+                     series_notes=None, kept_apart=(), progress=lambda message: None,
+                     meter_callback=lambda fraction, stage: None):
     """Run the experimental narrator read and return a validated analysis document.
 
     ``cast_notes`` and ``attribution_notes`` are optional operator notes (the
@@ -2179,6 +2206,8 @@ def narrated_analyze(source, client, cache_dir, *, series_registry=None, policy=
     (``renderer/character_notes.series_character_notes``), shown with each one.
     ``series_notes`` are a person's series notes in effect for the book (``[(text, topics)]``,
     ``series_notes.for_read``), sent by topic as ``series_notes`` (``SERIES_NOTE_TOPICS``).
+    ``kept_apart`` are the names of characters a person kept apart in the series
+    (``cast_review.apart_names``): the identity checks never merge entries carrying them.
     """
     from .contracts import readiness
     from .narration_boundaries import repair_narration_boundaries
@@ -2213,7 +2242,7 @@ def narrated_analyze(source, client, cache_dir, *, series_registry=None, policy=
         ledger, windows = stage("prep", 0.0, lambda: prep_read(source, requests, meter, ledger,
                                                                  window_chars=prep_window_chars, progress=progress))
         ledger, merge_outcomes = stage("identity_check", 0.35, lambda: check_merges(
-            source, requests, meter, ledger, workers=workers, progress=progress))
+            source, requests, meter, ledger, workers=workers, progress=progress, kept_apart=kept_apart))
         ledger, alias_outcomes = stage("identity_check", 0.37, lambda: check_aliases(
             source, requests, meter, ledger, workers=workers, progress=progress))
         if any(claim[1] == "first" for claim in ledger["narration"].get("claims") or []):
@@ -2224,7 +2253,8 @@ def narrated_analyze(source, client, cache_dir, *, series_registry=None, policy=
             group_chars=markup_chars, progress=progress))
         ledger, new_speakers = add_new_speakers(ledger, labels, extras)
         ledger, labels, extras, duplicate_outcomes = stage("identity_check", 0.65, lambda: check_duplicates(
-            source, requests, meter, ledger, labels, extras, spans, workers=workers, progress=progress))
+            source, requests, meter, ledger, labels, extras, spans, workers=workers, progress=progress,
+            kept_apart=kept_apart))
         ledger, series_outcomes = stage("identity_check", 0.7, lambda: check_series(
             source, requests, meter, ledger, labels, spans, workers=workers, progress=progress))
         labels, verify_stats = stage("verify", 0.75, lambda: verify(

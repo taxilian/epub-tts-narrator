@@ -225,6 +225,45 @@ class NarratorReviewTests(AttributionCLIHarness):
         self.assertFalse(changed)
         self.assertEqual((self.book / "manifest.json").read_bytes(), manifest)
 
+    def test_a_book_after_one_read_by_point_of_view_is_read_the_same_way_unless_a_person_keeps_one_narrator(self):
+        # The narration style is a series choice: no notes needed in the next book.
+        self.make_book(risk=False, prepare=two_scenes)
+        manifest = (self.book / "manifest.json").read_bytes()
+        with patch.object(narrator_review, "book_style", return_value="point_of_view"), \
+                patch("epub_tts_narrator.analysis_directory.continuation_directories",
+                      return_value=[self.root / "earlier"]), \
+                patch("epub_tts_narrator.series_notes.book", return_value={"title": "The Earlier Book"}):
+            client = PointOfViewClient()
+            changed, output = self.review(client, instructions=None, answer="l\n")
+            self.assertFalse(changed)
+            self.assertIn("The Earlier Book, the book before this one, reads its narration by point-of-view", output)
+            self.assertTrue(client.calls, "the book's own parts are read")
+            self.assertEqual((self.book / "manifest.json").read_bytes(), manifest)
+            # Kept to one narrator: remembered, not asked again, and the next book follows this one.
+            self.assertTrue(narrator_review.kept_one_narrator(self.book))
+            client = PointOfViewClient()
+            self.assertFalse(self.review(client, instructions=None)[0])
+            self.assertEqual(client.calls, [])
+        self.assertEqual(narrator_review.book_style(self.book), "single")
+        (self.book / narrator_review.STYLE_FILENAME).unlink()
+        with patch.object(narrator_review, "book_style", return_value="point_of_view"), \
+                patch("epub_tts_narrator.analysis_directory.continuation_directories",
+                      return_value=[self.root / "earlier"]), \
+                patch("epub_tts_narrator.series_notes.book", return_value={"title": "The Earlier Book"}):
+            changed, output = self.review(PointOfViewClient(), instructions=None)
+        self.assertTrue(changed, output)
+        self.assertEqual(self.analysis()["provenance"]["narrator_review"]["kind"], "point_of_view")
+        self.assertEqual(narrator_review.book_style(self.book), "point_of_view")
+
+    def test_a_book_after_one_with_a_single_narrator_needs_notes_for_point_of_view(self):
+        self.make_book(risk=False, prepare=two_scenes)
+        with patch.object(narrator_review, "book_style", return_value="single"), \
+                patch("epub_tts_narrator.analysis_directory.continuation_directories",
+                      return_value=[self.root / "earlier"]):
+            client = PointOfViewClient()
+            self.assertFalse(self.review(client, instructions=None)[0])
+        self.assertEqual(client.calls, [])
+
     def test_in_the_run_shell_the_sections_and_readers_have_their_own_screen(self):
         self.make_book(risk=False, prepare=two_scenes)
         manifest = (self.book / "manifest.json").read_bytes()

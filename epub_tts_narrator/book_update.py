@@ -1210,13 +1210,15 @@ def update_book(directory, source, *, config, input_path=None, client_factory, s
             elif strategy == "narrator":
                 from .narrator_read import narrated_analyze, settings_notes
                 from .series_notes import for_read
+                from .cast_review import apart_names, kept_apart_records
                 from .renderer.character_notes import series_character_notes
                 analyzed = narrated_analyze(
                     delta, client, model_cache, series_registry=deepcopy(registry),
                     policy=config["performance_policy"], workers=settings["attribution_workers"],
                     repair_attempts=settings["repair_attempts"], max_request_chars=settings["max_request_chars"],
                     progress=progress, character_notes=series_character_notes(directory, config_path, warn=log),
-                    series_notes=for_read(directory), **settings_notes(settings))
+                    series_notes=for_read(directory), kept_apart=apart_names(kept_apart_records(directory)),
+                    **settings_notes(settings))
             else:
                 analyzed = analyze(
                     delta, client, model_cache, chunk_chars=settings["chunk_chars"],

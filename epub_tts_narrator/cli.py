@@ -565,11 +565,11 @@ def main(argv=None, *, in_shell=False):
             # Each check is announced in the log and the status lines ("Check 3 of 10: ...").
             from .author_review import needs_author, review_author
             from .chapter_titles import review_chapter_titles, unhelpful
-            from .narrator_review import first_person
+            from .narrator_review import first_person, inherits_point_of_view
             planned = [*(["author"] if needs_author(original) else []),
                        *(["chapter-titles"] if unhelpful(original) else []), "splits", "cast", "names", *(["character-splits"] if notes("character-splits") else []), "genders",
                        *(["narrators"] if notes("narrators") or original["provenance"].get("narrator_review")
-                         or first_person(original) else []),
+                         or first_person(original) or inherits_point_of_view(directory, original) else []),
                        "groups", "joint-lines", "attribution", "known-speakers", "directions"]
             labels = {"author": "who wrote the book (its EPUB names no author)",
                       "chapter-titles": "chapters whose title does not name them",
@@ -1092,6 +1092,7 @@ def main(argv=None, *, in_shell=False):
                     if args.strategy == "narrator":
                         from .narrator_read import narrated_analyze, settings_notes
                         from .series_notes import for_read as series_notes_for_read
+                        from .cast_review import apart_names, kept_apart_records
                         known = {}
                         if args.continue_from is not None:
                             # A person's notes about the earlier books' characters go with them.
@@ -1106,6 +1107,8 @@ def main(argv=None, *, in_shell=False):
                             meter_callback=stream_console.set_progress, character_notes=known,
                             series_notes=(series_notes_for_read(args.continue_from.resolve(), new_book=True)
                                           if args.continue_from is not None else None),
+                            kept_apart=(apart_names(kept_apart_records(args.continue_from.resolve()))
+                                        if args.continue_from is not None else ()),
                             **settings_notes(settings))
                     else:
                         document = analyze(source, client, model_cache, chunk_chars=settings["chunk_chars"],

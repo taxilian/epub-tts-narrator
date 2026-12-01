@@ -89,7 +89,7 @@ def validate_book_paths(bundle, config):
                   "cast.json", "review.json", "scripts", "voice-aliases.json", ".voice-aliases.lock",
                   "voice-traits.json", ".voice-traits.lock", "voice-clips.json", ".voice-clips.lock",
                   "character-notes.json", ".character-notes.lock",
-                  "series-notes.json", "series-notes-checks.json", ".series-notes.lock",
+                  "series-notes.json", "series-notes-checks.json", ".series-notes.lock", "narration-style.json",
                   "pronunciations.json", ".pronunciations.lock",
                   "source-epub.json",
                   ".audio-render.lock", ".analysis-update.lock")]

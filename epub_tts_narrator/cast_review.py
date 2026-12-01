@@ -376,6 +376,37 @@ def kept_apart(directory):
     return {_key(*row["pair"]) for row in record.get("kept_apart", [])}
 
 
+def kept_apart_records(directory):
+    """Every pair a person kept apart in this book or an earlier book of its series: ``[{"pair", "names"}]``.
+
+    A keep-apart answer is a series decision (``SERIES_NOTES.md`` §7): a later book does not ask again about
+    the same characters, matched by their IDs or by the names they were kept apart under (``apart_by_name``).
+    """
+    from .analysis_directory import continuation_directories
+    found = []
+    for path in [Path(directory), *continuation_directories(directory)]:
+        file = Path(path) / REVIEW_FILENAME
+        if file.is_file() and not file.is_symlink():
+            found += [row for row in json.loads(file.read_text(encoding="utf-8")).get("kept_apart", [])
+                      if isinstance(row, dict) and isinstance(row.get("pair"), list) and len(row["pair"]) == 2]
+    return found
+
+
+def apart_names(records):
+    """``[(names, names)]``: the normalized names each kept-apart pair was kept apart under."""
+    from .character_merge import name_key
+    return [tuple(frozenset({name_key(row["names"][index])}) for index in (0, 1)) for row in records
+            if isinstance(row.get("names"), list) and len(row["names"]) == 2
+            and all(isinstance(name, str) and name.strip() for name in row["names"])]
+
+
+def apart_by_name(names_a, names_b, pairs):
+    """True when entries named ``names_a`` and ``names_b`` (normalized) carry the names of a kept-apart pair."""
+    names_a, names_b = set(names_a), set(names_b)
+    return any((names_a & first and names_b & second) or (names_a & second and names_b & first)
+               for first, second in pairs)
+
+
 def keep_apart(directory, a, b, names):
     path = Path(directory) / REVIEW_FILENAME
     record = {"version": 1, "kept_apart": []}
@@ -474,8 +505,17 @@ def review_cast(directory, config, config_path, client_factory, progress, *, int
             print(f"Cast review: your notes say {names_[a]} and {names_[b]} are different people; "
                   f"they are not merged.")
     pairs = list(dict.fromkeys([*overlap_pairs(document, earlier), *nominated, *from_notes]))
-    apart = kept_apart(directory) | said_apart
-    pairs = [pair for pair in pairs if _key(*pair) not in apart and not (pair[0] in earlier and pair[1] in earlier)]
+    records = kept_apart_records(directory)
+    apart = {_key(*row["pair"]) for row in records} | said_apart
+    by_name = apart_names(records)
+    from .character_merge import name_key
+    rows = {row["id"]: row for row in document["cast"]["characters"]}
+
+    def kept(a, b):
+        return _key(a, b) in apart or apart_by_name(
+            *({name_key(name) for name in [rows[entry]["name"], *rows[entry].get("aliases", [])]} for entry in (a, b)),
+            by_name)
+    pairs = [pair for pair in pairs if not kept(*pair) and not (pair[0] in earlier and pair[1] in earlier)]
     unique = list({_key(*pair): pair for pair in pairs}.values())
     verdicts = check_pairs(document, requests, unique, workers=min(5, settings["attribution_workers"]))
     reasons = {_key(*pair): text for pair, text in from_notes.items()}

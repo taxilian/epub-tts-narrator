@@ -18,6 +18,12 @@ Narration is attributed like speech, stretch by stretch with evidence
   (``--instructions``) ask for point-of-view narration
   (``rerun_review_prompts.NARRATOR_NOTES_CHECK``; "?" asks P/K): then the
   same stretches name each part's point-of-view character.
+* The narration style is a series choice (``SERIES_NOTES.md`` §7): a book
+  whose previous book in its series reads narration by point of view does
+  the same, notes or not (``inherits_point_of_view``), its own read finding
+  each part's character. Answering L there keeps one narrator for this book
+  and is remembered (``narration-style.json``), so later books continuing it
+  keep one narrator too.
 
 Headings and narration a person chose keep their reader. Answers from this
 run that change the narration are shown and asked about first (A/L; the run
@@ -79,6 +85,53 @@ def sections(document):
         section["key"] = hashlib.sha256(json.dumps([[block["id"], block["text"]] for block in section["blocks"]],
                                                    ensure_ascii=False).encode()).hexdigest()
     return [section for section in result if section["blocks"]]
+
+
+STYLE_FILENAME = "narration-style.json"
+STYLE_FORMAT = "audiobook-narration-style"
+
+
+def kept_one_narrator(directory):
+    """True when a person kept one narrator for this book instead of an earlier book's point-of-view narration."""
+    path = Path(directory) / STYLE_FILENAME
+    if path.is_symlink() or not path.is_file():
+        return False
+    record = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(record, dict) or record.get("format") != STYLE_FORMAT or record.get("style") != "single":
+        raise ValueError(f"{path} is not a narration style choice")
+    return True
+
+
+def keep_one_narrator(directory, instead_of):
+    path = Path(directory) / STYLE_FILENAME
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(json.dumps({"format": STYLE_FORMAT, "version": 1, "style": "single", "basis": "user",
+                                     "instead_of": instead_of}, indent=2, ensure_ascii=False) + "\n",
+                         encoding="utf-8")
+    temporary.replace(path)
+
+
+def book_style(directory):
+    """"point_of_view", "first_person" or "single": how the saved book at ``directory`` reads its narration."""
+    from .renderer.common import read_json, regular_file
+    if kept_one_narrator(directory):
+        return "single"
+    document = read_json(regular_file(Path(directory) / "analysis.json"))
+    kind = ((document.get("provenance") or {}).get("narrator_review") or {}).get("kind")
+    return kind if kind in {"point_of_view", "first_person"} else "single"
+
+
+def inherits_point_of_view(directory, document):
+    """The previous book's title when this third-person book takes its point-of-view narration, else None."""
+    from .analysis_directory import continuation_directories
+    saved = document["provenance"].get("narrator_review") or {}
+    if first_person(document) or saved.get("kind") == "point_of_view" or kept_one_narrator(directory):
+        return None
+    earlier = continuation_directories(directory)
+    if not earlier or book_style(earlier[0]) != "point_of_view":
+        return None
+    from .series_notes import book
+    return book(earlier[0])["title"]
 
 
 def first_person(document):
@@ -566,7 +619,8 @@ def review_narrators(directory, config, client_factory, progress, *, instruction
     # A first-person book's "I" is a character, so its sections are always checked, notes or not.
     first = first_person(document)
     notes = given or saved.get("notes", "")
-    if not notes and not first:
+    inherited = inherits_point_of_view(directory, document)
+    if not notes and not first and not inherited:
         return False
     if not document["cast"]["characters"]:
         print("Narrator check: the book has no cast characters to narrate.")
@@ -588,7 +642,10 @@ def review_narrators(directory, config, client_factory, progress, *, instruction
                                       repair_attempts=settings["repair_attempts"],
                                       max_request_chars=settings["max_request_chars"], progress=progress)
         return requests
-    if given and given != saved.get("notes") and not first:
+    if inherited:
+        print(f"Narrator check: {inherited}, the book before this one, reads its narration by point-of-view "
+              "characters, so this book does too; answer L to keep one narrator here (that is remembered).")
+    elif given and given != saved.get("notes") and not first:
         # New notes start the check only when they ask for point-of-view narrators.
         verdict = notes_ask_for_narrators(model_requests(), given)
         wanted_narrators = verdict == "y" or (verdict == "?" and interactive and _ask_wanted(given))
@@ -672,6 +729,10 @@ def review_narrators(directory, config, client_factory, progress, *, instruction
     if answered and changes and _decide(document, revised, rows, notes, first=first,
                                         main=(names.get(current), names.get(main)) if first and main != current else None) != "a":
         print("Narrator check: the narration was left as it is.")
+        if inherited:
+            keep_one_narrator(directory, inherited)
+            print(f"Narrator check: this book keeps one narrator instead of following {inherited}; later books "
+                  "continuing it do too.")
         return False
     revised["provenance"]["narrator_review"] = record
     directories = related_directories([directory])
