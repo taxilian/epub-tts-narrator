@@ -217,7 +217,7 @@ def apply_names(document, run, *, workers=1, progress=lambda message: None):
     return document, named
 
 
-def review_names(directory, config, client_factory, progress, *, recheck_cache=None):
+def review_names(directory, config, client_factory, progress, *, recheck_cache=None, notes=None):
     """``analyze BOOK``: rename entries listed under a description to the personal name the book gives; True when saved."""
     from .analysis_directory import _completed_directory
     from .analysis_progress import analysis_cache_directory
@@ -239,7 +239,8 @@ def review_names(directory, config, client_factory, progress, *, recheck_cache=N
     requests = CachedRequests(client, recheck_cache or analysis_cache_directory(directory, settings["cache_dir"]),
                               repair_attempts=settings["repair_attempts"],
                               max_request_chars=settings["max_request_chars"], progress=progress)
-    found = find_names(document, requests.run, workers=min(5, settings["attribution_workers"]))
+    from .series_notes_prompts import noted
+    found = find_names(document, noted(requests.run, notes), workers=min(5, settings["attribution_workers"]))
     changed = False
     for character_id, (name, quote) in found.items():
         old = next(row["name"] for row in document["cast"]["characters"] if row["id"] == character_id)

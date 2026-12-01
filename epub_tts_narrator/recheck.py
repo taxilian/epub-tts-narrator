@@ -37,6 +37,11 @@ class Recheck:
     def __init__(self, base, run_id, done=()):
         self.base, self.run_id, self.done = Path(base), run_id, list(done)
 
+    def want(self, steps):
+        """Ask ``steps`` again in this recheck (a person's changed series notes concern them)."""
+        self.done = [step for step in self.done if step not in steps]
+        self._save()
+
     @property
     def path(self):
         return self.base / FILENAME
@@ -90,9 +95,9 @@ def pending(directory, settings):
     return Recheck(base, record["run_id"], [step for step in record["done"] if step in STEPS])
 
 
-def start(directory, settings):
-    """A new recheck of this book (saved at once, so an interruption resumes it)."""
-    recheck = Recheck(_base(directory, settings), uuid.uuid4().hex)
+def start(directory, settings, steps=STEPS):
+    """A new recheck of this book's ``steps`` (saved at once, so an interruption resumes it)."""
+    recheck = Recheck(_base(directory, settings), uuid.uuid4().hex, [step for step in STEPS if step not in steps])
     recheck._save()
     return recheck
 

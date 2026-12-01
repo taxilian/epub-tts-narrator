@@ -224,8 +224,11 @@ def summary(directory, *, books=None):
         counts.setdefault(note["book"]["title"], 0)
         counts[note["book"]["title"]] += 1
     shown = ", ".join(f"{title}: {count}" for title, count in counts.items())
+    earlier = stale(directory, books=books)
     return (f"Series notes in effect: {len(notes)} ({shown}); "
-            f"epub-tts-narrator notes {Path(directory).name} lists and edits them.")
+            f"epub-tts-narrator notes {Path(directory).name} lists and edits them."
+            + (" Made under earlier notes: " + ", ".join(PARAGRAPH_STEPS[step] for step in earlier)
+               + " (c on that screen checks them again)." if earlier else ""))
 
 
 def announce(directory, write=print):
@@ -455,3 +458,182 @@ def print_notes(directory, write=print):
         write(f"{number}. [{source}; {scope}; {topics}]")
         for line in note["text"].splitlines():
             write(f"   {line}")
+
+
+# Notes given to the checks -------------------------------------------------
+#
+# Each rerun check of ``analyze BOOK`` (and ``verify-attribution`` /
+# ``refresh-directions``) receives the notes in effect whose topics it
+# concerns, with any instructions typed for that run only. The checks that
+# look at the whole cast each run (cast, names, genders, groups, joint lines,
+# known speakers) use changed notes on their next run; the paragraph checks
+# (speakers, directions) check only paragraphs not yet checked, so after notes
+# change a person is asked whether every paragraph should be checked again
+# under them (``stale``, ``mark_due``). ``series-notes-checks.json`` records
+# the notes digest each paragraph check last covered the whole book under.
+
+# The rerun checks and the topics of the notes each receives.
+STEP_TOPICS = {
+    "cast": ("cast",), "names": ("cast",), "character-splits": ("cast",), "genders": ("cast",),
+    "narrators": ("narration",), "group-tags": ("cast",), "joint-lines": ("speakers",),
+    "attribution": ("speakers",), "known-speakers": ("speakers",), "directions": ("delivery",),
+    "verify-attribution": ("speakers",), "refresh-directions": ("delivery",),
+}
+# Checks that look only at paragraphs not checked since they changed: notes that changed after they ran
+# reach every paragraph only when a person asks for it.
+PARAGRAPH_STEPS = {"attribution": "every paragraph's speakers", "directions": "every line's direction"}
+CHECKS_FILENAME = "series-notes-checks.json"
+CHECKS_FORMAT = "audiobook-series-notes-checks"
+
+
+def text_for(directory, topics, *, run=(), books=None):
+    """The notes in effect whose topics meet ``topics``, then ``run`` pieces (``[(text, topics)]``; topics
+    ``None`` reaches every check) meeting them; one string, "" when there are none."""
+    wanted = set(topics)
+    texts = [note["text"] for note in in_effect(directory, books=books) if wanted & set(note["topics"])]
+    texts += [text for text, piece_topics in run if piece_topics is None or wanted & set(piece_topics)]
+    return "\n".join(text.strip() for text in texts if text.strip())
+
+
+def step_notes(directory, step, *, run=(), books=None):
+    """``text_for`` the topics ``step`` receives."""
+    return text_for(directory, STEP_TOPICS[step], run=run, books=books)
+
+
+def digest(text):
+    import hashlib
+    text = (text or "").strip()
+    return hashlib.sha256(text.encode("utf-8")).hexdigest() if text else None
+
+
+def _checks_path(identity):
+    return Path(identity["directory"]) / CHECKS_FILENAME
+
+
+def read_checks(identity):
+    """``{"checked": {step: digest or None}, "due": [step]}`` of the book (empty without a file)."""
+    from .renderer.common import read_json, regular_file
+    path = _checks_path(identity)
+    if not path.exists():
+        return {"checked": {}, "due": []}
+    record = read_json(regular_file(path))
+    if (not isinstance(record, dict) or record.get("format") != CHECKS_FORMAT or record.get("version") != VERSION
+            or record.get("book_id") != identity["book_id"] or not isinstance(record.get("checked"), dict)
+            or not isinstance(record.get("due"), list)
+            or any(step not in PARAGRAPH_STEPS for step in [*record["checked"], *record["due"]])
+            or any(value is not None and not isinstance(value, str) for value in record["checked"].values())):
+        raise ValueError(f"{path} is not this book's record of the notes its checks used")
+    return {"checked": dict(record["checked"]), "due": list(record["due"])}
+
+
+def _change_checks(identity, change):
+    from .renderer.common import write_json
+    from .renderer.run_locks import acquire_directory_lock
+    directory = Path(identity["directory"])
+    try:
+        lock = acquire_directory_lock(directory / LOCK)
+    except FileExistsError as error:
+        raise ValueError(f"The series notes of {identity['title']} are being changed elsewhere; try again when "
+                         "that finishes") from error
+    try:
+        record = read_checks(identity)
+        result = change(record)
+        write_json(_checks_path(identity), {"format": CHECKS_FORMAT, "version": VERSION,
+                                            "book_id": identity["book_id"], "checked": record["checked"],
+                                            "due": record["due"]})
+        return result
+    finally:
+        lock.rmdir()
+
+
+def record_checked(directory, steps):
+    """Remember that ``steps`` (paragraph checks) just covered the whole book under the notes now in effect."""
+    books = series_books(directory)
+    digests = {step: digest(step_notes(directory, step, books=books)) for step in steps if step in PARAGRAPH_STEPS}
+    if not digests or (not any(digests.values()) and not _checks_path(books[-1]).exists()):
+        return  # no file means no notes were in effect
+
+    def change(record):
+        record["checked"].update(digests)
+        record["due"] = [step for step in record["due"] if step not in digests]
+    _change_checks(books[-1], change)
+
+
+def stale(directory, *, books=None):
+    """Paragraph checks of this book last made under other notes than those now in effect, not yet asked for."""
+    books = books or series_books(directory)
+    record = read_checks(books[-1])
+    return [step for step in PARAGRAPH_STEPS if step not in record["due"]
+            and record["checked"].get(step) != digest(step_notes(directory, step, books=books))]
+
+
+def mark_due(directory, steps):
+    """Ask the book's next ``analyze`` to check ``steps`` again over every paragraph."""
+    steps = [step for step in steps if step in PARAGRAPH_STEPS]
+    if steps:
+        _change_checks(book(directory), lambda record: record.update(
+            due=[*record["due"], *(step for step in steps if step not in record["due"])]))
+
+
+def take_due(directory):
+    """The steps a person asked to check again (``mark_due``), now handed to the run; they leave the record."""
+    identity = book(directory)
+    if not _checks_path(identity).exists() or not read_checks(identity)["due"]:
+        return []
+
+    def change(record):
+        due, record["due"] = record["due"], []
+        return due
+    return _change_checks(identity, change)
+
+
+def later_books(directory):
+    """The saved books that continue this one, directly or through others (empty when none can be read)."""
+    from .analysis_revision import related_directories
+    directory = Path(directory).resolve()
+    try:
+        return [path for path in sorted(related_directories([directory])) if path != directory]
+    except (ValueError, OSError):
+        return []
+
+
+def impact(directory):
+    """``[(identity, [step])]``: this book and later ones whose paragraph checks used other notes."""
+    found = []
+    for path in [Path(directory).resolve(), *later_books(directory)]:
+        try:
+            books = series_books(path)
+            steps = stale(path, books=books)
+        except (ValueError, OSError):
+            continue
+        if steps:
+            found.append((books[-1], steps))
+    return found
+
+
+def describe_impact(found):
+    return "; ".join(f"{identity['title']}: " + ", ".join(PARAGRAPH_STEPS[step] for step in steps)
+                     for identity, steps in found)
+
+
+def mark_impact(found):
+    for identity, steps in found:
+        mark_due(identity["directory"], steps)
+
+
+def ask_impact(directory, *, input_fn=input, output=print, this_run=False):
+    """After notes changed: ask whether the paragraph checks they now concern run again; True when marked."""
+    found = impact(directory)
+    if not found:
+        return False
+    output("Checks made before your notes changed: " + describe_impact(found) + ". Without checking again, only "
+           "paragraphs not yet checked use the notes.")
+    when = "this run for this book, the next analyze for the others" if this_run else "on each book's next analyze"
+    try:
+        answer = input_fn(f"Check those again under the notes ({when})? [y/N]: ")
+    except EOFError:
+        return False
+    if (answer or "").strip().casefold()[:1] != "y":
+        return False
+    mark_impact(found)
+    return True

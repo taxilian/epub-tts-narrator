@@ -211,7 +211,7 @@ def _decide(view):
 
 
 def review_joint_lines(directory, config, client_factory, progress, *, interactive=None, reconsider_choices=False,
-                       recheck_cache=None):
+                       recheck_cache=None, notes=None):
     """``analyze BOOK``: give lines the scene's characters say together to all of them; True when saved.
 
     A line a person assigned is only changed when that person says so here, or
@@ -241,7 +241,9 @@ def review_joint_lines(directory, config, client_factory, progress, *, interacti
     requests = CachedRequests(client, recheck_cache or analysis_cache_directory(directory, settings["cache_dir"]),
                               repair_attempts=settings["repair_attempts"],
                               max_request_chars=settings["max_request_chars"], progress=progress)
-    confirmed = check_lines(document, requests, found, workers=min(5, settings["attribution_workers"]))
+    from .series_notes_prompts import noted_requests
+    confirmed = check_lines(document, noted_requests(requests, notes), found,
+                            workers=min(5, settings["attribution_workers"]))
     if not confirmed:
         print("Joint-line check: no flagged line is said by several of the scene's characters.")
         return False

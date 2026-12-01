@@ -101,6 +101,7 @@ class SeriesNotesTests(BookFixture):
         series_notes.add(self.first, "Two.", ["voices"], "series")
         series_notes.add(self.second, "Three.", ["narration"], "series")
         series_notes.add(self.third, "Four.", ["delivery"], "book")
+        series_notes.record_checked(self.third, ["directions"])
         series_notes.announce(self.third, lines.append)
         self.assertEqual(lines, ["Series notes in effect: 4 (Journey 1: 2, Journey 2: 1, Journey 3: 1); "
                                  "epub-tts-narrator notes book-03 lists and edits them."])

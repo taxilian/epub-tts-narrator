@@ -49,6 +49,11 @@ class NotesAppTests(unittest.IsolatedAsyncioTestCase):
             await self.choose(app, pilot, MultiChoiceScreen, ["speakers"])
             await self.choose(app, pilot, ChoiceScreen, "series")
             self.assertEqual(self.texts(self.third), ["System text is read by the ship's AI."])
+            # A speakers note is new to the speaker checks of this book and the later one: asked once.
+            self.assertIsInstance(app.screen, ConfirmScreen)
+            self.assertIn("Journey 2: every paragraph's speakers; Journey 3", str(app.screen.message))
+            await pilot.press("n")
+            await pilot.pause()
             self.assertEqual(app.query_one("#notes", DataTable).row_count, 1)
             self.assertIn("Topics: speakers", str(app.query_one("#detail").render()))
             await pilot.press("n")
@@ -109,6 +114,25 @@ class NotesAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.texts(self.third), ["Fae here sound Welsh."])
             self.assertEqual(series_notes.read(series_notes.book(self.third))["retired"],
                              [{"note": note_id, "reason": "Later books change this."}])
+
+    async def test_c_asks_the_next_analyze_of_each_book_to_check_again_under_the_notes(self):
+        series_notes.add(self.first, "The twins take turns.", ["speakers"], "series")
+        series_notes.record_checked(self.third, ["attribution"])
+        app = self.app(self.second)
+        async with app.run_test(size=(160, 40)) as pilot:
+            await pilot.press("c")
+            await pilot.pause()
+            self.assertIsInstance(app.screen, ConfirmScreen)
+            self.assertIn("Journey 2: every paragraph's speakers", str(app.screen.message))
+            self.assertNotIn("Journey 3", str(app.screen.message), "Journey 3 was checked under these notes")
+            await pilot.press("y")
+            await pilot.pause()
+            due = {path.name: series_notes.read_checks(series_notes.book(path))["due"]
+                   for path in (self.second, self.third)}
+            self.assertEqual(due, {self.second.name: ["attribution"], self.third.name: []})
+            await pilot.press("c")
+            await pilot.pause()
+            self.assertNotIsInstance(app.screen, ConfirmScreen, "nothing is left to ask about")
 
 
 if __name__ == "__main__":

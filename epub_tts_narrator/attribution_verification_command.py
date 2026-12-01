@@ -76,6 +76,13 @@ def run_attribution_verification(args, config, client_factory, progress):
     if args.instructions is not None and not 1 <= len(instructions) <= 2000:
         raise ValueError("--instructions must contain from 1 to 2000 characters")
     directory = args.directory.resolve()
+    # The parts of the instructions a person keeps become series notes; the speaker notes in effect reach the
+    # scanner and jurors with the rest.
+    from .notes_from_instructions import settle
+    from .series_notes import step_notes
+    run_notes = settle(directory, instructions, config, client_factory, progress,
+                       save=getattr(args, "save_notes", None))
+    instructions = step_notes(directory, "verify-attribution", run=run_notes)
     write_capable = bool(args.interactive or args.apply
                          or (sys.stdin.isatty() and sys.stdout.isatty()))
     document, _, _ = _completed_directory(directory)

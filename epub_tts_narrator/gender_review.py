@@ -127,7 +127,8 @@ def _decide(row, description, current, wanted, why):
     return answer if answer in {"f", "l"} else "l"
 
 
-def review_genders(directory, config, config_path, client_factory, progress, *, interactive=None, recheck_cache=None):
+def review_genders(directory, config, config_path, client_factory, progress, *, interactive=None, recheck_cache=None,
+                   notes=None):
     """``analyze BOOK``: fix voice descriptions whose gender the book (or a person's notes) contradicts."""
     from .analysis_directory import _completed_directory
     from .analysis_progress import analysis_cache_directory
@@ -147,7 +148,7 @@ def review_genders(directory, config, config_path, client_factory, progress, *, 
         raise ValueError("Rerunning analyze checks the cast's genders; set provider.model in epub-tts-narrator.toml, "
                          "or select a TOML file with --config")
     context = _renderer_context(directory, config_path)
-    notes = context["notes"] if context else {}
+    person_notes = context["notes"] if context else {}
     voices = {voice["id"]: voice for voice in document["cast"]["voices"]}
     settings = config["analysis"]
     client = client_factory(config["provider"])
@@ -156,12 +157,14 @@ def review_genders(directory, config, config_path, client_factory, progress, *, 
     requests = CachedRequests(client, recheck_cache or analysis_cache_directory(directory, settings["cache_dir"]),
                               repair_attempts=settings["repair_attempts"],
                               max_request_chars=settings["max_request_chars"], progress=progress)
-    shown = check_genders(document, requests, rows, workers=min(5, settings["attribution_workers"]))
+    from .series_notes_prompts import noted_requests
+    shown = check_genders(document, noted_requests(requests, notes), rows,
+                          workers=min(5, settings["attribution_workers"]))
     fixes = {}
     for row in rows:
         voice = voices[row["voice_id"]]
         current = given_gender(voice["description"])
-        wanted = {"female": "Female", "male": "Male"}.get(_gender((notes.get(row["voice_id"]) or {}).get("gender", "")))
+        wanted = {"female": "Female", "male": "Male"}.get(_gender((person_notes.get(row["voice_id"]) or {}).get("gender", "")))
         why = "your notes say so" if wanted else ""
         if not wanted and row["id"] in shown:
             wanted, quote = shown[row["id"]]

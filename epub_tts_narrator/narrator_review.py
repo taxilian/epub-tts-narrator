@@ -560,8 +560,9 @@ def review_narrators(directory, config, client_factory, progress, *, instruction
     document, _, _ = _completed_directory(directory)
     saved = document["provenance"].get("narrator_review") or {}
     given = (instructions or "").strip()
-    if given and not 1 <= len(given) <= 2000:
-        raise ValueError("--instructions must be 1-2000 characters")
+    # This run's instructions (at most 2000 characters) and the narration notes in effect (series_notes.MAX_TOPIC).
+    if len(given) > 2000 + 1 + 4000:
+        raise ValueError("The narration notes and --instructions are too long together; shorten them")
     # A first-person book's "I" is a character, so its sections are always checked, notes or not.
     first = first_person(document)
     notes = given or saved.get("notes", "")

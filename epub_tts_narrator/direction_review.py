@@ -153,7 +153,7 @@ def review_directions(document, requests, block_ids, *, workers=1, progress=lamb
     return revised, changed
 
 
-def review_book_directions(directory, config, client_factory, progress, *, recheck_cache=None):
+def review_book_directions(directory, config, client_factory, progress, *, recheck_cache=None, notes=None):
     """``analyze BOOK``: review the directions of every paragraph not reviewed since it changed; True when published."""
     from .analysis_directory import _completed_directory
     from .analysis_progress import analysis_cache_directory
@@ -181,7 +181,8 @@ def review_book_directions(directory, config, client_factory, progress, *, reche
         requests = CachedRequests(client, recheck_cache or analysis_cache_directory(directory, settings["cache_dir"]),
                                   repair_attempts=settings["repair_attempts"],
                                   max_request_chars=settings["max_request_chars"], progress=progress)
-        revised, changed = review_directions(document, requests, targets,
+        from .series_notes_prompts import PERFORMANCE, noted_requests
+        revised, changed = review_directions(document, noted_requests(requests, notes, framing=PERFORMANCE), targets,
                                              workers=min(5, settings["attribution_workers"]), progress=progress)
         record_reviews(revised, targets)
         try:

@@ -237,7 +237,12 @@ def parser():
                      help="Your notes about the book for the reviews a rerun makes (1-2000 characters): which cast "
                           "entries are one person or different people, or, only when you ask for it, that each "
                           "section's narration is read in the voice of the character whose point of view it "
-                          "follows (those notes are saved with the book)")
+                          "follows (those notes are saved with the book). On a terminal you are asked which parts "
+                          "to keep as series notes for later checks and books (see epub-tts-narrator notes BOOK)")
+    run.add_argument("--save-notes", choices=("series", "book"),
+                     help="Keep --instructions as series notes without asking: for the series from this book on, or "
+                          "for this book only (sorted into notes by the model); without a terminal and without this, "
+                          "they are used for this run only")
     run.add_argument("--reconsider-choices", action="store_true",
                      help="Rerunning a book: show the reviews which speakers you chose yourself, and let them correct "
                           "one the text (or your --instructions) shows is wrong; without it your choices are never "
@@ -258,7 +263,11 @@ def parser():
     selection.add_argument("--chapters", help="Comma-separated source chapter numbers, such as 3,5")
     selection.add_argument("--chapter", type=int, help="One source chapter number")
     selection.add_argument("--sample", type=int, help="Deterministically sample N blocks from the risk set")
-    verification.add_argument("--instructions", help="Review guidance passed to the attribution engine (1-2000 characters)")
+    verification.add_argument("--instructions", help="Review guidance passed to the attribution engine (1-2000 characters); "
+                                                     "a terminal asks which parts to keep as series notes")
+    verification.add_argument("--save-notes", choices=("series", "book"),
+                              help="Keep --instructions as series notes without asking (series: from this book on; "
+                                   "book: this book only)")
     verification.add_argument("--apply", action="store_true",
                               help="Apply all findings without a post-audit prompt; publication ownership over the "
                                    "book and its descendants is reserved before any model request")
@@ -277,7 +286,11 @@ def parser():
     direction_scope = directions.add_mutually_exclusive_group()
     direction_scope.add_argument("--chapters", help="Comma-separated source chapter numbers, such as 3,5")
     direction_scope.add_argument("--chapter", type=int, help="One source chapter number")
-    directions.add_argument("--instructions", help="Performance guidance for the director (1-2000 characters)")
+    directions.add_argument("--instructions", help="Performance guidance for the director (1-2000 characters); "
+                                                   "a terminal asks which parts to keep as series notes")
+    directions.add_argument("--save-notes", choices=("series", "book"),
+                            help="Keep --instructions as series notes without asking (series: from this book on; "
+                                 "book: this book only)")
     directions.add_argument("--apply", action="store_true",
                             help="Publish the new directions without asking (a terminal run otherwise asks); publication ownership over the book "
                                  "and its descendants is reserved before any model request")
@@ -533,13 +546,23 @@ def main(argv=None, *, in_shell=False):
             if _when_free(lambda: repair_narration_voices(directory, progress), "the narration voices"):
                 original = _completed_directory(directory)[0]
                 original_manifest_hash = hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest()
+            # Typed instructions: the parts a person keeps become series notes; the rest are for this run.
+            from . import series_notes
+            from .notes_from_instructions import settle
+            run_notes = settle(directory, args.instructions, config, provider_client, progress,
+                               save=args.save_notes, this_run=True)
+            books = series_notes.series_books(directory)
+
+            def notes(step):
+                """The series notes in effect (and this run's instructions) that ``step`` concerns."""
+                return series_notes.step_notes(directory, step, run=run_notes, books=books) or None
             # Each check is announced in the log and the status lines ("Check 3 of 10: ...").
             from .author_review import needs_author, review_author
             from .chapter_titles import review_chapter_titles, unhelpful
             from .narrator_review import first_person
             planned = [*(["author"] if needs_author(original) else []),
-                       *(["chapter-titles"] if unhelpful(original) else []), "splits", "cast", "names", *(["character-splits"] if args.instructions else []), "genders",
-                       *(["narrators"] if args.instructions or original["provenance"].get("narrator_review")
+                       *(["chapter-titles"] if unhelpful(original) else []), "splits", "cast", "names", *(["character-splits"] if notes("character-splits") else []), "genders",
+                       *(["narrators"] if notes("narrators") or original["provenance"].get("narrator_review")
                          or first_person(original) else []),
                        "groups", "joint-lines", "attribution", "known-speakers", "directions"]
             labels = {"author": "who wrote the book (its EPUB names no author)",
@@ -600,27 +623,44 @@ def main(argv=None, *, in_shell=False):
             # A recheck asks every check again with fresh answers (--recheck, or yes when asked).
             from . import recheck as rechecks
             recheck = rechecks.pending(directory, config["analysis"])
+            # Checks a person asked for again after notes changed join the recheck before they leave the record.
+            due = series_notes.read_checks(books[-1])["due"]
+            if due and recheck is not None:
+                recheck.want(due)
             if recheck is not None:
                 print(f"Resuming the recheck of the whole book started earlier (run {recheck.run_id}); finished: "
                       + (", ".join(recheck.done) or "nothing yet") + ".")
+            elif due:
+                recheck = rechecks.start(directory, config["analysis"], steps=due)
+                print("Checking again under your series notes, as you asked: "
+                      + ", ".join(series_notes.PARAGRAPH_STEPS[step] for step in due)
+                      + f" (run {recheck.run_id}).")
             elif getattr(args, "recheck", False) or (not after_fresh and sys.stdin.isatty() and sys.stdout.isatty()
                                                       and rechecks.ask(original)):
                 recheck = rechecks.start(directory, config["analysis"])
                 print(f"Rechecking the whole book with fresh answers (run {recheck.run_id}).")
             elif not after_fresh and not rechecks.describe_due(original):
                 print("Everything was already checked and has not changed; rerun with --recheck to check it all again.")
+            if due:
+                series_notes.take_due(directory)
 
             def fresh(step):
                 return recheck.cache(step) if recheck is not None else None
 
             def done(step):
-                if recheck is not None and step not in skipped:
+                if step in skipped:
+                    return
+                if step in series_notes.PARAGRAPH_STEPS and (after_fresh or (recheck is not None
+                                                                             and recheck.wanted(step))):
+                    # Every paragraph was checked under the notes now in effect.
+                    series_notes.record_checked(directory, [step])
+                if recheck is not None:
                     recheck.finished(step)
             # Cast entries that are one person are merged (asked first when a voice would change).
             check("cast")
             from .cast_review import review_cast
             changed = free(lambda: review_cast(directory, config, args.config, provider_client, progress,
-                                               instructions=args.instructions, recheck_cache=fresh("cast")), "cast")
+                                               instructions=notes("cast"), recheck_cache=fresh("cast")), "cast")
             done("cast")
             if changed:
                 original = _completed_directory(directory)[0]
@@ -629,7 +669,7 @@ def main(argv=None, *, in_shell=False):
             check("names")
             from .name_review import review_names
             changed = free(lambda: review_names(directory, config, provider_client, progress,
-                                                recheck_cache=fresh("names")), "names")
+                                                recheck_cache=fresh("names"), notes=notes("names")), "names")
             done("names")
             if changed:
                 original = _completed_directory(directory)[0]
@@ -638,7 +678,8 @@ def main(argv=None, *, in_shell=False):
             if "character-splits" in planned:
                 check("character-splits")
             from .character_split import review_splits
-            if free(lambda: review_splits(directory, config, provider_client, progress, instructions=args.instructions,
+            if free(lambda: review_splits(directory, config, provider_client, progress,
+                                          instructions=notes("character-splits"),
                                           reconsider_choices=args.reconsider_choices), "character-splits"):
                 original = _completed_directory(directory)[0]
                 original_manifest_hash = hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest()
@@ -646,7 +687,7 @@ def main(argv=None, *, in_shell=False):
             check("genders")
             from .gender_review import review_genders
             changed = free(lambda: review_genders(directory, config, args.config, provider_client, progress,
-                                                  recheck_cache=fresh("genders")), "genders")
+                                                  recheck_cache=fresh("genders"), notes=notes("genders")), "genders")
             done("genders")
             if changed:
                 original = _completed_directory(directory)[0]
@@ -656,7 +697,7 @@ def main(argv=None, *, in_shell=False):
                 check("narrators")
             from .narrator_review import review_narrators
             if free(lambda: review_narrators(directory, config, provider_client, progress,
-                                             instructions=args.instructions), "narrators"):
+                                             instructions=notes("narrators")), "narrators"):
                 original = _completed_directory(directory)[0]
                 original_manifest_hash = hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest()
             # Groups the tags show (a chorus, a crowd) are proposed, then set up below (cast C changes them).
@@ -668,7 +709,8 @@ def main(argv=None, *, in_shell=False):
             # A character the tags leave unclear (one "they said") is asked about; "y" proposes it as a group.
             from .group_check import review_group_tags
             changed = free(lambda: review_group_tags(directory, config, provider_client, progress,
-                                                     recheck_cache=fresh("group-tags")), "groups")
+                                                     recheck_cache=fresh("group-tags"), notes=notes("group-tags")),
+                           "groups")
             done("group-tags")
             if changed:
                 original = _completed_directory(directory)[0]
@@ -683,7 +725,8 @@ def main(argv=None, *, in_shell=False):
             from .joint_lines import review_joint_lines
             changed = free(lambda: review_joint_lines(directory, config, provider_client, progress,
                                                       reconsider_choices=args.reconsider_choices,
-                                                      recheck_cache=fresh("joint-lines")), "joint-lines")
+                                                      recheck_cache=fresh("joint-lines"), notes=notes("joint-lines")),
+                           "joint-lines")
             done("joint-lines")
             if changed:
                 original = _completed_directory(directory)[0]
@@ -691,8 +734,13 @@ def main(argv=None, *, in_shell=False):
             # Every paragraph's speakers and split are checked once, and again after it changes.
             check("attribution")
             from .attribution_recheck import recheck_attributions
+            # This run's instructions check every paragraph once under them; kept notes reach paragraphs
+            # not yet checked, and every paragraph only when a person asks (series_notes.ask_impact).
             changed = free(lambda: recheck_attributions(directory, config, provider_client, progress,
-                                                        notes=args.instructions,
+                                                        notes=notes("attribution"),
+                                                        new_notes_recheck=any(
+                                                            topics is None or "speakers" in topics
+                                                            for _, topics in run_notes),
                                                         reconsider_choices=args.reconsider_choices,
                                                         recheck_cache=fresh("attribution")), "attribution")
             done("attribution")
@@ -703,7 +751,8 @@ def main(argv=None, *, in_shell=False):
             check("known-speakers")
             from .known_speakers import review_known_speakers
             changed = free(lambda: review_known_speakers(directory, config, provider_client, progress,
-                                                         recheck_cache=fresh("known-speakers")), "known-speakers")
+                                                         recheck_cache=fresh("known-speakers"),
+                                                         notes=notes("known-speakers")), "known-speakers")
             done("known-speakers")
             if changed:
                 original = _completed_directory(directory)[0]
@@ -711,13 +760,15 @@ def main(argv=None, *, in_shell=False):
             # Directions made with older rules are directed again; typed ones stay.
             check("directions")
             from .direction_refresh_command import refresh_outdated_directions
-            if free(lambda: refresh_outdated_directions(directory, config, provider_client, progress), "directions"):
+            if free(lambda: refresh_outdated_directions(directory, config, provider_client, progress,
+                                                        notes=notes("directions")), "directions"):
                 original = _completed_directory(directory)[0]
                 original_manifest_hash = hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest()
             # Every line's direction is reviewed in its scene; only wrong ones are replaced.
             from .direction_review import review_book_directions
             changed = free(lambda: review_book_directions(directory, config, provider_client, progress,
-                                                          recheck_cache=fresh("directions")), "directions")
+                                                          recheck_cache=fresh("directions"),
+                                                          notes=notes("directions")), "directions")
             done("directions")
             if changed:
                 original = _completed_directory(directory)[0]
@@ -855,6 +906,8 @@ def main(argv=None, *, in_shell=False):
             remaining = sum(len(unassigned_segments(document)) for document in revised.values())
             print(f"Speaker completion finished: {remaining} unassigned spoken passage(s) remain.")
             return 2 if remaining else 0
+        if getattr(args, "save_notes", None) and args.instructions is None:
+            raise ValueError("--save-notes keeps --instructions as notes; give --instructions too")
         if args.command in {"verify-attribution", "refresh-directions"}:
             from .series_notes import announce
             announce(args.directory.resolve())

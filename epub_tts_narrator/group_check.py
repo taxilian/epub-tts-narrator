@@ -118,7 +118,7 @@ def check_groups(document, requests, candidates, *, workers=1):
     return {item["_row"]["id"]: answers[item["id"]] for item in items if answers.get(item["id"])}
 
 
-def review_group_tags(directory, config, client_factory, progress, *, recheck_cache=None):
+def review_group_tags(directory, config, client_factory, progress, *, recheck_cache=None, notes=None):
     """``analyze BOOK``: propose groups the model confirms from the book's text; True when saved."""
     from .analysis_directory import _completed_directory
     from .analysis_progress import analysis_cache_directory
@@ -143,7 +143,9 @@ def review_group_tags(directory, config, client_factory, progress, *, recheck_ca
     requests = CachedRequests(client, recheck_cache or analysis_cache_directory(directory, settings["cache_dir"]),
                               repair_attempts=settings["repair_attempts"],
                               max_request_chars=settings["max_request_chars"], progress=progress)
-    confirmed = check_groups(document, requests, candidates, workers=min(5, settings["attribution_workers"]))
+    from .series_notes_prompts import noted_requests
+    confirmed = check_groups(document, noted_requests(requests, notes), candidates,
+                             workers=min(5, settings["attribution_workers"]))
     if not confirmed:
         print("Group check: no unclear character is a group.")
         return False

@@ -143,15 +143,22 @@ def record_checks(document, block_ids, *, notes=None):
 
 
 def recheck_attributions(directory, config, client_factory, progress, *, notes=None, reconsider_choices=False,
-                         recheck_cache=None):
-    """``analyze BOOK``: check the speakers and splits of every paragraph not yet checked; True when it published."""
+                         recheck_cache=None, new_notes_recheck=True):
+    """``analyze BOOK``: check the speakers and splits of every paragraph not yet checked; True when it published.
+
+    ``notes`` reach the reviewers. Notes not checked under before make every paragraph a target once, unless
+    ``new_notes_recheck`` is false (a person's kept series notes, which reach every paragraph only when the
+    person asks: ``series_notes.ask_impact``); a recheck records them either way.
+    """
     from .attribution_manual_review import print_finding
     from .attribution_review import audit_attribution
     from .attribution_verification import findings
     directory = Path(directory).resolve()
     original_manifest_hash = hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest()
     document, _, _ = _completed_directory(directory)
-    targets = unchecked_blocks(document, notes=notes, reconsider_choices=reconsider_choices,
+    # The notes a full check is recorded under; kept notes alone start no full check.
+    recorded_notes = notes if new_notes_recheck or recheck_cache is not None else None
+    targets = unchecked_blocks(document, notes=recorded_notes, reconsider_choices=reconsider_choices,
                                everything=recheck_cache is not None)
     total = len(document["source"]["blocks"])
     if not targets:
@@ -171,7 +178,7 @@ def recheck_attributions(directory, config, client_factory, progress, *, notes=N
           "reviewers agree on are applied, and "
           + ("your own speaker choices may be corrected too (--reconsider-choices)." if reconsider_choices
              else "your own speaker choices are kept.")
-          + (" Your instructions are given to the reviewers." if notes_digest(notes) else ""))
+          + (" Your notes are given to the reviewers." if notes_digest(notes) else ""))
     with ExitStack() as stack:
         reserved = stack.enter_context(reserve_revision_scope([directory]))
         identity = f"analyze-attribution:{VERSION}:{original_manifest_hash}"
@@ -195,7 +202,7 @@ def recheck_attributions(directory, config, client_factory, progress, *, notes=N
         for index, finding in enumerate(found, 1):
             print_finding(finding, index)
         # Every target was checked; a corrected paragraph is recorded in its corrected state.
-        record_checks(audited, targets, notes=notes)
+        record_checks(audited, targets, notes=recorded_notes)
         try:
             directories = related_directories([directory])
             hashes = {str(path): hashlib.sha256((path / "manifest.json").read_bytes()).hexdigest()

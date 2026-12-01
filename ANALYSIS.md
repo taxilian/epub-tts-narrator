@@ -357,7 +357,20 @@ Knowledge about a series that the text alone does not settle (who reads system m
 
 The screen lists the notes in effect for the book, with the book each came from; every change is saved when its dialog is confirmed. Without a terminal (or with `--plain`) the command prints them. `analyze`, `verify-attribution`, `refresh-directions`, `resolve-speakers`, `cast`, `accents` and `render` open with one line counting the notes in effect, and `analyze --continue-from` says which notes the new book inherits.
 
-The notes are not yet sent to any analysis step; that comes in later phases of [SERIES_NOTES.md](SERIES_NOTES.md).
+**Typed instructions become notes.** `analyze BOOK`, `verify-attribution` and `refresh-directions` given `--instructions` on a terminal (or in the run shell) sort them with one cached request into separate pieces, each with topics and a suggested keep: for the series from this book on, for this book only, or for this run only. You decide each piece (Enter takes the suggestion; `T` changes its topics, `E` its words, `D` drops it). The pieces are copied from your words exactly; a sorting that rewrites or leaves out any of them is refused and the instructions are offered whole. Without a terminal nothing is kept unless `--save-notes series|book` says so (every piece is then kept with that scope); otherwise the instructions are used for that run only and reach every check, as before. A piece already kept is never kept twice.
+
+**Notes reach the checks of a rerun.** Each check of `analyze BOOK` receives the notes in effect for its topics, plus the instructions kept for that run only:
+
+| Topic | Checks |
+|---|---|
+| `cast` | cast entries that are one person, names, entries holding two characters' lines (runs whenever there are cast notes), genders, characters that may be groups |
+| `narration` | who tells each part of the narration |
+| `speakers` | lines said together, every paragraph's speakers, unassigned lines of known characters; `verify-attribution` |
+| `delivery` | directions made with older rules, every line's direction; `refresh-directions` |
+
+A check with no notes for its topics sends exactly what it sent before. The whole-cast checks use changed notes on their next run. The paragraph checks (speakers, directions) check only paragraphs not checked since they changed, so after notes change you are asked whether every paragraph of this book, and of later books the change reaches, should be checked again under them: by the `notes` screen after each change (once per visit; `c` asks again any time), and after instructions are kept. A yes is recorded in the book's `series-notes-checks.json`, and that book's next `analyze` checks those paragraphs again with fresh answers (resumable, like `--recheck`). Instructions for one run still check every paragraph once under them. The opening line names any paragraph check made under earlier notes.
+
+Notes do not yet reach a new book's first read or voice design, and `accents --instructions` still joins the accent guidance; those come in later phases of [SERIES_NOTES.md](SERIES_NOTES.md).
 
 The input directory must contain the `series-cast.json` produced by directory analysis. Directory mode rejects `--series` and `analysis.series_registry`; prior context is selected explicitly with `--continue-from`. Identity consensus requires current-source evidence and three approvals for continuity. Names and aliases find candidates but do not establish identity. Without consensus, matching remains restricted to the sole prior character sharing an exact normalized name or alias, with ambiguous matches reviewable.
 

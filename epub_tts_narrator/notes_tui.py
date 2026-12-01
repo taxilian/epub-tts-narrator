@@ -36,6 +36,8 @@ class NotesApp(VimKeysMixin, App):
         Binding("n", "narrow", "Narrow", tooltip="Write a note that refines the highlighted one from this book on"),
         Binding("r", "retire", "Retire/Remove", tooltip="Stop an earlier book's note from this book on, remove this "
                                                         "book's own note, or restore one retired here"),
+        Binding("c", "check_again", "Check again", tooltip="Have the next analyze of this book and later ones check "
+                                                           "every paragraph again under the notes now in effect"),
         Binding("question_mark", "keys", "Keys", tooltip="Show every key"),
         Binding("q", "quit", "Quit", tooltip="Quit; every change is already saved"),
     ]
@@ -45,6 +47,7 @@ class NotesApp(VimKeysMixin, App):
         self.directory = directory
         self.notes = []
         self.book = series_notes.series_books(directory)[-1]
+        self.declined = False  # the person said no to checking again after a change; c still asks
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -111,7 +114,35 @@ class NotesApp(VimKeysMixin, App):
             self.notify(str(error), severity="error", timeout=10)
             return None
         self.reload(keep=result if isinstance(result, str) else keep)
+        if not self.declined:
+            self._offer_check(after_change=True)
         return result
+
+    def _offer_check(self, *, after_change=False):
+        """Ask whether paragraph checks made under other notes run again on each book's next analyze."""
+        found = series_notes.impact(self.directory)
+        if not found:
+            if not after_change:
+                self.notify("Every check of this book and later ones already used the notes now in effect")
+            return
+
+        def answered(yes):
+            if yes:
+                try:
+                    series_notes.mark_impact(found)
+                except ValueError as error:
+                    self.notify(str(error), severity="error", timeout=10)
+                    return
+                self.notify("The next analyze of each book checks them again under these notes")
+            elif after_change:
+                self.declined = True
+        self.push_screen(ConfirmScreen(
+            "Checks made under other notes: " + series_notes.describe_impact(found) + ".\n\nCheck them again "
+            "under the notes now in effect, on each book's next analyze? Without it, only paragraphs not yet "
+            "checked use them (c asks again later).", title="Check again", yes="Check again"), answered)
+
+    def action_check_again(self):
+        self._offer_check()
 
     def _ask_text(self, title, value, then, help_text=""):
         def check(text):

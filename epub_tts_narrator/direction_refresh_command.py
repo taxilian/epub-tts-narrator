@@ -63,6 +63,13 @@ def run_direction_refresh(args, config, client_factory, progress):
     if args.instructions is not None and not 1 <= len(instructions) <= 2000:
         raise ValueError("--instructions must contain from 1 to 2000 characters")
     directory = args.directory.resolve()
+    # The parts of the instructions a person keeps become series notes; the delivery notes in effect reach
+    # the director with the rest.
+    from .notes_from_instructions import settle
+    from .series_notes import step_notes
+    run_notes = settle(directory, instructions, config, client_factory, progress,
+                       save=getattr(args, "save_notes", None))
+    instructions = step_notes(directory, "refresh-directions", run=run_notes)
     original_manifest_hash = hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest()
     document, _, _ = _completed_directory(directory)
     if hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest() != original_manifest_hash:
@@ -72,7 +79,7 @@ def run_direction_refresh(args, config, client_factory, progress):
                  [block_id for ids in chapter_block_ids(document, chapter_ids).values() for block_id in ids])
     chapters = len(chapter_ids) if chapter_ids is not None else len(document["source"]["chapters"])
     print(f"Direction refresh: strategy={document['provenance'].get('strategy', 'consensus')}; {chapters} "
-          f"chapter(s); instructions={'yes' if instructions else 'no'}. Speakers, cast and voices stay as they are.")
+          f"chapter(s); notes={'yes' if instructions else 'no'}. Speakers, cast and voices stay as they are.")
     write_capable = bool(args.apply or (sys.stdin.isatty() and sys.stdout.isatty()))
     with ExitStack() as stack:
         if write_capable:
@@ -158,7 +165,7 @@ def _publish(directory, revised, report, client, chapter_ids, original_manifest_
           f"render of this book.")
 
 
-def refresh_outdated_directions(directory, config, client_factory, progress):
+def refresh_outdated_directions(directory, config, client_factory, progress, *, notes=None):
     """``analyze BOOK``: refresh the whole book's directions when an older version of the rules made them.
 
     Returns True when it published new directions. Directions a person typed
@@ -194,7 +201,7 @@ def refresh_outdated_directions(directory, config, client_factory, progress):
         requests = CachedRequests(client, cache, repair_attempts=settings["repair_attempts"],
                                   max_request_chars=settings["max_request_chars"], progress=progress)
         revised, report = refresh_directions(document, requests, workers=min(5, settings["attribution_workers"]),
-                                             progress=progress)
+                                             notes=notes or "", progress=progress)
         print(f"{report['directed']}/{report['lines']} spoken line(s) directed; {report['changes']} mid-line "
               f"change(s); {report['narration_reads']} narration direction(s); {report['kept_typed_directions']} "
               f"typed direction(s) kept.")

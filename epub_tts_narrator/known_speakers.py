@@ -381,7 +381,7 @@ def validate_known_speakers(document, candidate, registry):
     return added
 
 
-def review_known_speakers(directory, config, client_factory, progress, *, recheck_cache=None):
+def review_known_speakers(directory, config, client_factory, progress, *, recheck_cache=None, notes=None):
     """``analyze BOOK``: give unassigned lines to the known characters named beside them; True when saved."""
     from .analysis_directory import _completed_directory
     from .analysis_progress import analysis_cache_directory
@@ -406,7 +406,8 @@ def review_known_speakers(directory, config, client_factory, progress, *, rechec
                               repair_attempts=settings["repair_attempts"],
                               max_request_chars=settings["max_request_chars"], progress=progress)
     workers = min(5, settings["attribution_workers"])
-    answers = check(document, nominated, requests.run, workers=workers)
+    from .series_notes_prompts import noted
+    answers = check(document, nominated, noted(requests.run, notes), workers=workers)
     if not answers:
         print("Known speakers: none of the unassigned lines is shown to be said by a character the book already "
               "knows; they stay for the speaker choice.")
