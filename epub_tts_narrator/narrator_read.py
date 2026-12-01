@@ -1086,12 +1086,29 @@ def cast_audit(cast):
                              "reason": f"The character name {name[:80]!r} looks like a description or a copied field."})
         for value in {_norm(item) for item in [name, *person.get("aliases", [])]} - {""}:
             owners.setdefault(value, []).append(person)
+    shared = {}
     for value, people in owners.items():
         if len({person["id"] for person in people}) > 1:
-            names = ", ".join(sorted({person["name"] for person in people}))
-            warnings.append({"character_id": people[0]["id"], "kind": "shared_name",
-                             "reason": f"{names} share the name or alias {value!r}; check that they are different people."})
+            key = tuple(dict.fromkeys(person["id"] for person in people))
+            shared.setdefault(key, (people, []))[1].append(value)
+    for people, values in shared.values():
+        names = ", ".join(sorted({person["name"] for person in people}))
+        shown = ", ".join(repr(value) for value in sorted(values))
+        warnings.append({"character_id": people[0]["id"], "kind": "shared_name",
+                         "reason": f"{names} share the name or alias {shown}; check that they are different people."})
     return warnings
+
+
+def cast_audit_issues(warnings):
+    """Analysis issues for ``cast_audit`` warnings, one per warning; a character
+    with several warnings of one kind gets numbered IDs after the first."""
+    issues, used = [], Counter()
+    for warning in warnings:
+        base = f"narrator_cast_{warning['kind']}_{warning['character_id']}"
+        used[base] += 1
+        issues.append({"id": base if used[base] == 1 else f"{base}_{used[base]}", "kind": "cast_audit",
+                       "target": warning["character_id"], "reason": warning["reason"], "resolved": False})
+    return issues
 
 
 def self_check_report(verify_stats, duplicate_outcomes, warnings, unresolved, *, group_flags=()):
@@ -2222,9 +2239,7 @@ def narrated_analyze(source, client, cache_dir, *, series_registry=None, policy=
                                          "person; it received a new voice. Review if this is the returning character.",
                                "resolved": False})
         warnings = cast_audit(cast)
-        for warning in warnings:
-            issues.append({"id": f"narrator_cast_{warning['kind']}_{warning['character_id']}", "kind": "cast_audit",
-                           "target": warning["character_id"], "reason": warning["reason"], "resolved": False})
+        issues.extend(cast_audit_issues(warnings))
         cast, variant_roles, default_roles = add_voice_variants(cast, ledger, registry=series_registry, source=source,
                                                                 profiles=change_profiles)
         check_cast(source, cast)

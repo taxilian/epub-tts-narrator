@@ -557,6 +557,22 @@ class NarratedAnalyzeTests(unittest.TestCase):
             {"id": "c3", "name": "Olin", "aliases": ["the Singer"]}]})
         self.assertEqual(sorted(warning["kind"] for warning in warnings), ["name_shape", "shared_name"])
 
+    def test_cast_audit_warns_once_per_pair_and_each_warning_gets_its_own_issue_id(self):
+        from epub_tts_narrator.narrator_read import cast_audit, cast_audit_issues
+        cast = {"characters": [
+            {"id": "c1", "name": "Orcantor", "aliases": ["Tidefather"]},
+            {"id": "c2", "name": "Tidefather", "aliases": ["Orcantor"]},
+            {"id": "c3", "name": "Marn", "aliases": ["the Deep One"]},
+            {"id": "c4", "name": "Orcantor of the Deep", "aliases": ["the Deep One"]}]}
+        warnings = cast_audit(cast)
+        self.assertEqual(len(warnings), 2)
+        self.assertIn("'orcantor', 'tidefather'", warnings[0]["reason"])
+        issues = cast_audit_issues(warnings)
+        self.assertEqual(len({issue["id"] for issue in issues}), 2)
+        self.assertEqual([issue["target"] for issue in issues], ["c1", "c3"])
+        repeated = cast_audit_issues([warnings[0], warnings[0]])
+        self.assertEqual(len({issue["id"] for issue in repeated}), 2)
+
     def test_a_verified_correction_rechecks_the_same_confusion_nearby_in_the_scene(self):
         from epub_tts_narrator.narrator_read import scene_followups
         source = make_source([[('"One," Jon said.', "p"), ('"Two."', "p"), ('"Three."', "p")],
