@@ -122,6 +122,33 @@ class ContinuityTests(unittest.TestCase):
         self.run_chapter()
         self.assertEqual(len(self.model.calls), 4)
 
+    def test_takes_are_reused_after_their_voice_record_is_replaced_by_one_with_the_same_recording(self):
+        # Cast F moves a later book's recording into an earlier book: the later
+        # book then loads the same recording and transcript under a new record.
+        self.run_chapter(self.chunks[:3])
+        self.voices["v1"] = dict(self.voices["v1"], asset_hash="c" * 64, candidate_id="moved")
+        self.run_chapter(self.chunks[:3])
+        self.assertEqual(len(self.model.calls), 3, "every take is reused")
+        # A new take hears them as the same speaker, never a second copy of the voice.
+        self.chunks[3]["spoken_text"] = self.chunks[3]["segment"]["text"] = "Final words."
+        self.run_chapter()
+        text, options = self.model.calls[3]
+        self.assertEqual(text, tagged("Final words."))
+        self.assertEqual(histories(self.model)[3], [tagged("First words."), tagged("Third words.")])
+        self.assertEqual([reference.text for reference in options["references"]], [tagged("A fixed reference.")])
+
+    def test_a_replaced_voice_record_with_another_recording_is_still_outside_the_chapter(self):
+        from epub_tts_narrator.renderer.continuity import _moved_voices
+        self.run_chapter(self.chunks[:1])
+        accepted = next(read_json(path) for path in (self.root / "work").rglob("accepted.json"))
+        old = accepted["request"]["voice_asset_hash"]
+        same = dict(self.voices["v1"], asset_hash="c" * 64)
+        self.assertEqual(_moved_voices(accepted, [old], {"v1": same}), {old: same})
+        for voices in ({"v1": dict(same, reference_text="A new reference.")},
+                       {"v1": dict(same, reference_sha256="d" * 64)}, {"v2": same}):
+            with self.assertRaisesRegex(ValueError, "voice outside this chapter"):
+                _moved_voices(accepted, [old], voices)
+
     def test_fish_sampling_defaults_apply_to_every_take(self):
         self.run_chapter(self.chunks[:1])
         options = self.model.calls[0][1]

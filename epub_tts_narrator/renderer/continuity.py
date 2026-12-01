@@ -167,6 +167,11 @@ class ChapterContinuity:
         # the speech cache's decision through the request's own engine
         # identity; history identity names only the exact accepted takes.
         self.voices_by_asset = {voice["asset_hash"]: voice for voice in voices.values()}
+        self.voices = dict(voices)
+        # A reused take's saved voice record replaced by one holding the very
+        # same recording (cast F moves a recording to an earlier book): its
+        # asset hash -> the current record (``_moved_voices``).
+        self.moved = {}
         self.entries = []
         # Takes of independent voices may be accepted concurrently (see
         # history_dependencies); entries record their source position.
@@ -180,6 +185,17 @@ class ChapterContinuity:
         # Takes a person told one passage never to hear again
         # (``history_review.load_avoid``: chunk ID -> request hashes).
         self.avoid = avoid or {}
+
+    def known_assets(self):
+        """Voice asset hashes this chapter's takes may name: the current records and the replaced ones they hold."""
+        with self._lock:
+            return {**self.voices_by_asset, **self.moved}
+
+    def current_asset(self, asset):
+        """The current record's asset hash for ``asset`` (itself unless replaced, ``moved``)."""
+        with self._lock:
+            voice = self.moved.get(asset)
+        return voice["asset_hash"] if voice is not None else asset
 
     def accepted_audio(self):
         """Audio checksums of the takes this chapter's history already holds."""
@@ -230,7 +246,7 @@ class ChapterContinuity:
             missing = wanted - held - set(latest.get("readings", ()) if latest else ())
             if missing and self.examples is not None:
                 example = self.examples.example(speakers, missing, sequence=sequence, chapter=chapter,
-                                                voices_by_asset=self.voices_by_asset, wanted=wanted,
+                                                voices_by_asset=self.known_assets(), wanted=wanted,
                                                 prefer=prefer, avoid=avoid)
                 if example is not None and coverage(example) > current:
                     latest = example
@@ -311,9 +327,11 @@ class ChapterContinuity:
                 or marker.get("accepted_audio_sha256") != accepted["audio_sha256"]):
             raise ValueError("Continuity generation does not match the accepted request")
         self.drifted += drifted
-        unknown = [asset for asset in marker["speakers"] if asset not in self.voices_by_asset]
+        unknown = [asset for asset in marker["speakers"] if asset not in self.known_assets()]
         if unknown:
-            raise ValueError("Continuity history names a voice outside this chapter")
+            moved = _moved_voices(accepted, unknown, self.voices)
+            with self._lock:
+                self.moved.update(moved)
         codes_path = Path(path).parent / marker["file"]
         load_codes(codes_path, marker)
         # Selection uses the script voices; the take identity (and so every
@@ -328,6 +346,38 @@ class ChapterContinuity:
             self.entries.append(entry)
         if self.examples is not None and entry["readings"]:
             self.examples.add(path, accepted)
+
+
+def _moved_voices(accepted, unknown, voices):
+    """Map a reused take's voice assets that this chapter no longer loads to the current records.
+
+    The take's own request names which voice each asset spoke for; the
+    current record of that voice must hold the very recording and transcript
+    the take was generated from (its ``synthesis_identity``), as when cast F
+    moves a recording into an earlier book and this book inherits it under a
+    new record. Anything else is still a voice outside this chapter.
+    """
+    from .speech_identity import speech_voice_id, voice_conditioning_identity
+    request = accepted.get("request") if isinstance(accepted.get("request"), dict) else {}
+    spoken = {}
+    if request.get("kind") == "speech":
+        spoken[request.get("voice_asset_hash")] = speech_voice_id(request)
+    elif isinstance(request.get("voice_assets"), dict):
+        spoken.update({asset: voice_id for voice_id, asset in request["voice_assets"].items()})
+    identity = request.get("synthesis_identity") if isinstance(request.get("synthesis_identity"), dict) else {}
+    recorded = [identity.get("voice"), *(identity.get("references") or ())]
+    heard = [voice for voice in recorded if isinstance(voice, dict)]
+    moved = {}
+    for asset in unknown:
+        voice = voices.get(spoken.get(asset))
+        try:
+            same = voice is not None and voice_conditioning_identity(voice) in heard
+        except ValueError:
+            same = False
+        if not same:
+            raise ValueError("Continuity history names a voice outside this chapter")
+        moved[asset] = voice
+    return moved
 
 
 def _chosen_readings(request):
@@ -402,6 +452,8 @@ def compose(text, voices):
     def mapped(speakers):
         mapping = {}
         for index, asset in enumerate(speakers):
+            # A replaced record holding the same recording is the same speaker.
+            asset = chapter.current_asset(asset)
             if asset not in order:
                 order.append(asset)
                 references.append(dict(chapter.voices_by_asset[asset], speaker=len(order) - 1))
