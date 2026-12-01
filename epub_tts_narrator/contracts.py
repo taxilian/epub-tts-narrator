@@ -21,6 +21,9 @@ ATTRIBUTION_BASES = {"explicit", "context", "unresolved", "user"}
 # over an unchanged voice is an audio preset applied to accepted speech.
 VOICE_CHANGE_KINDS = ("age", "condition")
 VOICE_EFFECT_PRESETS = ("helmet", "radio", "vocoder", "pa", "phone", "underwater")
+# A changed voice's optional name and other names (``derived_from.name``/``aliases``).
+CHANGED_VOICE_NAME = 80
+CHANGED_VOICE_ALIASES = 20
 
 
 class _Validator:
@@ -239,6 +242,26 @@ class _Validator:
             self.evidence(derived.get("evidence"), f"{path}.evidence", required="series_origin" not in voice)
             if "through_end" in derived and type(derived["through_end"]) is not bool:
                 self.error(f"{path}.through_end", "must be a boolean")
+            # A changed voice the book names (an inner dragon called "Teeth"): its own name and other names.
+            names = []
+            if "name" in derived:
+                if self.string(derived["name"], f"{path}.name") and (
+                        len(derived["name"]) > CHANGED_VOICE_NAME or derived["name"] != derived["name"].strip()):
+                    self.error(f"{path}.name", f"must be at most {CHANGED_VOICE_NAME} characters without "
+                                               "leading or trailing spaces")
+                names.append(derived["name"])
+            if "aliases" in derived:
+                if "name" not in derived:
+                    self.error(f"{path}.aliases", "needs a name")
+                aliases = self.strings(derived["aliases"], f"{path}.aliases")
+                if len(derived["aliases"]) > CHANGED_VOICE_ALIASES:
+                    self.error(f"{path}.aliases", f"must have at most {CHANGED_VOICE_ALIASES} names")
+                if any(len(alias) > CHANGED_VOICE_NAME or alias != alias.strip() for alias in aliases):
+                    self.error(f"{path}.aliases", f"must be names of at most {CHANGED_VOICE_NAME} characters "
+                                                  "without leading or trailing spaces")
+                names.extend(aliases)
+            if len({name.casefold() for name in names if isinstance(name, str)}) != len(names):
+                self.error(path, "name and aliases must be distinct")
         validate_voices(self, voices, voice_index, character_voices,
                         {role.get("voice_id") for role in roles
                          if role.get("kind") == "narration" and isinstance(role.get("voice_id"), str)})

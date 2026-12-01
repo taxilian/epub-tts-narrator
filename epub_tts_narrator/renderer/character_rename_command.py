@@ -30,6 +30,51 @@ class RenameBook:
     sidecars: dict = field(default_factory=dict)
 
 
+def changed_voice(document, who):
+    """The changed voice (``changed_voices``) a person means by its voice ID or one of its names, else None."""
+    from ..changed_voices import derived, names
+    voices = [voice for voice in document["cast"]["voices"] if derived(voice) is not None]
+    found = [voice for voice in voices if voice["id"] == who]
+    if not found and isinstance(who, str) and who.strip():
+        found = [voice for voice in voices if name_key(who) in {name_key(name) for name in names(voice)}]
+    if len(found) > 1:
+        raise ValueError(f"{who!r} names several changed voices; use one of their voice IDs: "
+                         + ", ".join(voice["id"] for voice in found))
+    return found[0] if found else None
+
+
+def _plan_voice_rename(directory, paths, hashes, loaded, voice, new_name, *, basis=None):
+    """Name a changed voice in this book and every later book whose same voice still has the old name."""
+    from ..changed_voices import label, names, owner
+    from ..character_rename import rename_changed_voice
+    document, registry = loaded[directory][0], loaded[directory][1]
+    character = owner(document["cast"], voice["id"])
+    old = (names(voice) or [None])[0]
+    candidate = rename_changed_voice(document, voice["id"], new_name, basis=basis)
+    books = [RenameBook(directory, document["source"]["book"].get("title") or directory.name, document, candidate,
+                        _sidecars(directory, document, candidate, voice["id"], new_name))]
+    skipped = []
+    for path in paths:
+        if path == directory:
+            continue
+        later = loaded[path][0]
+        row = next((item for item in later["cast"]["voices"] if item["id"] == voice["id"]), None)
+        if row is None or owner(later["cast"], row["id"]) is None:
+            continue
+        title = later["source"]["book"].get("title") or path.name
+        if name_key((names(row) or [""])[0]) != name_key(old or ""):
+            skipped.append(f"{title} (calls it {names(row)[0] if names(row) else 'nothing'})")
+            continue
+        renamed = rename_changed_voice(later, row["id"], new_name, basis=basis)
+        books.append(RenameBook(path, title, later, renamed, _sidecars(path, later, renamed, row["id"], new_name)))
+    earlier = [book["book"].get("title") or book["source_fingerprint"][:12] for book in registry["books"][:-1]
+               if any(row["id"] == voice["id"] for row in book["cast"]["voices"])]
+    shown = {"id": voice["id"], "name": label(character["name"], voice), "voice_id": voice["id"],
+             "changed_voice": True}
+    return RenamePlan(directory=directory, paths=paths, hashes=hashes, character=shown, name=new_name,
+                      books=books, earlier=earlier, skipped=skipped)
+
+
 @dataclass
 class RenamePlan:
     directory: Path
@@ -84,6 +129,9 @@ def plan_rename(bundle, who, new_name, *, basis=None):
     hashes = {str(path): hashlib.sha256((path / "manifest.json").read_bytes()).hexdigest() for path in paths}
     loaded = {path: _completed_directory(path) for path in paths}
     document, registry = loaded[directory][0], loaded[directory][1]
+    changed = changed_voice(document, who)
+    if changed is not None:
+        return _plan_voice_rename(directory, paths, hashes, loaded, changed, new_name, basis=basis)
     character = resolve_character(document, who)
     old = character["name"]
     candidate = rename_document(document, character["id"], new_name, basis=basis)
@@ -111,6 +159,8 @@ def plan_rename(bundle, who, new_name, *, basis=None):
 
 def describe(plan):
     character = plan.character
+    if character.get("changed_voice"):
+        return _describe_voice(plan)
     lines = [f"Rename {character['name']} ({character['id']}, voice {character['voice_id']}) to {plan.name}."]
     lines.append(f"  The book's text uses “{character['name']}”, so it stays as an alias." if plan.kept_old_name
                  else f"  “{character['name']}” is not in the book's text, so it is dropped.")
@@ -126,6 +176,35 @@ def describe(plan):
         lines.append("  Earlier books keep the old name: " + ", ".join(plan.earlier)
                      + ". Rename it in the earliest book to change the whole series.")
     lines.append("  The voice, its recording and every line stay; nothing is rendered again.")
+    return "\n".join(lines)
+
+
+def _describe_voice(plan):
+    from ..changed_voices import names
+    record = plan.books[0].candidate["provenance"]["character_renames"][-1]
+    voice = next(row for row in plan.books[0].candidate["cast"]["voices"] if row["id"] == plan.character["voice_id"])
+    lines = [f"Call {plan.character['name']} ({plan.character['voice_id']}) {plan.name}."]
+    if record["from"]:
+        lines.append(f"  The book's text uses “{record['from']}”, so it stays as another name." if record[
+            "old_name_kept_as_alias"] else f"  “{record['from']}” is not in the book's text, so it is dropped.")
+    if names(voice)[1:]:
+        lines.append("  Also called: " + ", ".join(names(voice)[1:]))
+    original = plan.books[0].original["cast"]
+    owner = next(row for row in original["characters"]
+                 if row["voice_id"] == voice["derived_from"]["voice_id"])
+    moved = [alias for alias in owner.get("aliases", []) if alias not in next(
+        row for row in plan.books[0].candidate["cast"]["characters"] if row["id"] == owner["id"])["aliases"]]
+    if moved:
+        lines.append(f"  No longer {owner['name']}'s own names: " + ", ".join(moved))
+    if len(plan.books) > 1:
+        lines.append("  Later books named too: " + ", ".join(book.title for book in plan.books[1:]))
+    if plan.skipped:
+        lines.append("  Later books that already call it something else keep it: " + ", ".join(plan.skipped))
+    if plan.earlier:
+        lines.append("  Earlier books keep their name for it: " + ", ".join(plan.earlier)
+                     + ". Name it in the earliest book to change the whole series.")
+    lines.append("  A later book's read gives lines by these names to this voice. The voice, its recording and "
+                 "every line stay; nothing is rendered again.")
     return "\n".join(lines)
 
 

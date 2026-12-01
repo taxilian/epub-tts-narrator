@@ -521,7 +521,10 @@ class MergeIntoChangedVoiceTests(unittest.TestCase):
                          [{"role_id": "a_talk", "voice_id": "v_a"}, {"role_id": "b_talk", "voice_id": "v_b"}],
                          "the kept entry's own lines stay on its main voice")
         self.assertNotIn("c", {row["id"] for row in merged["cast"]["characters"]})
-        self.assertIn("Cy", next(row for row in merged["cast"]["characters"] if row["id"] == "b")["aliases"])
+        # The absorbed entry's names are the changed voice's own, not the kept character's (changed_voices).
+        self.assertNotIn("Cy", next(row for row in merged["cast"]["characters"] if row["id"] == "b")["aliases"])
+        beast = next(voice for voice in merged["cast"]["voices"] if voice["id"] == "v_b_beast")
+        self.assertEqual(beast["derived_from"]["name"], "Cy")
         self.assertEqual(merged["provenance"]["character_merges"][-1]["into_voice_id"], "v_b_beast")
         validate_character_merge(document, merged)
         plain = merge_document(document, receipt("b", "c", "Bea"))
@@ -530,6 +533,81 @@ class MergeIntoChangedVoiceTests(unittest.TestCase):
     def test_only_a_changed_voice_of_the_kept_character_is_accepted(self):
         with self.assertRaisesRegex(ValueError, "not one of Ann's changed voices"):
             merge_document(self.document(), receipt("a", "c", "Ann", into_voice_id="v_b_beast"))
+
+
+class NamedChangedVoiceTests(MergeIntoChangedVoiceTests):
+    """A changed voice the book names (Teeth, Wes's inner dragon) is renamed, repaired and labelled by its name."""
+
+    def test_a_changed_voice_is_named_and_takes_the_name_from_its_characters_aliases(self):
+        from epub_tts_narrator.character_rename import rename_changed_voice, validate_character_rename
+        document = self.document()
+        next(row for row in document["cast"]["characters"] if row["id"] == "b")["aliases"] = ["Fangs", "B"]
+        named = rename_changed_voice(document, "v_b_beast", "Fangs")
+        beast = next(voice for voice in named["cast"]["voices"] if voice["id"] == "v_b_beast")
+        self.assertEqual((beast["derived_from"]["name"], "aliases" in beast["derived_from"]), ("Fangs", False))
+        self.assertEqual(next(row for row in named["cast"]["characters"] if row["id"] == "b")["aliases"], ["B"],
+                         "a name the character went by moves to its changed voice")
+        self.assertEqual(named["provenance"]["character_renames"][-1],
+                         {"version": 1, "voice_id": "v_b_beast", "from": None, "to": "Fangs",
+                          "old_name_kept_as_alias": False})
+        self.assertEqual(validate_document(named), [])
+        validate_character_rename(document, named)
+        renamed = rename_changed_voice(named, "v_b_beast", "Cy the Beast")
+        self.assertEqual(next(voice for voice in renamed["cast"]["voices"] if voice["id"] == "v_b_beast")
+                         ["derived_from"]["name"], "Cy the Beast")
+        validate_character_rename(document, renamed)
+        for name, reason in (("Bea", "own name"), ("Ann", "another cast entry"), ("Cy", "another cast entry")):
+            with self.assertRaisesRegex(ValueError, reason):
+                rename_changed_voice(document, "v_b_beast", name)
+        with self.assertRaisesRegex(ValueError, "No changed voice"):
+            rename_changed_voice(document, "v_b", "Fangs")
+        with self.assertRaisesRegex(ValueError, "changed voice"):
+            from epub_tts_narrator.character_rename import rename_document
+            rename_document(named, "a", "Fangs")
+        tampered = deepcopy(named)
+        tampered["cast"]["characters"][0]["description"] = "Changed too."
+        with self.assertRaisesRegex(ValueError, "may change only"):
+            validate_character_rename(document, tampered)
+
+    def test_speaker_lists_and_merge_plans_show_a_named_changed_voice_by_its_name(self):
+        from epub_tts_narrator.speaker_decisions import _role_label
+        named = merge_document(self.document(), receipt("b", "c", "Bea", into_voice_id="v_b_beast"))
+        characters = {row["id"]: row for row in named["cast"]["characters"]}
+        role = next(role for role in named["cast"]["roles"] if role["id"] == "b_beast")
+        self.assertEqual(_role_label(role, characters, named["source"]["book"], named["cast"]["voices"]),
+                         "Cy (Bea's changed voice)")
+        unnamed = self.document()
+        self.assertEqual(_role_label(role, characters, unnamed["source"]["book"], unnamed["cast"]["voices"]),
+                         "Bea (condition: growly, deep)")
+
+    def test_merges_made_before_voices_had_names_name_the_voice_without_a_model(self):
+        from epub_tts_narrator.changed_voices import merged_names, repair_merged_names
+        from epub_tts_narrator.character_rename import validate_character_rename
+        merged = merge_document(self.document(), receipt("b", "c", "Bea", into_voice_id="v_b_beast"))
+        # As such a merge was saved before: the absorbed names went to the kept character's aliases.
+        old = deepcopy(merged)
+        beast = next(voice for voice in old["cast"]["voices"] if voice["id"] == "v_b_beast")
+        beast["derived_from"].pop("name")
+        next(row for row in old["cast"]["characters"] if row["id"] == "b")["aliases"] = ["Cy"]
+        self.assertEqual(merged_names(old), {"v_b_beast": ["Cy"]})
+        repaired = repair_merged_names(old)
+        self.assertEqual(next(voice for voice in repaired["cast"]["voices"] if voice["id"] == "v_b_beast")
+                         ["derived_from"]["name"], "Cy")
+        self.assertEqual(next(row for row in repaired["cast"]["characters"] if row["id"] == "b")["aliases"], [])
+        self.assertEqual(repaired["provenance"]["character_renames"][-1]["basis"], "analysis")
+        validate_character_rename(old, repaired)
+        self.assertIsNone(repair_merged_names(repaired), "a named voice is never repaired again")
+        self.assertIsNone(repair_merged_names(merged))
+
+    def test_the_contract_checks_a_changed_voices_names(self):
+        document = self.document()
+        beast = next(voice for voice in document["cast"]["voices"] if voice["id"] == "v_b_beast")
+        beast["derived_from"].update(name="Teeth", aliases=["FNG", "teeth"])
+        self.assertTrue(any("distinct" in error for error in validate_document(document)))
+        beast["derived_from"].update(aliases=["FNG"])
+        self.assertEqual(validate_document(document), [])
+        beast["derived_from"].pop("name")
+        self.assertTrue(any("needs a name" in error for error in validate_document(document)))
 
 
 class EarlierChangedVoiceTests(unittest.TestCase):
@@ -574,8 +652,9 @@ class EarlierChangedVoiceTests(unittest.TestCase):
     def assert_fang_speaks_in_maras_changed_voice(self):
         merged, registry, _ = _completed_directory(self.paths[1])
         self.assertEqual([row["id"] for row in merged["cast"]["characters"]], [self.mara["id"]])
-        self.assertIn("Fang", merged["cast"]["characters"][0]["aliases"])
+        self.assertNotIn("Fang", merged["cast"]["characters"][0]["aliases"])
         voice = next(voice for voice in merged["cast"]["voices"] if voice["id"] == self.changed)
+        self.assertEqual(voice["derived_from"]["name"], "Fang", "the merges named the changed voice")
         self.assertEqual((voice["derived_from"]["voice_id"], voice["derived_from"]["evidence"]),
                          (self.mara["voice_id"], []), "taken in from book 1, citing none of its text")
         self.assertEqual(voice["series_origin"]["kind"], "series_casting_reuse")
@@ -625,12 +704,37 @@ class EarlierChangedVoiceTests(unittest.TestCase):
         self.addCleanup(controller.close)
         controller.refresh()
         options = dict(controller.merge_options(controller.row(self.fang["voice_id"])))
-        self.assertIn("Mara's changed voice (condition: growly, deep) — from The Lantern", options[self.changed])
+        self.assertIn("Fang (Mara's changed voice) — from The Lantern", options[self.changed])
         plan = controller.merge_plan(controller.row(self.fang["voice_id"]), self.changed)
         self.assertEqual(plan.kept["id"], self.mara["id"])
-        self.assertIn("2 line(s) move to Mara's changed voice (condition: growly, deep)", plan.text)
+        self.assertIn("2 line(s) move to Fang (Mara's changed voice)", plan.text)
         apply_merge(plan, progress=lambda _: None)
         self.assert_fang_speaks_in_maras_changed_voice()
+
+    def test_cast_n_names_a_changed_voice_and_cast_notes_are_its_own(self):
+        from epub_tts_narrator.renderer.cast_tui_model import CastController
+        bundle = load_bundle(self.paths[0])
+        voices = {voice["id"]: voice for voice in bundle["cast"]["voices"]}
+        session = SimpleNamespace(bundle=bundle, config=None, store=self.store, rows=lambda: [
+            {"voice_id": self.mara["voice_id"], "label": "Mara", "characters": ["Mara"], "candidates": [],
+             "selected": None},
+            {"voice_id": self.changed, "label": "Fang (Mara's changed voice)", "characters": [], "candidates": [],
+             "selected": None, "derived_from": deepcopy(voices[self.changed]["derived_from"])}])
+        controller = CastController(session, SimpleNamespace(stop=lambda: None), describe_error=str)
+        self.addCleanup(controller.close)
+        controller.refresh()
+        row = controller.row(self.changed)
+        self.assertEqual(controller.rename_value(row), "Fang", "book 1's merge named it")
+        with self.assertRaisesRegex(ValueError, "Mara's own name"):
+            controller.rename_plan(row, "Mara")
+        plan = controller.rename_plan(row, "The Beast")
+        self.assertIn("Call Fang (Mara's changed voice)", plan.text)
+        self.assertIn("stays as another name", plan.text)
+        controller.rename(plan)
+        controller.jobs.wait_idle(10)
+        voice = next(voice for voice in _completed_directory(self.paths[0])[0]["cast"]["voices"]
+                     if voice["id"] == self.changed)
+        self.assertEqual((voice["derived_from"]["name"], voice["derived_from"]["aliases"]), ("The Beast", ["Fang"]))
 
     def test_rerun_cast_review_pairs_a_name_an_earlier_book_gave_a_character_and_reuses_its_changed_voice(self):
         import contextlib

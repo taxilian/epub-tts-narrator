@@ -548,6 +548,11 @@ def main(argv=None, *, in_shell=False):
             if _when_free(lambda: repair_narration_voices(directory, progress), "the narration voices"):
                 original = _completed_directory(directory)[0]
                 original_manifest_hash = hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest()
+            # Changed voices a person merged entries into are named from those merges (changed_voices).
+            from .changed_voices import repair_changed_voice_names
+            if _when_free(lambda: repair_changed_voice_names(directory, progress), "the changed voices' names"):
+                original = _completed_directory(directory)[0]
+                original_manifest_hash = hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest()
             # Notes saved before series notes (accent guidance, narrator notes) are offered to move, once.
             if sys.stdin.isatty() and sys.stdout.isatty():
                 from .old_notes import offer
@@ -1023,11 +1028,15 @@ def main(argv=None, *, in_shell=False):
                            for ancestor in ancestors):
                         raise ValueError("Output and cache directories must be outside --continue-from and every ancestor book; "
                                          "prior analyses stay unchanged")
-                    # Earlier books' narration voices are repaired first (oldest first), so this book links to them.
+                    # Earlier books' narration voices and changed voices' names are repaired first (oldest first),
+                    # so this book links to them and its read knows those voices by name.
                     from .narrator_review import repair_narration_voices
+                    from .changed_voices import repair_changed_voice_names
                     for ancestor in reversed(ancestors):
                         _when_free(lambda: repair_narration_voices(ancestor, progress),
                                    f"the narration voices of {ancestor.name}")
+                        _when_free(lambda: repair_changed_voice_names(ancestor, progress),
+                                   f"the changed voices' names of {ancestor.name}")
                     registry = continuation_registry(args.continue_from, source)
                     if args.command == "analyze":
                         from .series_notes import announce_new_book

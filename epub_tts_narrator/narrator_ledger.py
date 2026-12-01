@@ -229,7 +229,43 @@ def new_ledger(prior_characters=(), notes=None):
             "voice": [], "series": prior["id"], "series_evidence": [], "seen": False, "merged": [], "changes": []})
         if known_text(record):
             ledger["characters"][-1]["known"] = known_text(record)
+    for prior in prior_characters:
+        base = next(row for row in ledger["characters"] if row["series"] == prior["id"])
+        for changed in prior.get("changed_voices", []):
+            ledger["characters"].append(changed_voice_entry(ledger, base, prior, changed,
+                                                            notes.get(changed["voice_id"]) or {}))
+            ledger["next"] += 1
     return ledger
+
+
+def changed_voice_entry(ledger, base, prior, changed, record):
+    """An earlier book's named changed voice of a character (``changed_voices``: an inner dragon called
+    "Teeth", heard in its dragon-man voice) as an entry of its own, so the read gives the lines the book
+    gives that name to it; ``voice_of`` says whose voice it is. A person's notes about the voice add the
+    names they list."""
+    names = [*changed.get("aliases", []), *(record.get("names") or [])]
+    aliases = []
+    for alias in names:
+        alias = _clean(alias, 80)
+        if alias and _norm(alias) != _norm(changed["name"]) and alias not in aliases and len(aliases) < MAX_ALIASES:
+            aliases.append(alias)
+    row = {"id": str(ledger["next"]), "name": _clean(changed["name"], 80), "aliases": aliases, "sex": base["sex"],
+           "note": _clean(f"{base['name']}'s changed voice ({changed.get('kind')}: {changed.get('instruction')})",
+                          MAX_NOTE),
+           "first": None, "voice": [], "series": None, "series_evidence": [], "seen": True, "merged": [],
+           "changes": [], "voice_of": {"row": base["id"], "character": prior["id"], "voice_id": changed["voice_id"]}}
+    if known_text(record):
+        row["known"] = known_text(record)
+    return row
+
+
+def merge_refused(source, target):
+    """Whether merging entry ``source`` into ``target`` would lose a changed voice's entry (``voice_of``):
+    one is never absorbed, and never takes in its own character, an earlier book's character or another."""
+    link = target.get("voice_of")
+    if source.get("voice_of"):
+        return True
+    return bool(link) and (source["series"] is not None or source["id"] == link["row"])
 
 
 def character(ledger, identifier):
@@ -433,7 +469,8 @@ def apply_delta(ledger, delta, blocks, window_numbers):
         source, target = resolve(row[0]), resolve(row[1])
         evidence = quote_ok(row[2], row[3])
         if (source is None or target is None or source is target or evidence is None
-                or (source["series"] and target["series"] and source["series"] != target["series"])):
+                or (source["series"] and target["series"] and source["series"] != target["series"])
+                or merge_refused(source, target)):
             _drop(ledger, "same")
             continue
         merge(ledger, source["id"], target["id"], evidence)

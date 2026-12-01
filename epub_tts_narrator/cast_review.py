@@ -23,12 +23,14 @@ analysis never matched (book 1's "First Voice" as book 2's "Hissing Shadow"),
 and a person's notes about them, kept in the earlier book, are sent too. A
 merge with one keeps the earlier book's character and takes it into this book.
 A character this book shares with earlier books is compared under every name
-those books give it too (``with_series_names``): book 2's merge made "Teeth"
-one of Wesley's names, so book 3's own "Teeth" entry is paired with Wesley.
-When a person merged an entry of that name into one of the character's changed
-voices in an earlier book (``provenance.character_merges`` ``into_voice_id``),
-this merge sends the lines to that voice too (``earlier_into``), bringing it
-in from the earlier book when this book has no line in it.
+those books give it too (``with_series_names``), and under the names of its
+changed voices (``changed_voices``: book 2's merge named Wesley's dragon-man
+voice "Teeth"), so book 3's own "Teeth" entry is paired with Wesley. When
+one of the character's changed voices goes by that name, or a person merged
+an entry of that name into one in an earlier book
+(``provenance.character_merges`` ``into_voice_id``), this merge sends the
+lines to that voice too (``earlier_into``), bringing it in from the earlier
+book when this book has no line in it.
 
 A pair the text shows is one person is merged at once through
 ``merge-characters``' plan and publication (``character_merge_command``:
@@ -120,11 +122,18 @@ def with_earlier_characters(document, registry):
 def with_series_names(document, registry):
     """``document`` for comparing only (never saved): each entry an earlier book has also carries the names
     those books give it (book 2's merge made "Teeth" one of Wesley's names; book 3's Wesley lacks it)."""
+    from .changed_voices import names as voice_names
     from .character_merge import name_key
     known = {}
-    for book in registry["books"][:-1]:
+    for book in [*registry["books"][:-1], {"cast": document["cast"]}]:
+        owners = {row["voice_id"]: row["id"] for row in book["cast"]["characters"]}
         for row in book["cast"]["characters"]:
             known.setdefault(row["id"], []).extend(_names(row))
+        for voice in book["cast"]["voices"]:
+            # A changed voice's own names (an inner dragon called "Teeth") pair an entry of that name with
+            # its character; the merge then sends its lines to that voice (earlier_into).
+            if voice_names(voice) and owners.get(voice["derived_from"]["voice_id"]):
+                known.setdefault(owners[voice["derived_from"]["voice_id"]], []).extend(voice_names(voice))
     characters, changed = [], False
     for row in document["cast"]["characters"]:
         have, extra = {name_key(name) for name in _names(row)}, []
@@ -142,18 +151,25 @@ def earlier_into(directory, kept_id, absorbed):
     """The changed voice a person sent an entry named like ``absorbed`` to when merging it into ``kept_id`` in an
     earlier book of the series (nearest book first), else None."""
     from .analysis_directory import _completed_directory, continuation_directories
+    from .changed_voices import names as voice_names
     from .character_merge import name_key
     wanted = {name_key(name) for name in _names(absorbed)}
     try:
         ancestors = continuation_directories(directory)
     except ValueError:
         return None
-    for path in ancestors:
+    for path in [directory, *ancestors]:
         try:
-            merges = _completed_directory(path)[0]["provenance"].get("character_merges", [])
+            document = _completed_directory(path)[0]
         except (ValueError, OSError):
             continue
-        for merge in reversed(merges):
+        kept = next((row for row in document["cast"]["characters"] if row["id"] == kept_id), None)
+        # A changed voice of the kept character that goes by one of the absorbed entry's names.
+        for voice in document["cast"]["voices"]:
+            if (kept is not None and voice_names(voice) and voice["derived_from"].get("voice_id") == kept["voice_id"]
+                    and wanted & {name_key(name) for name in voice_names(voice)}):
+                return voice["id"]
+        for merge in reversed(document["provenance"].get("character_merges", [])):
             if (merge.get("basis") == "user" and merge.get("into_voice_id") and merge.get("kept_character_id") == kept_id
                     and wanted & {name_key(name) for name in merge.get("absorbed_names", [])}):
                 return merge["into_voice_id"]

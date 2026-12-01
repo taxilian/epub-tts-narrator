@@ -244,9 +244,12 @@ def parser():
         "rename-character", description=(
             "Give a cast character a new name, for example to fix a misspelled name you typed. The old name stays "
             "as an alias when the book's text uses it. Later books of the series that still use the old name follow; "
-            "the voice and every line stay, so nothing is rendered again. Shows the change and asks before saving."))
+            "the voice and every line stay, so nothing is rendered again. Shows the change and asks before saving. "
+            "A character's changed voice (an inner dragon heard in its dragon-man voice) is named the same way, by "
+            "its voice ID: a later book's read then gives lines by that name to the changed voice."))
     rename.add_argument("bundle", type=Path)
-    rename.add_argument("character", metavar="CHARACTER", help="A name, alias, character ID or voice ID")
+    rename.add_argument("character", metavar="CHARACTER",
+                        help="A name, alias, character ID or voice ID, or a changed voice's voice ID or name")
     rename.add_argument("name", metavar="NEW_NAME", help="The character's new name")
     rename.add_argument("--yes", action="store_true", help="Rename without asking")
     rename.add_argument("--dry-run", action="store_true", help="Show the change; save nothing")

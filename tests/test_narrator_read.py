@@ -370,6 +370,28 @@ class LedgerTests(unittest.TestCase):
         self.assertTrue(updated["characters"][0]["seen"])
         self.assertEqual(updated["characters"][0]["series_evidence"][0]["block_id"], "b000001")
 
+    def test_a_named_changed_voice_is_an_entry_of_its_own_that_is_never_merged_away(self):
+        from epub_tts_narrator.narrator_ledger import render
+        from epub_tts_narrator.narrator_read import duplicate_candidates
+        prior = [{"id": "series_char_w", "name": "Wes", "aliases": [], "description": "narrator", "voice_id": "v_w",
+                  "changed_voices": [{"voice_id": "v_w_x2", "name": "Teeth", "aliases": ["FNG"],
+                                      "kind": "condition", "instruction": "dragon-man form: growling"}]}]
+        ledger = new_ledger(prior, {"v_w_x2": {"names": ["Dragon-Me"]}})
+        wes, teeth = ledger["characters"]
+        self.assertEqual((teeth["id"], teeth["name"], teeth["aliases"], teeth["series"]),
+                         ("2", "Teeth", ["FNG", "Dragon-Me"], None))
+        self.assertEqual(teeth["voice_of"], {"row": "1", "character": "series_char_w", "voice_id": "v_w_x2"})
+        self.assertEqual(ledger["next"], 3)
+        cast_text, _ = render(ledger)
+        self.assertIn("2|Teeth|FNG;Dragon-Me|?|Wes's changed voice (condition: dragon-man form: growling)", cast_text)
+        blocks = {"b000001": "Wes met Teeth. Teeth growled.", "b000002": "Wes, also called Teeth, waved."}
+        same = apply_delta(ledger, {"same": [["Teeth", "Wes", 1, "Wes met Teeth."], ["Wes", "Teeth", 1, "Wes met Teeth."]],
+                                    "seen": [["Wes", 1, "Wes met Teeth."]]}, blocks, {1: "b000001"})
+        self.assertEqual([row["name"] for row in same["characters"]], ["Wes", "Teeth"], "neither absorbs the other")
+        joined = apply_delta(ledger, {"new": [["Teeth Dragon", "", "m", "", 1]]}, blocks, {1: "b000001"})
+        self.assertEqual(duplicate_candidates(joined), [("3", "2")], "a new entry joins the changed voice's, never the reverse")
+        self.assertEqual(new_ledger(prior[:0]), new_ledger([]))
+
     def test_a_persons_notes_go_with_an_earlier_character_but_never_become_its_description(self):
         from epub_tts_narrator.narrator_ledger import render
         prior = [{"id": "series_char_x", "name": "First Voice", "aliases": [], "description": "hissing whisper",
@@ -1935,6 +1957,76 @@ class NarratorCliTests(unittest.TestCase):
         carried = next(voice for voice in books[2]["cast"]["voices"] if voice["id"] == older)
         self.assertEqual(carried["derived_from"]["evidence"], [])
         self.assertIn("series_origin", carried)
+
+    def named_changed_voice_books(self, series_answer="y"):
+        """Book one gives Jon a growling changed voice a person names "Teeth"; book two has Teeth speak."""
+        from epub_tts_narrator.renderer.character_rename_command import apply_rename, plan_rename
+        first = make_serial_epub(self.root / "one.epub", "One", "book-one", [
+            ("One", ['"Hi," Jon said.', "The dragon rose in Jon; his voice became a growl.", '"Grr," Jon said.',
+                     "The growl left Jon's voice at last.", '"Better," Jon said.'])])
+        second = make_serial_epub(self.root / "two.epub", "Two", "book-two", [
+            ("One", ['Jon returned to the lighthouse he once kept. "Hello," Jon said.', '"Feed me," Teeth said.',
+                     '"Later," Jon said.'])])
+
+        def factory(*args, **kwargs):
+            client = self.client(*args, series_answer=series_answer, **kwargs)
+            complete = client.complete
+
+            def changing(system, payload):
+                result = complete(system, payload)
+                if payload.get("mode") == "narrator_prep":
+                    for line in payload["text"].splitlines():
+                        number, _, text = line.partition("|")
+                        if "became a growl" in text:
+                            result["change"] = [["Jon", int(number), "his voice became a growl", "condition",
+                                                 "dragon-man form: deeper, growling"]]
+                        if "left Jon's voice" in text:
+                            result["end"] = [["Jon", int(number), "The growl left Jon's voice at last.", "condition"]]
+                return result
+
+            client.complete = changing
+            return client
+
+        with patch("epub_tts_narrator.cli.OpenAICompatibleClient", side_effect=factory):
+            status, _, stderr = self.run_cli("analyze", first, "-o", self.root / "one", "--strategy", "narrator")
+            self.assertEqual(status, 0, stderr)
+            one = json.loads((self.root / "one" / "analysis.json").read_text(encoding="utf-8"))
+            dragon = next(row for row in one["segments"] if row["text"] == '"Grr,"')["voice_id"]
+            self.assertIn("derived_from", next(voice for voice in one["cast"]["voices"] if voice["id"] == dragon))
+            plan = plan_rename(self.root / "one", dragon, "Teeth")
+            self.assertIn("Teeth", plan.text)
+            apply_rename(plan, progress=lambda message: None)
+            status, _, stderr = self.run_cli("analyze", second, "-o", self.root / "two", "--strategy", "narrator",
+                                             "--continue-from", self.root / "one")
+        self.assertEqual(status, 0, stderr)
+        one = json.loads((self.root / "one" / "analysis.json").read_text(encoding="utf-8"))
+        two = json.loads((self.root / "two" / "analysis.json").read_text(encoding="utf-8"))
+        return one, two, dragon
+
+    def test_a_named_changed_voice_takes_its_lines_in_a_later_book_without_a_new_character(self):
+        # Wes's inner dragon "Teeth" speaks in his growling dragon-man voice. Once the changed voice has that
+        # name, the next book's read gives "Teeth" lines to it instead of making a character to merge by hand.
+        from epub_tts_narrator.changed_voices import names
+        one, two, dragon = self.named_changed_voice_books()
+        self.assertEqual(names(next(voice for voice in one["cast"]["voices"] if voice["id"] == dragon)), ["Teeth"])
+        line = next(row for row in two["segments"] if row["text"] == '"Feed me,"')
+        role = next(role for role in two["cast"]["roles"] if role["id"] == line["role_id"])
+        jon = next(person for person in two["cast"]["characters"] if person["name"] == "Jon")
+        self.assertEqual((line["voice_id"], role["character_id"]), (dragon, jon["id"]))
+        self.assertNotIn("Teeth", [person["name"] for person in two["cast"]["characters"]])
+        self.assertEqual(next(row for row in two["segments"] if row["text"] == '"Later,"')["voice_id"], jon["voice_id"])
+        voice = next(voice for voice in two["cast"]["voices"] if voice["id"] == dragon)
+        self.assertEqual((voice["derived_from"]["name"], voice["derived_from"]["evidence"]), ("Teeth", []))
+
+    def test_a_named_changed_voice_of_a_character_the_series_check_keeps_apart_is_a_new_character(self):
+        _, two, dragon = self.named_changed_voice_books(series_answer="n")
+        line = next(row for row in two["segments"] if row["text"] == '"Feed me,"')
+        teeth = next(person for person in two["cast"]["characters"] if person["name"] == "Teeth")
+        self.assertEqual(line["voice_id"], teeth["voice_id"])
+        self.assertNotEqual(line["voice_id"], dragon)
+        self.assertTrue(teeth["id"].startswith("series_char_"), "a series ID, as for any new character")
+        voice = next(voice for voice in two["cast"]["voices"] if voice["id"] == teeth["voice_id"])
+        self.assertNotEqual(voice["description"], "Voice pending design.")
 
     def test_confirmed_returning_character_keeps_the_series_identity_and_voice(self):
         jon_one, jon_two, _ = self.continue_series("y")

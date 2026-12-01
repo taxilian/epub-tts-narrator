@@ -7,6 +7,9 @@ evidence joins its evidence, every line it spoke becomes the survivor's line,
 and the absorbed character and its main voice leave the cast. Roles that only
 duplicate one of the survivor's roles merge into it; the absorbed entry's other
 roles (a changed-voice state, a separate narration voice) move to the survivor.
+Merged into one of the survivor's changed voices (``into_voice_id``), the
+absorbed entry's names become that voice's names (``changed_voices``) instead
+of the survivor's aliases.
 A simultaneous passage the two entries spoke together becomes the survivor's
 line alone.
 
@@ -263,7 +266,16 @@ def merge_document(document, merge):
             rebased.add(voice["id"])
     cast["voices"] = [voice for voice in cast["voices"] if voice["id"] != absorbed_voice]
     kept_name = kept["name"]
-    kept["aliases"] = [alias for alias in _dedupe([kept_name, *kept["aliases"], absorbed["name"], *absorbed["aliases"]])
+    absorbed_names = [absorbed["name"], *absorbed["aliases"]]
+    if into is not None:
+        # The absorbed entry's own names are the changed voice's (an inner dragon called "Teeth"), so a later
+        # book's read knows that voice by them (changed_voices); names the kept character already has stay its.
+        from .changed_voices import add_names
+        own = {name_key(item) for item in [kept_name, *kept["aliases"], name] if item.strip()}
+        moved = [item for item in absorbed_names if item.strip() and name_key(item) not in own]
+        add_names(voices[target_voice]["derived_from"], moved)
+        absorbed_names = [item for item in absorbed_names if name_key(item) in own]
+    kept["aliases"] = [alias for alias in _dedupe([kept_name, *kept["aliases"], *absorbed_names])
                        if alias.strip() and name_key(alias) != name_key(name)]
     seen, aliases = set(), []
     for alias in kept["aliases"]:

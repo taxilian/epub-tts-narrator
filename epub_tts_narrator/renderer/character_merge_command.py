@@ -74,10 +74,22 @@ class MergePlan:
     origins: dict = field(default_factory=dict)  # {character ID: the earliest book with it}, for the two entries
     into: str = ""  # the kept entry's changed voice the absorbed lines go to, described; "" for its main voice
     later: str = ""  # the later book the kept entry comes from (cast F), when neither this book nor an earlier one has it
+    into_voice: str = ""  # that changed voice's ID
 
     @property
     def names(self):
+        if self.into_voice:
+            # The absorbed entry's names become the changed voice's; the character keeps its own.
+            return combined_names(self.kept, {"name": "", "aliases": []})
         return combined_names(self.kept, self.absorbed)
+
+    @property
+    def voice_names(self):
+        """The changed voice's names after the merge (``changed_voices``), else []."""
+        from ..changed_voices import names
+        if not self.into_voice:
+            return []
+        return names(merged_voice(self.books[0].candidate, self.into_voice))
 
     @property
     def text(self):
@@ -447,7 +459,8 @@ def plan_merge(bundle, config, first, second, *, keep=None, name=None, store=Non
                      kept_first="" if taken else first_line(document, kept["id"]),
                      absorbed_first=first_line(document, absorbed["id"]),
                      origins={row["id"]: origins[row["id"]] for row in (kept, absorbed) if row["id"] in origins},
-                     into=_changed_label(merged, kept, into_voice) if into_voice else "", later=later_title)
+                     into=_changed_label(document, kept, into_voice, merged) if into_voice else "", later=later_title,
+                     into_voice=into_voice or "")
 
 
 def merged_voice(document, voice_id):
@@ -461,9 +474,15 @@ def carried_change(merged, voice_id):
                                  source_fingerprint=fingerprint(merged["source"]))
 
 
-def _changed_label(document, character, voice_id):
-    """"Wesley's changed voice (condition: dragon-man Battleform)" for the merge's description."""
-    derived = merged_voice(document, voice_id)["derived_from"]
+def _changed_label(document, character, voice_id, merged=None):
+    """"Wesley's changed voice (condition: dragon-man Battleform)", or "Teeth (Wesley's changed voice)" for one
+    with a name, for the merge's description (``document``: before the merge, else ``merged``, which has it)."""
+    from ..changed_voices import label, names
+    voice = next((row for row in document["cast"]["voices"] if row["id"] == voice_id), None)
+    voice = voice if voice is not None else merged_voice(merged, voice_id)
+    if names(voice):
+        return label(character["name"], voice)
+    derived = voice["derived_from"]
     return f"{character['name']}'s changed voice ({derived.get('kind')}: {derived.get('instruction')})"
 
 
@@ -497,6 +516,10 @@ def describe(plan):
              f"  Afterwards: {plan.name}" + (", also called " + ", ".join(
                  name for name in plan.names if name_key(name) != name_key(plan.name))
                  if len(plan.names) > 1 else "")]
+    if plan.voice_names:
+        lines.append(f"  {plan.into} is then called {plan.voice_names[0]}"
+                     + (", also " + ", ".join(plan.voice_names[1:]) if plan.voice_names[1:] else "")
+                     + "; a later book's read gives lines by those names to it.")
     if plan.absorbed_voice.startswith("accepted"):
         lines.append(f"  {absorbed['name']}'s accepted recording will no longer be used.")
     for book in plan.books:

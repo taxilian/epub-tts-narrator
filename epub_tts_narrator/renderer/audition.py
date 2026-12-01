@@ -510,12 +510,16 @@ def run_casting(session, player, *, input_fn=None, output=print, playback_fn=Non
 
     def notes(row):
         from .character_notes import summary, validate_notes
-        if row.get("derived_from"):
-            raise ValueError("A changed voice shares its main voice's notes; add notes to the main voice")
+        changed = bool(row.get("derived_from")) and row["derived_from"].get("basis") != "user"
         current = row.get("notes") or {}
-        say("What you know about this character, even beyond what this book has revealed so far. It is used for the "
-            "character's accent and voice description (as a description of the character, never sent to the voice "
-            "designer).")
+        if changed:
+            say("What you know about this changed voice of a character: other names the book calls it by (a later "
+                "book's analysis gives lines by them to this voice). It is cloned from its main voice and takes its "
+                "accent. To give it a name of its own, use rename-character with its voice ID.")
+        else:
+            say("What you know about this character, even beyond what this book has revealed so far. It is used for "
+                "the character's accent and voice description (as a description of the character, never sent to the "
+                "voice designer).")
         say("Now: " + (summary(current) or "(none)"))
         record = dict(current)
         try:
@@ -541,7 +545,7 @@ def run_casting(session, player, *, input_fn=None, output=print, playback_fn=Non
             return
         session.save_notes(row["voice_id"], record)
         say("Notes saved: " + (summary(record) or "(none: notes from an earlier book are cleared here)"))
-        if record and row.get("accent_source") != "chosen":
+        if record and row.get("accent_source") != "chosen" and not changed:
             say("This character's accent is decided again with your notes: use A (or a render does it for a "
                 "voice that is already recorded).")
         if record and ask("Ask the analysis model to revise the voice description so it agrees with your notes? "

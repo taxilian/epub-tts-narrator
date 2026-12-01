@@ -609,17 +609,19 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
         row = self._require_row()
         if row is None:
             return
-        if row.get("derived_from"):
-            self.notify("A changed voice shares its main voice's notes; add notes to the main voice",
-                        severity="warning")
-            return
+        changed = self.controller.changed_owner(row) is not None
         if row.get("member_of"):
             lead = self.controller.row(row["member_of"])
             self.notify(f"Notes are about a character: add them to {label(lead) if lead else 'the group'}. "
                         "To change how this one voice sounds, edit its description (e)", severity="warning")
             return
         current = self.controller.notes_text(row)
-        help_text = ("What you know about this character, even beyond what this book has revealed so far. "
+        help_text = ("What you know about this changed voice of a character. names: other names the book calls "
+                     "it by, comma-separated (a later book's read gives lines by these names to this voice) · "
+                     "notes: anything else about it. It is cloned from its main voice and takes its accent. "
+                     "Empty clears notes inherited from an earlier book. Ctrl+S saves · Escape cancels"
+                     ) if changed else (
+                     "What you know about this character, even beyond what this book has revealed so far. "
                      "names: other or later names, comma-separated · gender · origin: where they come from · "
                      "notes: anything else about who they are or how they sound. Used for this character's accent "
                      "and voice description (sent to the analysis model as a description of the character, never "
@@ -632,7 +634,7 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
             record = self._attempt(lambda: self.controller.parse_notes(row, text))
             if record is None or self._attempt(lambda: self.controller.save_notes(row, text)) is None:
                 return
-            if record and row.get("accent_source") != "chosen":
+            if record and row.get("accent_source") != "chosen" and not changed:
                 self.controller.log(f"{label(row)}'s accent is reassigned with your notes: by accents BOOK, or "
                                     "before a render when the voice is already recorded.")
             if record and not row.get("derived_from"):
@@ -781,9 +783,10 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
         row = self._require_row()
         if row is None or self._refused("rename"):
             return
-        character = self._attempt(lambda: self.controller.character(row))
-        if character is None:
+        current = self._attempt(lambda: self.controller.rename_value(row))
+        if current is None:
             return
+        changed = self.controller.changed_owner(row) is not None
 
         def typed(name):
             if not name or not name.strip():
@@ -791,9 +794,13 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
             plan = self._attempt(lambda: self.controller.rename_plan(row, name))
             if plan is not None:
                 self._confirm(plan.text + "\n\nSave this name?",
-                              lambda: self._attempt(lambda: self.controller.rename(plan)), title="Rename character?")
-        self.push_screen(TextEditScreen(f"New name — {label(row)}", character["name"], single_line=True,
-                                        help_text="The name as the book spells it. Ctrl+S saves · Escape cancels",
+                              lambda: self._attempt(lambda: self.controller.rename(plan)),
+                              title="Name the changed voice?" if changed else "Rename character?")
+        self.push_screen(TextEditScreen(f"New name — {label(row)}", current, single_line=True,
+                                        help_text=("The name the book gives this changed voice (an inner dragon's "
+                                                   "name, say); a later book's read gives lines by it to this voice. "
+                                                   if changed else "The name as the book spells it. ")
+                                                  + "Ctrl+S saves · Escape cancels",
                                         validate=lambda value: self.controller.rename_plan(row, value)), typed)
 
     def action_ensemble(self):

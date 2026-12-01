@@ -17,6 +17,7 @@ import threading
 import uuid
 
 from .audio_naming import validate_audio_filename
+from ..changed_voices import names as changed_names
 from .common import digest, file_hash, read_json, write_json
 from .diagnostics import configured_secrets, safe_error_text
 from .quality import validate_audio, validation_key, text_confirmation_unavailable
@@ -698,8 +699,6 @@ class CastingSession:
                 base_now = self.store.load(derived.get("voice_id"))
                 clone_stale = bool(not clone_pending and base_now
                                    and cloned.get("reference_sha256") != base_now.get("reference_sha256"))
-            # A changed voice shares its main voice's notes; a voice a person cloned keeps its own character's.
-            notes_from = (derived or {}).get("voice_id") if (derived or {}).get("basis") != "user" else None
             own = next((character for character in cast["characters"] if character.get("voice_id") == voice_id), None)
             rows.append({
                 "voice_id": voice_id,
@@ -732,15 +731,14 @@ class CastingSession:
                     overrides=clip_counts)), designer_records_several=several_clips),
                 **draft,
                 "accent_suggestion": suggest_accent(draft.get("prompt") or profile["description"]),
-                # A person's own knowledge of the character (character_notes.py); a changed voice uses its main voice's.
-                "notes": deepcopy(notes.get(voice_id) or notes.get(notes_from) or {}),
+                # A person's own knowledge of the character (character_notes.py), or of a changed voice.
+                "notes": deepcopy(notes.get(voice_id) or {}),
                 # How each of the character's names is said (``pronounce``), for the cast screen's w.
                 "pronunciations": _pronunciations(_name_words(
                     [name for character in cast["characters"] if character.get("voice_id") == voice_id
                      for name in [character["name"], *character.get("aliases", [])]]
-                    + (notes.get(voice_id) or {}).get("names", [])), readings),
-                "notes_source": ("" if not (notes.get(voice_id) or notes.get(notes_from))
-                                 else "main voice" if voice_id not in notes
+                    + changed_names(profile) + (notes.get(voice_id) or {}).get("names", [])), readings),
+                "notes_source": ("" if not notes.get(voice_id)
                                  else "this book" if voice_id in own_notes else "earlier book"),
                 "selected": selected,
                 "regeneration": self.store.regeneration_status(voice_id),

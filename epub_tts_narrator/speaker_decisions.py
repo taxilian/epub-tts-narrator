@@ -227,7 +227,8 @@ _STATE_CHARACTERS = 60
 def _role_label(role, characters, book, voices=()):
     """A person's name for a role. ``voices`` (the cast's voice records) lets a
     character's changed-voice state (aging, a condition) read as that state,
-    e.g. "Arlen (condition: weakened from exhaustion)", not as the character."""
+    e.g. "Arlen (condition: weakened from exhaustion)", not as the character, or
+    by its own name when it has one: "Teeth (Wes Malcolm's changed voice)"."""
     character = characters.get(role.get("character_id"))
     author = author_narrator_name(role, book)
     if author is not None:
@@ -238,11 +239,9 @@ def _role_label(role, characters, book, voices=()):
     voice = next((row for row in voices if row.get("id") == role.get("voice_id")), None)
     derived = voice.get("derived_from") if isinstance(voice, dict) else None
     if character and isinstance(derived, dict):
-        state = " ".join(str(derived.get("instruction") or "").split()).rstrip(".")
-        if len(state) > _STATE_CHARACTERS:
-            state = state[:_STATE_CHARACTERS - 1].rstrip() + "…"
-        kind = derived.get("kind") or "changed voice"
-        return f"{name} ({kind}: {state})" if state else f"{name} ({kind})"
+        # A changed voice with a name of its own reads as "Teeth (Wes's changed voice)".
+        from .changed_voices import label
+        return label(name, voice, state_characters=_STATE_CHARACTERS)
     return name
 
 

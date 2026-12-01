@@ -11,6 +11,7 @@ import re
 import unicodedata
 import uuid
 
+from .changed_voices import copy_names, names as changed_names
 from .contracts import validate_document
 from .narration_identity import author_name_key, author_narrator_name
 from .speech_traits import validate_speech_traits
@@ -121,6 +122,9 @@ def _history(registry, source):
             record = voices.setdefault(voice["id"], {"voice": voice, "source_fingerprint": book["source_fingerprint"], "book": book["book"]})
             if "speechTraits" in record["voice"] and "speechTraits" in voice:
                 record["voice"] = dict(record["voice"], speechTraits=voice["speechTraits"])
+            if record["voice"] is not voice and changed_names(voice):
+                # A changed voice keeps the name the latest book gives it (changed_voices).
+                record["voice"] = copy_names(record["voice"], voice)
         for character in book["cast"]["characters"]:
             if character["id"] not in characters:
                 characters[character["id"]] = deepcopy(character)
@@ -188,8 +192,25 @@ def _author_narration_history(books, *, exclude_source=None):
     return result
 
 
+def _named_changed_voices(characters, voices):
+    """``{character_id: [{voice_id, name, aliases, kind, instruction}]}``: each character's changed voices
+    that have a name of their own (``changed_voices``), so a later book's read knows them by it."""
+    owners = {character["voice_id"]: character["id"] for character in characters.values()}
+    found = {}
+    for identity, record in voices.items():
+        voice = record["voice"]
+        names = changed_names(voice)
+        owner = owners.get(voice["derived_from"]["voice_id"]) if names else None
+        if owner is not None:
+            found.setdefault(owner, []).append({
+                "voice_id": identity, "name": names[0], "aliases": names[1:],
+                "kind": voice["derived_from"].get("kind"), "instruction": voice["derived_from"].get("instruction", "")})
+    return found
+
+
 def series_context(registry, source):
     books, characters, voices, narrators = _history(registry, source)
+    named = _named_changed_voices(characters, voices)
     resolved = _resolved_review_origins(registry)
     voice_context = []
     for identity, record in voices.items():
@@ -208,8 +229,9 @@ def series_context(registry, source):
                              "unresolved_issues": [issue for issue in book.get("issues", [])
                                                    if not issue["resolved"] and _review_key(_review_origin(registry, book, issue)) not in resolved]}
                             for book in books],
-            "characters": [{key: character[key] for key in ("id", "name", "aliases", "description", "voice_id",
-                                                             "current_voice_id") if key in character}
+            "characters": [{**{key: character[key] for key in ("id", "name", "aliases", "description", "voice_id",
+                                                               "current_voice_id") if key in character},
+                            **({"changed_voices": named[character["id"]]} if named.get(character["id"]) else {})}
                            for character in characters.values()],
             "voices": voice_context,
             "narrator_voices": [{"character_id": identity, "voice_ids": sorted(values)} for identity, values in narrators.items()],
@@ -349,6 +371,11 @@ def _scanned_uncertain_candidates(cast, consensus, prior):
     return result
 
 
+def stable_id(registry, source, kind, local_id):
+    """The series ID a new local character or voice of ``source`` gets (``kind`` "char" or "voice")."""
+    return f"series_{kind}_" + uuid.uuid5(uuid.UUID(registry["series_id"]), f"{_hash(source)}:{kind}:{local_id}").hex
+
+
 def reconcile_series_cast(source, cast, registry, *, confirmed_identity_matches=None, checked_matches=None):
     """Canonicalize identities; only a bound audit may override name candidates.
 
@@ -371,7 +398,7 @@ def reconcile_series_cast(source, cast, registry, *, confirmed_identity_matches=
     source_hash = _hash(source)
 
     def stable(kind, local_id):
-        return f"series_{kind}_" + uuid.uuid5(namespace, f"{source_hash}:{kind}:{local_id}").hex
+        return stable_id(registry, source, kind, local_id)
 
     exact_records = {}
     for book in books:

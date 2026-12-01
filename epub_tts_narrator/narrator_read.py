@@ -26,7 +26,7 @@ import re
 import threading
 import time
 
-from .narrator_ledger import (EFFECT_PRESETS, IDENTITY_CHANGES, apply_delta, character, contextual_series_evidence, exact_quote, ledger_id, main_narrator, merge, narration_owners,
+from .narrator_ledger import (EFFECT_PRESETS, IDENTITY_CHANGES, apply_delta, character, contextual_series_evidence, exact_quote, ledger_id, main_narrator, merge, merge_refused, narration_owners,
                               name_index, new_ledger, recheck_aliases, render, tag_character, undo_merge, _clean, _norm)
 from .direction_policy import VERSION as DIRECTION_POLICY
 from .narrator_prompts import (HINTS, MARKUP, MERGE_CHECK, PREP, SERIES_CHECK, SERIES_NAME_CHECK, VERIFY, VERIFY_TIEBREAK, VOICE,
@@ -508,6 +508,10 @@ def duplicate_candidates(ledger):
                 continue
             into, source = ((left, right) if left["series"] or not right["series"] and int(left["id"]) < int(right["id"])
                             else (right, left))
+            if source.get("voice_of") and not into.get("voice_of"):
+                into, source = source, into  # a changed voice's entry keeps its place
+            if merge_refused(source, into):
+                continue
             pairs.append((source["id"], into["id"]))
     return pairs
 
@@ -526,7 +530,7 @@ def described_candidates(source, ledger):
                      for name in [row["name"], *row["aliases"]]}
     pairs = []
     for row in ledger["characters"]:
-        if row["series"] is not None or not row["seen"]:
+        if row["series"] is not None or not row["seen"] or row.get("voice_of"):
             continue
         words = re.findall(r"[^\W\d_][\w'’-]*", row["name"])
         if (not words or not all(word[:1].isupper() and word.casefold() not in lowercase for word in words)
@@ -626,6 +630,8 @@ def check_duplicates(source, requests, meter, ledger, labels, extras, spans=(), 
             continue
         if character(ledger, from_id)["series"] not in (None, character(ledger, into_id)["series"]):
             continue    # an entry that already took one earlier character in never joins another
+        if merge_refused(character(ledger, from_id), character(ledger, into_id)):
+            continue
         merge(ledger, from_id, into_id, None)
         ledger["merges"][-1]["status"] = "applied_after_duplicate_check"
         renamed = {key: (into_id if value == from_id else value) for key, value in renamed.items()}
@@ -1531,7 +1537,9 @@ def build_cast(source, ledger, speaking):
     tellers = {claim[2] for claim in narration.get("claims") or [] if claim[1] == "first" and claim[2] is not None}
     if narration["mode"] == "first" and narration["narrator"]:
         tellers.add(narration["narrator"])
-    include = [row for row in ledger["characters"] if row["id"] in speaking or row["id"] in tellers]
+    # A changed voice's entry is its character's role, added once the series is reconciled (attach_changed_voices).
+    include = [row for row in ledger["characters"] if (row["id"] in speaking or row["id"] in tellers)
+               and not row.get("voice_of")]
     for row in include:
         evidence = [dict(item) for item in row["voice"]][:4]
         record = {"id": f"char_{row['id']}", "name": row["name"], "aliases": list(row["aliases"]),
@@ -2061,8 +2069,8 @@ def add_voice_variants(cast, ledger, *, registry=None, source=None, profiles=Non
 
     for row in ledger["characters"]:
         base_role = roles.get(f"role_{row['id']}")
-        if base_role is None:
-            continue
+        if base_role is None or row.get("voice_of"):
+            continue    # a changed voice's own entry is already a state of its character's voice
         base_voice = voices[base_role["voice_id"]]
         changes = sorted((change for change in row.get("changes", []) if change["kind"] in IDENTITY_CHANGES),
                          key=lambda change: change["number"] or 0)
@@ -2283,6 +2291,69 @@ def build_segments(source, cast, spans, labels, extras, ledger, notes=(), stats=
     return segments
 
 
+def changed_voice_speakers(ledger, speaking):
+    """``speaking`` with the character of every speaking changed voice's entry (``voice_of``), so that
+    character joins the cast (and the series check) even when only its changed voice speaks."""
+    speaking = Counter(speaking)
+    for row in ledger["characters"]:
+        if row.get("voice_of") and row["id"] in speaking:
+            speaking[row["voice_of"]["row"]] += 0
+    return speaking
+
+
+def attach_changed_voices(cast, ledger, speaking, *, registry, source, id_map):
+    """Give each speaking changed voice's entry (``voice_of``) its role: the earlier book's changed voice
+    of its character, taken in unchanged (``series.carried_voice``), with the names it has now.
+
+    When the read did not keep its character as that earlier character (the series check said it is
+    someone else), the entry is an ordinary new character of its own, as before voices had names.
+    """
+    from .changed_voices import add_names
+    from .series import _hash as series_hash, carried_voice, stable_id
+    cast = deepcopy(cast)
+    characters = {row["id"]: row for row in cast["characters"]}
+    voices = {row["id"]: row for row in cast["voices"]}
+    for row in ledger["characters"]:
+        link = row.get("voice_of")
+        if not link or row["id"] not in speaking:
+            continue
+        base_id = id_map.get(f"char_{link['row']}", f"char_{link['row']}")
+        base = characters.get(base_id)
+        voice = None
+        if base is not None and base_id == link["character"] and registry is not None:
+            voice = voices.get(link["voice_id"]) or carried_voice(registry, source, link["voice_id"])
+            if voice["derived_from"].get("voice_id") != base["voice_id"]:
+                voice = None
+        if voice is None:
+            # Series IDs as reconciliation gives a new character (series.stable_id), else the read's own.
+            local = (lambda kind: stable_id(registry, source, kind, f"{kind}_{row['id']}") if registry is not None
+                     else f"{kind}_{row['id']}")
+            record = {"id": local("char"), "name": row["name"], "aliases": list(row["aliases"]),
+                      "description": row["note"] or "Character in the book.",
+                      "evidence": [dict(item) for item in row["voice"]][:4], "voice_id": local("voice")}
+            if registry is not None:
+                # As reconciliation records a new character, so voice design finds its ledger entry.
+                record["series_origin"] = {"series_id": registry["series_id"], "status": "new",
+                                           "source_fingerprint": series_hash(source),
+                                           "local_character_id": f"char_{row['id']}",
+                                           "original_character_fingerprint": series_hash(dict(record))}
+            cast["characters"].append(record)
+            cast["roles"].append({"id": f"role_{row['id']}", "kind": "dialogue", "character_id": record["id"],
+                                  "voice_id": record["voice_id"], "description": f"Dialogue role for {row['name']}."})
+            cast["voices"].append({"id": record["voice_id"], "description": "Voice pending design.", "traits": []})
+            continue
+        if voice["id"] not in voices:
+            cast["voices"].append(voice)
+            voices[voice["id"]] = voice
+        # Names this book gave the entry join the voice's.
+        add_names(voice["derived_from"], [row["name"], *row["aliases"]])
+        cast["roles"].append({"id": f"role_{row['id']}", "kind": "dialogue", "character_id": base_id,
+                              "voice_id": voice["id"],
+                              "description": f"Dialogue role for {voice['derived_from']['name']}, "
+                                             f"{base['name']}'s changed voice."})
+    return cast
+
+
 def narrated_analyze(source, client, cache_dir, *, series_registry=None, policy=None, workers=1,
                      repair_attempts=1, max_request_chars=200000, prep_window_chars=PREP_WINDOW_CHARS,
                      markup_chars=MARKUP_CHARS, cast_notes="", attribution_notes="", character_notes=None,
@@ -2352,7 +2423,7 @@ def narrated_analyze(source, client, cache_dir, *, series_registry=None, policy=
             source, requests, meter, ledger, spans, labels, workers=workers, progress=progress))
         # An earlier book's character given lines only by verification (one of a line's candidates) was
         # never confirmed: check it now, or its lines would go to a new entry under the same name.
-        speaking = _speaking_ids(labels, extras)
+        speaking = changed_voice_speakers(ledger, _speaking_ids(labels, extras))
         checked = {outcome["id"] for outcome in series_outcomes}
         late = {row["id"] for row in ledger["characters"]
                 if row["series"] is not None and row["id"] in speaking and row["id"] not in checked}
@@ -2374,6 +2445,8 @@ def narrated_analyze(source, client, cache_dir, *, series_registry=None, policy=
             cast, additions, series_provenance = reconcile_series_cast(source, cast, series_registry,
                                                                        checked_matches=confirmed)
             add_series_issues(issues, additions, series_provenance)
+        cast = attach_changed_voices(cast, ledger, speaking, registry=series_registry, source=source,
+                                     id_map=(series_provenance or {}).get("character_id_map") or {})
         partners = _partners(source, labels, extras, spans)
         cast, designed, change_profiles = stage("voices", 0.85, lambda: design_voices(
             source, requests, meter, ledger, cast, partners, workers=workers, progress=progress))

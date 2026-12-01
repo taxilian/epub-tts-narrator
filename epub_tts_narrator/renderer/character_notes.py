@@ -31,6 +31,12 @@ They reach the two places that decide how a character sounds:
   saved. ``description_conflict`` flags a description that contradicts the
   notes' gender.
 
+A character's changed voice (``changed_voices``: an inner dragon called
+"Teeth") has notes of its own; its other names reach a later book's read,
+which knows the voice as an entry of its own (``narrator_ledger.new_ledger``).
+No accent or design follows from them: a changed voice is cloned from its
+main voice and takes its accent.
+
 They are story data describing the character, never instructions to a
 model; the prompts say so. The designer never receives them directly: it
 receives the description, which ``voice_prompts.designer_prompt`` makes safe.
@@ -156,10 +162,6 @@ def save_character_notes(bundle, config, voice_id, record):
     """Save this book's notes for one voice; ``{}`` clears inherited notes here, ``None`` inherits again."""
     from .book_context import resolve_book_config
     from .book_voice_settings import save_book_setting
-    profile = next((voice for voice in bundle["cast"]["voices"] if voice["id"] == voice_id), None)
-    if profile is not None and isinstance(profile.get("derived_from"), dict):
-        raise ValueError("A changed voice (a character's later state) shares its main voice's notes; "
-                         "add notes to the main voice")
     if record is not None:
         validate_notes(record)
     save_book_setting(_setting(), bundle, resolve_book_config(bundle, config), voice_id, record)

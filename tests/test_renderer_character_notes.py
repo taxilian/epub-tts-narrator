@@ -253,9 +253,16 @@ class CastScreenNotesTests(unittest.TestCase):
         sections = {title: value for title, value, _ in detail_sections(row, self.controller.rows, "missing", "")}
         self.assertIn("Your notes say female", sections["Check"])
 
-    def test_a_changed_voice_takes_no_notes_of_its_own(self):
-        with self.assertRaisesRegex(ValueError, "main voice"):
-            self.controller.parse_notes(self.controller.row("v-ava-old"), ZANDRAMAS_TEXT)
+    def test_a_changed_voice_takes_notes_of_its_own(self):
+        # An inner dragon called "Teeth": its other names are notes about the changed voice, not its character.
+        row = self.controller.row("v-ava-old")
+        self.assertEqual(self.controller.parse_notes(row, "names: Teeth, FNG"), {"names": ["Teeth", "FNG"]})
+        self.controller.save_notes(row, "names: Teeth, FNG")
+        self.controller.jobs.wait_idle(5)
+        self.assertEqual(self.session.calls[-1], ("save_notes", ("v-ava-old", {"names": ["Teeth", "FNG"]}), {}))
+        sections = {title: (value, key) for title, value, key in
+                    detail_sections(row, self.controller.rows, "missing", "")}
+        self.assertEqual(sections["Your notes"][1], "n")
 
     def test_following_the_notes_asks_for_a_description_that_agrees_with_them(self):
         asked = []

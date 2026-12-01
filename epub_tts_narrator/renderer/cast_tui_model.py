@@ -53,6 +53,15 @@ def label(row):
     return display(_label(row))
 
 
+def _changed(owner, voice):
+    """A changed voice in a merge option: "Teeth (Wes's changed voice)" or "Wes's changed voice (condition: …)"."""
+    from ..changed_voices import label as changed_label, names
+    derived = voice.get("derived_from") or {}
+    if names({"derived_from": derived}):
+        return changed_label(owner["name"], {"derived_from": derived})
+    return f"{owner['name']}'s changed voice ({derived.get('kind')}: {derived.get('instruction')})"
+
+
 def _scope_list(value):
     if value is None:
         return []
@@ -219,7 +228,9 @@ def detail_sections(row, rows, status, note):
         clip_text += "; the current designer records one clip"
     from .character_notes import description_conflict, summary
     notes = row.get("notes") or {}
-    notes_text = summary(notes) or "(none: n adds what you know, e.g. a later name, gender or origin)"
+    notes_text = summary(notes) or ("(none: n adds what you know about this changed voice, e.g. other names "
+                                    "the book calls it by)" if derived and not chosen_clone else
+                                    "(none: n adds what you know, e.g. a later name, gender or origin)")
     if notes:
         notes_text += {"earlier book": " (from an earlier book)", "main voice": " (the main voice's)"}.get(
             row.get("notes_source"), "")
@@ -230,7 +241,7 @@ def detail_sections(row, rows, status, note):
         ("Voice ID", row["voice_id"], ""),
         ("Characters", ", ".join(row.get("characters", [])) or "—", ""),
         ("Your notes", "(the group's notes: add them to the group)" if row.get("member_of") else notes_text,
-         "" if (derived and not chosen_clone) or row.get("member_of") else "n"),
+         "" if row.get("member_of") else "n"),
         ("Pronunciations", "; ".join(f"{word}: {reading}" for word, reading in (row.get("pronunciations") or {}).items())
          or "(no names to pronounce: w types a word)", "w"),
         *([("Check", conflict, "")] if conflict else []),
@@ -666,8 +677,6 @@ class CastController:
     def parse_notes(self, row, text):
         """The notes record the edited text gives; ``ValueError`` saying why it cannot be saved."""
         from .character_notes import from_text, validate_notes
-        if row.get("derived_from"):
-            raise ValueError("A changed voice shares its main voice's notes; add notes to the main voice")
         return validate_notes(from_text(text))
 
     def save_notes(self, row, text):
@@ -782,6 +791,9 @@ class CastController:
         return found
 
     def _changed_owner(self, row):
+        return self.changed_owner(row)
+
+    def changed_owner(self, row):
         """The character whose changed voice (``derived_from`` its main voice, from the analysis) ``row`` is, else None."""
         derived = row.get("derived_from") if isinstance(row, dict) else None
         if not isinstance(derived, dict) or derived.get("basis") == "user":
@@ -832,8 +844,7 @@ class CastController:
             owner = self._changed_owner(other)
             if owner is None or owner["id"] == own["id"]:
                 continue
-            derived = other["derived_from"]
-            text = (f"{owner['name']}'s changed voice ({derived.get('kind')}: {derived.get('instruction')}) — "
+            text = (f"{_changed(owner, other)} — "
                     f"{label(row)} becomes {owner['name']}, its lines in that voice, "
                     f"{lines.get(other['voice_id'], 0)} line(s) there now")
             options.append((other["voice_id"], f"{text}  ({other['voice_id']})"))
@@ -841,8 +852,7 @@ class CastController:
         for voice, owner, title in self._earlier_changed_voices():
             if owner["id"] == own["id"]:
                 continue
-            derived = voice["derived_from"]
-            text = (f"{owner['name']}'s changed voice ({derived.get('kind')}: {derived.get('instruction')}) — "
+            text = (f"{_changed(owner, voice)} — "
                     f"from {title}; {label(row)} becomes {owner['name']}, its lines in that voice")
             options.append((voice["id"], f"{text}  ({voice['id']})"))
         # Characters only earlier books have: this entry may be one of them under another name.
@@ -949,9 +959,18 @@ class CastController:
     # Renaming a character -----------------------------------------------------
 
     def rename_plan(self, row, name):
-        """The planned rename of a row's character (raises ``ValueError`` for a name it cannot take)."""
+        """The planned rename of a row's character, or of a changed voice's own name (raises ``ValueError``
+        for a name it cannot take)."""
         from .character_rename_command import plan_rename
+        if self._changed_owner(row) is not None:
+            return plan_rename(self.session.bundle, row["voice_id"], name)
         return plan_rename(self.session.bundle, self.character(row)["id"], name)
+
+    def rename_value(self, row):
+        """The name the rename dialog starts from: the character's, or the changed voice's own (may be "")."""
+        if self._changed_owner(row) is not None:
+            return (row.get("derived_from") or {}).get("name") or ""
+        return self.character(row)["name"]
 
     def rename(self, plan):
         """Publish a planned rename; the screen reopens on the saved book."""
