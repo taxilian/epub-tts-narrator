@@ -1,5 +1,6 @@
 from copy import deepcopy
 import re
+from pathlib import Path
 
 from ..spoken_text import MAX_DELIVERY_CHARACTERS, effective_delivery
 from .bundle import chunk_speakers
@@ -76,9 +77,87 @@ def save_speech_traits(bundle, config, voice_id, value):
 
 
 def save_accent(bundle, config, voice_id, value):
-    """Save a voice's accent cue for this book (and books continuing it); empty text clears it here."""
+    """Save a voice's accent cue for this book (and books continuing it); empty text clears it here.
+
+    A voice an earlier book of the series has keeps that book's accent: it is changed only in
+    that book (``save_earlier_accent``), never by a later book's own choice.
+    """
     from .book_voice_settings import save_book_setting
+    earlier = earlier_book(bundle, config, voice_id)
+    if earlier is not None:
+        raise ValueError(f"Voice {voice_id} is from an earlier book ({earlier['title']}), so its accent is that "
+                         "book's: change it there (A in the cast screen saves it in that book)")
     save_book_setting(_setting("accents"), bundle, config, voice_id, value)
+
+
+def earlier_book(bundle, config, voice_id, *, store=None):
+    """The earlier book whose recording this book uses for ``voice_id``: {"directory", "title"}, or None.
+
+    None when this book has its own recording (or is recording one), when no book has one yet,
+    or when the recording is another voice's that book does not have.
+    """
+    return earlier_books(bundle, config, store=store).get(voice_id)
+
+
+def earlier_books(bundle, config, *, store=None):
+    """Every voice of this book that uses an earlier book's recording: {voice_id: that book's {"directory", "title"}}.
+
+    That book (the nearest one with its own recording) owns the voice's accent.
+    """
+    from .book_context import resolve_book_config, voice_store
+    from .book_voice_settings import _parent_context
+    config = resolve_book_config(bundle, config)
+    if not config.get("_voice_parents"):
+        return {}
+    store = store if store is not None else voice_store(bundle, config)
+    books = {(Path(directory) / "voices").resolve(): str(directory) for directory in config["_voice_parents"]}
+    found, contexts = {}, {}
+    for voice in bundle["cast"]["voices"]:
+        canonical = store.canonical_id(voice["id"])
+        owner = None
+        for candidate in (store, *store.parents):
+            binding, marker = candidate._resolve_local(canonical)
+            if binding is not None or marker is not None:
+                owner = candidate
+                break
+        if owner is None or owner is store:
+            continue
+        # A book's store lives in BOOK/voices/<series key>.
+        directory = books.get(Path(owner.directory).parent.resolve())
+        if directory is None:
+            continue
+        if directory not in contexts:
+            contexts[directory] = _parent_context(directory)
+        context = contexts[directory]
+        if voice["id"] in {item["id"] for item in context["cast"]["voices"]}:
+            found[voice["id"]] = {"directory": directory,
+                                  "title": context["source"]["book"].get("title") or Path(directory).name}
+    return found
+
+
+def save_earlier_accent(bundle, config, voice_id, value):
+    """Change the accent of a voice from an earlier book in that book; returns that book's title.
+
+    This book and the books between (which use the same recording) follow it: their own choices
+    for the voice are removed.
+    """
+    from .book_context import resolve_book_config
+    from .book_voice_settings import _parent_context, read_book_setting, save_book_setting
+    earlier = earlier_book(bundle, config, voice_id)
+    if earlier is None:
+        raise ValueError(f"Voice {voice_id} is not from an earlier book; its accent is this book's own")
+    config = resolve_book_config(bundle, config)
+    setting = _setting("accents")
+    save_book_setting(setting, _parent_context(earlier["directory"]), config, voice_id, value)
+    later = [bundle]
+    for directory in config.get("_voice_parents", []):
+        if Path(directory).resolve() == Path(earlier["directory"]).resolve():
+            break
+        later.append(_parent_context(directory))
+    for book in later:
+        if voice_id in read_book_setting(setting, book, config["voices"]["series_id"]):
+            save_book_setting(setting, book, config, voice_id, None)
+    return earlier["title"]
 
 
 

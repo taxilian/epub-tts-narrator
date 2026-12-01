@@ -240,7 +240,9 @@ def detail_sections(row, rows, status, note):
          + {"assigned": " (the book's accent for this character's origin)",
                   "description": " (from the voice description)"}.get(row.get("accent_source"), "")
          + (f"; suggested: {row['accent_suggestion']}" if row.get("accent_suggestion")
-            and row.get("accent_suggestion") != row.get("accent") else ""), "A"),
+            and row.get("accent_suggestion") != row.get("accent") else "")
+         + (f"; this voice is from {row['accent_book']}, so A changes it there" if row.get("accent_book") else ""),
+         "A"),
         *([] if shared else [("Sharing", sharing, "d")]),
         ("Reference clips", clip_text, "c"),
         *([("Several voices", ensemble_text(row, by_id), "C")] if ensemble_text(row, by_id) else []),
@@ -611,6 +613,11 @@ class CastController:
     def save_field(self, row, field, value):
         self.validate_field(row, field, value)
         voice_id = row["voice_id"]
+        if field == "accent" and row.get("accent_book"):
+            # A voice from an earlier book: its accent is changed in that book (the dialog says so).
+            return self._submit_save(f"Save the accent cue for {label(row)} in {row['accent_book']}",
+                                     lambda: self.session.update_prompt(voice_id, accent=value,
+                                                                        accent_in_earlier_book=True), row)
         return self._submit_save(f"Save {FIELDS[field].lower()} for {label(row)}",
                                  lambda: self.session.update_prompt(voice_id, **{field: value}), row)
 

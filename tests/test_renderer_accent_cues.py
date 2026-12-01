@@ -15,11 +15,14 @@ from epub_tts_narrator.renderer.common import read_json
 from epub_tts_narrator.renderer.config import DEFAULTS
 from epub_tts_narrator.renderer.performance_runtime import synthesis_direction
 from epub_tts_narrator.renderer.speech_traits import (
-    ACCENTS_FILENAME, _book_terms, accent_cues, accent_overrides, save_accent, speech_trait_overrides, suggest_accent,
-    validate_accent,
+    ACCENTS_FILENAME, _book_terms, _setting, accent_cues, accent_overrides, earlier_book, save_accent, save_earlier_accent,
+    speech_trait_overrides, suggest_accent, validate_accent,
 )
+from epub_tts_narrator.renderer.book_voice_settings import save_book_setting
 from epub_tts_narrator.renderer.workflow import _preflight, make_render_plan
+import contextlib
 import test_book_context
+import test_book_voice_workflow as book_fixtures
 
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "last-lantern" / "bundle"
@@ -200,17 +203,70 @@ class AccentInheritanceTests(unittest.TestCase):
         self.first = self.make_book("first")
         self.second = self.make_book("second", self.first)
 
-    def test_a_later_book_inherits_a_cue_and_can_clear_it_without_changing_the_earlier_book(self):
+    def test_a_later_book_inherits_a_cue_and_can_clear_it_while_no_book_has_a_recording(self):
         books = [load_bundle(path) for path in (self.first, self.second)]
         configs = [resolve_book_config(book, deepcopy(DEFAULTS)) for book in books]
         voice_id = books[0]["cast"]["characters"][0]["voice_id"]
         save_accent(books[0], configs[0], voice_id, ACCENT)
         self.assertEqual(accent_overrides(books[1], configs[1]), {voice_id: ACCENT})
+        self.assertIsNone(earlier_book(books[1], configs[1], voice_id), "no earlier recording to keep it to")
         save_accent(books[1], configs[1], voice_id, "")
         self.assertEqual(accent_overrides(books[1], configs[1]), {})
         self.assertEqual(accent_overrides(books[1], configs[1], include_cleared=True), {voice_id: ""})
         self.assertEqual(accent_overrides(books[0], configs[0]), {voice_id: ACCENT})
 
+
+@unittest.skipUnless(book_fixtures.FFMPEG, "FFmpeg is required for fixture voice normalization")
+class EarlierBookAccentTests(book_fixtures.BookFixture):
+    """A voice whose recording an earlier book made keeps that book's accent; it is changed only there."""
+
+    def setUp(self):
+        super().setUp()
+        self.first, self.second, self.third, _ = self.lineage()
+        # The narrator speaks in every book, using the first book's recording.
+        self.voice_id = next(role["voice_id"] for role in self.first["cast"]["roles"] if role["id"] == "narrator_main")
+        with contextlib.closing(self.session(self.first)) as session:
+            session.generate_missing()
+        self.configs = [resolve_book_config(book, self.config) for book in (self.first, self.second, self.third)]
+
+    def test_a_later_book_using_the_recording_cannot_change_its_accent_until_it_records_its_own(self):
+        save_accent(self.first, self.configs[0], self.voice_id, ACCENT)
+        for value in ("", "light Irish accent"):
+            with self.assertRaisesRegex(ValueError, "from an earlier book \\(Journey 1\\).*change it there"):
+                save_accent(self.second, self.configs[1], self.voice_id, value)
+        self.assertEqual(accent_overrides(self.second, self.configs[1])[self.voice_id], ACCENT)
+        with contextlib.closing(self.session(self.second)) as session:
+            row = next(row for row in session.rows() if row["voice_id"] == self.voice_id)
+            self.assertEqual(row["accent_book"], "Journey 1")
+            session.regenerate(self.voice_id)  # its own recording: now its accent is its own
+            self.assertIsNone(next(row for row in session.rows() if row["voice_id"] == self.voice_id)["accent_book"])
+        save_accent(self.second, self.configs[1], self.voice_id, "light Irish accent")
+        self.assertEqual(accent_overrides(self.second, self.configs[1])[self.voice_id], "light Irish accent")
+        self.assertEqual(accent_overrides(self.first, self.configs[0])[self.voice_id], ACCENT)
+
+    def test_changing_it_from_a_later_book_changes_it_in_the_earlier_book_and_the_books_between_follow(self):
+        save_accent(self.first, self.configs[0], self.voice_id, ACCENT)
+        # Choices the books in between saved before this rule are dropped, so they follow the first book.
+        for book, config in ((self.second, self.configs[1]), (self.third, self.configs[2])):
+            save_book_setting(_setting("accents"), book, config, self.voice_id, "Texan accent")
+        with contextlib.closing(self.session(self.third)) as session:
+            session.update_prompt(self.voice_id, accent="light Irish accent", accent_in_earlier_book=True)
+        for book, config in zip((self.first, self.second, self.third), self.configs):
+            self.assertEqual(accent_overrides(book, config)[self.voice_id], "light Irish accent")
+        for book in (self.second, self.third):
+            self.assertNotIn(self.voice_id, read_json(Path(book["directory"]) / ACCENTS_FILENAME)["accents"])
+        with self.assertRaisesRegex(ValueError, "not from an earlier book"):
+            save_earlier_accent(self.first, self.configs[0], self.voice_id, "Welsh accent")
+
+    def test_the_accent_plan_cannot_move_it_to_another_accent_in_a_later_book(self):
+        from epub_tts_narrator.renderer.accent_review import AccentPlanner
+        save_accent(self.first, self.configs[0], self.voice_id, ACCENT)
+        planner = AccentPlanner(self.second, self.configs[1], None, requests=None, progress=lambda _: None)
+        self.assertIn(self.voice_id, planner.locked)
+        for target in (None, ("the mountains", "Irish")):
+            with self.subTest(target=target), self.assertRaisesRegex(ValueError, "change it in Journey 1.*A in the cast"):
+                planner.move(self.voice_id, target)
+        self.assertIn(self.voice_id, planner.locked)
 
 if __name__ == "__main__":
     unittest.main()

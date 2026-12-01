@@ -600,8 +600,33 @@ class CastAccentScreen(AccentScreen):
         self._on_saved = on_saved or (lambda: None)
 
     def action_to_cast(self):
-        if self.app.screen is self:
+        if self.app.screen is not self:
+            return
+        planner = self.controller.planner
+        if not planner.dirty or self.controller.busy() or not planner.groups:
+            # Nothing to save (a running model request carries on and is waited for when quitting).
             self.app.pop_screen()
+            return
+        # Unsaved changes are never left silently: the cast would go on using the saved accents.
+        options = [("save", f"Save the plan ({planner.changed()} voice(s) change accent and render again), "
+                            "then show the cast"),
+                   ("discard", "Discard the changes, then show the cast"),
+                   ("stay", "Stay on the plan")]
+
+        def chosen(choice):
+            if self.app.screen is not self:
+                return
+            if choice == "save":
+                if self._save():
+                    self.app.pop_screen()
+            elif choice == "discard":
+                self.app.pop_screen()
+                self.controller.log("Discarded the unsaved accent plan; the saved accents stay.")
+                close = getattr(self.app, "close_accents", None)
+                if close is not None:
+                    close()  # v reads the saved plan again
+        self.app.push_screen(ChoiceScreen("The accent plan has unsaved changes", options, filterable=False,
+                                          help_text="Enter chooses · Escape stays on the plan"), chosen)
 
     def action_quit_accents(self):
         self.app.action_quit_cast()

@@ -653,6 +653,8 @@ class CastingSession:
         # The cue a render uses: a person's choice, else the accent the voice's description names.
         accents = accent_cues(self.bundle, self.config, store=self.store)
         chosen_accents = accent_overrides(self.bundle, self.config, include_cleared=True)
+        from .speech_traits import earlier_books
+        accent_books = earlier_books(self.bundle, self.config, store=self.store)
         from .accent_assignment import assigned_accents
         assigned = assigned_accents(self.bundle, self.config)
         from .character_notes import character_notes, own_character_notes
@@ -714,6 +716,8 @@ class CastingSession:
                 "speech_traits": (trait_overrides[voice_id] if voice_id in trait_overrides
                                   else speech_traits(profile)),
                 "accent": accents.get(voice_id, ""),
+                # A voice from an earlier book: its accent is that book's (A changes it there).
+                "accent_book": (accent_books.get(voice_id) or {}).get("title"),
                 "accent_automatic": voice_id not in chosen_accents and bool(accents.get(voice_id)),
                 "accent_source": ("chosen" if voice_id in chosen_accents else "" if not accents.get(voice_id)
                                   else "assigned" if accents[voice_id] in {assigned.get(voice_id), assigned.get((derived or {}).get("voice_id"))}
@@ -768,8 +772,11 @@ class CastingSession:
         require_valid_profiles(self.bundle["directory"])
         # This operation acquires the book-policy and local voice-store locks
         # itself. Wrapping it in _locked would attempt the same lock twice.
-        from .speech_traits import accent_cues, accent_overrides, save_accent
+        from .speech_traits import accent_cues, accent_overrides, earlier_book, save_accent
         chosen = accent_overrides(self.bundle, self.config, include_cleared=True)
+        if voice_id not in chosen and earlier_book(self.bundle, self.config, voice_id, store=self.store) is not None:
+            # An earlier book's voice keeps that book's accent (inherited, or none): never this book's choice.
+            chosen[voice_id] = accent_cues(self.bundle, self.config, store=self.store).get(voice_id) or ""
         target_cue = accent_cues(self.bundle, self.config, store=self.store).get(target_voice_id) or ""
         result = edit_book_aliases(self.bundle, self.config,
                                    assignments=((voice_id, target_voice_id),))
@@ -895,7 +902,9 @@ class CastingSession:
                 raise ValueError(f"This voice already uses that recording of {source['label']}")
             candidate = self._copy_recording(voice_id, deepcopy(profile), source, directory, source_voice_id)
             accepted = self._accept_locked(voice_id, candidate["candidate_id"])
-            save_accent(self.bundle, self.config, voice_id, source["accent"])
+            from .speech_traits import earlier_book
+            if earlier_book(self.bundle, self.config, voice_id, store=self.store) is None:  # else it keeps its earlier book's accent
+                save_accent(self.bundle, self.config, voice_id, source["accent"])
             if source["speech_traits"]:
                 save_speech_traits(self.bundle, self.config, voice_id, source["speech_traits"])
             draft = self._draft(voice_id, accepted)
@@ -953,7 +962,10 @@ class CastingSession:
             save_character_notes(self.bundle, self.config, voice_id, record)
         return record
 
-    def update_prompt(self, voice_id, prompt=None, reference_text=None, speech_traits=None, accent=None):
+    def update_prompt(self, voice_id, prompt=None, reference_text=None, speech_traits=None, accent=None,
+                      accent_in_earlier_book=False):
+        """``accent_in_earlier_book``: the person was told the accent of a voice from an earlier book is
+        saved in that book (``speech_traits.save_earlier_accent``); without it such a save is refused."""
         self._profile(voice_id)
         requested_id = voice_id
         if speech_traits is not None and speech_traits != "":
@@ -966,8 +978,11 @@ class CastingSession:
             # The accent cue is the logical voice's render choice, saved apart
             # from its draft; nothing is regenerated.
             with self._locked():
-                from .speech_traits import save_accent
-                save_accent(self.bundle, self.config, requested_id, accent)
+                from .speech_traits import save_accent, save_earlier_accent
+                if accent_in_earlier_book:
+                    save_earlier_accent(self.bundle, self.config, requested_id, accent)
+                else:
+                    save_accent(self.bundle, self.config, requested_id, accent)
             if prompt is None and reference_text is None and speech_traits is None:
                 return {"accent": accent}
         if prompt is not None:

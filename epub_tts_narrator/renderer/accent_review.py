@@ -309,6 +309,13 @@ class AccentPlanner:
         """
         if voice_id not in self.pending and voice_id not in self.locked:
             raise ValueError("That character has no lines in this book")
+        if voice_id in self.locked:
+            from .speech_traits import earlier_book
+            earlier = earlier_book(self.bundle, self.config, voice_id)
+            if earlier is not None:
+                # Its accent is that book's: never this book's own choice.
+                raise ValueError(f"{self.label(voice_id)} is from {earlier['title']}, so the accent is that book's: "
+                                 f"change it in {earlier['title']}, or with A in the cast screen, which saves it there")
         if target is None:
             destination = None
         elif isinstance(target, tuple):

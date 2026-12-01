@@ -262,7 +262,8 @@ def apply_join(session, plan, *, progress=print):
     merged = load_bundle(plan.directory)
     from .book_context import config_for_book
     config = config_for_book(session.config, merged)
-    if plan.source["accent"]:
+    from .speech_traits import earlier_book
+    if plan.source["accent"] and earlier_book(merged, config, voice_id) is None:
         save_accent(merged, config, voice_id, plan.source["accent"])
     other = load_bundle(directory)
     traits = speech_trait_overrides(other, config_for_book(session.config, other))

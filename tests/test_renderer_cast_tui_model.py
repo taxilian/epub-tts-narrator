@@ -200,6 +200,17 @@ class ControllerTests(unittest.TestCase):
         self.settle()
         self.assertEqual(self.session.calls, [("update_prompt", ("v-ava",), {"accent": "light Irish accent"})])
 
+    def test_an_earlier_books_voice_has_its_accent_changed_in_that_book(self):
+        ava = self.row("v-ava")
+        ava["accent_book"] = "The First Book"
+        sections = {title: value for title, value, _ in self.controller.details(ava)}
+        self.assertIn("this voice is from The First Book, so A changes it there",
+                      sections["Accent cue (said before every line)"])
+        self.controller.save_field(ava, "accent", "light Irish accent")
+        self.settle()
+        self.assertEqual(self.session.calls, [("update_prompt", ("v-ava",),
+                                               {"accent": "light Irish accent", "accent_in_earlier_book": True})])
+
     def test_invalid_edits_fail_before_anything_is_queued(self):
         ava = self.row("v-ava")
         for field, value in (("prompt", ""), ("reference_text", "x" * 1001), ("speech_traits", "[shouting]"),

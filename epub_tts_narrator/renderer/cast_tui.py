@@ -584,6 +584,11 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
                             "description": "Now taken from the voice description. "}.get(row.get("accent_source"), ""))
                          + ("Pre-filled from the voice description. " if not row.get("accent")
                                                 and row.get("accent_suggestion") else "") + help_text)
+            if row.get("accent_book"):
+                # An earlier book's voice keeps that book's accent: a change is made there, never here alone.
+                title = f"{FIELDS[field]} in {row['accent_book']}"
+                help_text = (f"This voice is from {row['accent_book']}, so its accent is that book's: saving changes "
+                             f"it in {row['accent_book']}, and this book (and any between) follow it. " + help_text)
         elif field == "prompt" and row.get("derived_from"):
             help_text = CLONE_HELP + " Applies the next time this voice is cloned (g). " + help_text
         elif field in {"prompt", "reference_text"}:

@@ -503,7 +503,8 @@ class CastAccentViewTests(unittest.IsolatedAsyncioTestCase):
             self.assertIs(self.app.screen, screen)  # the same view again, not read anew
             self.assertEqual(len(self.opened), 1)
 
-    async def test_an_unsaved_plan_is_kept_while_the_cast_is_shown(self):
+    async def test_v_on_an_unsaved_plan_asks_and_escape_stays_on_it(self):
+        from epub_tts_narrator.tui_widgets import ChoiceScreen
         async with self.app.run_test(size=(160, 45)) as pilot:
             await self.open_plan(pilot)
             screen = self.app.screen
@@ -511,13 +512,41 @@ class CastAccentViewTests(unittest.IsolatedAsyncioTestCase):
             groups = [dict(group) for group in self.planner.groups]
             await pilot.press("v")
             await pilot.pause()
-            self.cast.voice_changes += 1  # even a changed voice never discards unsaved edits
-            await pilot.press("v")
+            self.assertIsInstance(self.app.screen, ChoiceScreen, "unsaved changes are never left silently")
+            await pilot.press("escape")
             await pilot.pause()
             self.assertIs(self.app.screen, screen)
             self.assertTrue(self.planner.dirty)
             self.assertEqual(self.planner.groups, groups)
-            self.assertEqual(len(self.opened), 1)
+
+    async def test_v_can_save_the_plan_on_the_way_to_the_cast(self):
+        from epub_tts_narrator.renderer.accent_tui import AccentScreen
+        async with self.app.run_test(size=(160, 45)) as pilot:
+            await self.open_plan(pilot)
+            await pilot.press("v")
+            await pilot.pause()
+            await pilot.press("enter")  # Save the plan, then show the cast
+            await self.settle(pilot)
+            self.assertTrue(self.planner.saved)
+            self.assertFalse(self.planner.dirty)
+            self.assertNotIsInstance(self.app.screen, AccentScreen)
+            self.assertTrue(any("Saved the accent plan" in text for _, _, text in self.cast.messages))
+
+    async def test_v_can_discard_the_plan_and_the_saved_plan_is_read_again(self):
+        from epub_tts_narrator.renderer.accent_tui import AccentScreen
+        async with self.app.run_test(size=(160, 45)) as pilot:
+            await self.open_plan(pilot)
+            first = self.app.screen
+            await pilot.press("v")
+            await pilot.pause()
+            await pilot.press("down", "enter")  # Discard the changes, then show the cast
+            await self.settle(pilot)
+            self.assertNotIsInstance(self.app.screen, AccentScreen)
+            self.assertFalse(self.planner.saved)
+            self.assertFalse(self.app.is_screen_installed(first))
+            await pilot.press("v")
+            await self.settle(pilot)
+            self.assertEqual(len(self.opened), 2, "the plan is read again, without the discarded changes")
 
     async def test_an_untouched_plan_is_read_again_after_a_voice_changes(self):
         async with self.app.run_test(size=(160, 45)) as pilot:
