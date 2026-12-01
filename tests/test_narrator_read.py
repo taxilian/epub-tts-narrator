@@ -60,7 +60,7 @@ class NarratorClient:
 
     def __init__(self, model="fixture", base_url="http://offline.invalid/v1", *, verify_answer="first",
                  merge_answer="y", series_answer="y", duplicate_answer="y", names=None, review_answer="keep",
-                 drop_first_markup_label=False, personal_names=None, **kwargs):
+                 drop_first_markup_label=False, personal_names=None, name_answer="?", **kwargs):
         self.model, self.base_url = model, base_url
         # Listed name -> the personal name this fake says the book gives it (name_review).
         self.personal_names = dict(personal_names or {})
@@ -69,6 +69,7 @@ class NarratorClient:
         self.verify_answer = verify_answer
         self.merge_answer = merge_answer
         self.series_answer = series_answer
+        self.name_answer = name_answer
         self.duplicate_answer = duplicate_answer
         self.review_answer = review_answer
         if names is not None:
@@ -122,12 +123,12 @@ class NarratorClient:
             return {"r": [[item["id"], self.duplicate_answer] for item in payload["items"]]}
         if mode == "narrator_merge_check":
             return {"r": [[item["id"], self.merge_answer] for item in payload["items"]]}
-        if mode == "narrator_series_check":
+        if mode in {"narrator_series_check", "narrator_series_name_check"}:
+            answer = self.series_answer if mode == "narrator_series_check" else self.name_answer
             rows = []
             for item in payload["items"]:
                 number, _, text = item["text"].splitlines()[0].partition("|")
-                rows.append([item["id"], "y", int(number), text[:200]] if self.series_answer == "y"
-                            else [item["id"], self.series_answer])
+                rows.append([item["id"], "y", int(number), text[:200]] if answer == "y" else [item["id"], answer])
             return {"r": rows}
         if mode == "narrator_markup":
             known = self._cast(payload["cast"])
@@ -1441,11 +1442,12 @@ class SeriesCheckEvidenceTests(unittest.TestCase):
 
     class Client:
         def __init__(self, answer):
-            self.answer, self.items = answer, []
+            self.answer, self.items, self.modes = answer, [], []
             self.identity = {"model": "fixture", "base_url": "http://offline.invalid/v1"}
 
         def complete(self, system, payload):
             self.items.append(deepcopy(payload["items"]))
+            self.modes.append(payload["mode"])
             return {"r": [self.answer(item) for item in payload["items"]]}
 
     def check(self, answer):
@@ -1510,8 +1512,138 @@ class SeriesCheckEvidenceTests(unittest.TestCase):
         self.assertEqual(outcomes[0]["verdict"], "y")
 
         _, outcomes, client = self.check(lambda item: [item["id"], "?"])
-        self.assertEqual(len(client.items), 2)
+        # Still unsure after the wider look, under its earlier name: one same-name question, then left unsure.
+        self.assertEqual(client.modes, ["narrator_series_check", "narrator_series_check", "narrator_series_name_check"])
         self.assertEqual(outcomes[0]["verdict"], "?")
+
+    def run_check(self, source, ledger, answer, **kwargs):
+        """``answer(item, mode)``, or ``answer(item)``."""
+        from epub_tts_narrator.narrator_read import Meter, check_series
+        from epub_tts_narrator.pipeline import CachedRequests
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        client = self.Client(None)
+        client.answer = (lambda item: answer(item, client.modes[-1])) if answer.__code__.co_argcount == 2 else answer
+        requests = CachedRequests(client, Path(directory.name), repair_attempts=0)
+        ledger, outcomes = check_series(source, requests, Meter(client), ledger, **kwargs)
+        return ledger, outcomes, client
+
+    def test_a_character_going_by_its_earlier_name_is_confirmed_when_the_text_fits(self):
+        def answer(item, mode):
+            # The description check finds nothing that restates the earlier history.
+            if mode == "narrator_series_name_check":
+                return [item["id"], "y", 3, "Kenneth sipped coffee"]
+            return [item["id"], "?"]
+
+        source = make_source([[("Kenneth waved.", "p"), ("Kenneth sat down.", "p"), ("Kenneth sipped coffee.", "p")]])
+        ledger = new_ledger([self.PRIOR])
+        ledger["characters"][0]["seen"] = True
+        ledger, outcomes, client = self.run_check(source, ledger, answer)
+        self.assertEqual(client.modes[-1], "narrator_series_name_check")
+        self.assertEqual(outcomes, [{"id": "1", "series": "series_kenneth", "verdict": "y", "same_name": True}])
+        self.assertTrue(ledger["characters"][0]["series_confirmed"])
+        self.assertEqual(ledger["characters"][0]["series_evidence"],
+                         [{"block_id": "b000003", "quote": "Kenneth sipped coffee"}])
+        # A bare name is still no evidence: the same-name answer needs words beyond it.
+        ledger = new_ledger([self.PRIOR])
+        ledger["characters"][0]["seen"] = True
+        _, outcomes, _ = self.run_check(
+            source, ledger, lambda item, mode: [item["id"], "y", 1, "Kenneth"] if mode.endswith("name_check") else [item["id"], "?"])
+        self.assertEqual(outcomes[0]["verdict"], "?")
+
+    def test_no_same_name_question_when_another_entry_has_the_name(self):
+        source = make_source([[("Kenneth waved.", "p"), ("Kenneth sat down.", "p")]])
+        for other in ({"id": "series_other", "name": "Kenneth", "aliases": [], "description": "a baker"},
+                      {"id": "series_other", "name": "Ken", "aliases": ["Kenneth"], "description": "a baker"}):
+            with self.subTest(other=other["name"]):
+                ledger = new_ledger([self.PRIOR, other])
+                ledger["characters"][0]["seen"] = True
+                _, outcomes, client = self.run_check(source, ledger, lambda item: [item["id"], "?"])
+                self.assertEqual(set(client.modes), {"narrator_series_check"})
+                self.assertEqual(outcomes[0]["verdict"], "?")
+        # Nor when the book never uses the earlier name (it was matched through another name).
+        source = make_source([[("The Guild leader waved.", "p")]])
+        ledger = new_ledger([dict(self.PRIOR, aliases=["Guild leader"])])
+        ledger["characters"][0]["seen"] = True
+        _, _, client = self.run_check(source, ledger, lambda item: [item["id"], "?"])
+        self.assertNotIn("narrator_series_name_check", client.modes)
+
+    def test_paragraphs_naming_the_character_come_before_another_persons_alias(self):
+        # A chapter told by someone else calls their own father "Dad"; this book names the earlier
+        # character only by his first name.
+        source = make_source([[("Dad knew the former Challenger of Avalon.", "p"),
+                               ("Dad trained in secret for Avalon, the former Challenger.", "p"),
+                               ("Malcolm waved from the car.", "p"),
+                               ("It could not have been John. He was too wise and kind.", "p"),
+                               ("Only Wes and John knew that about me.", "p")]])
+        ledger = new_ledger([{"id": "series_john", "name": "John Malcolm", "aliases": ["Dad"],
+                              "description": "Wes's father; former Challenger; secretly trained Wes; knew Avalon"},
+                             {"id": "series_wes", "name": "Wes Malcolm", "aliases": [], "description": "hero"}])
+        ledger["characters"][0]["seen"] = True
+        _, _, client = self.run_check(source, ledger, lambda item: [item["id"], "n"])
+        shown = client.items[0][0]["text"]
+        self.assertIn("It could not have been John.", shown)
+        self.assertIn("Only Wes and John knew", shown)
+        self.assertNotIn("Dad", shown)
+        self.assertNotIn("Malcolm waved", shown, "a surname another entry shares is not this character's own")
+
+    def test_own_name_words_are_never_shared_or_ordinary_words(self):
+        from epub_tts_narrator.narrator_read import own_name_words
+        source = make_source([[("The Stag Lord bowed. John and Malcolm went to the stag park.", "p")]])
+        ledger = new_ledger([{"id": "a", "name": "John Malcolm", "aliases": [], "description": ""},
+                             {"id": "b", "name": "Wes Malcolm", "aliases": [], "description": ""},
+                             {"id": "c", "name": "The Stag Lord", "aliases": [], "description": ""}])
+        self.assertEqual(own_name_words(source, ledger, ledger["characters"][0]), ["John"])
+        self.assertEqual(own_name_words(source, ledger, ledger["characters"][2]), ["Lord"])
+
+    def test_only_limits_the_check_to_the_given_characters(self):
+        source = make_source([[("Kenneth waved.", "p"), ("Mara laughed.", "p")]])
+        ledger = new_ledger([self.PRIOR, {"id": "series_mara", "name": "Mara", "aliases": [], "description": "x"}])
+        for row in ledger["characters"]:
+            row["seen"] = True
+        _, outcomes, client = self.run_check(source, ledger, lambda item: [item["id"], "n"], only={"2"})
+        self.assertEqual([outcome["id"] for outcome in outcomes], ["2"])
+        self.assertEqual([len(batch) for batch in client.items], [1])
+
+
+class DescribedNameTests(unittest.TestCase):
+    """A new entry that an earlier character's description names is asked about as a possible duplicate."""
+
+    def ledger(self, *new):
+        ledger = new_ledger([{"id": "series_scion", "name": "Charter scion", "aliases": ["black-haired scion"],
+                              "description": "Draven; silver magistrate; Wes's rival"},
+                             {"id": "series_wes", "name": "Wes", "aliases": [], "description": "hero"}])
+        for number, name in enumerate(new, 3):
+            ledger["characters"].append({"id": str(number), "name": name, "aliases": [], "sex": "?", "note": "",
+                                         "first": None, "voice": [], "series": None, "series_evidence": [],
+                                         "seen": True, "merged": [], "changes": []})
+        return ledger
+
+    def test_a_personal_name_in_an_earlier_description_nominates_the_new_entry(self):
+        from epub_tts_narrator.narrator_read import described_candidates
+        source = make_source([[("Draven drew his sword. Hope was gone.", "p"), ("There was no hope left.", "p")]])
+        # "Hope" is a word the book also writes in lowercase; "Wes" is an earlier character's own name.
+        self.assertEqual(described_candidates(source, self.ledger("Draven", "Hope", "Wes")), [("3", "1")])
+        self.assertEqual(described_candidates(source, self.ledger("Mara")), [])
+
+    def test_the_new_entry_joins_the_earlier_character_only_after_a_same_person_check(self):
+        from epub_tts_narrator.narrator_read import check_duplicates, Meter
+        from epub_tts_narrator.pipeline import CachedRequests
+        source = make_source([[('"Leave," Draven said.', "p"), ("Draven's long black hair wafted in the wind.", "p")]])
+        for answer, merged in (("y", True), ("n", False)):
+            with self.subTest(answer=answer):
+                directory = tempfile.TemporaryDirectory()
+                self.addCleanup(directory.cleanup)
+                client = NarratorClient(duplicate_answer=answer)
+                ledger, _, _, outcomes = check_duplicates(
+                    source, CachedRequests(client, Path(directory.name), repair_attempts=0), Meter(client),
+                    self.ledger("Draven"), {}, [])
+                self.assertEqual(outcomes, [{"from": "3", "into": "1", "verdict": answer}])
+                scion = ledger["characters"][0]
+                self.assertEqual(scion["seen"], merged)
+                self.assertEqual("Draven" in scion["aliases"], merged)
+                self.assertEqual(scion["series"], "series_scion")
+                self.assertEqual(any(row["id"] == "3" for row in ledger["characters"]), not merged)
 
 
 class NarratorProviderUsageTests(unittest.TestCase):
@@ -1700,15 +1832,16 @@ class NarratorCliTests(unittest.TestCase):
         self.assertIn(jon["id"], update["existing_characters"])
         self.assertEqual(speakers['"No, you don\'t."'], "Elsie")
 
-    def continue_series(self, series_answer):
+    def continue_series(self, series_answer, name_answer="?", second_text=None, client=None):
         first = make_serial_epub(self.root / "one.epub", "One", "book-one", [
             ("One", ['"You never listen," Jon said.', '"I heard you," Mara said.'])])
         second = make_serial_epub(self.root / "two.epub", "Two", "book-two", [
-            ("One", ['Jon returned to the lighthouse he once kept. "Back again," Jon said.'])])
+            ("One", second_text or ['Jon returned to the lighthouse he once kept. "Back again," Jon said.'])])
         with patch("epub_tts_narrator.cli.OpenAICompatibleClient", side_effect=self.client):
             status, _, stderr = self.run_cli("analyze", first, "-o", self.root / "one", "--strategy", "narrator")
             self.assertEqual(status, 0, stderr)
-            factory = lambda *args, **kwargs: self.client(*args, series_answer=series_answer, **kwargs)
+            factory = lambda *args, **kwargs: (client or self.client)(*args, series_answer=series_answer,
+                                                                      name_answer=name_answer, **kwargs)
             with patch("epub_tts_narrator.cli.OpenAICompatibleClient", side_effect=factory):
                 status, _, stderr = self.run_cli("analyze", second, "-o", self.root / "two", "--strategy", "narrator",
                                                  "--continue-from", self.root / "one")
@@ -1813,6 +1946,45 @@ class NarratorCliTests(unittest.TestCase):
         self.assertNotEqual(jon_two["id"], jon_one["id"])
         self.assertTrue(any(issue["kind"] == "series_identity" and issue["target"] == jon_two["id"]
                             for issue in two["issues"]))
+
+    def test_an_earlier_name_with_text_that_fits_keeps_the_series_identity(self):
+        # The description check is unsure; the same-name question finds nothing against it.
+        jon_one, jon_two, two = self.continue_series("?", name_answer="y")
+        self.assertEqual(jon_two["id"], jon_one["id"])
+        self.assertEqual(jon_two["voice_id"], jon_one["voice_id"])
+        checks = two["provenance"]["narrator_read"]["series_checks"]
+        self.assertEqual([(check["verdict"], check.get("same_name")) for check in checks], [("y", True)])
+        # A same-name answer of "n" makes it a new character, reported for review.
+        self.root = self.root / "again"
+        self.root.mkdir()
+        (self.root / "epub-tts-narrator.toml").write_text(
+            (self.root.parent / "epub-tts-narrator.toml").read_text(encoding="utf-8"), encoding="utf-8")
+        jon_one, jon_two, two = self.continue_series("?", name_answer="n")
+        self.assertNotEqual(jon_two["id"], jon_one["id"])
+
+    def test_an_earlier_character_given_lines_only_by_verification_is_checked_before_casting(self):
+        # Nothing names Jon, so the prep read never marks him seen; markup lists him among the
+        # candidates of an untagged line and verification picks him.
+        class Client(NarratorClient):
+            def complete(self, system, payload):
+                if payload.get("mode") == "narrator_verify":
+                    self.calls.append(deepcopy(payload))
+                    return {"r": [[item["id"], next(option for option in item["options"]
+                                                    if "|Jon|" in item["cast"] and option == item["cast"].split("|")[0])]
+                                  for item in payload["items"]]}
+                return super().complete(system, payload)
+
+        clients = []
+
+        def factory(*args, **kwargs):
+            clients.append(Client(*args, **kwargs))
+            return clients[-1]
+        jon_one, jon_two, two = self.continue_series(
+            "y", second_text=['The lamp hissed. "Back again," came a voice from the stairs.'], client=factory)
+        self.assertEqual(jon_two["id"], jon_one["id"])
+        self.assertEqual(jon_two["voice_id"], jon_one["voice_id"])
+        modes = [call.get("mode") for call in clients[-1].calls]
+        self.assertLess(modes.index("narrator_verify"), modes.index("narrator_series_check"))
 
 
 if __name__ == "__main__":

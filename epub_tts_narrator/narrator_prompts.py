@@ -108,6 +108,13 @@ SERIES_CHECK = f"""You check whether a character in this book is the same person
 Each item gives the earlier-book entry (name|aliases|description) and numbered paragraphs (N|text) from this book that mention the name.
 {{"r":[[item_id,"y",N,quote],[item_id,"n"],[item_id,"?"]]}} for every item. "y" only when this book's text fits the earlier description (role, relationships, history), with a short exact quote from paragraph N showing it (more than the bare name). "n" when it is clearly a different person. Otherwise "?"."""
 
+SERIES_NAME_CHECK = f"""You check whether a character in this book is the same person as a character from an earlier book in the series who has the same name.
+{_DATA}
+
+Each item gives the earlier-book entry (name|aliases|description) and numbered paragraphs (N|text) from this book that use the name.
+In a series, a character who goes by an earlier character's exact name is usually that character, even when the text does not repeat their history.
+{{"r":[[item_id,"y",N,quote],[item_id,"n"],[item_id,"?"]]}} for every item. "y" when nothing in this book's text contradicts the earlier description, with a short exact quote from paragraph N showing this character (more than the bare name). "n" when the text shows a different person: a different role, relationship, age or history, or the two appear side by side as separate people. "?" only when the paragraphs do not show this character at all."""
+
 VOICE = f"""You are casting voices for a multi-voice audiobook.
 {_DATA}
 
