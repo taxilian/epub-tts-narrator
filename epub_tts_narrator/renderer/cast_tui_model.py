@@ -131,9 +131,10 @@ class CastFilter:
         if not words:
             return True
         from .character_notes import summary
+        # The accent is the cue the details show (``accent_cues``: chosen, assigned, or the description's).
         haystack = " ".join([label(row), row["voice_id"], *row.get("characters", []),
                              row.get("description", ""), summary(row.get("notes")),
-                             shared]).casefold()
+                             row.get("accent") or "", shared]).casefold()
         return all(word in haystack for word in words)
 
 

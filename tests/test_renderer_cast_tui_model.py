@@ -86,6 +86,23 @@ class ControllerTests(unittest.TestCase):
         self.controller.filter.text = "ava"
         self.assertIn("v-fay", self.visible_ids(), "the filter finds Fay by the voice she uses")
 
+    def test_the_text_filter_finds_a_voice_by_the_accent_its_details_show(self):
+        rows = [voice_row("v-ava", "Ava") | {"accent": "Soft Scottish accent", "accent_source": "assigned"},
+                voice_row("v-ben", "Ben") | {"accent": "Texan drawl", "accent_source": "chosen"},
+                voice_row("v-cole", "Cole")]
+        controller = CastController(FakeSession(rows), FakePlayer(), config_path="config.toml", describe_error=str)
+        self.addCleanup(controller.close)
+        controller.refresh()
+        shown = {title: value for title, value, _ in controller.details(controller.row("v-ava"))}
+        self.assertTrue(shown["Accent cue (said before every line)"].startswith("Soft Scottish accent"))
+        controller.filter.text = "scottish"
+        self.assertEqual([row["voice_id"] for row, _, _ in controller.visible()], ["v-ava"])
+        controller.filter.text = "TEXAN"
+        self.assertEqual([row["voice_id"] for row, _, _ in controller.visible()], ["v-ben"])
+        controller.filter.text = "cole"
+        self.assertEqual([row["voice_id"] for row, _, _ in controller.visible()], ["v-cole"],
+                         "a voice with no accent is still found by name")
+
     def test_a_shared_voice_with_no_take_yet_still_says_whose_it_is(self):
         session = FakeSession([voice_row("v-ava", "Ava"), voice_row("v-fay", "Fay", canonical="v-ava")])
         controller = CastController(session, FakePlayer(), config_path="config.toml", describe_error=str)

@@ -172,7 +172,7 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
         # Textual's own Ctrl-Q would close at once, even mid-generation.
         Binding("ctrl+q", "quit_cast", "Quit", show=False, priority=True),
         Binding("question_mark", "keys", "Keys", tooltip="Show every key"),
-        Binding("slash", "filter", "Filter", tooltip="Filter by name, voice ID or description"),
+        Binding("slash", "filter", "Filter", tooltip="Filter by name, voice ID, description or accent"),
         Binding("f", "status_filter", "Status", tooltip="Cycle the status filter"),
         Binding("o", "sort", "Sort", tooltip="Sort by status (what needs attention first) or cast order"),
         Binding("enter,p", "play", "Play", tooltip="Play the highlighted take in Takes, else the accepted take"),
@@ -245,7 +245,7 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
         yield Header()
         with Horizontal(id="main"):
             with Vertical(id="left"):
-                yield Input(placeholder="Filter by name, voice ID or description", id="filter")
+                yield Input(placeholder="Filter by name, voice ID, description or accent", id="filter")
                 yield DataTable(id="voices", cursor_type="row", zebra_stripes=True)
             with Vertical(id="right"):
                 with VerticalScroll(id="detail-scroll"):
