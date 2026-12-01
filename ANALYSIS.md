@@ -380,7 +380,9 @@ A check with no notes for its topics sends exactly what it sent before. The whol
 | targeted verify and its tie-break | `speakers` |
 | voice design | `cast`, `voices` |
 
-The read records how many notes it used, with their digest (`provenance.narrator_read.series_notes`). The consensus strategy does not read them, and `accents --instructions` still joins the accent guidance; that comes in a later phase of [SERIES_NOTES.md](SERIES_NOTES.md).
+The read records how many notes it used, with their digest (`provenance.narrator_read.series_notes`). The consensus strategy does not read them.
+
+**Notes saved before series notes.** A book's accent guidance (`voice-accent-guidance.json`, the nearest book's) and the notes `analyze BOOK --instructions` saved for the narrator check are offered once, on a terminal, by `analyze BOOK` (and the guidance by `accents BOOK`): one cached request sorts the text into pieces in your words, and you keep each for the series or that book, or leave it out. The answer is remembered with the text's digest in `series-notes.json` (`moved`), so a no is not asked again until the text changes; `m` on the notes screen offers it any time, and the screen and `notes --plain` list what is waiting. The old files are left as they were. Once a book's guidance is moved, accent plans read the `voices` notes instead (see RENDERER.md). The review notes in the TOML configuration (`cast_review_notes`, `attribution_review_notes`, `cast_reconciliation_notes`) apply to every series; the notes screen and `notes --plain` list them, so a note about one series can be written here and removed there.
 
 The input directory must contain the `series-cast.json` produced by directory analysis. Directory mode rejects `--series` and `analysis.series_registry`; prior context is selected explicitly with `--continue-from`. Identity consensus requires current-source evidence and three approvals for continuity. Names and aliases find candidates but do not establish identity. Without consensus, matching remains restricted to the sole prior character sharing an exact normalized name or alias, with ambiguous matches reviewable.
 

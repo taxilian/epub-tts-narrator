@@ -434,6 +434,10 @@ class AccentScreen(Screen):
         if not self._idle():
             return
         planner = self.controller.planner
+        if not planner.legacy:
+            from .accent_review import NOTES_GUIDANCE
+            self.notify(NOTES_GUIDANCE, timeout=10)
+            return
         limit = assignment_limit()
 
         def check(text):

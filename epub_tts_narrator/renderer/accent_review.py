@@ -37,6 +37,10 @@ def _joined(*notes):
     return "\n".join(dict.fromkeys(note for note in notes if note))
 
 
+NOTES_GUIDANCE = ("This book's accent guidance is its voices series notes: epub-tts-narrator notes BOOK lists and "
+                  "changes them (instructions typed here shape this plan only)")
+
+
 def _too_long(what):
     return (f"{what} would make the accent guidance longer than {assignment.MAX_NOTES} characters, and it is never "
             "cut: shorten the saved guidance first (e in the full-screen accent review edits it)")
@@ -55,11 +59,13 @@ class AccentPlanner:
         self.progress = progress
         if instructions is not None and not 1 <= len(instructions) <= assignment.MAX_NOTES:
             raise ValueError(f"--instructions must contain from 1 to {assignment.MAX_NOTES} characters")
-        self.saved_notes = assignment.guidance(bundle, self.config)  # this book's, else the nearest earlier book's
+        # The saved guidance (this book's, else the nearest earlier book's) until it is moved into series notes
+        # (``legacy``); the ``voices`` series notes in effect guide every request either way.
+        self.saved_notes, self.series_text, self.legacy = assignment.guidance_parts(bundle, self.config)
         self.explicit_guidance = instructions
         # Instructions join the saved guidance, never replace it.
         self.base_notes = _joined(self.saved_notes, instructions) if instructions is not None else self.saved_notes
-        if len(self.base_notes) > assignment.MAX_NOTES:
+        if self.legacy and len(self.base_notes) > assignment.MAX_NOTES:
             raise ValueError(_too_long("--instructions"))
         from .character_notes import character_notes, stale_assignments
         self.known = character_notes(bundle, self.config)  # what a person noted about characters
@@ -168,12 +174,20 @@ class AccentPlanner:
         """The guidance this plan saves: the base guidance and every instruction given while reviewing, whole."""
         return _joined(self.base_notes, *self.revisions)
 
+    def request_notes(self):
+        """What guides this plan's requests: the voices series notes, then the guidance and instructions."""
+        return _joined(self.series_text, self.base_notes)
+
     def guidance(self):
         """The accent guidance this plan would save."""
+        if not self.legacy:
+            raise ValueError(NOTES_GUIDANCE)
         return self._notes()
 
     def set_guidance(self, text):
         """Replace the guidance this plan saves (and later requests use) with a person's edit of it."""
+        if not self.legacy:
+            raise ValueError(NOTES_GUIDANCE)
         text = str(text).strip()
         if len(text) > assignment.MAX_NOTES:
             raise ValueError(f"The accent guidance must be at most {assignment.MAX_NOTES} characters; it has {len(text)}")
@@ -189,7 +203,7 @@ class AccentPlanner:
         result = assignment.request_assignment(
             self.bundle, self.requests(), self.pending,
             {voice_id: kept["accent"] for voice_id, kept in self.locked.items() if kept["accent"]},
-            notes=self.base_notes, terms=self.terms, clues=self.clues, entries=self.entries,
+            notes=self.request_notes(), terms=self.terms, clues=self.clues, entries=self.entries,
             origins=self.origins, keep=self.keep, revise=revise, known=self.known)
         if assignment.asked_more_line(result):
             self.progress(assignment.asked_more_line(result))
@@ -203,7 +217,7 @@ class AccentPlanner:
         instructions = " ".join(str(instructions or "").split())
         if instructions:
             notes = _joined(self.base_notes, instructions)
-            if len(notes) > assignment.MAX_NOTES:
+            if self.legacy and len(notes) > assignment.MAX_NOTES:
                 raise ValueError(_too_long("These instructions"))
             self.base_notes = self.explicit_guidance = notes
         self._take(self._ask())
@@ -214,7 +228,7 @@ class AccentPlanner:
         instructions = " ".join(str(instructions).split())
         if not instructions:
             raise ValueError("Type what to change")
-        if len(_joined(self._notes(), instructions)) > assignment.MAX_NOTES:
+        if self.legacy and len(_joined(self._notes(), instructions)) > assignment.MAX_NOTES:
             raise ValueError(_too_long("These instructions"))
         result = self._ask(revise=(deepcopy(self.groups), instructions))
         self.revisions.append(instructions)
@@ -383,8 +397,9 @@ class AccentPlanner:
             if source != "inherited":
                 # A cue chosen in casting (or traits naming an accent) outranks assignments: the move replaces it.
                 save_accent(self.bundle, self.config, voice_id, accents.get(voice_id, ""))
-        if self.explicit_guidance is not None or self.revisions:
-            # Instructions given here shape later assignments too (new characters, later books).
+        if self.legacy and (self.explicit_guidance is not None or self.revisions):
+            # Instructions given here shape later assignments too (new characters, later books). Once the
+            # guidance is moved into series notes, a lasting instruction is written as a voices note instead.
             assignment.save_guidance(self.bundle, self._notes())
         self.dirty = False
         self.saved = True
@@ -441,8 +456,12 @@ class AccentController:
         return None
 
     def save(self):
+        typed = self.planner.explicit_guidance is not None or self.planner.revisions
         count = self.planner.save()
         self.log(f"Saved accents for {count} voice(s) and the plan's groups and reasons.")
+        if typed and not self.planner.legacy:
+            self.log("Instructions typed here shaped this plan only; to keep one for later plans and books, add it "
+                     "as a voices note (epub-tts-narrator notes BOOK).")
         self._on_change()
         return count
 

@@ -309,6 +309,8 @@ def parser():
                       "where you write it and used by later books (see SERIES_NOTES.md)")
     notes.add_argument("directory", type=Path, help="Saved book directory")
     notes.add_argument("--plain", action="store_true", help="Print the notes in effect instead of opening the screen")
+    notes.add_argument("--config", type=Path,
+                       help="Global TOML file, for the model that sorts notes saved before series notes (m)")
     speakers = commands.add_parser("resolve-speakers", help="Resolve unassigned passages by consensus and refresh existing book directories")
     speakers.add_argument("directories", nargs="+", type=Path, help="Analyzed book directories to repair in place; originals are backed up")
     speakers.add_argument("--config", type=Path, help="Global TOML file (default: ./epub-tts-narrator.toml; legacy fallback: ./epub-audiobook.toml)")
@@ -546,6 +548,10 @@ def main(argv=None, *, in_shell=False):
             if _when_free(lambda: repair_narration_voices(directory, progress), "the narration voices"):
                 original = _completed_directory(directory)[0]
                 original_manifest_hash = hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest()
+            # Notes saved before series notes (accent guidance, narrator notes) are offered to move, once.
+            if sys.stdin.isatty() and sys.stdout.isatty():
+                from .old_notes import offer
+                offer(directory, config, provider_client, progress, this_run=True)
             # Typed instructions: the parts a person keeps become series notes; the rest are for this run.
             from . import series_notes
             from .notes_from_instructions import settle
@@ -921,12 +927,13 @@ def main(argv=None, *, in_shell=False):
             return _run_directory_command(args)
         if args.command == "notes":
             from .tui_support import wants_tui
+            notes_config = load_config(args.config)
             if wants_tui(args):
                 from .notes_tui import run_notes
-                run_notes(args.directory.resolve())
+                run_notes(args.directory.resolve(), config=notes_config, client_factory=provider_client)
             else:
                 from .series_notes import print_notes
-                print_notes(args.directory.resolve())
+                print_notes(args.directory.resolve(), config=notes_config)
             return 0
         directory_mode = (args.command == "analyze" and
                           (args.input.is_dir() or args.output is None or args.output.suffix.lower() != ".json"))

@@ -177,7 +177,11 @@ def parser():
                                    "where they come from and gives each group a distinct real-world accent. Cues a "
                                    "person chose and accents inherited from earlier books are kept.")
             command.add_argument("--instructions", help="Guidance for the accents, e.g. \"the northern clans sound "
-                                 "Scandinavian, the imperial court Italian\"; saved with the accents and reused for new voices")
+                                 "Scandinavian, the imperial court Italian\"; a terminal asks which parts to keep as "
+                                 "series notes (books whose old accent guidance was not moved into notes save it there)")
+            command.add_argument("--save-notes", choices=("series", "book"),
+                                 help="Keep --instructions as series notes without asking (series: from this book on; "
+                                      "book: this book only)")
             command.add_argument("--apply", action="store_true", help="Save without asking")
             command.add_argument("--resume", metavar="RUN_ID", help="Finish an interrupted run without new requests")
             from epub_tts_narrator.tui_support import add_plain_option

@@ -90,6 +90,8 @@ class PlannerTests(PlannerCase):
             planner.move(second, ("the mountains", "Mara"))
 
     def test_instructions_ask_the_model_to_revise_the_current_plan_and_become_guidance(self):
+        # A book whose accent guidance was saved before series notes keeps adding to it until it is moved.
+        accent_assignment.save_guidance(self.bundle, "The harbor towns are old.")
         planner = self.planner(split(("the harbor", "Scottish"), ("inland", "Welsh")),
                                split(("the harbor", "Irish"), ("inland", "Welsh"), "Told to"))
         planner.propose()
@@ -100,7 +102,7 @@ class PlannerTests(PlannerCase):
         self.assertEqual(payload["plan"][0][:2], ["the harbor", "Scottish accent"])
         self.assertEqual(planner.accents()[planner.pending[0]], "Irish accent")
         planner.save()
-        self.assertEqual(guidance(self.bundle, self.config), "Harbor folk should sound Irish")
+        self.assertEqual(guidance(self.bundle, self.config), "The harbor towns are old.\nHarbor folk should sound Irish")
         # A first request never carries revision wording.
         self.assertNotIn('"revise"', self.replies.calls[0][0])
 
@@ -485,7 +487,9 @@ class AccentAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("Harbor folk sound Irish", self.case.replies.calls[0][1]["notes"])
             self.assertEqual(len(self.planner.groups), 2)
             self.planner.save()
-            self.assertIn("Harbor folk sound Irish", guidance(self.case.bundle, self.case.config))
+            # A book without old guidance keeps lasting rules as voices notes: typed ones shape this plan only.
+            self.assertEqual(guidance(self.case.bundle, self.case.config), "")
+            self.assertFalse((Path(self.case.bundle["directory"]) / accent_assignment.GUIDANCE_FILENAME).exists())
 
 
 if __name__ == "__main__":

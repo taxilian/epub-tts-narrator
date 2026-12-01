@@ -75,8 +75,7 @@ def _requests(directory, config, client_factory, progress):
     from .pipeline import CachedRequests
     settings = config["analysis"]
     client = client_factory(config["provider"])
-    print(f"Sorting your instructions into notes with {client.model} at {client.base_url}; your instructions are "
-          "sent to this endpoint.", file=sys.stderr)
+    progress(f"Sorting your notes with {client.model} at {client.base_url}; their text is sent to this endpoint.")
     return CachedRequests(client, analysis_cache_directory(directory, settings["cache_dir"]),
                           repair_attempts=settings["repair_attempts"],
                           max_request_chars=settings["max_request_chars"], progress=progress)
@@ -92,17 +91,26 @@ def _parse_topics(answer):
     return topics
 
 
-def _decide(piece, number, count, input_fn, output):
+# Moving notes saved before series notes: a piece is kept, or left out (the one-off requests among them).
+OLD_KEEPS = {"series": "keep for the series from this book on", "book": "keep for this book only",
+             "run": "leave it out"}
+OLD_QUESTION = ("[S] keep for the series from this book on / [B] keep for this book only / [L] leave it out / "
+                "[T] change topics / [E] edit the words: ")
+
+
+def _decide(piece, number, count, input_fn, output, *, old=False):
     """The person's answer for one piece: the piece with its chosen scope ("series", "book", "run"), or None
-    when it is dropped. Raises EOFError when input ends."""
+    when it is dropped. ``old``: a note saved before series notes, kept or left out ("run"). Raises EOFError
+    when input ends."""
+    keeps = OLD_KEEPS if old else KEEPS
     output(f"Note {number} of {count}: {piece['text']}")
-    output(f"  Topics: {', '.join(piece['topics'])}. Suggested: {KEEPS[piece['scope']]}"
+    output(f"  Topics: {', '.join(piece['topics'])}. Suggested: {keeps[piece['scope']]}"
            + (f" ({piece['reason']})" if piece["reason"] else "") + ". Enter takes the suggestion.")
     while True:
-        answer = (input_fn(QUESTION) or "").strip().casefold()[:1]
-        if answer in {"", "s", "b", "r"}:
-            return {**piece, "scope": {"s": "series", "b": "book", "r": "run"}.get(answer, piece["scope"])}
-        if answer == "d":
+        answer = (input_fn(OLD_QUESTION if old else QUESTION) or "").strip().casefold()[:1]
+        if answer in {"", "s", "b", "r" if not old else "l"}:
+            return {**piece, "scope": {"s": "series", "b": "book", "r": "run", "l": "run"}.get(answer, piece["scope"])}
+        if answer == "d" and not old:
             return None
         if answer == "t":
             try:
@@ -120,6 +128,28 @@ def _decide(piece, number, count, input_fn, output):
                 continue
             piece = {**piece, "text": text}
             output(f"  Now: {text}")
+
+
+def keep_pieces(directory, chosen, in_effect, output, *, old=False):
+    """Add the chosen pieces as notes; ``(run pieces, number kept)``. A piece already a note is not kept twice.
+    A piece the notes refuse (too long, a full topic) is used for this run only (``old``: left out)."""
+    run, kept, known = [], 0, {_normal(text) for text in in_effect}
+    for piece in chosen:
+        if piece["scope"] != "run" and _normal(piece["text"]) in known:
+            output(f"Already a note here (it is used): {piece['text']}")
+            continue
+        if piece["scope"] == "run":
+            run.append((piece["text"], piece["topics"]))
+            continue
+        try:
+            series_notes.add(directory, piece["text"], piece["topics"], piece["scope"])
+            kept += 1
+            known.add(_normal(piece["text"]))
+        except ValueError as error:
+            output(f"Not kept ({error}); " + ("left out" if old else "used for this run only")
+                   + f": {piece['text']}")
+            run.append((piece["text"], piece["topics"]))
+    return run, kept
 
 
 def settle(directory, instructions, config, client_factory, progress, *, save=None, interactive=None,
@@ -166,20 +196,7 @@ def settle(directory, instructions, config, client_factory, progress, *, save=No
                 break
             if decided is not None:
                 chosen.append(decided)
-    run, kept = [], 0
-    for piece in chosen:
-        if piece["scope"] != "run" and _normal(piece["text"]) in {_normal(text) for text in in_effect}:
-            output(f"Already a note here (it is used): {piece['text']}")
-            continue
-        if piece["scope"] == "run":
-            run.append((piece["text"], piece["topics"]))
-            continue
-        try:
-            series_notes.add(directory, piece["text"], piece["topics"], piece["scope"])
-            kept += 1
-        except ValueError as error:
-            output(f"Not kept ({error}); used for this run only: {piece['text']}")
-            run.append((piece["text"], piece["topics"]))
+    run, kept = keep_pieces(directory, chosen, in_effect, output)
     if kept:
         output(f"Kept {kept} note(s); epub-tts-narrator notes {name} lists and changes them.")
         if interactive and save is None:

@@ -45,6 +45,8 @@ MAX_NOTE = 1000
 MAX_TOPIC = 4000
 MAX_REASON = 300
 _NOTE_FIELDS = {"id", "text", "topics", "scope", "narrows", "written"}
+# Notes saved before series notes existed (``old_notes``): what a person answered when offered to move them.
+OLD_KINDS = {"accents": "accent guidance", "narrator": "notes given to analyze --instructions"}
 
 
 # Book identity -----------------------------------------------------------
@@ -123,9 +125,16 @@ def _check_note(note):
 def validate(record, identity):
     """Raise ``ValueError`` unless ``record`` is a valid notes file of the book ``identity``; return it."""
     if (not isinstance(record, dict)
-            or set(record) != {"format", "version", "series_id", "book_id", "notes", "retired"}
+            or set(record) - {"moved"} != {"format", "version", "series_id", "book_id", "notes", "retired"}
             or record["format"] != FORMAT or record["version"] != VERSION):
         raise ValueError(f"Invalid {FILENAME} in {identity['directory']}")
+    moved = record.get("moved", {})
+    if (not isinstance(moved, dict) or any(
+            kind not in OLD_KINDS or not isinstance(entry, dict) or set(entry) != {"digest", "answer"}
+            or not isinstance(entry["digest"], str) or entry["answer"] not in {"moved", "declined"}
+            for kind, entry in moved.items())):
+        raise ValueError(f"{FILENAME} in {identity['directory']}: moved must map {', '.join(OLD_KINDS)} to "
+                         '{"digest", "answer": "moved" or "declined"}')
     if record["series_id"] != identity["series_id"] or record["book_id"] != identity["book_id"]:
         raise ValueError(f"{FILENAME} in {identity['directory']} belongs to another book or series")
     if not isinstance(record["notes"], list) or not isinstance(record["retired"], list):
@@ -445,19 +454,26 @@ def detail(note, notes):
     return "\n".join(lines)
 
 
-def print_notes(directory, write=print):
-    """List the notes in effect for the book at ``directory`` (and those it retired)."""
+def print_notes(directory, write=print, *, config=None):
+    """List the notes in effect for the book at ``directory`` (and those it retired), then notes saved before
+    series notes that were not moved, and the configuration's notes for every series."""
+    from .old_notes import config_notes, describe, pending
     notes = in_effect(directory, retired_here=True)
     identity = series_books(directory)[-1]
     if not notes:
         write(f"{identity['title']} has no series notes in effect.")
-        return
-    write(f"Series notes for {identity['title']}:")
+    else:
+        write(f"Series notes for {identity['title']}:")
     for number, note in enumerate(notes, 1):
         source, scope, topics, _ = row(note, notes)
         write(f"{number}. [{source}; {scope}; {topics}]")
         for line in note["text"].splitlines():
             write(f"   {line}")
+    old = pending(directory, include_declined=True)
+    if old:
+        write("Saved before series notes, not moved: " + describe(old) + " (m on the notes screen moves them).")
+    for setting, text in config_notes(config):
+        write(f"From your configuration, every series ({setting}): {text}")
 
 
 # Notes given to the checks -------------------------------------------------
@@ -644,3 +660,17 @@ def for_read(directory, *, new_book=False):
     ``new_book`` those a new book continuing it inherits (its series notes, not its book-only ones)."""
     return [(note["text"], list(note["topics"])) for note in in_effect(directory)
             if not (new_book and note["scope"] == "book")]
+
+
+# Notes saved before series notes ------------------------------------------
+
+def old_answer(directory, kind, text):
+    """"moved" or "declined" when a person answered for exactly this old ``text``; else None."""
+    entry = read(book(directory)).get("moved", {}).get(kind)
+    return entry["answer"] if entry and entry["digest"] == digest(text) else None
+
+
+def record_old_answer(directory, kind, text, answer):
+    identity = book(directory)
+    _change(identity, lambda record: record.setdefault("moved", {}).update(
+        {kind: {"digest": digest(text), "answer": answer}}))

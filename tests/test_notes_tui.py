@@ -134,6 +134,35 @@ class NotesAppTests(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
             self.assertNotIsInstance(app.screen, ConfirmScreen, "nothing is left to ask about")
 
+    async def test_m_sorts_old_accent_guidance_into_notes_in_dialogs(self):
+        from unittest.mock import patch
+        from epub_tts_narrator import notes_from_instructions
+        from epub_tts_narrator.notes_tui import NotesApp
+        from epub_tts_narrator.renderer import accent_assignment
+        from epub_tts_narrator.tui_widgets import PromptScreen
+        from test_old_notes import GUIDANCE, SORTED_GUIDANCE
+        from test_series_notes_checks import Replies, settings
+        accent_assignment.save_guidance({"directory": self.second}, GUIDANCE)
+        app = NotesApp(self.third, config=settings(), client_factory=lambda provider: None)
+        with patch.object(notes_from_instructions, "_requests", return_value=Replies(SORTED_GUIDANCE)):
+            async with app.run_test(size=(160, 40)) as pilot:
+                await pilot.press("m")
+                for answer in ("s", "l"):
+                    for _ in range(50):
+                        if isinstance(app.screen, PromptScreen):
+                            break
+                        await pilot.pause(0.02)
+                    self.assertIsInstance(app.screen, PromptScreen)
+                    await pilot.press(answer)
+                    await pilot.pause()
+                for _ in range(50):
+                    if not app.moving:
+                        break
+                    await pilot.pause(0.02)
+                await pilot.pause()
+                self.assertEqual(self.texts(self.third), ["Earth characters get real accents."])
+                self.assertEqual(app.query_one("#notes", DataTable).row_count, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

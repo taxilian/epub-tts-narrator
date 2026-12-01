@@ -36,15 +36,19 @@ class NotesApp(VimKeysMixin, App):
         Binding("n", "narrow", "Narrow", tooltip="Write a note that refines the highlighted one from this book on"),
         Binding("r", "retire", "Retire/Remove", tooltip="Stop an earlier book's note from this book on, remove this "
                                                         "book's own note, or restore one retired here"),
+        Binding("m", "move_old", "Move old notes", tooltip="Sort notes saved before series notes (accent guidance, "
+                                                           "analyze instructions) into series notes"),
         Binding("c", "check_again", "Check again", tooltip="Have the next analyze of this book and later ones check "
                                                            "every paragraph again under the notes now in effect"),
         Binding("question_mark", "keys", "Keys", tooltip="Show every key"),
         Binding("q", "quit", "Quit", tooltip="Quit; every change is already saved"),
     ]
 
-    def __init__(self, directory):
+    def __init__(self, directory, *, config=None, client_factory=None):
         super().__init__()
         self.directory = directory
+        self.config, self.client_factory = config, client_factory
+        self.moving = False
         self.notes = []
         self.book = series_notes.series_books(directory)[-1]
         self.declined = False  # the person said no to checking again after a change; c still asks
@@ -65,6 +69,15 @@ class NotesApp(VimKeysMixin, App):
         self.query_one("#detail-pane").border_title = "Note"
         self.reload()
         table.focus()
+        from .old_notes import config_notes, describe, pending
+        old = pending(self.directory, include_declined=True)
+        if old:
+            self.notify("Saved before series notes: " + describe(old) + ". m sorts them into series notes.",
+                        timeout=15)
+        if config_notes(self.config):
+            self.notify("Your configuration also has review notes for every series ("
+                        + ", ".join(dict.fromkeys(name for name, _ in config_notes(self.config)))
+                        + "); add the ones about this series here and remove them there.", timeout=15)
 
     # Showing ---------------------------------------------------------------
 
@@ -282,9 +295,47 @@ class NotesApp(VimKeysMixin, App):
         else:
             self._retire(note)
 
+    def action_move_old(self):
+        from .old_notes import pending
+        if self.moving:
+            return
+        items = pending(self.directory, include_declined=True)
+        if not items:
+            self.notify("No notes saved before series notes are waiting to be moved")
+            return
+        if self.config is None or self.client_factory is None or not self.config["provider"]["model"]:
+            self.notify("Sorting old notes needs provider.model in epub-tts-narrator.toml (or --config)",
+                        severity="error")
+            return
+        self.moving = True
+        self.run_worker(lambda: self._move(items), thread=True, exclusive=True)
+
+    def _move(self, items):
+        """Worker thread: the line questions of ``old_notes.move`` become dialogs."""
+        from .old_notes import move
+        from .tui_widgets import PromptBridge
+        bridge = PromptBridge(self)
+
+        def ask(prompt):
+            bridge.output.write(prompt)
+            answer = bridge.ask()
+            if answer is None:
+                raise EOFError
+            return answer
+        try:
+            move(items, self.config, self.client_factory, lambda message: None, input_fn=ask,
+                 output=lambda line: bridge.output.write(line + "\n"))
+        except ValueError as error:
+            self.call_from_thread(self.notify, str(error), severity="error", timeout=10)
+        finally:
+            self.moving = False
+            self.call_from_thread(self.reload)
+            if not self.declined:
+                self.call_from_thread(self._offer_check, after_change=True)
+
     def action_keys(self):
         self.push_screen(KeysScreen(self.BINDINGS, title="Series notes keys"))
 
 
-def run_notes(directory):
-    NotesApp(directory).run()
+def run_notes(directory, *, config=None, client_factory=None):
+    NotesApp(directory, config=config, client_factory=client_factory).run()

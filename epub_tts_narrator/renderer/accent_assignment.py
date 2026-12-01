@@ -108,22 +108,49 @@ def save_assignments(bundle, config, accents, *, replace=False):
     save_assignment_notes(bundle, config, list(accents), character_notes(bundle, config), replace=replace)
 
 
-def guidance(bundle, config):
-    """The nearest book's saved accent guidance, or ""."""
-    from .book_context import resolve_book_config
+def read_guidance_file(directory):
+    """The accent guidance saved with the book at ``directory``, or None when it has none."""
     from .common import read_json, regular_file
+    path = Path(directory) / GUIDANCE_FILENAME
+    if not (path.exists() or path.is_symlink()):
+        return None
+    record = read_json(regular_file(path))
+    notes = record.get("notes") if isinstance(record, dict) else None
+    if (not isinstance(record, dict) or set(record) != {"format", "version", "notes"}
+            or record.get("format") != GUIDANCE_FORMAT or record.get("version") != 1
+            or not isinstance(notes, str) or len(notes) > MAX_NOTES):
+        raise ValueError(f"Invalid accent guidance file: {path}")
+    return notes
+
+
+def guidance_parts(bundle, config):
+    """``(guidance, series notes, legacy)`` for this book's accent plans.
+
+    ``guidance`` is the nearest book's ``voice-accent-guidance.json`` while it has not been moved into
+    series notes (``legacy``; plans then save typed instructions there, as before); once moved, or when no
+    book of the series has one, it is "" and the book's ``voices`` series notes guide the plans alone.
+    The series notes in effect with the ``voices`` topic are used either way.
+    """
+    from epub_tts_narrator import series_notes
+    from .book_context import resolve_book_config
     config = resolve_book_config(bundle, config)
+    text, legacy = "", False
     for directory in [bundle["directory"], *config.get("_voice_parents", [])]:
-        path = Path(directory) / GUIDANCE_FILENAME
-        if path.exists() or path.is_symlink():
-            record = read_json(regular_file(path))
-            notes = record.get("notes") if isinstance(record, dict) else None
-            if (not isinstance(record, dict) or set(record) != {"format", "version", "notes"}
-                    or record.get("format") != GUIDANCE_FORMAT or record.get("version") != 1
-                    or not isinstance(notes, str) or len(notes) > MAX_NOTES):
-                raise ValueError(f"Invalid accent guidance file: {path}")
-            return notes
-    return ""
+        saved = read_guidance_file(directory)
+        if saved is not None:
+            legacy = series_notes.old_answer(directory, "accents", saved) != "moved"
+            text = saved if legacy else ""
+            break
+    # A bundle without the analysis's manifest (a copied render bundle) has no series notes.
+    saved_book = (Path(bundle["directory"]) / "manifest.json").is_file()
+    return text, series_notes.text_for(bundle["directory"], ("voices",)) if saved_book else "", legacy
+
+
+def guidance(bundle, config):
+    """What guides this book's accent plans: its ``voices`` series notes, then the nearest book's saved
+    accent guidance while that has not been moved into notes; "" when there is neither."""
+    text, notes, _ = guidance_parts(bundle, config)
+    return "\n".join(part for part in (notes, text) if part)
 
 
 def save_guidance(bundle, notes):
@@ -630,6 +657,39 @@ def _report(result, entries, notify, origins=()):
             notify(f"      why: {group['why']}")
 
 
+def _settle_instructions(bundle, config, args, config_path):
+    """The instructions this run's plan uses, after a person moved old guidance and kept notes.
+
+    On a terminal, guidance saved before series notes is offered to move first
+    (``old_notes.offer``). Once a book's plans read series notes, the parts of
+    ``--instructions`` a person keeps become notes (``notes_from_instructions``)
+    and the rest guide this run only; until then they join the saved guidance.
+    """
+    import sys
+    from epub_tts_narrator.config import load_config
+    from epub_tts_narrator.provider import OpenAICompatibleClient
+    directory = Path(bundle["directory"])
+    interactive = not args.apply and sys.stdin.isatty() and sys.stdout.isatty()
+    analysis = None
+
+    def settings():
+        nonlocal analysis
+        analysis = analysis or load_config(config_path)
+        return analysis
+    progress = lambda message: print(message, file=sys.stderr)  # noqa: E731
+    if interactive:
+        from epub_tts_narrator.old_notes import offer
+        offer(directory, settings(), lambda provider: OpenAICompatibleClient(**provider), progress,
+              kinds={"accents"})
+    if args.instructions is None or guidance_parts(bundle, config)[2]:
+        return args.instructions
+    from epub_tts_narrator.notes_from_instructions import settle
+    run = settle(directory, args.instructions, settings(), lambda provider: OpenAICompatibleClient(**provider),
+                 progress, save=getattr(args, "save_notes", None), interactive=interactive)
+    # Every piece kept for this run was typed for this command: all of them guide this plan.
+    return "\n".join(text for text, _ in run) or None
+
+
 def run_accents_command(bundle, config, args, config_path):
     """``audiobook-render accents BOOK``: review this book's accent plan, change it, then save.
 
@@ -641,12 +701,13 @@ def run_accents_command(bundle, config, args, config_path):
     revise it, ask for a new plan, or leave it.
     """
     from .accent_review import AccentPlanner
-    planner = AccentPlanner(bundle, config, config_path, instructions=args.instructions,
+    instructions = _settle_instructions(bundle, config, args, config_path)
+    planner = AccentPlanner(bundle, config, config_path, instructions=instructions,
                             keep=getattr(args, "keep", False), resume=args.resume,
                             progress=lambda message: print(message, file=sys.stderr))
     print(f"Accent assignment: {len(planner.pending)} voice(s) to assign; {len(planner.fixed)} kept (cues or trait "
           f"accents a person chose, and accents inherited from earlier books); {len(planner.origins)} origin(s) "
-          f"decided earlier in the series; guidance={'yes' if planner.base_notes else 'no'}"
+          f"decided earlier in the series; guidance={'yes' if planner.request_notes() else 'no'}"
           + (f"; keeping this book's {len(planner.keep)} current accent(s)" if planner.keep else "") + ".")
     from epub_tts_narrator.tui_support import wants_tui
     screen = not args.apply and wants_tui(args)
@@ -722,5 +783,9 @@ def review_accent_lines(planner, *, saved, instructions=None, apply=False, inter
     count = planner.save()
     write(f"Saved accents for {count} voice(s) in {ASSIGNMENTS_FILENAME}, with each group's origin and reason in "
           f"{GROUPS_FILENAME}" + (f" and the guidance in {GUIDANCE_FILENAME}"
-                                  if planner.explicit_guidance is not None or planner.revisions else "") + ".")
+                                  if planner.legacy and (planner.explicit_guidance is not None or planner.revisions)
+                                  else "") + ".")
+    if not planner.legacy and (planner.explicit_guidance is not None or planner.revisions):
+        write("Instructions typed for this plan shaped it only; to keep one for later plans and books, add it as "
+              f"a voices note: epub-tts-narrator notes {Path(planner.bundle['directory']).name}.")
     return count

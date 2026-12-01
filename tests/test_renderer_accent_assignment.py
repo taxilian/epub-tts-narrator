@@ -209,6 +209,8 @@ class AssignmentTests(BookTestCase):
 
     def test_the_command_reports_without_saving_unless_applied_and_keeps_guidance_for_later(self):
         self.prepare(FakeRequests(everyone("Welsh")))
+        # Guidance saved before series notes keeps taking instructions until it is moved into notes.
+        accent_assignment.save_guidance(self.bundle, "Accents are English.")
         code, output = self.run_command(FakeRequests(everyone("Yorkshire")), instructions="They are all from Leeds")
         self.assertEqual(code, 0)
         self.assertIn("Report only", output)
@@ -220,7 +222,7 @@ class AssignmentTests(BookTestCase):
         self.assertEqual(requests.calls[0][1]["plan"][0][1], "Welsh accent")
         self.assertNotIn("fixed", requests.calls[0][1])  # this book's own assignments are what is revised
         self.assertEqual(set(assigned_accents(self.bundle, self.config).values()), {"Yorkshire accent"})
-        self.assertEqual(guidance(self.bundle, self.config), "They are all from Leeds")
+        self.assertEqual(guidance(self.bundle, self.config), "Accents are English.\nThey are all from Leeds")
         self.assertTrue((self.directory / GUIDANCE_FILENAME).is_file())
 
     def test_requests_without_guidance_carry_no_notes(self):
