@@ -30,7 +30,7 @@ import re
 import sys
 import uuid
 
-from .accent_catalog import canonical, listed, split as split_accent
+from .accent_catalog import canonical, listed, relation, split as split_accent
 from .accent_prompts import MORE, ASSIGN, KNOWN, NOTES, REVISE
 
 
@@ -80,7 +80,9 @@ def assigned_accents(bundle, config, *, own=False, current=True):
 
     With ``current`` (the default) an assignment made with other character
     notes than the voice has now (``character_notes.stale_assignments``) is
-    left out: the character's accent is undecided again.
+    left out: the character's accent is due to be decided again (readiness,
+    ``prepare_accents``, the accent review). ``current=False`` keeps it: the
+    accent a voice is cued with until it is reassigned (``accent_cues``).
     """
     from .book_voice_settings import nearest_book_settings, read_book_setting
     from .book_context import resolve_book_config
@@ -159,8 +161,24 @@ def save_guidance(bundle, notes):
                {"format": GUIDANCE_FORMAT, "version": 1, "notes": notes})
 
 
+# Words that never tell two origins apart, and the endings that turn a place into its people
+# ("Drasnia", "Drasnians"; "Tolnedra", "Tolnedrans"; "the harbor", "harbors").
+_ORIGIN_FILLER = frozenset({"the", "a", "an", "of", "and", "from"})
+_PEOPLE_ENDING = re.compile(r"(?:ians|ian|ans|an|ese|ia|s|a)$")
+
+
+def _origin_word(word):
+    stem = _PEOPLE_ENDING.sub("", word)
+    return stem if len(stem) >= 3 else word
+
+
 def _origin_key(origin):
-    return " ".join(str(origin).casefold().split())
+    """One key for an origin however it is worded: "the Harbor" = "harbor:", "Drasnians" = "Drasnia",
+    "Tol'Nedra" = "Tolnedrans". Origins are compared by their words, never by their exact text, so a
+    later book naming an earlier book's origin in other words joins it."""
+    text = re.sub(r"['’]", "", str(origin).casefold())
+    words = {_origin_word(word) for word in re.findall(r"\w+", text) if word not in _ORIGIN_FILLER}
+    return " ".join(sorted(words)) if words else " ".join(text.split())
 
 
 def read_groups(directory, book_id):
@@ -189,14 +207,17 @@ def save_groups(bundle, groups, *, replace=False):
     from .common import write_json
     book_id = bundle["source"]["book"]["id"]
     saved = [] if replace else read_groups(bundle["directory"], book_id)
-    by_origin = {_origin_key(group["origin"]): group for group in saved}
+
+    def key(group):
+        return _origin_key(group["origin"]), group["accent"].casefold()
+    by_origin = {key(group): group for group in saved}
     for group in groups:
-        current = by_origin.get(_origin_key(group["origin"]))
+        current = by_origin.get(key(group))
         if current is None:
             current = {"origin": group["origin"], "accent": group["accent"], "why": group.get("why", ""),
                        "voice_ids": [], "names": []}
             saved.append(current)
-            by_origin[_origin_key(group["origin"])] = current
+            by_origin[key(group)] = current
         for voice_id, name in zip(group["voice_ids"], group["names"]):
             if voice_id not in current["voice_ids"]:
                 current["voice_ids"].append(voice_id)
@@ -432,7 +453,12 @@ def request_assignment(bundle, requests, voice_ids, fixed, *, notes="", terms=fr
 
     ``clues`` ({voice_id: (voice description, traits)}, ``voice_clues``) go
     with each voice. ``origins`` (``series_origins``) are the series' earlier
-    decisions: a group reusing one must keep its accent. ``keep``
+    decisions. A group naming one of them, in any wording (``_origin_key``),
+    joins it: it takes that origin's words and accent, whatever accent the
+    reply gave, unless the person's words name the reply's accent (then the
+    model is asked to keep the series' accent or name a different origin). A
+    group from a new origin may not take an accent an earlier origin has
+    (the prompt's rule), unless the person's words name it. ``keep``
     ({voice_id: cue}, voices among ``voice_ids``) must come back with exactly
     that accent, so only their grouping and reasons are asked for.
     ``known`` ({voice_id: record}, ``character_notes``) is what a person
@@ -464,7 +490,9 @@ def request_assignment(bundle, requests, voice_ids, fixed, *, notes="", terms=fr
     payload = {"mode": "accent_assignment", "v": 5, "book": bundle["source"]["book"]["title"], "voices": rows}
     if fixed_rows:
         payload["fixed"] = fixed_rows
-    decided = {_origin_key(item["origin"]): item["accent"] for item in origins}
+    decided = {}
+    for item in origins:
+        decided.setdefault(_origin_key(item["origin"]), item)
     if origins:
         payload["origins"] = [[item["origin"], item["accent"], item["why"], item["names"]] for item in origins]
     ids = {voice_id: short_id for short_id, voice_id in short.items()}
@@ -490,11 +518,12 @@ def request_assignment(bundle, requests, voice_ids, fixed, *, notes="", terms=fr
     person = " ".join([notes or "", revise[1] if revise is not None else "",
                        *(" ".join(str(item) for item in row[1:]) for row in known_rows)])
 
-    def allowed(cue):
-        if listed(cue) is not None or any(_same_accent(cue, other) for other in decided_accents):
-            return True
+    def named(cue):
         name = split_accent(cue)[1]
         return bool(name) and re.search(rf"(?i)(?<!\w){re.escape(name)}(?!\w)", person) is not None
+
+    def allowed(cue):
+        return listed(cue) is not None or any(_same_accent(cue, other) for other in decided_accents) or named(cue)
 
     def validate(response):
         groups = response.get("g") if isinstance(response, dict) else None
@@ -506,22 +535,35 @@ def request_assignment(bundle, requests, voice_ids, fixed, *, notes="", terms=fr
                     and isinstance(group[-1], list)):
                 continue
             why = group[2] if len(group) >= 4 and isinstance(group[2], str) else ""
+            origin = " ".join(group[0].split())[:MAX_ORIGIN]
+            series = decided.get(_origin_key(origin))
             try:
                 cue = canonical(terse_accent(accent_cue(canonical(group[1]) if isinstance(group[1], str) else group[1],
                                                            terms)))
             except ValueError as exc:
-                problems.append(str(exc))
-                continue
+                if series is None:
+                    problems.append(str(exc))
+                    continue
+                cue = series["accent"]  # An earlier origin's accent replaces it anyway.
+            if series is not None:
+                # An origin the series decided, however this reply words it: its members join it.
+                origin = series["origin"]
+                if _same_accent(series["accent"], cue) or not named(cue):
+                    cue = series["accent"]  # The series' own words, exactly.
+                else:
+                    problems.append(f"origin {origin!r} already has the accent {series['accent']!r} in this series; "
+                                    "keep it, or name a different origin")
+                    continue
             if not allowed(cue):
                 problems.append(f"accent {group[1]!r} is not on the ACCENTS list: choose the closest listed accent")
                 continue
-            origin = " ".join(group[0].split())[:MAX_ORIGIN]
-            series_accent = decided.get(_origin_key(origin))
-            if series_accent and _same_accent(series_accent, cue):
-                cue = series_accent  # The series' own words, exactly.
-            if series_accent and series_accent.casefold() != cue.casefold():
-                problems.append(f"origin {origin!r} already has the accent {series_accent!r} in this series; "
-                                "keep it, or name a different origin")
+            taken = None if series is not None or named(cue) else next(
+                (item for item in origins if relation(item["accent"], cue) == "same"), None)
+            if taken is not None:
+                problems.append(f"origin {origin!r} has the accent {cue!r}, which this series already gave "
+                                f"{taken['origin']!r} ({', '.join(taken['names'])}): if these characters come from "
+                                f"there, use the origin {taken['origin']!r}; otherwise choose an accent no other "
+                                "origin has")
                 continue
             members = [short[item] for item in group[-1] if isinstance(item, str) and item in short
                        and short[item] not in accents]
@@ -534,9 +576,17 @@ def request_assignment(bundle, requests, voice_ids, fixed, *, notes="", terms=fr
                     problems.append(f"voice {ids[voice_id]} must keep the accent {keep[voice_id]!r}")
             for voice_id in members:
                 accents[voice_id] = cue
-            if members:
+            if not members:
+                continue
+            names = [entries[voice_id]["label"] for voice_id in members]
+            joined = next((other for other in found if _origin_key(other["origin"]) == _origin_key(origin)
+                           and other["accent"].casefold() == cue.casefold()), None)
+            if joined is not None:
+                joined["voice_ids"] += members
+                joined["names"] += names
+            else:
                 found.append({"origin": origin, "accent": cue, "why": " ".join(why.split())[:MAX_WHY],
-                              "voice_ids": members, "names": [entries[voice_id]["label"] for voice_id in members]})
+                              "voice_ids": members, "names": names})
         if problems:
             raise ValueError("; ".join(dict.fromkeys(problems)))
         return {"groups": found, "accents": accents}

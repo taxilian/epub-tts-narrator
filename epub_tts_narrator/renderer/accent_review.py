@@ -84,7 +84,11 @@ class AccentPlanner:
             own = assignment.assigned_accents(bundle, self.config, own=True)
             self.keep = {voice_id: own[voice_id] for voice_id in self.pending if own.get(voice_id)}
         self.origins = assignment.series_origins(bundle, self.config, own=False)
-        self.series = {assignment._origin_key(item["origin"]): item["accent"] for item in self.origins}
+        self.series = {}  # {origin key: accent}, nearest book first; any wording of an origin names it
+        self.series_words = {}  # {origin key: the series' own words for it}
+        for item in self.origins:
+            self.series.setdefault(assignment._origin_key(item["origin"]), item["accent"])
+            self.series_words.setdefault(assignment._origin_key(item["origin"]), item["origin"])
         self.terms = _book_terms(bundle)
         self.clues = assignment.voice_clues(bundle, self.config, store=voice_store(bundle, self.config))
         self.before = accent_cues(bundle, self.config)
@@ -318,10 +322,13 @@ class AccentPlanner:
         return self.groups[index]
 
     def _check_series(self, origin, accent):
-        series = self.series.get(assignment._origin_key(origin))
+        """``origin`` in the series' own words when an earlier book decided it (its accent must be kept)."""
+        key = assignment._origin_key(origin)
+        series = self.series.get(key)
         if series and series.casefold() != accent.casefold():
             raise ValueError(f"{origin!r} already has the {series} in this series; rename the origin to give it "
                              "a different accent")
+        return self.series_words.get(key, origin) if series else origin
 
     def set_accent(self, index, accent):
         group = self._group(index)
@@ -336,8 +343,7 @@ class AccentPlanner:
         origin = " ".join(str(origin).split())[:assignment.MAX_ORIGIN]
         if not origin:
             raise ValueError("An origin needs a few words")
-        self._check_series(origin, group["accent"])
-        group["origin"] = origin
+        group["origin"] = self._check_series(origin, group["accent"])
         self.dirty = True
 
     def set_why(self, index, why):
@@ -366,7 +372,7 @@ class AccentPlanner:
             if not origin:
                 raise ValueError("A new group needs an origin")
             cue = assignment.accent_cue(catalog.canonical(accent), self.terms)
-            self._check_series(origin, cue)
+            origin = self._check_series(origin, cue)
             destination = {"origin": origin, "accent": cue, "why": "", "voice_ids": [], "names": []}
         else:
             destination = self._group(target)

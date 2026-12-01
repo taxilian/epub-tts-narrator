@@ -143,7 +143,7 @@ class PlannerTests(PlannerCase):
 
     def test_an_origin_the_series_decided_keeps_its_accent(self):
         planner = self.planner(split(("the harbor", "Scottish"), ("inland", "Welsh")))
-        planner.series = {"the harbor": "Scottish accent"}
+        planner.series = {accent_assignment._origin_key("the harbor"): "Scottish accent"}
         planner.propose()
         with self.assertRaisesRegex(ValueError, "already has"):
             planner.set_accent(0, "Irish")

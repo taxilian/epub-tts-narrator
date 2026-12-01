@@ -247,15 +247,50 @@ class SeriesOriginTests(BookTestCase):
         self.assertEqual(sorted(group["voice_ids"]), self.voices)
         self.assertEqual(series_origins(self.bundle, self.config)[0]["accent"], "broad Scottish accent")
 
-    def test_a_series_origin_keeps_its_accent_and_a_mismatch_is_asked_again(self):
+    def test_a_series_origin_keeps_its_accent_and_a_mismatch_the_person_asked_for_is_asked_again(self):
         origins = [{"origin": "the harbor town", "accent": "broad Scottish accent", "why": "", "names": ["Old Tam"]}]
         requests = FakeRequests(self.reasoned("The Harbor  Town", "Irish"))
-        with self.assertRaisesRegex(ValueError, "already has the accent"):
-            request_assignment(self.bundle, requests, self.voices, {}, origins=origins)
+        result = request_assignment(self.bundle, requests, self.voices, {}, origins=origins)
         self.assertEqual(requests.calls[0][1]["origins"], [["the harbor town", "broad Scottish accent", "", ["Old Tam"]]])
-        result = request_assignment(self.bundle, FakeRequests(self.reasoned("the harbor town", "broad Scottish")),
-                                    self.voices, {}, origins=origins)
         self.assertEqual(set(result["accents"].values()), {"broad Scottish accent"})
+        self.assertEqual(result["groups"][0]["origin"], "the harbor town")
+        # Only an accent the person's own words name may change it, by naming a different origin.
+        with self.assertRaisesRegex(ValueError, "already has the accent"):
+            request_assignment(self.bundle, FakeRequests(self.reasoned("The Harbor  Town", "Irish")), self.voices, {},
+                               origins=origins, notes="The harbor folk sound Irish.")
+        result = request_assignment(self.bundle, FakeRequests(self.reasoned("the new harbor", "Irish")),
+                                    self.voices, {}, origins=origins, notes="The harbor folk sound Irish.")
+        self.assertEqual(set(result["accents"].values()), {"Irish accent"})
+
+    def test_a_new_origin_may_not_take_an_accent_an_earlier_origin_has_unless_the_person_names_it(self):
+        origins = [{"origin": "the harbor town", "accent": "broad Scottish accent", "why": "", "names": ["Old Tam"]}]
+        with self.assertRaisesRegex(ValueError, "already gave 'the harbor town' \\(Old Tam\\): if these characters"):
+            request_assignment(self.bundle, FakeRequests(self.reasoned("the hill farms", "light Scottish")),
+                               self.voices, {}, origins=origins)
+        result = request_assignment(self.bundle, FakeRequests(self.reasoned("the hill farms", "Scottish")),
+                                    self.voices, {}, origins=origins, notes="Hill farmers sound Scottish too.")
+        self.assertEqual(result["groups"][0]["origin"], "the hill farms")
+
+    def test_one_origin_worded_two_ways_in_a_reply_is_one_group(self):
+        first, *rest = self.voices
+        requests = FakeRequests(lambda payload: {"g": [["Drasnians", "New York", "spies", ["v1"]],
+                                                        ["Drasnia", "New York", "", [row[0] for row in
+                                                                                     payload["voices"][1:]]]]})
+        result = request_assignment(self.bundle, requests, self.voices, {})
+        [group] = result["groups"]
+        self.assertEqual((group["origin"], group["voice_ids"]), ("Drasnians", self.voices))
+
+    def test_origins_are_compared_by_their_words(self):
+        same = [("the harbor", "Harbor"), ("the harbor", "harbors:"), ("Drasnia", "Drasnians"),
+                ("Tol'Nedra", "Tolnedrans"), ("Sendaria", "the Sendarians"), ("Algaria", "Algars"),
+                ("Asturian Arends", "Arends of Asturia")]
+        for first, second in same:
+            with self.subTest(first=first, second=second):
+                self.assertEqual(accent_assignment._origin_key(first), accent_assignment._origin_key(second))
+        for first, second in (("the harbor", "harbor district"), ("Melcene", "Melcene dockside"),
+                              ("Asia", "Asians of the coast"), ("Cherek (Alorn)", "Chereks of Val Alorn")):
+            with self.subTest(first=first, second=second):
+                self.assertNotEqual(accent_assignment._origin_key(first), accent_assignment._origin_key(second))
 
     def test_keep_records_reasons_without_changing_an_accent(self):
         self.prepare(FakeRequests(everyone("Welsh")))
@@ -273,6 +308,81 @@ class SeriesOriginTests(BookTestCase):
         self.assertEqual(assigned_accents(self.bundle, self.config, own=True), own)
         [group] = read_groups(self.directory, self.bundle["source"]["book"]["id"])
         self.assertEqual((group["origin"], group["why"]), ("the valley", "Valley miners"))
+
+
+class SeriesJoinTests(unittest.TestCase):
+    """A later book's new character from an origin an earlier book decided joins that origin's accent."""
+
+    def setUp(self):
+        import test_book_context
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        make_book = test_book_context.BookContextTests.make_book
+        self.first = load_bundle(make_book(self, "first"))
+        self.second = load_bundle(make_book(self, "second", Path(self.first["directory"])))
+        self.configs = [dict(resolve_book_config(book, deepcopy(DEFAULTS)), provider={"model": "fixture-model"})
+                        for book in (self.first, self.second)]
+        [mara] = self.first["cast"]["characters"]
+        self.mara = mara["voice_id"]
+        self.narrator = next(voice["id"] for voice in self.first["cast"]["voices"] if voice["id"] != self.mara)
+        # Book 1 decided that the harbor sounds Irish.
+        accent_assignment.save_groups(self.first, [{"origin": "the harbor", "accent": "Irish accent",
+                                                    "why": "Harbor folk of the old coast", "voice_ids": [self.mara],
+                                                    "names": ["Mara"]}])
+        accent_assignment.save_assignments(self.first, self.configs[0], {self.mara: "Irish accent",
+                                                                         self.narrator: "Welsh accent"})
+        # Book 2 adds Old Fen, a harbor fisher who speaks.
+        cast = self.second["cast"]
+        cast["voices"].append({**deepcopy(next(v for v in cast["voices"] if v["id"] == self.mara)), "id": "voice_fen"})
+        cast["characters"].append({**deepcopy(cast["characters"][0]), "id": "char_fen", "name": "Old Fen",
+                                   "aliases": [], "voice_id": "voice_fen", "evidence": [],
+                                   "description": "An old fisher of the harbor"})
+        cast["characters"][0].pop("series_identity", None)
+        cast["characters"][-1].pop("series_identity", None)
+        self.second["chapters"][0]["rows"].append(
+            {"voice_id": "voice_fen", "kind": "dialogue", "text": "The tide will not wait for the likes of us."})
+
+    def prepare(self, requests):
+        with patch.object(accent_assignment, "_requests", return_value=requests), \
+                patch.object(accent_assignment, "_book_cache", return_value=self.root / "cache"):
+            return prepare_accents(self.second, self.configs[1], None, notify=lambda _: None)
+
+    def fen(self, origin, accent):
+        def reply(payload):
+            fen = next(row[0] for row in payload["voices"] if "Old Fen" in row[1])
+            return {"g": [[origin, accent, "Harbor fisher", [fen]]]}
+        return reply
+
+    def test_the_earlier_books_origin_reaches_the_request(self):
+        requests = FakeRequests(self.fen("the harbor", "Irish"))
+        self.prepare(requests)
+        self.assertEqual(requests.calls[0][1]["origins"][0][:2], ["the harbor", "Irish accent"])
+        self.assertEqual(accent_cues(self.second, self.configs[1])["voice_fen"], "Irish accent")
+
+    def test_the_same_origin_in_other_words_joins_the_earlier_origin_and_its_accent(self):
+        for origin, accent in (("Harbor", "Irish"), ("The Harbor", "Welsh"), ("harbor:", "General American")):
+            with self.subTest(origin=origin, accent=accent):
+                (Path(self.second["directory"]) / accent_assignment.GROUPS_FILENAME).unlink(missing_ok=True)
+                (Path(self.second["directory"]) / ASSIGNMENTS_FILENAME).unlink(missing_ok=True)
+                result = self.prepare(FakeRequests(self.fen(origin, accent)))
+                self.assertEqual(result["accents"]["voice_fen"], "Irish accent")
+                [group] = read_groups(self.second["directory"], self.second["source"]["book"]["id"])
+                self.assertEqual((group["origin"], group["accent"]), ("the harbor", "Irish accent"))
+                self.assertEqual(accent_cues(self.second, self.configs[1])["voice_fen"], "Irish accent")
+
+    def test_the_accent_review_shows_the_new_character_continuing_the_earlier_origin(self):
+        from epub_tts_narrator.renderer.accent_review import AccentPlanner
+        planner = AccentPlanner(self.second, self.configs[1], None, requests=FakeRequests(self.fen("Harbor", "Welsh")),
+                                progress=lambda _: None)
+        [group] = planner.propose()
+        self.assertEqual((group["origin"], group["accent"], group["names"]), ("the harbor", "Irish accent", ["Old Fen"]))
+        self.assertTrue(planner.continues_series(group))
+        # By hand too: a new group in the earlier origin's other words takes its words, and only its accent.
+        with self.assertRaisesRegex(ValueError, "already has the Irish accent"):
+            planner.move("voice_fen", ("the Harbor", "Welsh"))
+        planner.move("voice_fen", ("Harbors", "Irish"))
+        self.assertEqual(planner.groups[-1]["origin"], "the harbor")
 
 
 class ConfigTests(unittest.TestCase):
