@@ -1,0 +1,115 @@
+"""The series notes screen: adding, changing an earlier book's note here or where it was written, retiring."""
+
+import asyncio
+from pathlib import Path
+import unittest
+
+from textual.widgets import DataTable, TextArea
+
+from epub_tts_narrator import series_notes
+from epub_tts_narrator.tui_widgets import ChoiceScreen, ConfirmScreen, MultiChoiceScreen, TextEditScreen
+from test_book_voice_workflow import BookFixture
+
+
+class NotesAppTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        case = BookFixture()
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        self.first, self.second, self.third, _ = (Path(book["directory"]) for book in case.lineage())
+
+    async def asyncSetUp(self):
+        asyncio.get_running_loop().slow_callback_duration = 10
+
+    def app(self, directory):
+        from epub_tts_narrator.notes_tui import NotesApp
+        return NotesApp(directory)
+
+    async def type_text(self, app, pilot, text):
+        self.assertIsInstance(app.screen, TextEditScreen)
+        app.screen.query_one("#editor", TextArea).text = text
+        await pilot.press("ctrl+s")
+        await pilot.pause()
+
+    async def choose(self, app, pilot, kind, value):
+        self.assertIsInstance(app.screen, kind)
+        app.screen.dismiss(value)
+        await pilot.pause()
+
+    def texts(self, directory):
+        return [note["text"] for note in series_notes.in_effect(directory)]
+
+    async def test_a_note_is_added_narrowed_and_removed_from_the_screen(self):
+        app = self.app(self.second)
+        async with app.run_test(size=(160, 40)) as pilot:
+            self.assertIn("No series notes", str(app.query_one("#detail").render()))
+            await pilot.press("a")
+            await pilot.pause()
+            await self.type_text(app, pilot, "System text is read by the ship's AI.")
+            await self.choose(app, pilot, MultiChoiceScreen, ["speakers"])
+            await self.choose(app, pilot, ChoiceScreen, "series")
+            self.assertEqual(self.texts(self.third), ["System text is read by the ship's AI."])
+            self.assertEqual(app.query_one("#notes", DataTable).row_count, 1)
+            self.assertIn("Topics: speakers", str(app.query_one("#detail").render()))
+            await pilot.press("n")
+            await pilot.pause()
+            await self.type_text(app, pilot, "The monitoring system is not the AI.")
+            await self.choose(app, pilot, MultiChoiceScreen, ["speakers"])
+            await self.choose(app, pilot, ChoiceScreen, "book")
+            self.assertEqual(self.texts(self.second), ["System text is read by the ship's AI.",
+                                                       "The monitoring system is not the AI."])
+            self.assertEqual(self.texts(self.third), ["System text is read by the ship's AI."])
+            # Removing this book's own note (the new one stays highlighted) asks first.
+            self.assertIn("Narrows: System text", str(app.query_one("#detail").render()))
+            await pilot.press("r")
+            await pilot.pause()
+            self.assertIsInstance(app.screen, ConfirmScreen)
+            await pilot.press("y")
+            await pilot.pause()
+            self.assertEqual(self.texts(self.second), ["System text is read by the ship's AI."])
+
+    async def test_an_earlier_books_note_is_changed_from_here_or_where_it_was_written_and_retired(self):
+        note_id = series_notes.add(self.first, "Fae sound Irish.", ["voices"], "series")
+        app = self.app(self.third)
+        async with app.run_test(size=(160, 40)) as pilot:
+            self.assertIn("Written in: Journey 1", str(app.query_one("#detail").render()))
+            # Corrected where it was written: every book from there on.
+            await pilot.press("e")
+            await pilot.pause()
+            await self.choose(app, pilot, ChoiceScreen, "origin")
+            await self.type_text(app, pilot, "Fae sound Dublin Irish.")
+            self.assertEqual(self.texts(self.second), ["Fae sound Dublin Irish."])
+            # Changed from this book on: the earlier books keep theirs.
+            await pilot.press("e")
+            await pilot.pause()
+            await self.choose(app, pilot, ChoiceScreen, "here")
+            await self.type_text(app, pilot, "Fae here sound Welsh.")
+            self.assertEqual(self.texts(self.third), ["Fae here sound Welsh."])
+            self.assertEqual(self.texts(self.second), ["Fae sound Dublin Irish."])
+            table = app.query_one("#notes", DataTable)
+            self.assertEqual(table.row_count, 2)  # the retired one is listed, to restore
+            retired_row = next(index for index, note in enumerate(app.notes) if note["id"] == note_id)
+            table.move_cursor(row=retired_row)
+            await pilot.pause()
+            self.assertIn("Retired in this book", str(app.query_one("#detail").render()))
+            await pilot.press("r")
+            await pilot.pause()
+            self.assertIsInstance(app.screen, ConfirmScreen)
+            await pilot.press("y")
+            await pilot.pause()
+            self.assertEqual(self.texts(self.third), ["Fae sound Dublin Irish.", "Fae here sound Welsh."])
+            # Retiring an earlier book's note asks why (optional).
+            table.move_cursor(row=0)
+            await pilot.pause()
+            await pilot.press("r")
+            await pilot.pause()
+            self.assertIsInstance(app.screen, TextEditScreen)
+            app.screen.dismiss("Later books change this.")
+            await pilot.pause()
+            self.assertEqual(self.texts(self.third), ["Fae here sound Welsh."])
+            self.assertEqual(series_notes.read(series_notes.book(self.third))["retired"],
+                             [{"note": note_id, "reason": "Later books change this."}])
+
+
+if __name__ == "__main__":
+    unittest.main()

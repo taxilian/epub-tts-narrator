@@ -291,6 +291,11 @@ def parser():
                            help="Global TOML file (accepted for command consistency; review-ui makes no model calls)")
     review_ui.add_argument("--plain", action="store_true",
                            help="Use the simpler curses screen instead of the full-screen interface")
+    notes = commands.add_parser(
+        "notes", help="List and change your series notes for a book: knowledge about the series, saved with the book "
+                      "where you write it and used by later books (see SERIES_NOTES.md)")
+    notes.add_argument("directory", type=Path, help="Saved book directory")
+    notes.add_argument("--plain", action="store_true", help="Print the notes in effect instead of opening the screen")
     speakers = commands.add_parser("resolve-speakers", help="Resolve unassigned passages by consensus and refresh existing book directories")
     speakers.add_argument("directories", nargs="+", type=Path, help="Analyzed book directories to repair in place; originals are backed up")
     speakers.add_argument("--config", type=Path, help="Global TOML file (default: ./epub-tts-narrator.toml; legacy fallback: ./epub-audiobook.toml)")
@@ -794,6 +799,9 @@ def main(argv=None, *, in_shell=False):
             config = load_config(args.config)
             settings = config["analysis"]
             selected = {path.resolve() for path in args.directories}
+            from .series_notes import announce
+            for path in sorted(selected):
+                announce(path)
             directories = related_directories(selected)
             hashes = {str(path): hashlib.sha256((path / "manifest.json").read_bytes()).hexdigest()
                       for path in directories}
@@ -847,6 +855,9 @@ def main(argv=None, *, in_shell=False):
             remaining = sum(len(unassigned_segments(document)) for document in revised.values())
             print(f"Speaker completion finished: {remaining} unassigned spoken passage(s) remain.")
             return 2 if remaining else 0
+        if args.command in {"verify-attribution", "refresh-directions"}:
+            from .series_notes import announce
+            announce(args.directory.resolve())
         if args.command == "verify-attribution":
             from .attribution_verification_command import run_attribution_verification
             return run_attribution_verification(args, load_config(args.config), provider_client, progress)
@@ -855,6 +866,15 @@ def main(argv=None, *, in_shell=False):
             return run_direction_refresh(args, load_config(args.config), provider_client, progress)
         if args.command in {"refresh-voice-profiles", "review-ui"}:
             return _run_directory_command(args)
+        if args.command == "notes":
+            from .tui_support import wants_tui
+            if wants_tui(args):
+                from .notes_tui import run_notes
+                run_notes(args.directory.resolve())
+            else:
+                from .series_notes import print_notes
+                print_notes(args.directory.resolve())
+            return 0
         directory_mode = (args.command == "analyze" and
                           (args.input.is_dir() or args.output is None or args.output.suffix.lower() != ".json"))
         if args.command == "analyze" and args.instructions is not None:
@@ -877,6 +897,8 @@ def main(argv=None, *, in_shell=False):
                 args.output = output.resolve()
                 if not is_pending_directory(args.output):
                     config = load_config(args.config)
+                    from .series_notes import announce
+                    announce(args.output)
                     return with_name_tags(args.output, config, resume_book(args.output, config))
                 # A checkpointed run resumes below, after source extraction and
                 # identity computation prove it belongs to this command.
@@ -942,6 +964,9 @@ def main(argv=None, *, in_shell=False):
                         _when_free(lambda: repair_narration_voices(ancestor, progress),
                                    f"the narration voices of {ancestor.name}")
                     registry = continuation_registry(args.continue_from, source)
+                    if args.command == "analyze":
+                        from .series_notes import announce_new_book
+                        announce_new_book(previous)
                 else:
                     # A pending directory's registry does not exist yet; load_registry
                     # derives the same stable identity it would get on a fresh run.

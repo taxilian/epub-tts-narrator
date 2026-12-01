@@ -18,6 +18,10 @@ refresh-directions *args:
 resolve-speakers *args:
     @"{{ python }}" -m epub_tts_narrator resolve-speakers "$@"
 
+# BOOK: your series notes for a book (what later books should know); --plain prints them.
+notes *args:
+    @"{{ python }}" -m epub_tts_narrator notes "$@"
+
 review-ui *args:
     @"{{ python }}" -m epub_tts_narrator review-ui "$@"
 

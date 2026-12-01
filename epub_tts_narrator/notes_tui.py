@@ -1,0 +1,259 @@
+"""``epub-tts-narrator notes BOOK`` on a terminal: the series notes in effect for a book, to add and change.
+
+Every change is saved when its dialog is confirmed (``series_notes``); there
+is nothing to save on quitting. Design: ``SERIES_NOTES.md`` §6.
+"""
+
+from __future__ import annotations
+
+from rich.text import Text
+from textual.app import App, ComposeResult
+from textual.binding import Binding
+from textual.containers import Horizontal, VerticalScroll
+from textual.widgets import DataTable, Footer, Header, Static
+
+from . import series_notes
+from .tui_widgets import (BASE_CSS, ChoiceScreen, ConfirmScreen, KeysScreen, MultiChoiceScreen, TextEditScreen,
+                          VimKeysMixin)
+
+_TOPIC_OPTIONS = [(topic, f"{topic}: {about}") for topic, about in series_notes.TOPICS.items()]
+_SCOPE_OPTIONS = [("series", "This book and later books"), ("book", "This book only")]
+
+
+class NotesApp(VimKeysMixin, App):
+    """The notes in effect for one book: a list on the left, the highlighted note in full on the right."""
+
+    TITLE = "Series notes"
+    CSS = BASE_CSS + """
+    #notes { width: 3fr; }
+    #detail-pane { width: 2fr; border: round $accent; padding: 0 1; }
+    """
+    BINDINGS = [
+        Binding("a", "add", "Add", tooltip="Write a new note"),
+        Binding("e", "edit", "Edit", tooltip="Change the highlighted note's words"),
+        Binding("t", "topics", "Topics", tooltip="Change which steps the note concerns"),
+        Binding("s", "scope", "Scope", tooltip="This book and later books, or this book only"),
+        Binding("n", "narrow", "Narrow", tooltip="Write a note that refines the highlighted one from this book on"),
+        Binding("r", "retire", "Retire/Remove", tooltip="Stop an earlier book's note from this book on, remove this "
+                                                        "book's own note, or restore one retired here"),
+        Binding("question_mark", "keys", "Keys", tooltip="Show every key"),
+        Binding("q", "quit", "Quit", tooltip="Quit; every change is already saved"),
+    ]
+
+    def __init__(self, directory):
+        super().__init__()
+        self.directory = directory
+        self.notes = []
+        self.book = series_notes.series_books(directory)[-1]
+
+    def compose(self) -> ComposeResult:
+        yield Header()
+        with Horizontal():
+            yield DataTable(id="notes", cursor_type="row", zebra_stripes=True)
+            with VerticalScroll(id="detail-pane"):
+                yield Static("", id="detail")
+        yield Footer()
+
+    def on_mount(self):
+        self.title = f"Series notes — {self.book['title']}"
+        table = self.query_one("#notes", DataTable)
+        table.add_columns("From", "Scope", "Topics", "Note")
+        table.border_title = "Notes in effect (a adds one)"
+        self.query_one("#detail-pane").border_title = "Note"
+        self.reload()
+        table.focus()
+
+    # Showing ---------------------------------------------------------------
+
+    def reload(self, keep=None):
+        """Read the notes again; keep the highlight on ``keep`` (a note ID), else where it was."""
+        table = self.query_one("#notes", DataTable)
+        current = keep or self.highlighted_id()
+        self.notes = series_notes.in_effect(self.directory, retired_here=True)
+        table.clear()
+        for note in self.notes:
+            source, scope, topics, text = series_notes.row(note, self.notes)
+            style = "dim" if "retired" in note else ""
+            table.add_row(Text(source, style=style), Text(scope, style=style), Text(topics, style=style),
+                          Text(text, style=style), key=note["id"])
+        index = next((index for index, note in enumerate(self.notes) if note["id"] == current), 0)
+        if self.notes:
+            table.move_cursor(row=min(index, len(self.notes) - 1))
+        self.show_detail()
+
+    def highlighted(self):
+        table = self.query_one("#notes", DataTable)
+        if not self.notes or table.cursor_row is None or not 0 <= table.cursor_row < len(self.notes):
+            return None
+        return self.notes[table.cursor_row]
+
+    def highlighted_id(self):
+        note = self.highlighted() if self.notes else None
+        return note["id"] if note else None
+
+    def show_detail(self):
+        note = self.highlighted()
+        text = (series_notes.detail(note, self.notes) if note else
+                "No series notes are in effect for this book.\n\nPress a to write one: knowledge about the series "
+                "the text alone does not settle, such as who reads system messages or how a group sounds.")
+        self.query_one("#detail", Static).update(Text(text))
+
+    def on_data_table_row_highlighted(self, event):
+        self.show_detail()
+
+    # Changing --------------------------------------------------------------
+
+    def _apply(self, change, keep=None):
+        """Run one saving change; show its error instead of raising."""
+        try:
+            result = change()
+        except ValueError as error:
+            self.notify(str(error), severity="error", timeout=10)
+            return None
+        self.reload(keep=result if isinstance(result, str) else keep)
+        return result
+
+    def _ask_text(self, title, value, then, help_text=""):
+        def check(text):
+            series_notes.check_text(text)
+        self.push_screen(TextEditScreen(title, value, validate=check, help_text=help_text or
+                                        "Plain words; at most 1,000 characters, never cut. "
+                                        "Ctrl+S keeps it · Escape cancels"),
+                         lambda text: text is not None and then(text.strip()))
+
+    def _ask_topics(self, selected, then):
+        def chosen(topics):
+            if topics is None:
+                return
+            if not topics:
+                self.notify("A note needs at least one topic", severity="error")
+                return
+            then(topics)
+        self.push_screen(MultiChoiceScreen("Which steps does this note concern? (Space marks several)",
+                                           _TOPIC_OPTIONS, selected=selected), chosen)
+
+    def _ask_scope(self, then, current="series"):
+        options = sorted(_SCOPE_OPTIONS, key=lambda option: option[0] != current)
+        self.push_screen(ChoiceScreen("Which books does it apply to?", options, filterable=False),
+                         lambda scope: scope is not None and then(scope))
+
+    def _where(self, note, then):
+        """For an earlier book's note: change it from this book on, or where it was written."""
+        owner = note["book"]["title"]
+        self.push_screen(ChoiceScreen("Where does this change belong?", [
+            ("here", f"From this book on ({owner} and the books before this one keep the note as it is)"),
+            ("origin", f"In {owner}, where it was written (every book from there on, this one included)"),
+        ], filterable=False), lambda answer: answer is not None and then(answer))
+
+    def action_add(self):
+        def scoped(text, topics, scope):
+            self._apply(lambda: series_notes.add(self.directory, text, topics, scope))
+        self._ask_text("New note", "", lambda text: self._ask_topics(
+            [], lambda topics: self._ask_scope(lambda scope: scoped(text, topics, scope))))
+
+    def _current(self, *, active=True):
+        note = self.highlighted()
+        if note is None:
+            self.notify("No note is highlighted; a adds one")
+        elif active and "retired" in note:
+            self.notify("This note is retired here; r restores it first")
+            return None
+        return note
+
+    def action_edit(self):
+        note = self._current()
+        if note is None:
+            return
+        if note["own"]:
+            self._ask_text("Edit note", note["text"], lambda text: self._apply(
+                lambda: series_notes.edit(self.directory, note["id"], text=text), keep=note["id"]))
+            return
+
+        def placed(answer):
+            if answer == "origin":
+                self._ask_text(f"Edit note (in {note['book']['title']})", note["text"], lambda text: self._apply(
+                    lambda: series_notes.edit(self.directory, note["id"], text=text), keep=note["id"]))
+            else:
+                self._ask_text("Edit note (from this book on)", note["text"], lambda text: self._apply(
+                    lambda: series_notes.replace_from_here(self.directory, note["id"], text, note["topics"],
+                                                           note["scope"])))
+        self._where(note, placed)
+
+    def action_topics(self):
+        note = self._current()
+        if note is None:
+            return
+
+        def save(answer, topics):
+            if answer == "here":
+                self._apply(lambda: series_notes.replace_from_here(self.directory, note["id"], note["text"],
+                                                                   topics, note["scope"]))
+            else:
+                self._apply(lambda: series_notes.edit(self.directory, note["id"], topics=topics), keep=note["id"])
+        if note["own"]:
+            self._ask_topics(note["topics"], lambda topics: save("origin", topics))
+        else:
+            self._where(note, lambda answer: self._ask_topics(note["topics"], lambda topics: save(answer, topics)))
+
+    def action_scope(self):
+        note = self._current()
+        if note is None:
+            return
+        if note["own"]:
+            self._ask_scope(lambda scope: self._apply(
+                lambda: series_notes.edit(self.directory, note["id"], scope=scope), keep=note["id"]),
+                current=note["scope"])
+            return
+        owner = note["book"]["title"]
+        self.push_screen(ChoiceScreen("This note was written in an earlier book", [
+            ("retire", "Stop it from this book on (earlier books keep it)"),
+            ("origin", f"Make it apply to {owner} only (every later book stops using it)"),
+        ], filterable=False), lambda answer: answer is not None and (
+            self._retire(note) if answer == "retire" else self._apply(
+                lambda: series_notes.edit(self.directory, note["id"], scope="book"))))
+
+    def action_narrow(self):
+        note = self._current()
+        if note is None:
+            return
+
+        def scoped(text, topics, scope):
+            self._apply(lambda: series_notes.add(self.directory, text, topics, scope, narrows=note["id"]))
+        self._ask_text("Narrowing note (both stay in effect, listed together)", "",
+                       lambda text: self._ask_topics(note["topics"], lambda topics: self._ask_scope(
+                           lambda scope: scoped(text, topics, scope))),
+                       help_text=f"Refines: {note['text'].splitlines()[0][:100]}. Ctrl+S keeps it · Escape cancels")
+
+    def _retire(self, note):
+        def reasoned(reason):
+            if reason is not None:
+                self._apply(lambda: series_notes.retire(self.directory, note["id"], reason.strip()),
+                            keep=note["id"])
+        self.push_screen(TextEditScreen("Why does this note stop here? (optional)", "", single_line=True,
+                                        help_text="Earlier books keep it. Enter keeps it · Escape cancels",
+                                        validate=lambda text: series_notes.check_text(
+                                            text, label="A reason", limit=series_notes.MAX_REASON,
+                                            allow_empty=True)), reasoned)
+
+    def action_retire(self):
+        note = self._current(active=False)
+        if note is None:
+            return
+        if "retired" in note:
+            self.push_screen(ConfirmScreen("Use this note in this book and later ones again?", title="Restore"),
+                             lambda yes: yes and self._apply(lambda: series_notes.restore(self.directory, note["id"]),
+                                                             keep=note["id"]))
+        elif note["own"]:
+            later = " and every later book" if note["scope"] == "series" else ""
+            self.push_screen(ConfirmScreen(f"Remove this note? This book{later} stop using it.",
+                                           title="Remove note", yes="Remove", danger=True),
+                             lambda yes: yes and self._apply(lambda: series_notes.remove(self.directory, note["id"])))
+        else:
+            self._retire(note)
+
+    def action_keys(self):
+        self.push_screen(KeysScreen(self.BINDINGS, title="Series notes keys"))
+
+
+def run_notes(directory):
+    NotesApp(directory).run()

@@ -624,6 +624,9 @@ def _main(argv=None, *, in_shell=False):
         global_config = config
         config = resolve_book_config(bundle, config, output=args.output,
                                      work_dir=args.work_dir, epub=args.epub)
+        if args.command in {"render", "cast", "accents"}:
+            from epub_tts_narrator.series_notes import announce
+            announce(bundle["directory"])
         if args.command == "take-feedback":
             from .take_feedback import export
             path, counts = export(config["render"]["work_dir"], args.feedback_file, include_agreements=args.feedback_all)

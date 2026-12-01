@@ -343,6 +343,8 @@ def _prepare_book(book, args, *, notify=print):
     bundle = load_bundle(book)
     config = resolve_book_config(bundle, config, output=getattr(args, "output", None),
                                  work_dir=getattr(args, "work_dir", None), epub=getattr(args, "epub", None))
+    from epub_tts_narrator.series_notes import announce
+    announce(bundle["directory"], notify)
     if getattr(args, "chapters", None) is not None:
         from .cli import chapter_numbers
         config["render"]["chapter_numbers"] = chapter_numbers(args.chapters, len(bundle["chapters"]))

@@ -351,6 +351,14 @@ Manual sharing is book-specific: `audiobook-render voice-aliases BOOK --set SOUR
 
 When the analysis made two cast entries for one person, `audiobook-render merge-characters BOOK CHARACTER OTHER` (or `just merge-characters`, or `j` in `cast`) says they are the same character instead of only sharing a recording: the absorbed entry's lines, names and evidence go to the kept entry, and it leaves the cast in that book and every later book that carries it, while earlier books keep the two apart. It shows the change and asks before saving, and publishes through the same receipt-bound revision as speaker decisions; see [RENDERER.md](RENDERER.md#merging-two-cast-entries-into-one-character).
 
+### Series notes
+
+Knowledge about a series that the text alone does not settle (who reads system messages, how a group sounds, which chapters a character narrates) is written once as a *series note* with `epub-tts-narrator notes BOOK` (or `just notes BOOK`). A note is saved with the book where it is written (`series-notes.json`) and has a scope: this book and later books, or this book only. Later books inherit every series note of the books before them. A later book can retire an inherited note from then on (earlier books keep it), narrow one with a note that refines it (both apply, listed together), or change it either from then on or where it was written. Each note names the steps it concerns: narration, speakers, cast, voices or delivery. Notes are never cut: a note holds at most 1,000 characters, and the notes in effect for one topic at most 4,000; past that a change is refused.
+
+The screen lists the notes in effect for the book, with the book each came from; every change is saved when its dialog is confirmed. Without a terminal (or with `--plain`) the command prints them. `analyze`, `verify-attribution`, `refresh-directions`, `resolve-speakers`, `cast`, `accents` and `render` open with one line counting the notes in effect, and `analyze --continue-from` says which notes the new book inherits.
+
+The notes are not yet sent to any analysis step; that comes in later phases of [SERIES_NOTES.md](SERIES_NOTES.md).
+
 The input directory must contain the `series-cast.json` produced by directory analysis. Directory mode rejects `--series` and `analysis.series_registry`; prior context is selected explicitly with `--continue-from`. Identity consensus requires current-source evidence and three approvals for continuity. Names and aliases find candidates but do not establish identity. Without consensus, matching remains restricted to the sole prior character sharing an exact normalized name or alias, with ambiguous matches reviewable.
 
 ### Legacy JSON workflow

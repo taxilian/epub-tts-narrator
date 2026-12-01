@@ -1,6 +1,6 @@
 # Series notes — design
 
-Status: **proposed (2026-12-01), not implemented.** §9 is the implementation plan; §10 lists the questions still open. The accent-guidance truncation found while writing this (§2) is already fixed (e93b439).
+Status: **phase 1 implemented (2026-12-01)**: the notes file, notes in effect, the `epub-tts-narrator notes BOOK` screen and the opening line (`series_notes.py`, `notes_tui.py`). Phases 2–6 are proposed. §9 is the implementation plan; §10 lists the questions still open. The accent-guidance truncation found while writing this (§2) is already fixed (e93b439).
 
 A person often knows things about a book that the text alone does not settle: who reads which kind of passage, how a recurring speaker is recognised, which groups share a kind of voice, what a world's accents are. Today that knowledge is typed again for each book, and sometimes again for each command. This document surveys what has been typed, what the project keeps of it, and proposes *series notes*: a person's notes saved with the book where they are written, each with a scope, inherited by later books in the series, and routed by topic to the steps that need them.
 
@@ -109,9 +109,9 @@ How the notes are framed differs by topic, following the existing prompts:
 
 One cached model request suggests the answer with a reason ("names a prologue: this book only?"; "says 'fix': this run only?") and splits instructions that mix several kinds into separate notes for the person to accept, edit or drop. Outside a terminal, `--save-notes series|book` says it; without that flag nothing is saved, as today. In the run shell, the same question is a dialog.
 
-**Seeing.** Each of those commands, `cast` and `render` opens with one line: "Series notes in effect: 5 (Book 1: 3, Book 3: 2); `notes BOOK` lists them." The run shell shows the same line in its task layout.
+**Seeing.** Each of those commands, `cast` and `render` opens with one line: "Series notes in effect: 5 (Book 1: 3, Book 3: 2); epub-tts-narrator notes BOOK lists and edits them." (Implemented for `analyze`, `verify-attribution`, `refresh-directions`, `resolve-speakers`, `cast`, `accents` and `render`.) The run shell shows the same line in its task layout.
 
-**Changing.** `audiobook-render notes BOOK` (and `just notes`) opens a screen listing the notes in effect: text, topics, scope, the book that wrote it, and what it narrows. Its keys add, edit (with the where-does-it-belong question of §4), retire, narrow, and change topics or scope. Following the convention that a dialog is never opened when its save would be refused, it checks book locks before opening an edit.
+**Changing.** `epub-tts-narrator notes BOOK` (and `just notes`) opens a screen listing the notes in effect: text, topics, scope, the book that wrote it, and what it narrows. Its keys add, edit (with the where-does-it-belong question of §4), retire, narrow, and change topics or scope. Following the convention that a dialog is never opened when its save would be refused, it checks book locks before opening an edit.
 
 **Cost of a change.** Each step records the digest of its topic's notes in effect when it ran (as `attribution_checks` already records the notes digest). After a note changes, the screen lists which checks of which books would run again on their next `analyze BOOK` and how many paragraphs that is, and asks before marking them. Without that confirmation a changed note applies only to work not yet done; nothing reruns silently, and nothing is presented as checked under notes it never saw.
 
