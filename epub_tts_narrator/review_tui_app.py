@@ -33,6 +33,7 @@ from .tui_widgets import (
 PASSAGE_CHARACTERS = 300
 CHAPTER_TITLE_CHARACTERS = 28
 _FIELD_KEYS = {"speaker": "e", "direction": "d", "voices": "v", "murmur": "m", "review": "r", "takes": "t"}
+MATCH_STYLE = "bold black on yellow"  # A search match in the passage list and detail.
 _TROUBLE = ("Save failed", "Ignore save failed", "Could not", "Playback failed", "Checkpoint archive failed")
 
 
@@ -76,7 +77,13 @@ class ReviewTuiApp(VimKeysMixin, CapturePrintMixin, App):
         Binding("i,I", "ignore", "Ignore", tooltip="Ignore the chapter in the next render and assemble, or restore it"),
         Binding("h,H", "show_ignored", "Ignored", show=False, tooltip="Show or hide ignored chapters"),
         Binding("w", "whose", "Voice's lines", tooltip="List only one voice's lines, in every chapter (w again: all)"),
-        Binding("n", "rename_chapter", "Rename chapter",
+        Binding("slash", "search", "Search",
+                tooltip="Search this chapter's passages, speakers and directions (a capital makes it case-sensitive; "
+                        "empty repeats the last search); every passage stays listed"),
+        Binding("n", "next_match", "Next match", show=False, tooltip="Go to the search's next match (wraps around)"),
+        Binding("N", "previous_match", "Previous match", show=False,
+                tooltip="Go to the search's previous match (wraps around)"),
+        Binding("c", "rename_chapter", "Rename chapter",
                 tooltip="Rename the highlighted chapter (empty: its file's title); saved at once"),
         Binding("b,B", "book", "Title/author",
                 tooltip="Change the book's title or author (saved at once; used by the next render or assemble)"),
@@ -152,6 +159,8 @@ class ReviewTuiApp(VimKeysMixin, CapturePrintMixin, App):
             parts.append("showing ignored chapters")
         if self.controller.voice_filter is not None:
             parts.append(f"only {_flat(self.controller.voice_name(self.controller.voice_filter))}'s lines · w shows all")
+        if self.controller.search_query:
+            parts.append(f"search “{_flat(self.controller.search_query)}” · n/N")
         if self.playing is not None:
             parts.append("playing (space stops)")
         from .renderer import playback_speed
@@ -200,8 +209,15 @@ class ReviewTuiApp(VimKeysMixin, CapturePrintMixin, App):
         for index, (label, slot) in enumerate(zip(row["speaker_labels"], row["role_indices"])):
             if index:
                 text.append(", ")
-            text.append(_flat(label), style=f"bold color({self.role_colors[slot % len(self.role_colors)]})"
-                        if self.role_colors else "bold")
+            text.append_text(self._marked(_flat(label), f"bold color({self.role_colors[slot % len(self.role_colors)]})"
+                                          if self.role_colors else "bold"))
+        return text
+
+    def _marked(self, plain, style=""):
+        """``plain`` with the active search's matches highlighted."""
+        text = Text(plain, style=style)
+        for start, end in self.controller.search_spans(plain):
+            text.stylize(MATCH_STYLE, start, end)
         return text
 
     def render_passages(self):
@@ -222,7 +238,7 @@ class ReviewTuiApp(VimKeysMixin, CapturePrintMixin, App):
             passage = _flat(row["text"])
             if len(passage) > PASSAGE_CHARACTERS:
                 passage = passage[:PASSAGE_CHARACTERS - 1] + "…"
-            cells.append((row["segment_id"], (badge, self._speakers(row), passage)))
+            cells.append((row["segment_id"], (badge, self._speakers(row), self._marked(passage))))
         self._passage_keys = sync_table(table, cells)
         chapter = next((row for row in controller.chapter_rows() if row["id"] == controller.chapter_index), None)
         if chapter is not None:
@@ -247,10 +263,11 @@ class ReviewTuiApp(VimKeysMixin, CapturePrintMixin, App):
                 text.append("\n")
                 continue
             if field is not None:
-                text.append(_flat(line), style="bold")
+                text.append_text(self._marked(_flat(line), "bold"))
                 text.append(f"  ({_FIELD_KEYS[field]})\n", style="dim")
             else:
-                text.append(_flat(line) + "\n")
+                text.append_text(self._marked(_flat(line)))
+                text.append("\n")
         self.query_one("#detail", Static).update(text)
 
     def refresh_all(self, ok=True):
@@ -486,6 +503,52 @@ class ReviewTuiApp(VimKeysMixin, CapturePrintMixin, App):
             f"{count} unsaved edit(s). Save them before quitting?",
             [("save", "Save and quit"), ("discard", "Discard the edits and quit"), ("stay", "Keep reviewing")],
             filterable=False), chosen)
+
+    # Search --------------------------------------------------------------------
+
+    def _search_row(self, from_top):
+        """The passage row a search starts from: the highlighted one, or above the first (-1)."""
+        table = self.query_one("#passages", DataTable)
+        if from_top or self.controller.info_segment_id not in self._passage_keys:
+            return -1
+        return table.cursor_row
+
+    def _show_match(self, target):
+        """Move to the match (or log why there is none); the list's highlights follow the search."""
+        table = self.query_one("#passages", DataTable)
+        if target is not None:
+            table.focus()
+            table.move_cursor(row=target)
+        notice = self.controller.notice
+        self._log(notice, "info" if target is not None else "warning")
+        self._said = notice
+        self.render_passages()
+        self._subtitle()
+
+    def action_search(self):
+        if not self._chapter_keys:
+            return
+        # From the chapter list, the highlighted chapter is searched from its top.
+        from_top = self.focused is self.query_one("#chapters", DataTable)
+        last = self.controller.search_query
+
+        def chosen(text):
+            if text is not None:
+                self._show_match(self.controller.search(text, current=self._search_row(from_top)))
+        repeat = f" · empty repeats “{_flat(last)}”" if last else ""
+        self.push_screen(TextEditScreen(
+            "Search this chapter", "", single_line=True,
+            help_text="Passage text, speaker names and directions · a capital letter makes it case-sensitive · "
+                      "Enter finds the next match, then n/N go to the next/previous" + repeat + " · Escape cancels"),
+            chosen)
+
+    def action_next_match(self):
+        if self._chapter_keys:
+            self._show_match(self.controller.next_match(current=self._search_row(False)))
+
+    def action_previous_match(self):
+        if self._chapter_keys:
+            self._show_match(self.controller.previous_match(current=self._search_row(False)))
 
     # Chapters ------------------------------------------------------------------
 

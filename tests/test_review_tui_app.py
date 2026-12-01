@@ -98,6 +98,51 @@ class ReviewTuiAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.controller.info_segment_id, "s4")
             self.assertIn("FAILED", passages.get_row_at(0)[0].plain)
 
+    async def test_slash_searches_the_chapter_and_n_N_jump_between_highlighted_matches(self):
+        from epub_tts_narrator.review_tui_app import MATCH_STYLE
+        from epub_tts_narrator.tui_widgets import TextEditScreen
+        app = self.make(two_chapters=True)
+        async with app.run_test(size=(150, 45)) as pilot:
+            # From the chapter list, / searches the highlighted chapter from its top.
+            await pilot.press("slash")
+            await pilot.pause()
+            self.assertIsInstance(app.screen, TextEditScreen)
+            await pilot.press("e", "enter")
+            await pilot.pause()
+            passages = app.query_one("#passages")
+            self.assertIs(app.focused, passages)
+            self.assertEqual(self.controller.info_segment_id, "s2")
+            self.assertEqual(passages.row_count, 3)  # Every passage stays listed.
+            self.assertIn("“e”: match 1 of 2", self.logged())
+            self.assertIn("search “e”", app.sub_title)
+            hello = passages.get_row_at(1)[2]
+            self.assertEqual([(span.start, span.end, str(span.style)) for span in hello.spans],
+                             [(2, 3, MATCH_STYLE)])
+            self.assertEqual(passages.get_row_at(0)[2].spans, [])
+            await pilot.press("n")
+            await pilot.pause()
+            self.assertEqual(self.controller.info_segment_id, "s3")
+            await pilot.press("n")
+            await pilot.pause()
+            self.assertEqual(self.controller.info_segment_id, "s2")
+            self.assertIn("(wrapped to the top)", self.logged())
+            await pilot.press("N")
+            await pilot.pause()
+            self.assertEqual(self.controller.info_segment_id, "s3")
+            detail = app.query_one("#detail").render()
+            passage = detail.plain.index("Passage: They left.") + len("Passage: ")
+            marked = {(span.start - passage, span.end - passage) for span in detail.spans}
+            self.assertLessEqual({(2, 3), (6, 7)}, marked)  # The detail highlights both e's of "They left."
+            # Not found leaves the cursor; c (not n) renames the chapter now.
+            await pilot.press("slash", *"zzz", "enter")
+            await pilot.pause()
+            self.assertEqual(self.controller.info_segment_id, "s3")
+            self.assertIn("Not found: “zzz”", self.logged())
+            await pilot.press("c")
+            await pilot.pause()
+            self.assertIsInstance(app.screen, TextEditScreen)
+            self.assertIn("title", str(app.screen.title_text))
+
     async def test_w_lists_one_voices_lines_across_chapters_and_shows_a_voice_without_any(self):
         app = self.make(two_chapters=True)
         cast = app.controller.document["cast"]

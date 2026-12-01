@@ -352,6 +352,90 @@ class ReviewAppTests(unittest.TestCase):
         self.assertEqual(app.view, "passages")
         self.assertIn("Later, Lena waited.", third.text)
 
+    def test_search_jumps_between_matches_in_the_chapter_wrapping_and_keeps_every_passage_listed(self):
+        app, _, _ = self.app(two_chapters=True)
+        # Chapter One: s1 "Mara said softly, ", s2 "“Hello.”" (Mara), s3 "They left."
+        self.assertEqual(app.search("e"), 1)
+        self.assertEqual((app.passage_index, app.info_segment_id), (1, "s2"))
+        self.assertEqual(app.notice, "“e”: match 1 of 2")
+        self.assertEqual(len(app.passage_rows()), 3)  # Search, not a filter.
+        self.assertEqual(app.next_match(), 2)
+        self.assertEqual(app.notice, "“e”: match 2 of 2")
+        self.assertEqual(app.next_match(), 1)
+        self.assertEqual(app.notice, "“e”: match 1 of 2 (wrapped to the top)")
+        self.assertEqual(app.previous_match(), 2)
+        self.assertEqual(app.notice, "“e”: match 2 of 2 (wrapped to the bottom)")
+        # Backward search: n keeps going backward, N forward; an empty query repeats the last one.
+        self.assertEqual(app.search("", backward=True, current=2), 1)
+        self.assertEqual(app.next_match(), 2)
+        self.assertIn("wrapped to the bottom", app.notice)
+        self.assertEqual(app.previous_match(), 1)
+        self.assertIn("wrapped to the top", app.notice)
+        # Speaker names match too; -1 searches from the top of the chapter.
+        self.assertEqual(app.search("mara", current=-1), 0)
+        self.assertEqual(app.search_matches(), [0, 1])
+        self.assertEqual(app.search_spans("Mara said softly,"), [(0, 4)])
+
+    def test_search_is_case_insensitive_unless_the_query_has_a_capital(self):
+        app, _, _ = self.app()
+        self.assertEqual(app.search("they"), 2)
+        self.assertEqual(app.search("They"), 2)
+        self.assertIsNone(app.search("THEY"))
+        self.assertEqual(app.notice, "Not found: “THEY”")
+        self.assertEqual(app.passage_index, 2)  # The cursor stays where it was.
+        self.assertEqual(app.search_spans("they THEY"), [(5, 9)])
+
+    def test_search_matches_directions_and_respects_the_voice_filter(self):
+        app, _, _ = self.app()
+        app.focus(segment_id="s3")
+        self.assertTrue(app.set_direction("whispering"))
+        self.assertEqual(app.search("whisper", current=-1), 2)
+        mara = next(row["voice_id"] for row in app.document["cast"]["characters"] if row["name"] == "Mara")
+        app.set_voice_filter(mara)
+        self.assertIsNone(app.search("they"))
+        self.assertEqual(app.notice, "Not found in the listed passages: “they”")
+        self.assertEqual(app.search("hello"), 0)  # Row indexes are the listed (filtered) rows.
+
+    def test_n_without_a_search_says_how_to_start_one(self):
+        app, _, _ = self.app()
+        self.assertIsNone(app.next_match())
+        self.assertIn("press / to search", app.notice)
+        self.assertIsNone(app.search(""))
+        self.assertIn("No previous search", app.notice)
+
+    def test_curses_slash_types_a_search_and_n_N_move_between_highlighted_matches(self):
+        app, _, _ = self.app(two_chapters=True)
+        # From the chapter list, / searches the highlighted chapter from its top.
+        for key in ["/", "e", "SPACE", "BACKSPACE", "ENTER"]:
+            app.handle_key(key)
+        self.assertEqual((app.view, app.passage_index), ("passages", 1))
+        screen = FakeScreen()
+        app.draw(screen)
+        marked = [row["text"] for row in screen.current if (row["attributes"] or {}).get("match")]
+        self.assertEqual(marked, ["e", "e", "e"])  # “Hello.”, They and left.
+        self.assertIn("“e”: match 1 of 2", screen.text)
+        app.handle_key("n")
+        self.assertEqual(app.passage_index, 2)
+        app.handle_key("N")
+        self.assertEqual(app.passage_index, 1)
+        # ? searches backward; g/G and other letters type into the prompt.
+        app.handle_key("?")
+        self.assertEqual(app.view, "search")
+        for key in ["G", "ENTER"]:
+            app.handle_key(key)
+        self.assertEqual(app.view, "passages")
+        self.assertIn("Not found", app.notice)
+        app.handle_key("/")
+        app.handle_key("x")
+        app.handle_key("ESC")
+        self.assertEqual((app.view, app.search_query), ("passages", "G"))
+        # The detail view highlights matches as well.
+        app.search("hello")
+        app.handle_key("ENTER")
+        screen = FakeScreen()
+        app.draw(screen)
+        self.assertIn("Hello", [row["text"] for row in screen.current if (row["attributes"] or {}).get("match")])
+
     def test_toc_hides_empty_chapters_and_navigation_skips_them(self):
         app, _, _ = self.app(two_chapters=True, empty_chapters=((0, "Cover"), (2, "Interlude")))
         first = FakeScreen()

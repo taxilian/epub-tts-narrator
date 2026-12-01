@@ -195,7 +195,7 @@ class ReviewTuiChapterTitleTests(unittest.IsolatedAsyncioTestCase):
         import asyncio
         asyncio.get_running_loop().slow_callback_duration = 10
 
-    async def test_n_renames_the_highlighted_chapter(self):
+    async def test_c_renames_the_highlighted_chapter(self):
         from epub_tts_narrator.review_tui_app import ReviewTuiApp
         from epub_tts_narrator.tui_widgets import TextEditScreen
         with tempfile.TemporaryDirectory() as temporary:
@@ -204,7 +204,7 @@ class ReviewTuiChapterTitleTests(unittest.IsolatedAsyncioTestCase):
                                    related_directories=related_directories, player=object())
             app = ReviewTuiApp(controller)
             async with app.run_test(size=(150, 45)) as pilot:
-                await pilot.press("n")
+                await pilot.press("c")
                 await pilot.pause()
                 self.assertIsInstance(app.screen, TextEditScreen)
                 await pilot.press("ctrl+a", "ctrl+k", *"The Gate", "enter")

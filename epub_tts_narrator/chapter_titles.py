@@ -9,7 +9,7 @@ book's chapters (``review_chapter_titles``): it is given the book's title and
 authors, the whole table of contents (each chapter's number, title and first
 line) and each chapter's opening paragraphs, and decides each chapter's name,
 or keeps its title, saying why. A person renames any chapter in ``review-ui``
-(``n``).
+(``c``).
 
 A choice is kept in ``provenance.chapter_titles``, never written into
 ``source.chapters``: the source fingerprint binds chunk IDs, series history,

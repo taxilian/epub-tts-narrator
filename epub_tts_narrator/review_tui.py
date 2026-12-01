@@ -15,6 +15,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import sys
 from typing import Any
@@ -110,6 +111,13 @@ class ReviewApp:
         self.book_cursor = 0
         self.book_field = "title"
         self.book_buffer = ""
+        # Vim-style search in the current chapter (``search``/``next_match``/``previous_match``).
+        self.search_query: str | None = None
+        self.search_backward = False
+        self.search_buffer = ""
+        self.search_prompt_backward = False
+        self.search_return = "passages"
+        self.search_start: int | None = None
         self._sync_toc_selection()
         self.page_size = 10
         self.roles = {role["id"]: role for role in document["cast"]["roles"]}
@@ -360,6 +368,118 @@ class ReviewApp:
             return False
         self._store_edit(edited)
         return True
+
+    # Search within a chapter (vim ``/``, ``n``, ``N``): every passage stays listed --------
+
+    @staticmethod
+    def _search_pattern(query):
+        """Smartcase: case-insensitive unless the query has a capital letter."""
+        flags = 0 if any(character.isupper() for character in query) else re.IGNORECASE
+        return re.compile(re.escape(query), flags)
+
+    def search_spans(self, text):
+        """``[(start, end)]`` of the active search in ``text`` (as shown), for highlighting; [] with no search."""
+        if not self.search_query:
+            return []
+        return [match.span() for match in self._search_pattern(self.search_query).finditer(text)]
+
+    def search_matches(self):
+        """Row indexes of ``passage_rows`` whose text, speaker names or direction the active search matches."""
+        if not self.search_query:
+            return []
+        pattern = self._search_pattern(self.search_query)
+        directions = {segment["id"]: segment["delivery"]["direction"]
+                      for segment in self._effective_document()["segments"]}
+        return [index for index, row in enumerate(self._passage_rows())
+                if any(pattern.search(_flat(field)) for field in
+                       (row["text"], *row["speaker_labels"], directions.get(row["segment_id"]) or ""))]
+
+    def search(self, query, backward=False, current=None):
+        """Find ``query`` in the current chapter's listed passages (vim ``/``, or ``?`` with ``backward``).
+
+        An empty query repeats the last search. The cursor moves to the first
+        match after (before) row ``current`` (default: ``passage_index``; -1
+        searches from the top), wrapping around the chapter. Returns the row
+        index of the match, or None; ``notice`` says "match N of M" or why not.
+        """
+        query = query if query and query.strip() else (self.search_query or "")
+        if not query:
+            self.notice = "No previous search: type what to look for."
+            return None
+        self.search_query = query
+        self.search_backward = bool(backward)
+        return self._step_match(self.search_backward, current)
+
+    def next_match(self, current=None):
+        """Vim ``n``: the next match in the search's own direction, wrapping around the chapter."""
+        return self._step_match(self.search_backward, current)
+
+    def previous_match(self, current=None):
+        """Vim ``N``: the next match in the opposite direction, wrapping around the chapter."""
+        return self._step_match(not self.search_backward, current)
+
+    def _step_match(self, backward, current):
+        if not self.search_query:
+            self.notice = "No search yet: press / to search this chapter."
+            return None
+        quoted = "“" + _flat(self.search_query) + "”"
+        matches = self.search_matches()
+        if not matches:
+            where = " in the listed passages" if self.voice_filter is not None else ""
+            self.notice = f"Not found{where}: {quoted}"
+            return None
+        here = self.passage_index if current is None else current
+        if backward:
+            earlier = [index for index in matches if index < here]
+            target, wrapped = (earlier[-1], False) if earlier else (matches[-1], True)
+        else:
+            later = [index for index in matches if index > here]
+            target, wrapped = (later[0], False) if later else (matches[0], True)
+        self.passage_index = target
+        self.info_segment_id = self._passage_rows()[target]["segment_id"]
+        self.notice = f"{quoted}: match {matches.index(target) + 1} of {len(matches)}"
+        if wrapped:
+            self.notice += " (wrapped to the " + ("bottom)" if backward else "top)")
+        return target
+
+    def _open_search(self, backward):
+        """Curses ``/`` or ``?``: type a query; from the chapter list it searches the highlighted chapter from its top."""
+        if self.view == "toc":
+            if not self._toc_rows():
+                return
+            self.passage_index = self.passage_scroll = 0
+            self.search_start = len(self._passage_rows()) if backward else -1
+        else:
+            self.search_start = None
+        self.search_return = self.view
+        self.search_prompt_backward = backward
+        self.search_buffer = ""
+        self.view = "search"
+
+    def _handle_search(self, key):
+        if key == "ENTER":
+            self.view = "passages"
+            self.search(self.search_buffer, backward=self.search_prompt_backward, current=self.search_start)
+        elif key == "ESC":
+            self.view = self.search_return
+        elif key == "BACKSPACE":
+            self.search_buffer = self.search_buffer[:-1]
+        elif key == "SPACE":
+            self.search_buffer += " "
+        elif isinstance(key, str) and len(key) == 1 and key.isprintable():
+            self.search_buffer += key
+
+    def _write_marked(self, screen, line, x, text, selected, role=None):
+        """Write ``text`` with the active search's matches marked; return the column after it."""
+        position = 0
+        for start, end in self.search_spans(text):
+            if start > position:
+                screen.write(line, x + position, text[position:start], _selected(selected, role))
+            screen.write(line, x + start, text[start:end], dict(_selected(selected, role), match=True))
+            position = end
+        if position < len(text) or not text:
+            screen.write(line, x + position, text[position:], _selected(selected, role))
+        return x + len(text)
 
     # Several voices (COLLECTIVE_VOICES.md) ------------------------------------------
 
@@ -1036,6 +1156,9 @@ class ReviewApp:
         if self.view == "book":
             self._handle_book(key)
             return self.running
+        if self.view == "search":
+            self._handle_search(key)
+            return self.running
         # Vim movement (j/k are handled with UP/DOWN below): page, first/last, and h/l between a passage's clips.
         key = VIM_KEYS.get(key, key)
         if self.view == "takes" and key in {"h", "l"}:
@@ -1077,6 +1200,8 @@ class ReviewApp:
                 self._sync_toc_selection()
             elif key in {"b", "B"}:
                 self._open_book()
+            elif key in {"/", "?"}:
+                self._open_search(backward=key == "?")
         elif self.view == "passages":
             if key in {"UP", "k"}:
                 self._move_passage(-1)
@@ -1090,6 +1215,12 @@ class ReviewApp:
                 self._open_info()
             elif key in {"f", "F"}:
                 self._jump_to_failure()
+            elif key in {"/", "?"}:
+                self._open_search(backward=key == "?")
+            elif key == "n":
+                self.next_match()
+            elif key == "N":
+                self.previous_match()
             elif key == "ESC":
                 self.view = "toc"
         elif self.view == "info":
@@ -1209,8 +1340,8 @@ class ReviewApp:
             text = (f"{marker}{prefix}{row['title']}  {row['passage_count']} passages; "
                     f"{row['review_count']} review; {row['unassigned_count']} unassigned")
             screen.write(line, 0, text, _selected(index == self.toc_index))
-        self._footer(screen, "Up/Down/j/k  Enter open  I ignore/restore  H ignored  F failed  B title/author  "
-                             "S save  Q quit")
+        # At most 79 characters, so Q quit stays visible in an 80-column terminal.
+        self._footer(screen, "Enter open  I ignore/restore  H ignored  F failed  B title  S save  Q quit")
 
     def _draw_passages(self, screen):
         height, _ = screen.size()
@@ -1239,13 +1370,12 @@ class ReviewApp:
                     if speaker_index:
                         screen.write(line, x, ", ", _selected(selected))
                         x += 2
-                    screen.write(line, x, _flat(label), _selected(selected, role_index))
-                    x += len(_flat(label))
+                    x = self._write_marked(screen, line, x, _flat(label), selected, role_index)
             else:
                 screen.write(line, x, "Unassigned", _selected(selected))
                 x += len("Unassigned")
-            screen.write(line, x, "  " + _flat(row["text"]), _selected(selected))
-        self._footer(screen, "Up/Down/PgUp/PgDn  Enter info  F failed passage  Esc chapters  S save  Q quit")
+            self._write_marked(screen, line, x, "  " + _flat(row["text"]), selected)
+        self._footer(screen, "Enter info  / ? search  n/N match  F failed  Esc chapters  S save  Q quit")
 
     def _draw_info(self, screen):
         height, _ = screen.size()
@@ -1259,7 +1389,7 @@ class ReviewApp:
         for line, (field, text) in enumerate(rows[self.info_scroll:self.info_scroll + self.page_size], 3):
             index = self.info_scroll + line - 3
             marker = "> " if index == self.info_cursor and field else "  "
-            screen.write(line, 0, marker + _flat(text), _selected(index == self.info_cursor and field is not None))
+            self._write_marked(screen, line, 0, marker + _flat(text), index == self.info_cursor and field is not None)
         self._footer(screen, "Enter edit/action  P play  T takes  F2 speaker  F3 direction  F4/R review  "
                      + self._speed_help() + "  Esc back  S save")
 
@@ -1343,6 +1473,14 @@ class ReviewApp:
             screen.write(4, 0, "Empty: the book has no named author.", None)
         self._footer(screen, "Printable text  Backspace delete  Enter save  Esc cancel")
 
+    def _draw_search(self, screen):
+        self._header(screen, "Search this chapter" + (" backward" if self.search_prompt_backward else ""))
+        screen.write(3, 0, ("?" if self.search_prompt_backward else "/") + self.search_buffer, None)
+        repeat = f" (“{_flat(self.search_query)}”)" if self.search_query else ""
+        screen.write(4, 0, "Passage text, speaker names and directions; a capital letter makes it case-sensitive. "
+                           "Empty repeats the last search" + repeat + ".", None)
+        self._footer(screen, "Printable text  Backspace delete  Enter search  Esc cancel  then n/N next/previous")
+
     def _draw_direction(self, screen):
         self._header(screen, "Edit delivery direction")
         screen.write(3, 0, self.direction_buffer, None)
@@ -1368,6 +1506,8 @@ class ReviewApp:
             self._draw_speaker(screen)
         elif self.view == "direction":
             self._draw_direction(screen)
+        elif self.view == "search":
+            self._draw_search(screen)
         elif self.view == "book":
             self._draw_book(screen)
         elif self.view == "book_edit":
@@ -1417,6 +1557,8 @@ class CursesScreen:
             return
         attributes = attributes or {}
         attr = self.curses.A_REVERSE if attributes.get("reverse") else 0
+        if attributes.get("match"):  # A search match: underlined and bold, also on the selected row.
+            attr |= self.curses.A_UNDERLINE | self.curses.A_BOLD
         role = attributes.get("role")
         if role is not None and self.color_pairs:
             attr |= self.curses.color_pair(self.color_pairs[role % len(self.color_pairs)])
