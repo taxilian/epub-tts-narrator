@@ -58,6 +58,7 @@ just cast runs/book-01
 just render runs/book-01 --chapters 3 --chapters-only
 just render runs/book-01 runs/book-02   # queue several books through one process
 just assemble runs/book-01
+just resolve-speakers runs/book-01   # find speakers for unassigned lines (model first, then you)
 just runpod-cleanup          # delete every Runpod Pod this deployment created (asks first)
 just test
 just test -p test_epub.py     # optional unittest discovery arguments

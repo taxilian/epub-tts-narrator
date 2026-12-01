@@ -14,6 +14,10 @@ verify-attribution *args:
 refresh-directions *args:
     @"{{ python }}" -m epub_tts_narrator refresh-directions "$@"
 
+# BOOK...: the model looks again at lines without a speaker (incl. ones marked Unresolved in review-ui), then asks you the rest.
+resolve-speakers *args:
+    @"{{ python }}" -m epub_tts_narrator resolve-speakers "$@"
+
 review-ui *args:
     @"{{ python }}" -m epub_tts_narrator review-ui "$@"
 
