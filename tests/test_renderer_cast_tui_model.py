@@ -120,6 +120,35 @@ class ControllerTests(unittest.TestCase):
         inherited = candidate_rows(self.row("v-dee"))
         self.assertEqual((inherited[0]["designer"], inherited[0]["accepted"]), ("inherited", True))
 
+    def test_warming_playback_copies_never_holds_up_other_work_or_quitting(self):
+        import threading
+        from epub_tts_narrator.renderer.cast_tui_model import PLAYBACK_LANE
+        release, warming = threading.Event(), threading.Event()
+
+        def slow_prepare(path):
+            warming.set()
+            release.wait(5)
+            return path
+        self.player.prepare = slow_prepare
+        job = self.controller.prepare_playback()
+        self.assertTrue(warming.wait(5))
+        self.assertEqual(job.lane, PLAYBACK_LANE)
+        # A save queued meanwhile runs at once, and a merge is not refused for it.
+        accepted = self.controller.accept(self.row("v-ava"), "c-ava-1")
+        self.assertTrue(self._wait_for(accepted), "the accept did not wait for the warming")
+        self.assertTrue(job.active, "still warming")
+        self.assertIsNone(self.controller.blocked("rename"))
+        # Closing stops it between copies.
+        self.controller.close()
+        release.set()
+
+    def _wait_for(self, job):
+        import time
+        deadline = time.monotonic() + 5
+        while job.active and time.monotonic() < deadline:
+            time.sleep(0.01)
+        return not job.active
+
     def test_play_uses_the_accepted_take_or_the_chosen_one(self):
         self.controller.play(self.row("v-ava"))
         self.controller.play(self.row("v-ava"), "c-ava-1")

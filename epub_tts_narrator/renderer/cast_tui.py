@@ -1224,8 +1224,10 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
 
     def _running_work(self):
         now = time.monotonic()
+        from .cast_tui_model import PLAYBACK_LANE
+        # Warming playback copies is not waited for: an interrupted copy is made again when played.
         return [f"{job.label} — {int(job.elapsed(now))} s" for job in self.controller.jobs.jobs()
-                if job.state == "running"]
+                if job.state == "running" and job.lane != PLAYBACK_LANE]
 
     def _quit_choice(self, choice):
         if choice == "now":

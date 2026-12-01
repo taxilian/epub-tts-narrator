@@ -7,6 +7,7 @@ import math
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 
@@ -76,9 +77,15 @@ def loudnorm_report(report):
 
 
 class SampleNormalizer:
-    """Cache two-pass EBU R128 previews by source bytes and playback settings."""
+    """Cache two-pass EBU R128 previews by source bytes and playback settings.
 
-    def __init__(self, cache_dir, *, target_lufs=-20.0, true_peak_db=-1.5, ffmpeg="ffmpeg"):
+    ``earlier_dirs``: earlier books' preview caches. A preview is keyed by the
+    source's bytes and the settings, so one an earlier book of the series
+    already made for the same recording is copied (after the same integrity
+    checks) instead of being made again.
+    """
+
+    def __init__(self, cache_dir, *, target_lufs=-20.0, true_peak_db=-1.5, ffmpeg="ffmpeg", earlier_dirs=()):
         for value, low, high, name in (
             (target_lufs, -40, -10, "sample loudness"),
             (true_peak_db, -9, 0, "sample true peak"),
@@ -87,6 +94,7 @@ class SampleNormalizer:
                     or not low <= value <= high):
                 raise ValueError(f"Invalid {name} target")
         self.cache_dir = Path(cache_dir)
+        self.earlier_dirs = [Path(directory) for directory in earlier_dirs]
         self.ffmpeg = ffmpeg
         self.settings = {"version": 1, "target_lufs": float(target_lufs),
                          "true_peak_db": float(true_peak_db), "loudness_range": 50,
@@ -146,6 +154,27 @@ class SampleNormalizer:
             raise ValueError("Voice preview cache failed integrity checks; remove this preview directory and retry: " + str(folder))
         return audio.resolve()
 
+    def _from_earlier(self, folder, identity, info):
+        """This preview copied from an earlier book's cache when one passes the integrity checks, else None."""
+        for directory in self.earlier_dirs:
+            candidate = directory / folder.name
+            if directory.is_symlink() or candidate.is_symlink() or not candidate.is_dir():
+                continue
+            try:
+                self._cached(candidate, identity, info)
+            except (ValueError, OSError):
+                continue  # damaged or from other settings: made here instead
+            with tempfile.TemporaryDirectory(prefix=".preview-", dir=self.cache_dir) as temporary:
+                staged = Path(temporary) / "ready"
+                shutil.copytree(candidate, staged, symlinks=True)
+                try:
+                    os.rename(staged, folder)
+                except OSError:
+                    if not folder.exists():
+                        raise
+            return self._cached(folder, identity, info)
+        return None
+
     def prepare(self, path):
         """Return a ready preview, without loading models or altering a voice."""
         source = Path(path).resolve()
@@ -161,6 +190,9 @@ class SampleNormalizer:
         if folder.exists() or folder.is_symlink():
             return self._cached(folder, identity, info)
         self.cache_dir.mkdir(parents=True, exist_ok=True)
+        copied = self._from_earlier(folder, identity, info)
+        if copied is not None:
+            return copied
         with tempfile.TemporaryDirectory(prefix=".preview-", dir=self.cache_dir) as temporary:
             # A single atomic directory publication prevents interrupted processing
             # from exposing a partial WAV or a mismatched measurement report.

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass
+import threading
 import time
 
 from epub_tts_narrator.tui_jobs import FAILED, RUNNING, JobQueue
@@ -22,6 +23,8 @@ from .audition import _label, display
 
 DESIGNERS = {"local": "locally", "gemini": "with Gemini", "elevenlabs": "with ElevenLabs"}
 SAVE_LANE, GENERATE_LANE, ASK_LANE = "save", "generate", "ask"
+# Playback copies are warmed on their own lane: nothing waits for them, and quitting does not either.
+PLAYBACK_LANE = "playback"
 # Each hosted designer's generations have a lane of their own; the lanes share
 # one group, so Gemini and ElevenLabs voices generate beside each other.
 GENERATE_LANES = {"gemini": GENERATE_LANE, "elevenlabs": "generate-elevenlabs"}
@@ -386,6 +389,8 @@ class CastController:
         self.jobs.add_independent_lane(SAVE_LANE)
         # Asking the text model to revise descriptions changes nothing, so it waits for nothing either.
         self.jobs.add_independent_lane(ASK_LANE)
+        self.jobs.add_independent_lane(PLAYBACK_LANE)
+        self._warming_stopped = threading.Event()
         self.requests_factory = None  # tests supply the model; otherwise the book's analysis provider
         self.accent_factory = None  # tests supply the accent review; otherwise this book's (open_accents)
         # Each hosted designer's generations run up to its own limit (at most GENERATIONS) at once,
@@ -905,7 +910,7 @@ class CastController:
         if action == "revise":
             return self._no_model()
         scope, words = self._BLOCKING[action]
-        if any(job.active for job in self.jobs.jobs()):
+        if any(job.active and job.lane != PLAYBACK_LANE for job in self.jobs.jobs()):
             return f"Wait for the running and queued jobs to finish before {words}"
         from ..analysis_revision import save_blocked
         directory = (getattr(self.session, "bundle", None) or {}).get("directory")
@@ -1133,8 +1138,11 @@ class CastController:
     def prepare_playback(self):
         """Warm normalized playback copies of accepted takes, as the line menu does."""
         from .audition import _prepare_playback_samples
+        rows = self.session.rows()
         return self.jobs.submit("Prepare playback copies",
-                                lambda: _prepare_playback_samples(self.player, self.session.rows(), self.log))
+                                lambda: _prepare_playback_samples(self.player, rows, self.log,
+                                                                  stopped=self._warming_stopped.is_set),
+                                lane=PLAYBACK_LANE)
 
     def startup(self):
         """Opening work, as visible jobs: drafts and playback copies. No voice is generated until asked.
@@ -1192,6 +1200,7 @@ class CastController:
         return self.jobs.failures()
 
     def close(self):
+        self._warming_stopped.set()
         self.jobs.close()
         self.stop()
 

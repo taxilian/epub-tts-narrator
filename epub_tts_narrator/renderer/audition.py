@@ -274,8 +274,8 @@ def _menu_help_lines(width, speed="1x"):
     return lines + ([line] if line else [])
 
 
-def _prepare_playback_samples(player, rows, output, *, include_candidates=False):
-    """Warm reusable playback copies, deduplicating aliases and active takes."""
+def _prepare_playback_samples(player, rows, output, *, include_candidates=False, stopped=lambda: False):
+    """Warm reusable playback copies, deduplicating aliases and active takes; ``stopped()`` ends it early."""
     prepare = getattr(player, "prepare", None)
     if not callable(prepare):
         return 0, 0
@@ -293,6 +293,8 @@ def _prepare_playback_samples(player, rows, output, *, include_candidates=False)
         output(f"Preparing voice playback: {len(samples)} sample(s).")
     failed = 0
     for index, (row, source) in enumerate(samples, 1):
+        if stopped():
+            return index - 1 - failed, failed
         output(f"[{index}/{len(samples)}] Preparing {_label(row)}…")
         try:
             prepare(source)
@@ -806,8 +808,11 @@ def casting_command(args, bundle, config):
         from .loudness import SampleNormalizer
         render = config.get("render", {})
         work = render.get("work_dir") or Path(bundle["directory"]) / "render-work"
+        # Earlier books of the series keep their render work in their own directory; their previews are
+        # reused for the voices this book inherits.
+        earlier = [Path(parent) / "render-work" / "voice-previews" for parent in config.get("_voice_parents", [])]
         normalizer = SampleNormalizer(
-            Path(work) / "voice-previews",
+            Path(work) / "voice-previews", earlier_dirs=earlier,
             target_lufs=settings.get("sample_loudness_lufs", -20.0),
             true_peak_db=settings.get("sample_true_peak_db", -1.5),
             ffmpeg=render.get("ffmpeg", "ffmpeg"),

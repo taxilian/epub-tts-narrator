@@ -141,7 +141,7 @@ class SampleNormalizationCommandTests(unittest.TestCase):
             code, output, error = self.run_cli("--action", "normalize-samples")
         self.assertEqual(code, 0, error)
         normalizer.assert_called_once_with(
-            self.root / "render-work" / "voice-previews",
+            self.root / "render-work" / "voice-previews", earlier_dirs=[],
             target_lufs=-20.0, true_peak_db=-1.5, ffmpeg="ffmpeg")
         self.assertEqual({call.args[0] for call in normalizer.return_value.prepare.call_args_list},
                          {Path(candidate["reference_audio"]) for candidate in candidates})
@@ -174,7 +174,7 @@ class SampleNormalizationCommandTests(unittest.TestCase):
                 patch("epub_tts_narrator.renderer.audition.AudioPlayer") as player:
             code, _, error = self.run_cli("--action", "play", "--voice-id", "v1", "--work-dir", str(work))
         self.assertEqual(code, 0, error)
-        normalizer.assert_called_once_with(work / "voice-previews", target_lufs=-24.0,
+        normalizer.assert_called_once_with(work / "voice-previews", earlier_dirs=[], target_lufs=-24.0,
                                            true_peak_db=-3.0, ffmpeg="custom-ffmpeg")
         self.assertIs(player.call_args.kwargs["normalizer"], normalizer.return_value)
 

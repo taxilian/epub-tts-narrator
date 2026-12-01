@@ -166,6 +166,29 @@ class SampleLoudnessTests(unittest.TestCase):
         self.assertEqual(preview, legacy.resolve())
         self.assertEqual(receipt.read_bytes(), before)
 
+    def test_a_later_book_copies_an_earlier_books_preview_instead_of_making_it_again(self):
+        source = signal(self.root / "inherited.wav")
+        earlier_preview = self.normalizer.prepare(source)
+        later = SampleNormalizer(self.root / "later" / "voice-previews",
+                                 earlier_dirs=[self.root / "missing", self.normalizer.cache_dir])
+        with patch.object(later, "_run", side_effect=AssertionError("unexpected FFmpeg call")):
+            preview = later.prepare(source)
+        self.assertTrue(str(preview).startswith(str(later.cache_dir.resolve())), "copied into this book's cache")
+        self.assertEqual(stored_audio.audio_hash(preview), stored_audio.audio_hash(earlier_preview))
+        with patch.object(later, "_run", side_effect=AssertionError("unexpected FFmpeg call")):
+            self.assertEqual(later.prepare(source), preview, "then reused from its own cache")
+
+    def test_a_damaged_earlier_preview_is_made_again_not_copied(self):
+        source = signal(self.root / "inherited.wav")
+        damaged = stored_audio.locate(self.normalizer.prepare(source))
+        data = bytearray(damaged.read_bytes())
+        data[-20] ^= 1
+        damaged.write_bytes(data)
+        later = SampleNormalizer(self.root / "later" / "voice-previews", earlier_dirs=[self.normalizer.cache_dir])
+        preview = stored_audio.locate(later.prepare(source))
+        self.assertTrue(str(preview).startswith(str(later.cache_dir.resolve())))
+        self.assertNotEqual(preview.read_bytes(), damaged.read_bytes())
+
     def test_corrupted_cache_is_not_played(self):
         source = signal(self.root / "source.wav")
         preview = stored_audio.locate(self.normalizer.prepare(source))
