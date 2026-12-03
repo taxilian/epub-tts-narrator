@@ -215,6 +215,62 @@ class EpubNavigationTests(unittest.TestCase):
                          ["One The Beginning", "Roses are red, violets are blue, sugar is sweet."])
         self.assertTrue(result["extraction_policy"].endswith("blank-paragraphs=mark"))
 
+    def one_file_book(self, *bodies):
+        """A book whose files have no table-of-contents chapters (one "Start" entry for the first file)."""
+        names = [f"text_{index}.html" for index in range(len(bodies))]
+        self.make_book(
+            documents={f"OPS/{name}": xhtml(body, name) for name, body in zip(names, bodies)},
+            manifest="".join(f'<item id="f{index}" href="{name}" media-type="application/xhtml+xml"/>'
+                             for index, name in enumerate(names))
+            + '<item id="ncx" href="toc.ncx" media-type="application/dtbncx+xml"/>',
+            spine="".join(f'<itemref idref="f{index}"/>' for index in range(len(names))), spine_attributes=' toc="ncx"',
+            extras={"OPS/toc.ncx": '<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/"><navMap><navPoint id="s">'
+                                   f'<navLabel><text>Start</text></navLabel><content src="{names[0]}"/></navPoint>'
+                                   '</navMap></ncx>'})
+
+    def chapters(self, result):
+        texts = {block["id"]: block["text"] for block in result["blocks"]}
+        return [(chapter["title"], [texts[i] for i in chapter["block_ids"]]) for chapter in result["chapters"]]
+
+    def test_chapter_headings_written_as_plain_paragraphs_divide_one_file(self):
+        """A conversion with the whole book in one file and its headings as ordinary paragraphs."""
+        self.one_file_book(
+            "<p>The Fall</p><p>Garth Nix</p><p>CHAPTER ZERO</p><p>Tal climbed.</p>"
+            "<p>PART ONE: BEFORE</p><p>CHAPTER ONE</p><p>Chapter two of his life began badly.</p>"
+            "<p>CHAPTER</p><p>TWO</p><p>Milla ran.</p><p>CHAPTER SEVEnTEEn</p><p>\u201cChapter One!\u201d he said.</p>"
+            "<p>Epilogue</p><p>The end.</p>")
+
+        result = extract_epub(self.path)
+
+        self.assertEqual(self.chapters(result), [
+            ("text_0.html", ["The Fall", "Garth Nix"]),
+            ("CHAPTER ZERO", ["CHAPTER ZERO", "Tal climbed."]),
+            ("PART ONE: BEFORE \u2014 CHAPTER ONE",
+             ["PART ONE: BEFORE", "CHAPTER ONE", "Chapter two of his life began badly."]),
+            ("CHAPTER TWO", ["CHAPTER", "TWO", "Milla ran."]),
+            ("CHAPTER SEVEnTEEn", ["CHAPTER SEVEnTEEn", "\u201cChapter One!\u201d he said."]),
+            ("Epilogue", ["Epilogue", "The end."]),
+        ])
+        self.assertTrue(result["extraction_policy"].endswith("; heading-paragraph-chapters=split"))
+
+    def test_a_file_split_mid_chapter_continues_the_chapter_before(self):
+        self.one_file_book("<p>CHAPTER ONE</p><p>Tal fell.</p><p>CHAPTER TWO</p><p>Milla ran.</p>",
+                           "<p>She kept running.</p><p>CHAPTER THREE</p><p>Crow hid.</p><p>CHAPTER FOUR</p><p>Done.</p>")
+
+        result = extract_epub(self.path)
+
+        self.assertEqual([title for title, _ in self.chapters(result)],
+                         ["CHAPTER ONE", "CHAPTER TWO", "CHAPTER THREE", "CHAPTER FOUR"])
+        self.assertEqual(self.chapters(result)[1][1], ["CHAPTER TWO", "Milla ran.", "She kept running."])
+
+    def test_one_heading_paragraph_or_none_leaves_the_file_one_chapter(self):
+        self.one_file_book("<p>Chapter 1</p><p>Tal climbed.</p><p>The chapter ended.</p>")
+
+        result = extract_epub(self.path)
+
+        self.assertEqual(len(result["chapters"]), 1)
+        self.assertNotIn("heading-paragraph-chapters", result["extraction_policy"])
+
 
 if __name__ == "__main__":
     unittest.main()

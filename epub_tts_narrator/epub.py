@@ -580,6 +580,57 @@ def _navigation_parts(rows: list[dict], entries: list[tuple[str | None, str]],
     return parts
 
 
+_NUMBER_WORDS = ("zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|"
+                 "sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred")
+# A paragraph that is only a chapter or part heading: "CHAPTER ONE", "Chapter 12", "PART TWO: AFTER",
+# "Book III", "Prologue", "Epilogue: Home". No sentence punctuation, quotes or longer text.
+_CHAPTER_HEADING = re.compile(
+    r"(?:(?:chapter|part|book)\s+(?:\d{1,3}|[ivxlc]{1,8}|(?:" + _NUMBER_WORDS + r")(?:[- ](?:" + _NUMBER_WORDS
+    + r"))*)|prologue|epilogue|interlude|afterword|foreword)(?:\s*[:.\u2014\u2013-]\s*[^.!?\"\u201c\u201d]{1,60})?",
+    re.IGNORECASE)
+
+
+_BARE_HEADING_WORD = re.compile(r"chapter|part|book", re.IGNORECASE)
+
+
+def chapter_heading(text: str) -> bool:
+    """True for a paragraph that is only a chapter or part heading (``_CHAPTER_HEADING``)."""
+    text = _normalize(text)
+    return len(text) <= 80 and _CHAPTER_HEADING.fullmatch(text) is not None
+
+
+def _heading_parts(rows: list[dict]) -> list[tuple[int, int, str | None]] | None:
+    """(first row, end row, title) per chapter of a resource whose chapters are marked only by heading paragraphs.
+
+    Some conversions put a whole book in one file with no table of contents for its chapters and
+    write each heading as an ordinary paragraph ("CHAPTER ONE"). With two or more such headings,
+    each starts a chapter titled by it; headings with no text between them ("PART ONE: BEFORE",
+    "CHAPTER ONE") start one chapter, titled by both; rows before the first stay a chapter of their
+    own. Otherwise None: the resource stays one chapter.
+    """
+    starts: list[list] = []  # [first row, row after the heading, [titles]]
+    index = 0
+    while index < len(rows):
+        text, size = _normalize(rows[index]["text"]), 1
+        # "CHAPTER" and "TWO" as two paragraphs are one heading.
+        if (_BARE_HEADING_WORD.fullmatch(text) and index + 1 < len(rows)
+                and chapter_heading(f"{text} {_normalize(rows[index + 1]['text'])}")):
+            text, size = f"{text} {_normalize(rows[index + 1]['text'])}", 2
+        if chapter_heading(text):
+            if starts and starts[-1][1] == index:
+                starts[-1][1] += size
+                starts[-1][2].append(text)
+            else:
+                starts.append([index, index + size, [text]])
+        index += size
+    if len(starts) < 2:
+        return None
+    parts = [(0, starts[0][0], None)] if starts[0][0] else []
+    ends = [start for start, _, _ in starts[1:]] + [len(rows)]
+    parts += [(start, end, " \u2014 ".join(titles)) for (start, _, titles), end in zip(starts, ends)]
+    return parts
+
+
 def extract_epub(path: str | Path, *, include_auxiliary: bool = False) -> dict:
     """Extract XHTML text in spine order, raising ValueError for unsafe/lost input.
 
@@ -703,6 +754,7 @@ def extract_epub(path: str | Path, *, include_auxiliary: bool = False) -> dict:
         chapters: list[dict] = []
         blocks: list[dict] = []
         heading_ids: dict[str, str] = {}
+        heading_chapters: set[str] = set()  # chapters a heading paragraph starts (_heading_parts)
         used_paths: set[str] = set()
         referenced_ids: set[str] = set()
         spine_entries = [node for node in spine if _tag(node) == "itemref"]
@@ -745,8 +797,21 @@ def extract_epub(path: str | Path, *, include_auxiliary: bool = False) -> dict:
                                 frozenset(fragment for fragment, _ in entries if fragment), found, layout)
             document_title = next((_normalize("".join(node.itertext())) for node in root.iter()
                                    if _tag(node) == "title"), "")
-            for start, end, label in _navigation_parts(rows, entries, found):
+            parts = _navigation_parts(rows, entries, found)
+            headed = _heading_parts(rows) if len(parts) == 1 else None
+            if headed:
+                # No table of contents divides this file, but its paragraphs name its chapters.
+                parts = headed
+                layout["heading_chapters"] = True
+            for start, end, label in parts:
                 part = rows[start:end]
+                if headed and label is None and chapters and chapters[-1]["id"] in heading_chapters:
+                    # A conversion split the file mid-chapter: its first rows end the chapter before.
+                    for row in part:
+                        block_id = f"b{len(blocks) + 1:06d}"
+                        blocks.append({"id": block_id, "chapter_id": chapters[-1]["id"], **row})
+                        chapters[-1]["block_ids"].append(block_id)
+                    continue
                 chapter_id = f"ch{len(chapters) + 1:04d}"
                 heading_row = next((row for row in part if row["source"]["tag"] in _HEADINGS), None)
                 heading = heading_row["text"] if heading_row else None
@@ -760,7 +825,9 @@ def extract_epub(path: str | Path, *, include_auxiliary: bool = False) -> dict:
                     if row is heading_row and not titled:
                         heading_ids[chapter_id] = block_id
                 chapters.append(chapter)
-                if end < len(rows) or start:
+                if headed and label is not None:
+                    heading_chapters.add(chapter_id)
+                if (end < len(rows) or start) and not layout.get("heading_chapters"):
                     layout["navigation_chapters"] = True
             if not rows:
                 warn(f"{href}: spine document contains no extractable body text.")
@@ -783,4 +850,5 @@ def extract_epub(path: str | Path, *, include_auxiliary: bool = False) -> dict:
                 + "; inline-cues=source-v1; blank-paragraphs=mark"
                 # Named only when they changed this book, so books they leave alone keep their saved policy.
                 + ("; toc-anchor-chapters=split" if layout.get("navigation_chapters") else "")
-                + ("; line-break-paragraphs=indent" if layout.get("line_break_paragraphs") else "")}
+                + ("; line-break-paragraphs=indent" if layout.get("line_break_paragraphs") else "")
+                + ("; heading-paragraph-chapters=split" if layout.get("heading_chapters") else "")}

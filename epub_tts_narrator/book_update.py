@@ -59,7 +59,8 @@ _REFUSAL = ("A saved book can be updated with new chapters (appended or between 
             "the saved book was not changed")
 # Extraction rules that only change how a book divides into chapters and paragraphs: an
 # update may add (or drop) them, because the alignment below keeps the saved IDs anyway.
-LAYOUT_POLICY_PARTS = frozenset({"toc-anchor-chapters=split", "line-break-paragraphs=indent"})
+LAYOUT_POLICY_PARTS = frozenset({"toc-anchor-chapters=split", "line-break-paragraphs=indent",
+                                 "heading-paragraph-chapters=split"})
 
 
 def _block_key(block):

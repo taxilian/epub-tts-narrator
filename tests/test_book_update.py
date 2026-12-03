@@ -1217,7 +1217,8 @@ class SourceComparisonTests(unittest.TestCase):
     def test_extraction_layout_rules_alone_do_not_refuse_an_update(self):
         saved = self.source("one", [CHAPTER_ONE, CHAPTER_TWO])
         current = deepcopy(saved)
-        current["extraction_policy"] += "; toc-anchor-chapters=split; line-break-paragraphs=indent"
+        current["extraction_policy"] += ("; toc-anchor-chapters=split; line-break-paragraphs=indent"
+                                         "; heading-paragraph-chapters=split")
         comparison = compare_sources(saved, current)
         self.assertEqual(comparison["source"]["blocks"], saved["blocks"])
         current["extraction_policy"] += "; footnotes=drop"
