@@ -1196,8 +1196,8 @@ def main(argv=None, *, in_shell=False):
                     _when_free(lambda: review_chapter_titles(args.output, config, provider_client, progress),
                                "the chapter titles")
                     # Its proposed groups are set up as several voices, as the checks would.
-                    from .group_setup import set_up_groups, unset_groups
-                    if unset_groups(document) and _when_free(
+                    from .group_setup import set_up_groups
+                    if _when_free(
                             lambda: set_up_groups(args.output, config, provider_client, progress), "the groups' voices"):
                         from .analysis_directory import _completed_directory
                         document = _completed_directory(args.output)[0]

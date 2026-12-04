@@ -165,21 +165,111 @@ def _broken(document, character, voice):
     return None
 
 
+def earlier_setup(document, registry, character):
+    """``(book title, ensemble)``: the nearest earlier book in which a person set up ``character``'s voices.
+
+    A person's choice there (several voices, or a decline) is the character's casting, as a voice chosen
+    in an earlier book is; else None. Books before the nearest one that has the character are not read.
+    """
+    from .known_speakers import earlier_books
+    for book in reversed(earlier_books(registry, document)):
+        earlier = next((row for row in book["cast"]["characters"] if row["id"] == character["id"]), None)
+        if earlier is None:
+            continue
+        voice = next((row for row in book["cast"]["voices"] if row["id"] == earlier["voice_id"]), None)
+        chosen = ensemble(voice)
+        if chosen is not None and chosen.get("basis") == "user":
+            return book["book"].get("title") or book["source_fingerprint"][:12], deepcopy(chosen)
+        return None
+    return None
+
+
+def inherited_setups(document, registry):
+    """``[(character, title, ensemble)]``: groups this book has not set up itself (no ensemble, or analysis's
+    own) whose voices a person set up in an earlier book."""
+    if not registry:
+        return []
+    voices = {voice["id"]: voice for voice in document["cast"]["voices"]}
+    narration = {role["voice_id"] for role in document["cast"]["roles"] if role.get("kind") == "narration"}
+    found = []
+    for character in document["cast"]["characters"]:
+        voice = voices.get(character.get("voice_id"))
+        if (voice is None or voice["id"] in narration or "derived_from" in voice or "member_of" in voice
+                or (ensemble(voice) or {}).get("basis") == "user"):
+            continue
+        earlier = earlier_setup(document, registry, character)
+        if earlier is not None and earlier[1] != ensemble(voice):
+            found.append((character, *earlier))
+    return found
+
+
+def with_earlier_setup(document, registry, character, chosen):
+    """``document`` with ``character``'s voice set up as an earlier book's person set it up (``chosen``).
+
+    Its voices come too: an earlier book's character this book lacks is taken in with that book's records
+    (``earlier_cast``), a pool voice is carried with its recording's identity; this book's own pool voices
+    for the group that the setup does not use are removed.
+    """
+    from .character_merge import carried_voice
+    from .earlier_cast import take_in
+    from .known_speakers import earlier_books, earlier_records
+    candidate = deepcopy(document)
+    voice_id = character["voice_id"]
+    voices = {voice["id"]: voice for voice in candidate["cast"]["voices"]}
+    owners = {row["voice_id"]: row["id"] for row in candidate["cast"]["characters"]}
+    take, carry = [], []
+    for member in chosen.get("members", []):
+        if member in voices:
+            continue
+        book = next((book for book in reversed(earlier_books(registry, document))
+                     if any(row["id"] == member for row in book["cast"]["voices"])), None)
+        if book is None:
+            raise ValueError(f"{member}, one of {character['name']}'s voices, is in no earlier book")
+        record = next(row for row in book["cast"]["voices"] if row["id"] == member)
+        owner = next((row["id"] for row in book["cast"]["characters"] if row["voice_id"] == member), None)
+        records = earlier_records(registry, document, owner) if owner is not None and owner not in owners.values() else None
+        if records is not None and records["voice"]["id"] == member:
+            take.append(records)
+        elif owner is None and record.get("member_of") == voice_id:
+            carry.append(carried_voice(record, series_id=registry["series_id"],
+                                       source_fingerprint=book["source_fingerprint"]))
+        else:
+            raise ValueError(f"{member}, one of {character['name']}'s voices, cannot be brought into this book")
+    candidate = take_in(candidate, take)
+    lead = next(voice for voice in candidate["cast"]["voices"] if voice["id"] == voice_id)
+    lead["ensemble"] = deepcopy(chosen)
+    keep = set(chosen.get("members", []))
+    candidate["cast"]["voices"] = [voice for voice in candidate["cast"]["voices"]
+                                   if voice.get("member_of") != voice_id or voice["id"] in keep]
+    candidate["cast"]["voices"] += carry
+    return candidate
+
+
 def unset_groups(document):
     """Proposed groups with no ensemble yet (not even a person's decline), or whose analysis setup no longer stands."""
     return [character for character, voice in _settable(document)
             if "ensemble" not in voice or _broken(document, character, voice)]
 
 
-def set_up(document):
+def set_up(document, registry=None):
     """``(candidate, done)``: every unset proposed group set up, every broken analysis setup redone.
 
     ``done`` = [(name, voices, mode, added, why)]: ``why`` is None for a new
     setup, else what was wrong with the old one. A redone setup keeps the pool
-    voices it still needs (their recordings with them) and drops the rest.
+    voices it still needs (their recordings with them) and drops the rest. A group
+    a person set up in an earlier book (``registry``) is set up as they did,
+    replacing analysis's own (``why``: "set up in BOOK"), never this book's
+    own person's choice.
     """
     candidate, done = document, []
-    for character in unset_groups(document):
+    for character, title, chosen in inherited_setups(document, registry):
+        try:
+            candidate = with_earlier_setup(candidate, registry, character, chosen)
+        except ValueError:
+            continue    # one of its voices cannot come into this book; analysis's setup (or cast C) stands
+        lead = next(voice for voice in candidate["cast"]["voices"] if voice["id"] == character["voice_id"])
+        done.append((character["name"], voice_count(lead), chosen["mode"], (), f"set up in {title}"))
+    for character in unset_groups(candidate):
         voice = next(item for item in candidate["cast"]["voices"] if item["id"] == character["voice_id"])
         why = _broken(candidate, character, voice) if "ensemble" in voice else None
         voices, mode = _wanted(candidate, character)
@@ -216,8 +306,8 @@ def set_up_groups(directory, config, client_factory, progress=print):
     from .pipeline import CachedRequests
     directory = Path(directory).resolve()
     manifest_hash = hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest()
-    document = _completed_directory(directory)[0]
-    candidate, done = set_up(document)
+    document, registry, _ = _completed_directory(directory)
+    candidate, done = set_up(document, registry)
     if not done:
         return False
     added = [member for *_, new, _ in done for member in new]
@@ -234,7 +324,8 @@ def set_up_groups(directory, config, client_factory, progress=print):
     revise_directories({directory: candidate}, expected_manifest_hashes={str(directory): manifest_hash},
                        scope="ensembles", progress=progress)
     for name, voices, mode, _, why in done:
-        did = f"Set up {name}" if why is None else f"Redid {name}'s setup (it had {why})"
+        did = (f"Set up {name}" if why is None else f"Set up {name} as you did in {why[len('set up in '):]}"
+               if why.startswith("set up in ") else f"Redid {name}'s setup (it had {why})")
         progress(f"{did} as {voices} voices ({mode}); its new voices are cast like any other "
                  "(cast C changes it or keeps it as one voice).")
     return True

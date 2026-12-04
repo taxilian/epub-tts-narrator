@@ -226,12 +226,13 @@ def _read_json_file(path):
 
 
 def audition_sidecar_rebind(path, *, source_fingerprint, cast_fingerprint_before,
-                            cast_fingerprint_after, voice_ids):
+                            cast_fingerprint_after, voice_ids, removed=()):
     """Return the existing audition sidecar with only its cast binding refreshed.
 
     Corrupted or stale sidecars are refused rather than silently rebound; the
     saved scripts, samples, and any other records are preserved byte-for-byte
-    in content.
+    in content, except those of ``removed`` voices (pool voices an ensemble
+    change drops), which leave with their voices.
     """
     path = Path(path)
     if path.is_symlink() or not path.is_file():
@@ -244,6 +245,12 @@ def audition_sidecar_rebind(path, *, source_fingerprint, cast_fingerprint_before
         raise ValueError(f"Saved {AUDITION_SIDECAR} does not match this book's pre-refresh source and cast; "
                          "recast or refresh its auditions before refreshing voice profiles")
     known = set(voice_ids)
+    removed = set(removed) - known
+    if removed:
+        record = deepcopy(record)
+        for key in ("scripts", "samples", "extra_scripts"):
+            if isinstance(record.get(key), dict):
+                record[key] = {voice: value for voice, value in record[key].items() if voice not in removed}
     for voice, script in record["scripts"].items():
         if voice not in known or not isinstance(script, dict) or script.get("basis") != "casting":
             raise ValueError(f"Invalid saved character audition script for {voice} in {AUDITION_SIDECAR}")

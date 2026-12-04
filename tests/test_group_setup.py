@@ -10,8 +10,8 @@ from epub_tts_narrator.cli import export_bundle
 from epub_tts_narrator.contracts import validate_document
 from epub_tts_narrator.group_setup import describe, pool_speakers, set_up, set_up_groups, suggested_voices
 from epub_tts_narrator.pipeline import fingerprint
-from epub_tts_narrator.renderer.bundle import load_bundle, make_plan
-from epub_tts_narrator.renderer.ensemble_command import apply, plan_decline, view
+from epub_tts_narrator.renderer.bundle import chunk_speakers, load_bundle, make_plan
+from epub_tts_narrator.renderer.ensemble_command import apply, plan_decline, plan_ensemble, view
 from epub_tts_narrator.series import link_analysis
 from shared_fixtures import renderer_config
 from test_character_merge import AUDITION, build
@@ -217,3 +217,68 @@ class SavedBookTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class EarlierBookSetupTests(unittest.TestCase):
+    """A group a person set up in an earlier book is set up the same way in later ones (book 4's crones in book 5)."""
+
+    def setUp(self):
+        from epub_tts_narrator.analysis_directory import continuation_registry
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name).resolve()
+        self.first, self.second = root / "book-1", root / "book-2"
+        crones = {"size": None, "scale": "several", "members": [], "proposed_voices": 3, "proposed_mode": "unison",
+                  "basis": "analysis", "evidence": [{"block_id": "b3", "quote": "they said as one."}]}
+        one = build("crones-1", "The Crones", [("mara", "Mara", ()), ("jon", "Jon", ()), ("crones", "All Crones", ())],
+                    [[("“Hello,” ", "mara"), ("Mara said.", None)], [("“Hi,” ", "jon"), ("Jon said.", None)],
+                     [("“Welcome,” ", "crones"), ("they said as one.", None)]])
+        next(item for item in one["cast"]["characters"] if item["id"] == "crones")["group"] = deepcopy(crones)
+        one = link_analysis(one, fresh_registry(self.first))
+        publish_directory(one, fresh_registry(self.first), self.first, export_bundle)
+        names = {item["name"]: item for item in one["cast"]["characters"]}
+        self.mara, self.jon = names["Mara"]["voice_id"], names["Jon"]["voice_id"]
+        self.crones = names["All Crones"]["voice_id"]
+        two = build("crones-2", "The Crones Return", [("crones", "All Crones", ())],
+                    [[("“Again,” ", "crones"), ("they said as one.", None)]])
+        crones["evidence"] = [{"block_id": "b1", "quote": "they said as one."}]
+        two["cast"]["characters"][0]["group"] = crones
+        two["cast"]["characters"][0]["series_identity"] = {
+            "character_id": names["All Crones"]["id"], "basis": "context", "review_required": False,
+            "reason": "The crones return.", "evidence": [{"block_id": "b1", "quote": "they said as one."}]}
+        registry = continuation_registry(self.first, two["source"])
+        two = link_analysis(two, registry)
+        self.assertEqual(two["cast"]["characters"][0]["voice_id"], names["All Crones"]["voice_id"])
+        two["provenance"]["voice_samples"] = {
+            "version": 1, "source_fingerprint": fingerprint(two["source"]), "cast_fingerprint": fingerprint(two["cast"]),
+            "scripts": {voice["id"]: deepcopy(AUDITION) for voice in two["cast"]["voices"]}, "samples": {}}
+        publish_directory(two, registry, self.second, export_bundle, continue_from=self.first)
+        self.config = {"provider": {"model": None}, "analysis": {}}
+        # Book 2 was set up by analysis (three voices of its own) before the person chose book 1's crones.
+        self.assertTrue(set_up_groups(self.second, self.config, lambda settings: None, lambda _: None))
+        apply(plan_ensemble(load_bundle(self.first), self.crones, voices=2, mode="unison", mix="tight",
+                            named=[self.mara, self.jon]), progress=lambda _: None)
+
+    def lead(self, path):
+        return next(voice for voice in _completed_directory(path)[0]["cast"]["voices"] if voice["id"] == self.crones)
+
+    def test_rerunning_analyze_sets_it_up_as_the_person_did_and_takes_its_voices_in(self):
+        said = []
+        self.assertTrue(set_up_groups(self.second, self.config, lambda settings: None, said.append))
+        self.assertEqual(self.lead(self.second)["ensemble"], self.lead(self.first)["ensemble"])
+        document = _completed_directory(self.second)[0]
+        self.assertEqual(validate_document(document), [])
+        self.assertEqual([item["name"] for item in document["cast"]["characters"]], ["All Crones", "Mara", "Jon"])
+        self.assertFalse(any(voice.get("member_of") for voice in document["cast"]["voices"]), "its pool voices go")
+        self.assertTrue(any("Set up All Crones as you did in The Crones as 2 voices (unison)" in line
+                            for line in said), said)
+        plan = make_plan(load_bundle(self.second), renderer_config())
+        chunk = next(chunk for chapter in plan["chapters"] for chunk in chapter["chunks"]
+                     if chunk["segment"].get("voice_id") == self.crones)
+        self.assertEqual([speaker["voice_id"] for speaker in chunk_speakers(chunk)], [self.mara, self.jon])
+        self.assertFalse(set_up_groups(self.second, self.config, lambda settings: None, lambda _: None))
+
+    def test_this_books_own_person_choice_is_never_replaced(self):
+        apply(plan_decline(load_bundle(self.second), self.crones), progress=lambda _: None)
+        self.assertFalse(set_up_groups(self.second, self.config, lambda settings: None, lambda _: None))
+        self.assertEqual(self.lead(self.second)["ensemble"]["mode"], "single")

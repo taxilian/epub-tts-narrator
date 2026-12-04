@@ -153,6 +153,26 @@ class EnsembleCommandTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "2 to 8"):
             plan_ensemble(load_bundle(self.path), self.chorus, voices=9, mode="unison")
 
+    def test_pool_voices_with_audition_scripts_can_be_replaced_by_named_characters(self):
+        import json
+        apply(plan_ensemble(load_bundle(self.path), self.chorus, voices=3, mode="unison"), progress=lambda _: None)
+        document = self.saved()
+        pool = [voice["id"] for voice in document["cast"]["voices"] if voice.get("member_of")]
+        sidecar = self.path / "audition-scripts.json"
+        sidecar.write_text(json.dumps({
+            "version": 1, "source_fingerprint": fingerprint(document["source"]),
+            "cast_fingerprint": fingerprint(document["cast"]),
+            "scripts": {voice["id"]: deepcopy(AUDITION) for voice in document["cast"]["voices"]},
+            "samples": {pool[0]: {"note": "a sample"}}}), encoding="utf-8")
+        apply(plan_ensemble(load_bundle(self.path), self.chorus, voices=2, mode="unison", named=[self.mara, self.jon]),
+              progress=lambda _: None)
+        document = self.saved()
+        self.assertEqual(self.lead(document)["ensemble"]["members"], [self.mara, self.jon])
+        saved = json.loads(sidecar.read_text(encoding="utf-8"))
+        self.assertEqual(saved["cast_fingerprint"], fingerprint(document["cast"]))
+        self.assertFalse(set(pool) & (set(saved["scripts"]) | set(saved["samples"])), "the pool voices' scripts left")
+        self.assertIn(self.mara, saved["scripts"])
+
     def test_a_revision_that_changes_anything_else_is_refused(self):
         from epub_tts_narrator.analysis_revision import revise_directories
         plan = plan_ensemble(load_bundle(self.path), self.chorus, voices=3, mode="unison")

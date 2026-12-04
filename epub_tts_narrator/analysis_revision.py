@@ -552,13 +552,16 @@ def _revise_directories(revisions, *, directories=None, expected_manifest_hashes
                 validate_ensemble_revision(document, candidate, registry)
                 sidecar = path / "audition-scripts.json"
                 if candidate["cast"] != document["cast"] and (sidecar.exists() or sidecar.is_symlink()):
-                    # Audition scripts are bound to the cast; added pool voices get theirs at casting.
+                    # Audition scripts are bound to the cast; added pool voices get theirs at casting,
+                    # and removed ones' scripts leave with them.
                     from .voice_profile_refresh import audition_sidecar_rebind
+                    kept = {voice["id"] for voice in candidate["cast"]["voices"]}
                     sidecars.setdefault(path, {})[sidecar.name] = audition_sidecar_rebind(
                         sidecar, source_fingerprint=fingerprint(document["source"]),
                         cast_fingerprint_before=fingerprint(document["cast"]),
                         cast_fingerprint_after=fingerprint(candidate["cast"]),
-                        voice_ids=[voice["id"] for voice in candidate["cast"]["voices"]])
+                        voice_ids=[voice["id"] for voice in candidate["cast"]["voices"]],
+                        removed=[voice["id"] for voice in document["cast"]["voices"] if voice["id"] not in kept])
                     names[path].append(sidecar.name)
                     original_hashes[path][sidecar.name] = _hash(sidecar)
             elif candidate != document:
