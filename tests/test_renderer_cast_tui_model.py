@@ -175,6 +175,17 @@ class ControllerTests(unittest.TestCase):
         self.assertIsNone(self.controller.compare_partner(ava, "c-ava-1"))
         self.assertIsNone(self.controller.compare_partner(self.row("v-cole"), "c-cole-1"))
 
+    def test_a_group_heard_only_as_its_characters_is_never_generated(self):
+        group = dict(self.row("v-ava"), ensemble={"members": ["v-ben", "v-cole"], "mode": "unison",
+                                                  "basis": "user", "lead": False}, selected=None)
+        self.controller.session._rows = [group if row["voice_id"] == "v-ava" else row
+                                         for row in self.controller.session._rows]
+        self.assertIn("heard only as its characters", self.controller.generation_refused(group))
+        self.assertEqual(voice_status(group)[0], "group")
+        with self.assertRaisesRegex(ValueError, "heard only as its characters"):
+            self.controller.regenerate(group, "gemini")
+        self.assertIsNone(self.controller.generation_refused(self.row("v-ben")))
+
     def test_actions_run_the_matching_session_call_in_the_background(self):
         ava = self.row("v-ava")
         self.controller.regenerate(ava, "gemini")

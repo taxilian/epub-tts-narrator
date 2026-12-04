@@ -92,6 +92,13 @@ def lanes_of(voice: dict[str, Any]) -> list[str]:
     return members if value.get("lead") is False and members else [voice["id"], *members]
 
 
+def unheard_lead(voice) -> bool:
+    """A group heard only as its members (``"lead": false``): its own voice speaks none of its lines, so it
+    needs no recording or accent of its own until a setup includes it again."""
+    chosen = ensemble(voice) or {}
+    return chosen.get("lead") is False and bool(chosen.get("members"))
+
+
 def voice_count(voice: dict[str, Any] | None) -> int:
     """How many voices a group is heard as (1 without an ensemble)."""
     return len(lanes_of(voice)) if voice else 1

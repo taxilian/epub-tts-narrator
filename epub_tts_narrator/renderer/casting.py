@@ -304,6 +304,23 @@ class CastingSession:
         if (self.store.directory / "casting-refreshes").is_symlink():
             raise ValueError("The casting refresh directory must not be a symlink")
 
+    def unheard_reason(self, voice_id):
+        """Why ``voice_id`` gets no recording of its own: a group heard only as its characters
+        (``ensembles.unheard_lead``) whose recording no other voice uses; else None."""
+        from ..ensembles import unheard_lead
+        profile = self._profiles.get(voice_id)
+        if not unheard_lead(profile) or any(other != voice_id and self.store.canonical_id(other) == voice_id
+                                            for other in self._cast_ids):
+            return None
+        count = len(profile["ensemble"]["members"])
+        return (f"{self.voice_label(voice_id)} is heard only as its {count} characters, so its own voice is never "
+                "played and needs no recording; C changes the group's voices")
+
+    def _require_heard(self, voice_id):
+        reason = self.unheard_reason(voice_id)
+        if reason:
+            raise ValueError(reason)
+
     def _profile(self, voice_id):
         if not isinstance(voice_id, str) or voice_id not in self._profiles:
             raise ValueError("Voice ID is not in the bundle cast")
@@ -1888,6 +1905,7 @@ class CastingSession:
             selected = self.store.load(voice_id)
             if selected is not None:
                 return selected
+            self._require_heard(voice_id)
             regeneration = self.store.regeneration_status(voice_id)
             if regeneration is not None:
                 raise RenderBlocked(
@@ -2023,6 +2041,7 @@ class CastingSession:
     def regenerate(self, voice_id, *, voice_designer=None):
         """Create a fresh voice and select its verified reference under one lock."""
         self._profile(voice_id)
+        self._require_heard(voice_id)
         # A declined download must not clear inherited failed selections or
         # change their status. Resolve temporary G/GG/G11 settings first.
         with self._using_voice_designer(voice_designer):
@@ -2273,7 +2292,8 @@ class CastingSession:
     def generate_missing(self):
         """Make each unselected voice ready, reusing saved candidates first (only voices with lines; see ``rows``)."""
         results = self.ensure_ready_many([
-            row["voice_id"] for row in self.rows() if row["selected"] is None])
+            row["voice_id"] for row in self.rows() if row["selected"] is None
+            and self.unheard_reason(row["voice_id"]) is None])
         for result in results:
             error = result["error"]
             if error is not None:

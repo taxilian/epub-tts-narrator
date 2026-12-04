@@ -113,9 +113,9 @@ def voice_status(row, active=None):
 
 
 def unheard_group(row):
-    """A group heard only as its members (``"lead": false``): its own voice speaks none of its lines."""
-    chosen = row.get("ensemble") or {}
-    return chosen.get("lead") is False and bool(chosen.get("members"))
+    """A group heard only as its members (``ensembles.unheard_lead``): its own voice speaks none of its lines."""
+    from ..ensembles import unheard_lead
+    return unheard_lead(row)
 
 
 def voice_users(row, rows):
@@ -604,9 +604,16 @@ class CastController:
         return self.jobs.submit(title, run, scope={"voice": [canonical(row)], "voice_id": row["voice_id"]},
                                 lane=SAVE_LANE)
 
+    def generation_refused(self, row):
+        """Why ``row``'s voice cannot be generated (a group heard only as its characters), else None."""
+        return self.session.unheard_reason(row["voice_id"])
+
     def regenerate(self, row, designer="local"):
         if designer not in DESIGNERS:
             raise ValueError("Unknown voice designer")
+        reason = self.generation_refused(row)
+        if reason:
+            raise ValueError(reason)
         voice_id = row["voice_id"]
         title = f"Generate {label(row)} {DESIGNERS[designer]}"
         if self.generation_limits.get(designer, 1) > 1 and not row.get("derived_from"):

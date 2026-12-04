@@ -554,6 +554,10 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
         row = self._require_row()
         if row is None:
             return
+        reason = self._attempt(lambda: self.controller.generation_refused(row))
+        if reason:
+            self.notify(reason, severity="warning", timeout=10)
+            return
         default = (getattr(self.controller.session, "config", {}).get("voice_design") or {}).get("type")
         order = ["gemini", "local", "elevenlabs"] if default == "gemini" else ["local", "gemini", "elevenlabs"]
         options = [(name, f"Generate {DESIGNERS[name]}") for name in order]

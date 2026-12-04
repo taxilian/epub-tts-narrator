@@ -73,6 +73,11 @@ class FakeSession:
         self._call("prepare_samples")
         return []
 
+    def unheard_reason(self, voice_id):
+        from epub_tts_narrator.ensembles import unheard_lead
+        row = next((row for row in self._rows if row["voice_id"] == voice_id), {})
+        return f"{voice_id} is heard only as its characters" if unheard_lead(row) else None
+
     def regenerate(self, voice_id, *, voice_designer=None):
         self._call("regenerate", voice_id, voice_designer=voice_designer)
         return {"candidate_id": "new"}

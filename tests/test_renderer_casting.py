@@ -487,6 +487,24 @@ class CastingTests(unittest.TestCase):
         self.assertEqual(self.session.generate_missing(), [])
         self.assertEqual(len(self.engine.calls), 2)
 
+    def test_a_group_heard_only_as_its_voices_gets_no_recording_of_its_own(self):
+        bundle = deepcopy(self.bundle)
+        voices = bundle["cast"]["voices"]
+        lena = next(voice for voice in voices if voice["id"] == "voice_lena")
+        lena["ensemble"] = {"members": ["voice_mara", "voice_lena-pool-2"], "mode": "unison", "basis": "user",
+                            "lead": False}
+        voices.append({"id": "voice_lena-pool-2", "description": "Lena's voice. Another of Lena: older.",
+                       "traits": [], "member_of": "voice_lena"})
+        session = self.new_session(bundle=prepare_bundle(bundle))
+        self.addCleanup(session.close)
+        self.assertIn("Lena is heard only as its 2 characters", session.unheard_reason("voice_lena"))
+        self.assertIsNone(session.unheard_reason("voice_mara"))
+        with self.assertRaisesRegex(ValueError, "needs no recording"):
+            session.regenerate("voice_lena")
+        generated = session.generate_missing()
+        self.assertEqual(sorted(voice["voice_id"] for voice in generated), ["voice_lena-pool-2", "voice_mara"])
+        self.assertIsNone(session.store.load("voice_lena"))
+
     def test_missing_voice_is_generated_verified_and_selected_immediately(self):
         selected = self.session.ensure_ready(self.voice_id)
         self.assertEqual(self.session.store.load(self.voice_id)["asset_hash"], selected["asset_hash"])

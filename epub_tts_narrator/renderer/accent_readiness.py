@@ -40,6 +40,7 @@ def undecided(bundle, config, voice_ids=None):
     decided = set(accent_overrides(bundle, config, include_cleared=True)) | set(assigned_accents(bundle, config))
     decided |= {voice_id for voice_id, traits in speech_trait_overrides(bundle, config).items()
                 if traits and trait_accent(traits, _book_terms(bundle))}
+    from ..ensembles import unheard_lead
     from .voice_bindings import linked_voices
     linked = linked_voices(bundle["cast"])
     from .voice_clones import cast_voices  # a voice a person cloned follows its base voice
@@ -53,6 +54,10 @@ def undecided(bundle, config, voice_ids=None):
         target = base or voice_id
         if target in decided or voice_id in decided or not ({voice_id, target} & speaking):
             continue
+        if base is None and unheard_lead(profile) and not any(
+                other != voice_id and voice_id in (linked.get(other), row.get("member_of"))
+                for other, row in profiles.items()):
+            continue    # a group heard only as its characters: its own voice is never played
         result.append(voice_id)
     return result
 

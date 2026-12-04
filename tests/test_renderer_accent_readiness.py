@@ -46,6 +46,15 @@ class ReadinessTests(unittest.TestCase):
         save_speech_traits(self.bundle, self.config, voice_id, "Heavy Russian accent, calm and slow")
         self.assertEqual(accent_readiness.undecided(self.bundle, self.config, [voice_id]), [])
 
+    def test_a_group_heard_only_as_its_characters_needs_no_accent_of_its_own(self):
+        lead, member = self.voices[:2]
+        self.bundle["cast"]["voices"].append({"id": "voice_twin", "description": "Twin", "traits": []})
+        chosen = {"members": [member, "voice_twin"], "mode": "unison", "basis": "user", "lead": False}
+        next(voice for voice in self.bundle["cast"]["voices"] if voice["id"] == lead)["ensemble"] = chosen
+        self.assertEqual(accent_readiness.undecided(self.bundle, self.config, [lead, member]), [member])
+        chosen.pop("lead")  # its own voice heard again: its accent is needed again
+        self.assertEqual(accent_readiness.undecided(self.bundle, self.config, [lead, member]), [lead, member])
+
     def test_silent_and_derived_voices_follow_their_lines_and_main_voice(self):
         base = self.voices[0]
         self.bundle["cast"]["voices"].append({"id": "voice_older", "description": "Older",
