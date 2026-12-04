@@ -81,3 +81,45 @@ class QueueChapterTests(unittest.TestCase):
         result = run_units([lambda index: "completed"], 1, ChapterRunAdmission(),
                            coordinator_pool=pool, priority=1)
         self.assertEqual(result, ["completed"])
+
+
+class BookScopedStopTests(unittest.TestCase):
+    """A stop scoped to one book (a person cancelling it in a render queue) reaches only that book's chapters."""
+
+    def run_two_books(self, pool, limit):
+        from epub_tts_narrator.renderer.interrupts import scoped_stop_condition, stop_if_requested
+
+        class Cancelled(KeyboardInterrupt):
+            pass
+
+        cancelled = threading.Event()
+        cancelled.set()
+        outcomes = {}
+
+        def chapter(index):
+            stop_if_requested()  # every chapter starts at a safe boundary
+            return index
+
+        def book(name, stop):
+            try:
+                with scoped_stop_condition(stop.is_set, Cancelled):
+                    outcomes[name] = run_units([chapter, chapter], limit, ChapterRunAdmission(),
+                                               coordinator_pool=pool)
+            except Cancelled:
+                outcomes[name] = "cancelled"
+
+        threads = [threading.Thread(target=book, args=("cancelled", cancelled)),
+                   threading.Thread(target=book, args=("other", threading.Event()))]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(5)
+        return outcomes
+
+    def test_the_queue_coordinators_carry_each_book_s_own_stop(self):
+        pool = QueueChapterCoordinators(2)
+        self.addCleanup(pool.close)
+        self.assertEqual(self.run_two_books(pool, 2), {"cancelled": "cancelled", "other": [0, 1]})
+
+    def test_a_render_s_own_coordinators_carry_its_stop(self):
+        self.assertEqual(self.run_two_books(None, 2), {"cancelled": "cancelled", "other": [0, 1]})

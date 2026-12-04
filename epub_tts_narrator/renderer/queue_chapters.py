@@ -1,8 +1,13 @@
-"""One bounded, book-ordered chapter coordinator pool for a render queue."""
+"""One bounded, book-ordered chapter coordinator pool for a render queue.
+
+Each chapter unit runs in a copy of its submitting book's context, so a stop
+scoped to one book (a person cancelling it) reaches that book's chapters only.
+"""
 
 from __future__ import annotations
 
 from concurrent.futures import Future
+from contextvars import copy_context
 import heapq
 from itertools import count
 from threading import Condition, Thread
@@ -31,7 +36,7 @@ class QueueChapterCoordinators:
                 future = Future()
                 futures.append(future)
                 heapq.heappush(self._pending, (priority, index, next(self._sequence),
-                                              unit, admission, future))
+                                              unit, admission, future, copy_context()))
             if on_submitted is not None:
                 on_submitted()
             self._condition.notify_all()
@@ -53,10 +58,10 @@ class QueueChapterCoordinators:
                 self._condition.wait_for(lambda: self._pending or self._closed)
                 if not self._pending:
                     return
-                _, index, _, unit, admission, future = heapq.heappop(self._pending)
+                _, index, _, unit, admission, future, context = heapq.heappop(self._pending)
             try:
                 admission.enter()
-                result = unit(index)
+                result = context.run(unit, index)
             except BaseException as error:
                 admission.fail(error)
                 future.set_exception(error)

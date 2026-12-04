@@ -934,6 +934,172 @@ class BookOutcomeBoardTests(QueueFixtureTests):
         self.assertEqual(self.run_in_shell_board(behavior, on_event, count=2), 1)
         self.assertEqual(holds, [1])
 
+    @staticmethod
+    def render_until_stopped(then):
+        """A render that works until its book is stopped (checking the stop as every safe boundary does);
+        ``then()`` runs on another thread once it has started, as a person's key press would."""
+        from epub_tts_narrator.renderer.interrupts import stop_if_requested
+        threading.Thread(target=then, daemon=True).start()
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            stop_if_requested()
+            time.sleep(0.01)
+        raise AssertionError("the render was never stopped")
+
+    @staticmethod
+    def never_hang(event):
+        """A failed book holds the queue for retries; a test that went wrong ends instead of waiting."""
+        if event.kind == "hold" and event.data["release"] is not None and event.data["failed"]:
+            event.data["release"]()
+
+    def test_a_waiting_book_is_cancelled_before_it_starts_and_the_exit_status_stays_ok(self):
+        rendered, states, lines, answers = [], [], [], []
+        controls = {}
+
+        def behavior(bundle, config, engine, verifier, **kwargs):
+            rendered.append(self.rendered_name(config))
+            if self.rendered_name(config) == "book-1":
+                answers.append(controls["cancel"]("book-3"))
+                answers.append(controls["cancel"]("book-3"))  # already out of the queue
+                answers.append(controls["refresh"]("book-2"))  # not started: nothing to do
+            return {"chapters": []}
+
+        def on_event(event):
+            self.never_hang(event)
+            if event.kind == "adder" and event.data["add"] is not None:
+                controls.update(event.data)
+            if event.kind == "book":
+                states.append((event.scope["book"], event.data["state"]))
+            if event.kind == "log":
+                lines.append(event.text)
+
+        self.assertEqual(self.run_in_shell_board(behavior, on_event), 0)
+        self.assertEqual(rendered, ["book-1", "book-2"])
+        self.assertEqual(answers, [(True, "Cancelled book-3 before it started"), (False, "book-3 has nothing to cancel"),
+                                   (True, "book-2 has not started yet; it reads the book when it starts")])
+        self.assertIn(("book-3", "cancelled"), states)
+        self.assertIn("Cancelled by you: book-3. Their accepted work is kept for a later render.", lines)
+        self.assertIn("Render queue finished: all 2 book(s) rendered.", lines)
+
+    def test_a_rendering_book_cancelled_stops_only_its_own_work_and_counts_as_no_failure(self):
+        rendered, states, outcomes, lines, answers = [], [], [], [], []
+        controls = {}
+
+        def behavior(bundle, config, engine, verifier, **kwargs):
+            name = self.rendered_name(config)
+            rendered.append(name)
+            if name == "book-1":
+                self.render_until_stopped(lambda: answers.append(controls["cancel"](self.books[0])))
+            return {"chapters": []}
+
+        def on_event(event):
+            self.never_hang(event)
+            if event.kind == "adder" and event.data["add"] is not None:
+                controls.update(event.data)
+            if event.kind == "book":
+                states.append((event.scope["book"], event.data["state"]))
+            if event.kind == "outcome":
+                outcomes.append((event.scope["book"], event.data["succeeded"]))
+            if event.kind == "log":
+                lines.append(event.text)
+
+        self.assertEqual(self.run_in_shell_board(behavior, on_event, count=2), 0)
+        self.assertEqual(rendered, ["book-1", "book-2"])
+        self.assertIn(("book-1", "cancelled"), states)
+        self.assertNotIn(("book-1", "failed"), states)
+        self.assertEqual(outcomes, [("book-2", True)])  # a cancelled book is neither a success nor a failure
+        self.assertEqual(answers, [(True, "book-1 stops at safe boundaries; the other books carry on")])
+        self.assertIn("Cancelled by you: book-1. Their accepted work is kept for a later render.", lines)
+
+    def test_a_refreshed_book_stops_reads_its_book_again_and_renders_in_its_place(self):
+        rendered, prepared, answers = [], [], []
+        from epub_tts_narrator.renderer import render_queue
+        real_prepare = render_queue._prepare_book
+        controls = {}
+
+        def prepare(book, args, *, notify=print):
+            prepared.append(Path(book).name)
+            return real_prepare(book, args, notify=notify)
+
+        def behavior(bundle, config, engine, verifier, **kwargs):
+            name = self.rendered_name(config)
+            rendered.append(name)
+            if name == "book-1" and rendered.count("book-1") == 1:
+                self.render_until_stopped(lambda: answers.append(controls["refresh"]("book-1")))
+            return {"chapters": []}
+
+        def on_event(event):
+            self.never_hang(event)
+            if event.kind == "adder" and event.data["add"] is not None:
+                controls.update(event.data)
+
+        with patch("epub_tts_narrator.renderer.render_queue._prepare_book", side_effect=prepare):
+            self.assertEqual(self.run_in_shell_board(behavior, on_event, count=2), 0)
+        self.assertEqual(rendered, ["book-1", "book-1", "book-2"])
+        self.assertEqual(prepared, ["book-1", "book-1", "book-2"])  # read again, not reused
+        self.assertEqual(answers, [(True, "book-1 stops at safe boundaries, then reads the book again and "
+                                          "starts over")])
+
+    def test_a_finished_book_refreshed_renders_again_and_a_failed_one_cancelled_is_no_failure(self):
+        rendered, holds, answers = [], [], []
+
+        def behavior(bundle, config, engine, verifier, **kwargs):
+            name = self.rendered_name(config)
+            rendered.append(name)
+            if name == "book-2":
+                raise RuntimeError("fixture failure")
+            return {"chapters": []}
+
+        controls = {}
+
+        def on_event(event):
+            if event.kind == "adder" and event.data["add"] is not None:
+                controls.update(event.data)
+            if event.kind == "hold" and event.data["release"] is not None:
+                holds.append(event.data["failed"])
+                if len(holds) == 1:
+                    answers.append(controls["refresh"]("book-1"))  # finished: it renders again
+                elif len(holds) == 2:
+                    answers.append(controls["cancel"]("book-2"))  # failed: withdrawn, the hold counts none
+                    answers.append(controls["cancel"]("book-1"))
+                    if event.data["failed"] != 1:
+                        event.data["release"]()
+                else:
+                    event.data["release"]()
+
+        self.assertEqual(self.run_in_shell_board(behavior, on_event, count=2, close_when_idle=False), 0)
+        self.assertEqual(rendered, ["book-1", "book-2", "book-1"])
+        self.assertEqual(holds, [1, 1, 0])
+        self.assertEqual(answers, [
+            (True, "book-1 reads the book again and renders in its place (completed work is reused)"),
+            (True, "Cancelled book-2"), (False, "book-1 has already finished")])
+
+    def test_a_book_cancelled_while_it_is_prepared_never_renders(self):
+        rendered, states = [], []
+        controls = {}
+
+        def missing_voices(bundle, config, plan, args):
+            if Path(bundle["directory"]).name == "book-1":
+                controls["answer"] = controls["cancel"]("book-1")  # a person cancels during preparation
+            return bundle
+
+        def on_event(event):
+            self.never_hang(event)
+            if event.kind == "adder" and event.data["add"] is not None:
+                controls.update(event.data)
+            if event.kind == "book":
+                states.append((event.scope["book"], event.data["state"]))
+
+        def behavior(bundle, config, engine, verifier, **kwargs):
+            rendered.append(self.rendered_name(config))
+            return {"chapters": []}
+
+        with patch("epub_tts_narrator.renderer.render_queue._ensure_missing_voices", side_effect=missing_voices):
+            self.assertEqual(self.run_in_shell_board(behavior, on_event, count=2), 0)
+        self.assertEqual(rendered, ["book-2"])
+        self.assertEqual(controls["answer"], (True, "book-1 stops at safe boundaries; the other books carry on"))
+        self.assertEqual([state for book, state in states if book == "book-1"], ["queued", "preparing", "cancelled"])
+
     def test_a_stopped_book_reports_stopped_not_failed(self):
         from epub_tts_narrator.renderer.interrupts import RenderInterrupted
         states, lines = [], []

@@ -182,6 +182,7 @@ def run_units(units, limit, admission, *, coordinator_pool=None, priority=0, on_
                 admission.fail(error)
                 raise
         return results
+    from contextvars import copy_context
     from threading import Thread
 
     cursor = iter(range(len(units)))
@@ -202,7 +203,8 @@ def run_units(units, limit, admission, *, coordinator_pool=None, priority=0, on_
             except BaseException as error:
                 admission.fail(error)
 
-    threads = [Thread(target=coordinator, name=f"chapter-coordinator-{number + 1}")
+    # Each coordinator keeps the caller's context, so a stop scoped to this render reaches its chapters.
+    threads = [Thread(target=copy_context().run, args=(coordinator,), name=f"chapter-coordinator-{number + 1}")
                for number in range(min(limit, len(units)))]
     for thread in threads:
         thread.start()

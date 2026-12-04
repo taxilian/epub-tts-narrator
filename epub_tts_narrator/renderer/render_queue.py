@@ -25,6 +25,7 @@ import threading
 import time
 
 from .diagnostics import configured_secrets, format_fatal
+from .interrupts import RenderInterrupted
 
 # How often the queue reads the service's scheduling snapshot while waiting to
 # admit the next book, and how many consecutive below-capacity reads admit it
@@ -41,6 +42,15 @@ _print_lock = threading.Lock()
 
 class QueueError(ValueError):
     """The queue invocation itself is invalid; nothing was rendered."""
+
+
+class BookCancelled(RenderInterrupted):
+    """A person cancelled (or refreshed) one book of a render queue; the other books carry on.
+
+    Raised at the same safe boundaries as a stop, only in that book's work
+    (``interrupts.scoped_stop_condition``), so its takes in progress finish
+    and its checkpoints stay resumable.
+    """
 
 
 def _emit(notify, message):
@@ -277,6 +287,8 @@ class _BookRun:
         self.synthesis_ready = threading.Event()
         self.config = None
         self.finished = False
+        self.cancel = threading.Event()  # a person cancelled the book (or refreshes it: ``refresh``)
+        self.refresh = False
 
 
 def _failure_message(error, config):
@@ -460,7 +472,11 @@ def _report_local_completion(result, config, bundle, *, chapters_only, notify):
 
 
 def _summary(results, notify):
-    """Per-book outcome summary; 0 only when every book rendered."""
+    """Per-book outcome summary; 0 only when every book rendered (or a person cancelled it)."""
+    cancelled = [name for name, status, _ in results if status == "cancelled"]
+    if cancelled:
+        _emit(notify, f"Cancelled by you: {', '.join(cancelled)}. Their accepted work is kept for a later render.")
+    results = [result for result in results if result[1] != "cancelled"]
     stopped = [name for name, status, _ in results if status == "stopped"]
     if stopped:
         _emit(notify, f"Render queue stopped: {len(stopped)} of {len(results)} book(s) did not finish: "
@@ -473,7 +489,8 @@ def _summary(results, notify):
         return 1
     if stopped:
         return 130
-    _emit(notify, f"Render queue finished: all {len(results)} book(s) rendered.")
+    _emit(notify, f"Render queue finished: all {len(results)} book(s) rendered." if results
+          else "Render queue finished: no book was left to render.")
     return 0
 
 
@@ -591,7 +608,7 @@ def _run_remote_queue(books, args, config, *, notify, poll_seconds, join_seconds
 
 
 def _run_local_queue(books, args, *, notify, poll_seconds=POLL_SECONDS):
-    from .interrupts import RenderInterrupts, stop_if_requested
+    from .interrupts import RenderInterrupts, scoped_stop_condition, stop_if_requested
     from .render_metrics import METRICS
     from .workflow import render as render_book
 
@@ -621,12 +638,15 @@ def _run_local_queue(books, args, *, notify, poll_seconds=POLL_SECONDS):
     # join at the end. ``admission`` guards the book list and what waits.
     admission = threading.Lock()
     closed = []
+    holding = []  # the queue waits for retries or more books (``report_retry_hold``)
+    unstarted = set()  # books a person cancelled before they ever started
 
     def add(path):
         """Put one more book at the end of this queue: ``(accepted, message)``.
 
-        A book this run already finished (or that failed) is rendered again
-        in its own place; one still waiting or rendering is left as it is.
+        A book this run already finished (or that failed, or a person
+        cancelled) is rendered again in its own place; one still waiting or
+        rendering is left as it is.
         """
         path = Path(str(path)).expanduser()
         try:
@@ -647,27 +667,147 @@ def _run_local_queue(books, args, *, notify, poll_seconds=POLL_SECONDS):
             if known is None and any(_book_name(book) == name for book in books):
                 return False, f"Another book in this render is also called {name}; render it with its own command"
             if known is not None:
+                drain_requests()
                 run = latest.get(known)
-                if run is None or not run.finished or known in requested:
+                queued = known in requested or any(place == known for place, _ in pending)
+                if queued or run is not None and not run.finished:
                     return False, f"{name} is already in this render"
-                index, again = known, True
+                # Finished (or failed) is rendered again; cancelled before it started simply starts.
+                index, again = known, run is not None
             else:
                 books.append(path)
                 index, again = len(books) - 1, False
             # Both wait as requests: the lowest command-line place goes first, and a held queue wakes.
+            unstarted.discard(index)
             book_retries.request(index)
         if not again:
-            report_book_state(notify, path, "queued")
-            report_chapter_plan(notify, path, lambda: _chapter_outline(path), outline=True)
+            report_book_state(notify, books[index], "queued")
+            report_chapter_plan(notify, books[index], lambda: _chapter_outline(books[index]), outline=True)
+        elif latest[index].status and latest[index].status[0] == "cancelled":
+            report_book_state(notify, books[index], "queued")
         changed.set()
         _emit(notify, f"[{name}] Added to the queue as book {index + 1} of {len(books)}"
                       + (": rendering it again (completed work is reused)." if again else "."))
         return True, (f"{name} will render again (completed work is reused)" if again
                       else f"Added {name} as book {index + 1}; it starts when there is room")
 
+    def drain_requests():
+        """Move every book the shell asked for into ``requested`` (call holding ``admission``)."""
+        if book_retries is not None:
+            while (index := book_retries.take_nowait()) is not None:
+                book_retries.done()
+                requested.add(index)
+
+    def failures_now():
+        return [run for run in latest.values() if run.status and run.status[0] == "failed"]
+
+    def cancel(book, *, refresh=False):
+        """Take one book out of this queue, or (``refresh``) read it again in its place: ``(accepted, message)``.
+
+        A book still waiting leaves the queue (a refresh needs nothing: it
+        reads the book when it starts). A book being prepared or rendered
+        stops at safe boundaries, only its own work: its takes in progress
+        finish and its checkpoints stay for a later render; a refresh then
+        puts it back in its command-line place. A finished book is read again
+        and rendered in its place (refresh), and a failed one is withdrawn
+        (cancel), so it no longer counts as a failure.
+        """
+        name = _book_name(Path(str(book)).expanduser())
+        with admission:
+            if closed:
+                return False, "This render has ended"
+            index = next((place for place, item in enumerate(books) if _book_name(item) == name), None)
+            if index is None:
+                return False, f"{name} is not in this render"
+            drain_requests()
+            run = latest.get(index)
+            queued = index in requested or any(place == index for place, _ in pending)
+            if queued and refresh:
+                return True, f"{name} has not started yet; it reads the book when it starts"
+            if queued:
+                requested.discard(index)
+                for entry in [entry for entry in pending if entry[0] == index]:
+                    pending.remove(entry)
+                if run is not None and run.status and run.status[0] == "ok":
+                    outcome = "done"  # put back to render again, then cancelled: it stays rendered
+                else:
+                    outcome = "removed"
+                    if run is not None:
+                        run.status = ("cancelled", "cancelled by you before it started again")
+                    else:
+                        unstarted.add(index)
+            elif run is not None and not run.finished:
+                if run.cancel.is_set():
+                    if refresh and not run.refresh:
+                        run.refresh = True
+                        return True, f"{name} is already stopping; it then reads the book again and starts over"
+                    return False, f"{name} is already stopping"
+                run.refresh = refresh
+                run.cancel.set()
+                outcome = "stopping"
+            elif run is None:
+                return False, f"{name} has nothing to cancel"
+            elif refresh:
+                book_retries.request(index)
+                outcome = "again"
+            elif run.status and run.status[0] == "failed":
+                run.status = ("cancelled", "cancelled by you after it failed")
+                outcome = "withdrawn"
+            else:
+                return False, f"{name} has already finished"
+            hold = holding and book_retries is not None and outcome in ("removed", "withdrawn")
+            failed_count = len(failures_now())
+        changed.set()
+        if outcome == "done":
+            report_book_state(notify, books[index], "done")
+            _emit(notify, f"[{name}] Cancelled its new render; the book stays rendered.")
+            return True, f"{name} will not render again"
+        if outcome in ("removed", "withdrawn"):
+            report_book_state(notify, books[index], "cancelled")
+            _emit(notify, f"[{name}] Cancelled by you"
+                          + (": it leaves the queue before starting." if outcome == "removed" else
+                             ": it no longer counts as a failure."))
+            if hold:
+                report_retry_hold(notify, book_retries.release, failed_count)
+            return True, f"Cancelled {name}" + (" before it started" if outcome == "removed" else "")
+        if outcome == "again":
+            report_book_state(notify, books[index], "queued")
+            _emit(notify, f"[{name}] Refreshing: it reads the book again and renders in its place "
+                          "(completed work is reused).")
+            return True, f"{name} reads the book again and renders in its place (completed work is reused)"
+        _emit(notify, f"[{name}] " + ("Refreshing: stopping at safe boundaries, then it reads the book again "
+                                       "and starts over in its place (completed work is reused)."
+                                       if refresh else "Cancelling: stopping at safe boundaries; takes in "
+                                       "progress finish and accepted work is kept."))
+        return True, (f"{name} stops at safe boundaries, then reads the book again and starts over" if refresh
+                      else f"{name} stops at safe boundaries; the other books carry on")
+
+    def ended_by_person(index, run, *, rendered=False):
+        """A cancelled or refreshed run has ended: record it, and put a refreshed book back in its place.
+
+        ``rendered``: the book finished before the stop reached it.
+        """
+        run.finished = True
+        run.status = ("ok", None) if rendered else ("cancelled", "stopped to read the book again")
+        if run.refresh:
+            with admission:
+                again = not closed and book_retries.request(index)
+            if again:
+                report_book_state(notify, run.book, "queued")
+                _emit(notify, f"[{run.name}] " + ("Finished before the refresh reached it; it reads the book "
+                                                   "again and renders in its place." if rendered else
+                                                   "Stopped; it reads the book again and starts over in its place."))
+                return
+        if rendered:
+            _emit(notify, f"[{run.name}] ok")
+            return
+        run.status = ("cancelled", "cancelled by you; accepted work is kept for a later render")
+        report_book_state(notify, run.book, "cancelled")
+        _emit(notify, f"[{run.name}] Cancelled: {run.status[1]}.")
+
     if book_retries is not None:
         from .progress import report_book_adder
-        report_book_adder(notify, add)
+        report_book_adder(notify, add, cancel=cancel, refresh=lambda book: cancel(book, refresh=True))
 
     def failed(index, run, message):
         """Record one book's failure, offering the shell a retry while the queue runs."""
@@ -683,32 +823,40 @@ def _run_local_queue(books, args, *, notify, poll_seconds=POLL_SECONDS):
         _record_book_outcome(notify, run.book, False)
         _emit(notify, f"[{run.name}] failed: {message}")
 
+    def waiting_locked():
+        drain_requests()
+        candidates = [*requested, *([pending[0][0]] if pending else [])]
+        return min(candidates) if candidates else None
+
     def waiting():
         """The earliest book on the command line waiting to be admitted (retried or not yet started), or None."""
         with admission:
-            if book_retries is not None:
-                while (index := book_retries.take_nowait()) is not None:
-                    book_retries.done()
-                    requested.add(index)
-            candidates = [*requested, *([pending[0][0]] if pending else [])]
-            return min(candidates) if candidates else None
+            return waiting_locked()
 
     def earliest_rendering():
         indexes = [run.index for run in runs if run.thread is not None and run.thread.is_alive()]
         return min(indexes) if indexes else None
 
     def next_book():
-        """``(index, book, retried)`` to admit now, or None when nothing is waiting."""
-        index = waiting()
-        if index is None:
-            return None
+        """``(index, book, retried, run)`` to admit now, or None when nothing is waiting.
+
+        The book's new run is ``latest`` before the lock is released, so a
+        person cancelling it from here on stops that run.
+        """
         with admission:
+            # One look under the lock: a person may cancel a waiting book at any moment.
+            index = waiting_locked()
+            if index is None:
+                return None
             if index in requested:
                 requested.discard(index)
                 # A book added while the queue ran has no earlier run: it starts, not again.
-                return index, books[index], index in latest
-            pending.popleft()
-            return index, books[index], False
+                retried = index in latest
+            else:
+                pending.popleft()
+                retried = False
+            run = latest[index] = _BookRun(index, books[index])
+            return index, books[index], retried, run
 
     with RenderInterrupts():
         try:
@@ -723,6 +871,8 @@ def _run_local_queue(books, args, *, notify, poll_seconds=POLL_SECONDS):
                     while previous.thread is not None and previous.thread.is_alive():
                         stop_if_requested()
                         upcoming, rendering = waiting(), earliest_rendering()
+                        if upcoming is None:
+                            break  # the waiting book was cancelled
                         if rendering is not None and upcoming < rendering:
                             _emit(notify, f"Admitting book {upcoming + 1} of {len(books)}"
                                          f"{' again' if upcoming in latest else ''}: it comes before book "
@@ -753,27 +903,33 @@ def _run_local_queue(books, args, *, notify, poll_seconds=POLL_SECONDS):
                         changed.wait(poll_seconds)
                         changed.clear()
                         continue
-                    failures = [run for run in latest.values() if run.status and run.status[0] == "failed"]
+                    with admission:
+                        failures = failures_now()
+                        holding.append(True)
                     if not failures:
                         # A run shell keeps the queue (and its loaded models) for more books.
                         _emit(notify, "Every book in the queue has finished. a adds another book; q closes.")
                     report_retry_hold(notify, book_retries.release, len(failures))
-                    if not book_retries.wait_for_request(stop_check=stop_if_requested):
-                        break
+                    try:
+                        if not book_retries.wait_for_request(stop_check=stop_if_requested):
+                            break
+                    finally:
+                        with admission:
+                            holding.clear()
                     report_retry_hold(notify, None, 0)
                     continue
-                index, book, retried = chosen
-                run = _BookRun(index, book)
-                with admission:
-                    latest[index] = run
+                index, book, retried, run = chosen
                 book_notify = _prefixed(f"[{run.name}] ", notify)
                 if retried:
                     _emit(notify, f"[{run.name}] Back in the queue in its command-line place: rendering it again.")
                 report_book_state(notify, book, "preparing")
                 try:
-                    bundle, config, plan = _prepare_book(book, args, notify=book_notify)
-                    run.config = config
-                    bundle = _ensure_missing_voices(bundle, config, plan, args)
+                    # Cancelling a book while it is prepared stops only its preparation.
+                    with scoped_stop_condition(run.cancel.is_set, BookCancelled):
+                        bundle, config, plan = _prepare_book(book, args, notify=book_notify)
+                        run.config = config
+                        bundle = _ensure_missing_voices(bundle, config, plan, args)
+                        stop_if_requested()
                     if engine is None:
                         _ensure_models(config)
                         engine, verifier = _build_render_components(config)
@@ -781,20 +937,31 @@ def _run_local_queue(books, args, *, notify, poll_seconds=POLL_SECONDS):
                         if type(slots) is int and getattr(engine, "logical", None) is not None:
                             from .queue_chapters import QueueChapterCoordinators
                             coordinators = QueueChapterCoordinators(slots)
+                except BookCancelled:
+                    runs.append(run)
+                    ended_by_person(index, run)
+                    continue
                 except Exception as error:
                     runs.append(run)
-                    failed(index, run, _failure_message(error, run.config))
+                    if run.cancel.is_set():
+                        ended_by_person(index, run)
+                    else:
+                        failed(index, run, _failure_message(error, run.config))
                     continue
 
                 def render_one(run=run, bundle=bundle, config=config, book_notify=book_notify, index=index):
                     try:
-                        result = render_book(
-                            bundle, config, engine, verifier, notify=book_notify,
-                            chapters_only=args.chapters_only,
-                            on_synthesis_ready=run.synthesis_ready.set,
-                            chapter_coordinators=coordinators, queue_position=run.index)
+                        # Cancelling this book stops its own work at safe boundaries; other books carry on.
+                        with scoped_stop_condition(run.cancel.is_set, BookCancelled):
+                            result = render_book(
+                                bundle, config, engine, verifier, notify=book_notify,
+                                chapters_only=args.chapters_only,
+                                on_synthesis_ready=run.synthesis_ready.set,
+                                chapter_coordinators=coordinators, queue_position=run.index)
                         _report_local_completion(result, config, bundle,
                                                  chapters_only=args.chapters_only, notify=book_notify)
+                    except BookCancelled:
+                        status = ("cancelled", None)
                     except KeyboardInterrupt:
                         # A person stopped the run: the book did not fail.
                         status = ("stopped", "stopped before finishing; accepted work is kept for resume")
@@ -802,7 +969,14 @@ def _run_local_queue(books, args, *, notify, poll_seconds=POLL_SECONDS):
                         status = ("failed", _failure_message(error, config))
                     else:
                         status = ("ok", None)
-                    if status[0] == "ok":
+                    if status[0] == "failed" and run.cancel.is_set():
+                        # Stopping a book a person cancelled is never its failure.
+                        status = ("cancelled", None)
+                    if status[0] == "cancelled" or status[0] == "ok" and run.refresh:
+                        if status[0] == "ok":
+                            _record_book_outcome(notify, run.book, True)
+                        ended_by_person(index, run, rendered=status[0] == "ok")
+                    elif status[0] == "ok":
                         run.status = status
                         run.finished = True
                         _record_book_outcome(notify, run.book, True)
@@ -843,8 +1017,9 @@ def _run_local_queue(books, args, *, notify, poll_seconds=POLL_SECONDS):
     if book_retries is not None:
         book_retries.close()
     # One line per book: a retried book reports its latest attempt only.
-    return _summary([(run.name, *run.status) for _, run in sorted(latest.items()) if run.status is not None],
-                    notify)
+    outcomes = {index: (run.name, *run.status) for index, run in latest.items() if run.status is not None}
+    outcomes.update({index: (_book_name(books[index]), "cancelled", None) for index in unstarted})
+    return _summary([outcomes[index] for index in sorted(outcomes)], notify)
 
 
 def render_queue_command(args, config_path, *, notify=print,

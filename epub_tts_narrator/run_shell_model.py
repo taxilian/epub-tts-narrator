@@ -29,7 +29,9 @@ _READY = re.compile(r"\((\d+) / (\d+) selected chapters ready\)")
 _REUSED = re.compile(r"^Reusing completed chapter (\d+) / (\d+)")
 _REJECTED = re.compile(r"\brejected\b", re.IGNORECASE)
 _RETRYING = re.compile(r"\b(retrying|retry \d|attempt \d+/\d+)\b", re.IGNORECASE)
-FINAL_BOOK_STATES = ("done", "failed", "stopped")
+FINAL_BOOK_STATES = ("done", "failed", "stopped", "cancelled")
+# A book a person asked to stop (``c``ancel or ``u``pdate in the queue) shows this until its render has stopped.
+_STOPPING_BOOK = {"cancel": "cancelling", "refresh": "refreshing"}
 # A chapter's state in the Chapters view, in breakdown order. "not started" is a
 # chapter of a book that is not rendering yet; "queued" waits inside a rendering
 # book; "saved" has a checkpoint from an earlier run, checked when it is reached.
@@ -194,6 +196,8 @@ class RunModel:
         self.holds = {}           # book (or None) -> release callable while a render waits for retries
         self.hold_failed = {}     # book (or None) -> failures it waits on; 0: a queue waiting for more books
         self.add_book = None      # the running render queue's add(path) -> (accepted, message), else None
+        self.cancel_book_handler = None   # its cancel(book) -> (accepted, message), else None
+        self.refresh_book_handler = None  # its refresh(book) -> (accepted, message), else None
         self.dismissed = 0        # finished books a person cleared from the lists
         self.collapse_completed = True
         self.book_states = {}     # book -> {"state", "ready", "total", "key"}
@@ -327,6 +331,12 @@ class RunModel:
                 self._book(book, key=event.data.get("key"))["state"] = state
                 if state in FINAL_BOOK_STATES:
                     self._stop_chapters(book)
+                if state == "cancelled":
+                    # A book a person cancelled did not fail: its failures no longer wait for a repair.
+                    self.wanted_retries.pop(book, None)
+                    for item in self.failures:
+                        if item["scope"].get("book") == book and item.get("state", "failed") in ("failed", "retrying"):
+                            item["state"] = "cancelled"
                 if state == "failed":
                     self._book_failure(book, event.data.get("key"), retry=event.data.get("retry"),
                                        error=event.data.get("error"))
@@ -368,8 +378,12 @@ class RunModel:
                     self.holds[book] = event.data["release"]
                     self.hold_failed[book] = event.data.get("failed") or 0
             elif event.kind == ADDER:
-                add = (event.data or {}).get("add")
+                data = event.data or {}
+                add = data.get("add")
                 self.add_book = add if callable(add) else None
+                handlers = (data.get("cancel"), data.get("refresh")) if callable(add) else (None, None)
+                self.cancel_book_handler, self.refresh_book_handler = (
+                    handler if callable(handler) else None for handler in handlers)
             elif event.kind == PROGRESS:
                 self.progress = dict(event.data or {})
             elif event.kind == FINISHED:
@@ -493,13 +507,13 @@ class RunModel:
             self.error = error
             self.finished_at = self._clock()
             self.rows.clear()
-            self.add_book = None
+            self.add_book = self.cancel_book_handler = self.refresh_book_handler = None
             self._stop_chapters()
             if interrupted or exit_code == 130:
                 self.state = "interrupted"
                 # Whatever had not finished was stopped by the person, not failed.
                 for state in self.book_states.values():
-                    if state["state"] not in ("done", "failed"):
+                    if state["state"] not in ("done", "failed", "cancelled"):
                         state["state"] = "stopped"
             elif exit_code == 0 and error is None and not self.current_failures():
                 self.state = "finished"
@@ -539,12 +553,13 @@ class RunModel:
             self.progress = None
             self.holds.clear()
             self.hold_failed.clear()
-            self.add_book = None
+            self.add_book = self.cancel_book_handler = self.refresh_book_handler = None
             self.wanted_retries.clear()
             self.rebuild_handlers.clear()
             self.pending_rebuilds.clear()
+            # A finished book, or one a person cancelled, is not part of the resumed run.
             self.book_states = {book: dict(state, state="queued") for book, state in self.book_states.items()
-                                if state["state"] != "done"}
+                                if state["state"] not in ("done", "cancelled")}
             for book, plan in self.chapter_plans.items():
                 if book in self.book_states:
                     for entry in plan.values():
@@ -782,15 +797,64 @@ class RunModel:
         self.changed.set()
         return results
 
+    def change_book(self, book, action):
+        """Cancel (``"cancel"``) or refresh (``"refresh"``) one book of the running queue: ``(accepted, message)``.
+
+        Cancel: a waiting book leaves the queue; one being prepared or
+        rendered stops at safe boundaries (only its own work; its accepted
+        work is kept); a failed one no longer counts as a failure. Refresh:
+        the book is read again (analysis, voices, notes) and renders in its
+        place, stopping first when it is rendering. Never raises.
+        """
+        handler = {"cancel": self.cancel_book_handler, "refresh": self.refresh_book_handler}.get(action)
+        if book is None:
+            return False, "Highlight a book first"
+        if not callable(handler):
+            return False, ("Books can be cancelled or refreshed while a render on this computer's worker pool "
+                           "runs" if self.running else "This render has ended; R runs it again")
+        with self._lock:
+            state = self.book_states.get(book) or {}
+            before = state.get("state")
+            key = state.get("key") or book
+        if before in _STOPPING_BOOK.values():
+            return False, f"{book} is already stopping"
+        try:
+            accepted, message = handler(str(key))
+        except Exception as error:  # noqa: BLE001 - a person's request must never stop the render
+            accepted, message = False, f"{type(error).__name__}: {error}"
+        if accepted:
+            with self._lock:
+                current = self.book_states.get(book)
+                if current is not None and current["state"] in ("preparing", "rendering", "assembling", None):
+                    current["state"] = _STOPPING_BOOK[action]
+                if action == "refresh":
+                    # Its failures are being worked on again, as with a retry.
+                    for item in self.failures:
+                        if item["scope"].get("book") == book and item.get("state", "failed") == "failed":
+                            item["state"] = "retrying"
+        self.changed.set()
+        return bool(accepted), str(message)
+
+    def cancel_book(self, book):
+        return self.change_book(book, "cancel")
+
+    def refresh_book(self, book):
+        return self.change_book(book, "refresh")
+
+    @property
+    def changes_books(self):
+        """Whether the running queue takes book cancels and refreshes now."""
+        return callable(self.cancel_book_handler)
+
     def dismiss_done(self):
-        """Clear every finished book from the lists (its audiobook stays); returns their names.
+        """Clear every finished (or cancelled) book from the lists (its audiobook stays); returns their names.
 
         Its chapters, rejected takes and past failures leave the screen with
         it; the log keeps its messages. Adding the book again lists it anew.
         """
         with self._lock:
             done = [book for book, state in self.book_states.items()
-                    if book is not None and state["state"] == "done"]
+                    if book is not None and state["state"] in ("done", "cancelled")]
             gone = set(done)
             for book in done:
                 for table in (self.book_states, self.chapter_plans, self._hidden, self.books, self.completed,
@@ -1096,7 +1160,8 @@ class RunModel:
         level, text = self.health(now)
         books = len(states)
         book_detail = ", ".join(f"{states.count(name)} {name}" for name in
-                                ("rendering", "assembling", "preparing", "queued", "done", "stopped", "failed")
+                                ("rendering", "assembling", "preparing", "queued", "cancelling", "refreshing",
+                                 "done", "stopped", "cancelled", "failed")
                                 if states.count(name))
         if self.dismissed:
             book_detail = ", ".join(part for part in (book_detail, f"{self.dismissed} dismissed") if part)

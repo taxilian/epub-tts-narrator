@@ -422,7 +422,9 @@ def _resume_books(argv, books):
     options = [token for token in argv[1:] if token.startswith("-") or Path(token) not in paths]
 
     def resume(model, chosen=None):
-        names = set(chosen or [name for name, state in model.book_states.items() if state["state"] != "done"])
+        # A finished book, or one a person cancelled, is not run again.
+        names = set(chosen or [name for name, state in model.book_states.items()
+                               if state["state"] not in ("done", "cancelled")])
         listed = [str(state.get("key") or name) for name, state in model.book_states.items() if name in names]
         selected = list(dict.fromkeys([*(str(book) for book in books if Path(book).name in names), *listed]))
         if not selected or [Path(book) for book in selected] == [Path(book) for book in books]:

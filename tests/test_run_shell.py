@@ -603,6 +603,39 @@ class MoreBooksModelTests(unittest.TestCase):
         self.assertFalse(self.model.idle())
         self.assertIn("waiting for retries", self.model.summary())
 
+    def test_books_are_cancelled_or_refreshed_through_the_queue_and_a_cancelled_one_is_no_failure(self):
+        calls = []
+
+        def handler(action):
+            return lambda book: (calls.append((action, book)), (book != "/b/done", f"{action} {book}"))[1]
+        self.assertEqual(self.model.change_book("live", "cancel"),
+                         (False, "Books can be cancelled or refreshed while a render on this computer's worker "
+                                 "pool runs"))
+        self.board.book_adder(lambda path: (True, ""), cancel=handler("cancel"), refresh=handler("refresh"))
+        self.assertTrue(self.model.changes_books)
+        for book, state in (("/b/live", "rendering"), ("/b/failed", "failed"), ("/b/done", "done")):
+            self.board.book_state(book, state)
+        self.bus.publish("failure", "skipped", scope={"book": "failed", "chapter": 2},
+                         data={"record": {"number": 2}})
+        self.assertEqual(self.model.cancel_book("live"), (True, "cancel /b/live"))  # the queue gets its path
+        self.assertEqual(self.model.book_states["live"]["state"], "cancelling")
+        self.assertEqual(self.model.cancel_book("live"), (False, "live is already stopping"))
+        self.board.book_state("/b/live", "cancelled")
+        self.assertEqual(self.model.book_states["live"]["state"], "cancelled")
+        self.assertEqual(self.model.refresh_book("done"), (False, "refresh /b/done"))  # the queue's refusal
+        self.assertTrue(any(item["scope"].get("book") == "failed" for item in self.model.current_failures()))
+        self.assertEqual(self.model.cancel_book("failed"), (True, "cancel /b/failed"))
+        self.board.book_state("/b/failed", "cancelled")
+        self.assertFalse(any(item["scope"].get("book") == "failed" for item in self.model.current_failures()))
+        self.assertIn("2 cancelled", self.model.glance()["Books"][1])
+        self.assertEqual(sorted(self.model.dismiss_done()), ["done", "failed", "live"])
+        self.assertEqual(calls, [("cancel", "/b/live"), ("refresh", "/b/done"), ("cancel", "/b/failed")])
+        self.board.book_adder(None)  # the ended queue takes no changes
+        self.assertFalse(self.model.changes_books)
+        self.assertEqual(self.model.change_book("x", "refresh")[0], False)
+        self.model.finish(0)
+        self.assertEqual(self.model.state, "finished")  # cancelled books never make the run fail
+
     def test_dismissing_clears_only_finished_books_from_every_list(self):
         for book, state in (("/b/done", "done"), ("/b/failed", "failed"), ("/b/live", "rendering")):
             self.board.book_state(book, state)
@@ -791,6 +824,66 @@ class RunShellScreenTests(unittest.IsolatedAsyncioTestCase):
             await self.wait_for(pilot, lambda: not app.is_running)
         self.assertTrue(closed.is_set())
         self.assertEqual(app.result, 0)
+
+    async def test_c_cancels_and_u_refreshes_the_highlighted_book_after_asking(self):
+        changes, closed = [], threading.Event()
+        notify_box = []
+
+        def change(action):
+            def handler(book):
+                changes.append((action, book))
+                if action == "cancel":
+                    progress.report_book_state(notify_box[0], book, "cancelled")
+                return True, f"{action} {Path(book).name}"
+            return handler
+
+        def command():
+            with live_board(print) as notify:
+                notify_box.append(notify)
+                progress.report_book_adder(notify, lambda path: (True, ""), cancel=change("cancel"),
+                                           refresh=change("refresh"))
+                progress.report_book_state(notify, "/books/first", "rendering")
+                progress.report_book_state(notify, "/books/second", "queued")
+                closed.wait(10)
+                progress.report_book_adder(notify, None)
+            return 0
+
+        app = self.make_app(command)
+        from epub_tts_narrator.tui_widgets import ConfirmScreen, KeysScreen
+        async with app.run_test(size=(150, 40)) as pilot:
+            await self.wait_for(pilot, lambda: self.model.changes_books and len(self.model.book_states) == 2)
+            await pilot.pause(0.6)  # the books table is drawn
+            books = app.query_one("#books")
+            books.focus()
+            await pilot.press("home")
+            await pilot.press("C")
+            self.assertIsInstance(app.screen, ConfirmScreen)
+            self.assertTrue(app.screen.danger)
+            self.assertIn("other books carry on", app.screen.message)
+            await pilot.press("escape")  # keeps it
+            self.assertEqual(changes, [])
+            await pilot.press("U")  # a rendering book stops first: asks
+            self.assertIsInstance(app.screen, ConfirmScreen)
+            await pilot.press("y")
+            await self.wait_for(pilot, lambda: changes)
+            self.assertEqual(changes, [("refresh", "/books/first")])
+            await pilot.press("down")
+            await pilot.press("C")
+            self.assertIn("It has not started", app.screen.message)
+            await pilot.press("y")
+            await self.wait_for(pilot, lambda: len(changes) == 2)
+            self.assertEqual(changes[1], ("cancel", "/books/second"))
+            await self.wait_for(pilot, lambda: self.model.book_states["second"]["state"] == "cancelled")
+            await pilot.press("C")  # already cancelled: says so, asks nothing
+            self.assertNotIsInstance(app.screen, ConfirmScreen)
+            await pilot.press("question_mark")
+            self.assertIsInstance(app.screen, KeysScreen)
+            await pilot.press("escape")
+            closed.set()
+            await self.wait_for(pilot, lambda: not self.model.running)
+        self.assertEqual(len(changes), 2)
+        keys = {binding.key: binding.description for binding in app.BINDINGS}
+        self.assertEqual((keys["C"], keys["U"]), ("Cancel book", "Refresh book"))
 
     async def test_p_pauses_new_requests_until_pressed_again(self):
         from unittest import mock

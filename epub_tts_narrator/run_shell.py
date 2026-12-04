@@ -197,8 +197,14 @@ class RunApp(VimKeysMixin, CapturePrintMixin, App):
                                                  "completed work is reused"),
         Binding("a", "add_book", "Add book", tooltip="Add another analyzed book to this render: it joins the end "
                                                      "of the queue and starts when there is room"),
-        Binding("X", "dismiss_done", "Dismiss done", tooltip="Clear the finished books from the lists (their "
-                                                             "audiobooks stay; a adds one back)"),
+        Binding("C", "cancel_book", "Cancel book", tooltip="Cancel the highlighted book (Summary or Chapters; asks "
+                "first): a waiting one leaves the queue, a rendering one stops at safe boundaries with its accepted "
+                "work kept, a failed one no longer counts as a failure; the other books carry on"),
+        Binding("U", "refresh_book", "Refresh book", tooltip="Read the highlighted book again (its analysis, voices "
+                "and notes) and render it in its place; a rendering one stops first (asks); completed work is "
+                "reused"),
+        Binding("X", "dismiss_done", "Dismiss done", tooltip="Clear the finished and cancelled books from the lists "
+                                                             "(their audiobooks stay; a adds one back)"),
         Binding("o", "switch_node", "Node on/off", tooltip="Turn a speech node off (its takes finish; the local "
                 "one then shuts down and frees its memory) or back on"),
         Binding("p", "pause", "Pause", tooltip="Pause or resume: no new speech or model request starts while "
@@ -1304,6 +1310,76 @@ class RunApp(VimKeysMixin, CapturePrintMixin, App):
             except RuntimeError:
                 return
 
+    def _target_book(self):
+        """``(book, state, why_not)``: the book highlighted in Summary, or the highlighted chapter's in Chapters."""
+        tab = self.query_one("#tabs", TabbedContent).active
+        book = None
+        if tab == "summary":
+            key = highlighted_key(self.query_one("#books", DataTable))
+            book = None if key in (None, "None") else key
+        elif tab == "chapters":
+            key = highlighted_key(self.query_one("#rows", DataTable))
+            chapter = next((item for row_key, item in self.model.visible_chapters() if row_key == key), None)
+            book = chapter["book"] if chapter is not None else None
+        else:
+            return None, None, "Highlight a book in Summary (1) or one of its chapters in Chapters (2) first."
+        if book is None:
+            return None, None, "Highlight a book first."
+        state = (self.model.book_states.get(book) or {}).get("state")
+        return book, state, None
+
+    def _change_book(self, book, action):
+        def work():
+            accepted, message = self.model.change_book(book, action)
+            try:
+                self.call_from_thread(self.notify, message, severity="information" if accepted else "warning",
+                                      timeout=8)
+            except RuntimeError:
+                return
+        self.run_worker(work, thread=True, group="change-book")
+
+    def action_cancel_book(self):
+        book, state, why_not = self._target_book()
+        if why_not is None and not self.model.changes_books:
+            why_not = ("Books can be cancelled while a render on this computer's worker pool runs"
+                       if self.model.running else "This render has ended; nothing is rendering to cancel")
+        if why_not is None and state in ("done", "cancelled", "stopped", "cancelling", "refreshing"):
+            why_not = {"done": f"{book} has already finished", "cancelled": f"{book} is already cancelled",
+                       "stopped": f"{book} has already stopped"}.get(state, f"{book} is already stopping")
+        if why_not is not None:
+            self.notify(why_not, severity="warning", timeout=8)
+            return
+        if state == "queued":
+            message = f"Take {book} out of this render? It has not started, so nothing is lost; a adds it back."
+        elif state == "failed":
+            message = (f"Cancel {book}? It stays as it is (its accepted work is kept) and no longer counts as a "
+                       "failure of this render.")
+        else:
+            message = (f"Cancel {book}? It stops at safe boundaries: its takes in progress finish and are saved, "
+                       "and its accepted work is kept for a later render. The other books carry on.")
+        self.push_screen(ConfirmScreen(message, title=f"Cancel {book}?", danger=True, yes="Cancel book",
+                                       no="Keep it"),
+                         lambda yes: yes and self._change_book(book, "cancel"))
+
+    def action_refresh_book(self):
+        book, state, why_not = self._target_book()
+        if why_not is None and not self.model.changes_books:
+            why_not = ("Books can be refreshed while a render on this computer's worker pool runs"
+                       if self.model.running else "This render has ended; R runs it again")
+        if why_not is None and state in ("cancelling", "refreshing"):
+            why_not = f"{book} is already stopping"
+        if why_not is not None:
+            self.notify(why_not, severity="warning", timeout=8)
+            return
+        if state in ("preparing", "rendering", "assembling", None):
+            self.push_screen(ConfirmScreen(
+                f"Refresh {book}? It stops at safe boundaries (its takes in progress finish and are saved), then "
+                "reads its analysis, voices and notes again and starts over in its place; completed work is "
+                "reused. The other books carry on.", title=f"Refresh {book}?", danger=True, yes="Refresh"),
+                lambda yes: yes and self._change_book(book, "refresh"))
+            return
+        self._change_book(book, "refresh")
+
     def action_dismiss_done(self):
         done = self.model.dismiss_done()
         if not done:
@@ -1601,7 +1677,8 @@ STAGE_NAMES = {"synthesis": "Generating speech", "synthesis_slot": "Waiting for 
                "preparation": "Preparing audio", "admission": "Waiting to start",
                "review_coordination": "Review coordination", "model_thread": "Model thread"}
 BOOK_STYLES = {"rendering": "bold cyan", "assembling": "cyan", "preparing": "cyan", "queued": "dim",
-               "done": "green", "failed": "bold red", "stopped": "yellow"}
+               "done": "green", "failed": "bold red", "stopped": "yellow", "cancelling": "yellow",
+               "refreshing": "yellow", "cancelled": "dim yellow"}
 
 
 CHAPTER_STYLES = {"rendering": "bold cyan", "assembling": "cyan", "retrying": "bold yellow", "queued": "",

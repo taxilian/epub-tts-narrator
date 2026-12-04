@@ -323,9 +323,13 @@ class BusBoard(TerminalBoard):
         self.bus.publish("hold", scope={"book": book} if book else {},
                          data={"release": release, "failed": failed})
 
-    def book_adder(self, add):
-        """``add(path)`` puts one more book at the end of the running queue; ``None`` once it takes no more."""
-        self.bus.publish("adder", data={"add": add})
+    def book_adder(self, add, *, cancel=None, refresh=None):
+        """``add(path)`` puts one more book at the end of the running queue; ``None`` once it takes no more.
+
+        ``cancel(book)`` takes a book out of it and ``refresh(book)`` reads a
+        book again in its place, each ``-> (accepted, message)``.
+        """
+        self.bus.publish("adder", data={"add": add, "cancel": cancel, "refresh": refresh})
 
     def close(self):
         self._closed = True
@@ -524,13 +528,20 @@ def report_retry_hold(notify, release, failed):
         _board_of(notify).retry_hold(release, failed)
 
 
-def report_book_adder(notify, add):
-    """Let a run shell add books to this render queue (``add(path) -> (accepted, message)``); ``None`` ends it."""
+def report_book_adder(notify, add, *, cancel=None, refresh=None):
+    """Let a run shell add, cancel and refresh books of this render queue; ``add=None`` ends all three.
+
+    Each callable answers ``(accepted, message)``: ``add(path)``,
+    ``cancel(book)``, ``refresh(book)`` (``book``: its folder name or path).
+    """
     if offers_chapter_retries(notify):
         board = _board_of(notify)
         adder = getattr(board, "book_adder", None) or getattr(getattr(board, "board", None), "book_adder", None)
         if callable(adder):
-            adder(add)
+            if add is None:
+                adder(None)
+            else:
+                adder(add, cancel=cancel, refresh=refresh)
 
 
 def report_book_outcome(notify, key, succeeded):
