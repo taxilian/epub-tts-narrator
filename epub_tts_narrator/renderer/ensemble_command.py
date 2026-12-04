@@ -9,7 +9,8 @@ publication can refuse a book that changed meanwhile (manifest receipts):
   total count a person chose (2–8; the default is ``group_setup.suggested_voices``,
   for a pool the most separate speakers one chapter names), filled by named
   characters' voices the person picked, then by pool voices
-  (``group_setup.with_ensemble``). Pool voices already in the ensemble are kept
+  (``group_setup.with_ensemble``). Named characters filling every voice are
+  the whole group (the four crones): the group's own voice is then not heard. Pool voices already in the ensemble are kept
   in order; new ones get stable IDs and a description that is the group's with
   one varied trait each, so each is designed separately (never cloned) and a
   person can edit it in casting.
@@ -26,7 +27,7 @@ from dataclasses import dataclass
 import hashlib
 from pathlib import Path
 
-from ..ensembles import MAX_VOICES, MODES, RECIPES, ensemble
+from ..ensembles import MAX_VOICES, MODES, RECIPES, ensemble, voice_count
 from ..group_setup import suggested_voices, with_ensemble
 
 @dataclass
@@ -93,8 +94,9 @@ def view(bundle, voice_id):
     named = {item["voice_id"]: item["name"] for item in cast["characters"]
              if item["voice_id"] != voice_id and not voices.get(item["voice_id"], {}).get("ensemble")}
     members = list((chosen or {}).get("members", []))
-    default = 1 + len(members) if chosen and members else (suggested_voices(bundle, character) if group else 3)
+    default = voice_count(voices.get(voice_id)) if chosen and members else (suggested_voices(bundle, character) if group else 3)
     return {"name": character["name"], "group": deepcopy(group), "ensemble": deepcopy(chosen),
+            "ensemble_voices": voice_count(voices.get(voice_id)) if chosen else None,
             "voices": max(2, min(MAX_VOICES, default)),
             "mode": (chosen or {}).get("mode") or (group or {}).get("proposed_mode") or "unison",
             "mix": (chosen or {}).get("mix"),
@@ -113,8 +115,9 @@ def plan_ensemble(bundle, voice_id, *, voices, mode, mix=None, named=()):
     if type(voices) is not int or not 2 <= voices <= MAX_VOICES:
         raise ValueError(f"An ensemble has 2 to {MAX_VOICES} voices, its lead included")
     named = list(dict.fromkeys(named))
-    if len(named) + 1 > voices:
-        raise ValueError("More named characters were chosen than the ensemble has voices")
+    if len(named) > voices:
+        raise ValueError(f"{len(named)} characters were chosen for {voices} voices: choose at most {voices}, or "
+                         "more voices")
     path, document, receipt = _load(bundle)
     character = _group(document, voice_id)
     _refuse_earlier(bundle, character)
@@ -124,8 +127,11 @@ def plan_ensemble(bundle, voice_id, *, voices, mode, mix=None, named=()):
         if owner is None or member == voice_id or "ensemble" in by_id.get(member, {}):
             raise ValueError(f"{member} is not another individual character's voice")
     candidate, added = with_ensemble(document, voice_id, voices=voices, mode=mode, mix=mix, named=named)
-    pool = voices - 1 - len(named)
-    summary = (f"{character['name']}: {voices} voices ({len(named)} named, {pool} pool), {mode}"
+    if len(named) == voices:
+        made = "the characters you chose; its own voice is not heard"
+    else:
+        made = f"its own voice, {len(named)} named, {voices - 1 - len(named)} new"
+    summary = (f"{character['name']}: {voices} voices ({made}), {mode}"
                + (f", mixed {mix}" if mix else ""))
     return EnsemblePlan(path, receipt, candidate, character["name"], summary, added)
 

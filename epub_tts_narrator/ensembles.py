@@ -81,9 +81,20 @@ def solo_in_earlier_books(books, fingerprint=None) -> set[str]:
 
 
 def lanes_of(voice: dict[str, Any]) -> list[str]:
-    """The ensemble's voices in lane order: the lead (the voice itself), then its members."""
+    """The ensemble's voices in lane order: the lead (the voice itself), then its members.
+
+    An ensemble with ``"lead": false`` is heard only as its members: every
+    voice is a character of the cast (the four crones), so the group's own
+    voice speaks none of its lines.
+    """
     value = ensemble(voice) or {}
-    return [voice["id"], *value.get("members", [])]
+    members = list(value.get("members", []))
+    return members if value.get("lead") is False and members else [voice["id"], *members]
+
+
+def voice_count(voice: dict[str, Any] | None) -> int:
+    """How many voices a group is heard as (1 without an ensemble)."""
+    return len(lanes_of(voice)) if voice else 1
 
 
 def pool_member(cast: dict[str, Any], voice_id: str) -> dict[str, Any] | None:
@@ -97,13 +108,13 @@ def pool_member(cast: dict[str, Any], voice_id: str) -> dict[str, Any] | None:
     voices = {voice.get("id"): voice for voice in cast.get("voices", []) if isinstance(voice, dict)}
     lead_id = (voices.get(voice_id) or {}).get("member_of")
     character = next((item for item in cast.get("characters", []) if item.get("voice_id") == lead_id), None)
-    if not lead_id or character is None:
+    if not lead_id or character is None or lead_id not in voices:
         return None
-    members = list((ensemble(voices.get(lead_id)) or {}).get("members", []))
+    lanes = lanes_of(voices[lead_id])
     return {"group": lead_id, "character": character,
-            "number": members.index(voice_id) + 2 if voice_id in members else None,
-            "voices": 1 + len(members),
-            "others": [lead_id, *[member for member in members if member != voice_id]]}
+            "number": lanes.index(voice_id) + 1 if voice_id in lanes else None,
+            "voices": len(lanes),
+            "others": [lane for lane in lanes if lane != voice_id]}
 
 
 def pool_label(cast: dict[str, Any], voice_id: str) -> str | None:
@@ -170,6 +181,10 @@ def validate_voices(check, voices: list[dict[str, Any]], voice_index: dict[str, 
                 check.error(f"{at}.members", "must be distinct voices other than the lead")
             if len(members) + 1 > MAX_VOICES:
                 check.error(f"{at}.members", f"an ensemble has at most {MAX_VOICES} voices, its lead included")
+            if "lead" in value and (value["lead"] is not False or len(members) < 2
+                                    or value.get("mode") == "single"):
+                check.error(f"{at}.lead", "may only be false, for an ensemble of two or more members that leaves "
+                            "the group's own voice out")
             if mode_ok and value["mode"] != "single" and not members:
                 check.error(f"{at}.members", "only a declined ensemble (mode single) has no further members")
             for j, member in enumerate(members):

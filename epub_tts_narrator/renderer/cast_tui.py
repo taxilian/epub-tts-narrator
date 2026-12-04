@@ -854,7 +854,7 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
             elif choice == "set":
                 proposed = (shown["group"] or {}).get("proposed_voices")
                 counts = [(count, f"{count} voices" + (" (proposed from the book)" if count == proposed else "")
-                           + (" (now)" if shown["ensemble"] and count == 1 + len(shown["ensemble"]["members"]) else ""))
+                           + (" (now)" if shown["ensemble"] and count == shown["ensemble_voices"] else ""))
                           for count in range(2, 9)]
                 self.push_screen(ChoiceScreen(f"How many voices for {shown['name']}, this one included?", counts,
                                               filterable=False, help_text="Enter chooses · Escape cancels"), counted)
@@ -886,7 +886,8 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
                 options = [(None, "None of them: new voices for the group")] + [
                     (voice_id, f"{name} ({voice_id})") for voice_id, name in shown["choosable"]]
                 self.push_screen(MultiChoiceScreen(
-                    "Which characters in the cast are among the voices? Space marks several", options,
+                    f"Which characters in the cast are among the {voices} voices? Space marks several; choosing "
+                    f"{voices} makes them the whole group, without {shown['name']}'s own voice", options,
                     selected=shown["named_members"]),
                     lambda chosen: chosen is not None and confirm(voices, mode, mix, chosen))
             if shown["named_members"]:

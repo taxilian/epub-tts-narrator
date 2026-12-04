@@ -18,6 +18,7 @@ from test_character_merge import AUDITION, build
 PARAGRAPHS = [
     [("Mara waved. ", None), ("“Hello,” ", "mara"), ("she said.", None)],
     [("“We are here,” ", "chorus"), ("they said in unison.", None)],
+    [("“Me too,” ", "jon"), ("Jon said.", None)],
 ]
 
 
@@ -26,7 +27,7 @@ class EnsembleCommandTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.path = Path(temporary.name).resolve() / "book"
-        document = build("chorus-book", "The Chorus", [("mara", "Mara", ()), ("chorus", "the chorus", ())],
+        document = build("chorus-book", "The Chorus", [("mara", "Mara", ()), ("chorus", "the chorus", ()), ("jon", "Jon", ())],
                          PARAGRAPHS)
         chorus = next(item for item in document["cast"]["characters"] if item["id"] == "chorus")
         chorus["group"] = {"size": None, "scale": "several", "members": [], "proposed_voices": 4,
@@ -40,6 +41,7 @@ class EnsembleCommandTests(unittest.TestCase):
         publish_directory(linked, fresh_registry(self.path), self.path, export_bundle)
         names = {item["name"]: item for item in linked["cast"]["characters"]}
         self.chorus, self.mara = names["the chorus"]["voice_id"], names["Mara"]["voice_id"]
+        self.jon = names["Jon"]["voice_id"]
 
     def saved(self):
         return _completed_directory(self.path)[0]
@@ -96,6 +98,28 @@ class EnsembleCommandTests(unittest.TestCase):
         self.assertEqual(members[0], self.mara)
         self.assertEqual(len(members), 2)
 
+    def test_characters_filling_every_voice_are_the_whole_group_without_its_own_voice(self):
+        plan = plan_ensemble(load_bundle(self.path), self.chorus, voices=2, mode="unison", named=[self.mara, self.jon])
+        self.assertIn("its own voice is not heard", plan.summary)
+        self.assertEqual(plan.added, ())
+        apply(plan, progress=lambda _: None)
+        document = self.saved()
+        self.assertEqual(validate_document(document), [])
+        self.assertEqual(self.lead(document)["ensemble"],
+                         {"members": [self.mara, self.jon], "mode": "unison", "lead": False, "basis": "user"})
+        self.assertEqual([speaker["voice_id"] for speaker in chunk_speakers(self.group_chunk())],
+                         [self.mara, self.jon])
+        shown = view(load_bundle(self.path), self.chorus)
+        self.assertEqual((shown["voices"], shown["ensemble_voices"]), (2, 2))
+        # Asking for more voices than the named characters brings the group's own voice back.
+        apply(plan_ensemble(load_bundle(self.path), self.chorus, voices=3, mode="unison", named=[self.mara, self.jon]),
+              progress=lambda _: None)
+        self.assertEqual([speaker["voice_id"] for speaker in chunk_speakers(self.group_chunk())],
+                         [self.chorus, self.mara, self.jon])
+        with self.assertRaisesRegex(ValueError, "3 characters were chosen for 2 voices"):
+            plan_ensemble(load_bundle(self.path), self.chorus, voices=2, mode="unison",
+                          named=[self.mara, self.jon, self.chorus])
+
     def test_declining_keeps_the_groups_own_voice_and_is_remembered(self):
         apply(plan_ensemble(load_bundle(self.path), self.chorus, voices=4, mode="unison"), progress=lambda _: None)
         apply(plan_decline(load_bundle(self.path), self.chorus), progress=lambda _: None)
@@ -145,7 +169,7 @@ class EnsembleSeriesTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         root = Path(temporary.name).resolve()
         first = root / "book-1"
-        document = build("chorus-1", "The Chorus", [("mara", "Mara", ()), ("chorus", "the chorus", ())], PARAGRAPHS)
+        document = build("chorus-1", "The Chorus", [("mara", "Mara", ()), ("chorus", "the chorus", ()), ("jon", "Jon", ())], PARAGRAPHS)
         linked = link_analysis(document, fresh_registry(first))
         linked["provenance"]["voice_samples"] = {
             "version": 1, "source_fingerprint": fingerprint(linked["source"]),

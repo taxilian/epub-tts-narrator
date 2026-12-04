@@ -27,7 +27,7 @@ import hashlib
 from pathlib import Path
 import sys
 
-from .ensembles import MAX_VOICES, ensemble, proposed_voices
+from .ensembles import MAX_VOICES, ensemble, proposed_voices, voice_count
 
 DEFAULT_VOICES = 3
 
@@ -83,7 +83,9 @@ def with_ensemble(document, voice_id, *, voices, mode, mix=None, named=(), basis
     ``named`` characters' voices come first, then pool voices: those the
     ensemble has now are kept in order, new ones get stable IDs and their
     group's description with one varied trait. Pool voices no longer listed
-    are removed. ``added`` are the new pool voices' IDs.
+    are removed. ``added`` are the new pool voices' IDs. When the named
+    characters fill every voice (``voices`` of them), they are the whole group
+    (``"lead": false``): the group's own voice is not heard.
     """
     candidate = deepcopy(document)
     voices_list = candidate["cast"]["voices"]
@@ -93,7 +95,9 @@ def with_ensemble(document, voice_id, *, voices, mode, mix=None, named=(), basis
     current = [member for member in (ensemble(lead) or {}).get("members", [])
                if by_id.get(member, {}).get("member_of") == voice_id]
     members, pool, number = list(named), [], 2
-    while len(members) + len(pool) + 1 < voices:
+    # Named characters filling every voice are the whole group: its own voice speaks none of its lines.
+    heard_lead = len(members) < voices or len(members) < 2
+    while heard_lead and len(members) + len(pool) + 1 < voices:
         if current:
             pool.append((current.pop(0), None))
             continue
@@ -104,6 +108,8 @@ def with_ensemble(document, voice_id, *, voices, mode, mix=None, named=(), basis
         variation = VARIATIONS[len(pool) % len(VARIATIONS)]
         pool.append((member, f"{lead['description'].rstrip('. ')}. Another of {character['name']}: {variation}."))
     record = {"members": [*members, *(member for member, _ in pool)], "mode": mode, "basis": basis}
+    if not heard_lead:
+        record["lead"] = False
     if mix is not None:
         record["mix"] = mix
     lead["ensemble"] = record
@@ -150,8 +156,8 @@ def _broken(document, character, voice):
         return "another character's voice among its pool voices"
     if chosen.get("mode") != mode:
         return f"{chosen.get('mode')} instead of {mode}"
-    if 1 + len(members) != voices:
-        return f"{1 + len(members)} voices instead of {voices}"
+    if voice_count(voice) != voices:
+        return f"{voice_count(voice)} voices instead of {voices}"
     return None
 
 

@@ -330,7 +330,7 @@ def collective_summary(bundle, chapters):
     A proposal never blocks a render: its lines are spoken by the group's own
     voice, as before, until a person casts its ensemble in the cast screen.
     """
-    from ..ensembles import ensemble
+    from ..ensembles import ensemble, voice_count
     voices = {voice["id"]: voice for voice in bundle["cast"].get("voices", [])}
     speaking = {chunk["segment"].get("voice_id") for chapter in chapters for chunk in chapter["chunks"]}
     lanes = sum(len(chunk["ensemble"]["performers"]) for chapter in chapters for chunk in chapter["chunks"]
@@ -342,7 +342,7 @@ def collective_summary(bundle, chapters):
             continue
         chosen = ensemble(voices.get(voice_id))
         if chosen is not None:
-            cast.append({"name": character["name"], "mode": chosen["mode"], "voices": 1 + len(chosen["members"])})
+            cast.append({"name": character["name"], "mode": chosen["mode"], "voices": voice_count(voices.get(voice_id))})
         elif isinstance(character.get("group"), dict):
             proposed.append({"name": character["name"], "proposed_voices": character["group"].get("proposed_voices"),
                              "proposed_mode": character["group"].get("proposed_mode")})

@@ -282,6 +282,12 @@ MODE_WORDS = {
 }
 
 
+def _count(row, chosen):
+    """How many voices a set-up group is heard as."""
+    from ..ensembles import voice_count
+    return voice_count({"id": row.get("voice_id") or row.get("id"), "ensemble": chosen})
+
+
 def group_note(row, rows_by_id):
     """The list's short note for a group: its voices once set up, else that it is proposed (C sets it up)."""
     chosen, group = row.get("ensemble"), row.get("group")
@@ -291,7 +297,7 @@ def group_note(row, rows_by_id):
     if chosen:
         if chosen.get("mode") == "single":
             return ""
-        return f"group of {1 + len(chosen.get('members', []))} voices, {chosen.get('mode')}"
+        return f"group of {_count(row, chosen)} voices, {chosen.get('mode')}"
     if group:
         count = group.get("proposed_voices")
         return f"proposed group{f' of {count}' if count else ''}: C sets up its voices"
@@ -311,7 +317,8 @@ def ensemble_text(row, rows_by_id):
         names = [label(rows_by_id[member]) if member in rows_by_id else member for member in chosen["members"]]
         mix = f", mixed {chosen['mix']}" if chosen.get("mix") else ""
         by = " (set up by the analysis; C changes it or keeps it as one voice)" if chosen.get("basis") == "analysis" else ""
-        return (f"{1 + len(chosen['members'])} voices, {MODE_WORDS[chosen['mode']]}{mix}: this voice, "
+        own = "" if chosen.get("lead") is False else "this voice, "
+        return (f"{_count(row, chosen)} voices, {MODE_WORDS[chosen['mode']]}{mix}: {own}"
                 + ", ".join(names) + by)
     if group:
         quote = next((item["quote"] for item in group.get("evidence", [])), "")
