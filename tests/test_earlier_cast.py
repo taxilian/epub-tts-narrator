@@ -82,3 +82,48 @@ class EarlierCastTests(EarlierBooks, unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ReviewSpeakersTests(EarlierBooks, unittest.TestCase):
+    """review-ui offers earlier books' characters as speakers; saving takes the chosen one in."""
+
+    def test_a_line_given_to_an_earlier_books_character_takes_it_in_on_save(self):
+        from epub_tts_narrator.analysis_revision import related_directories
+        from epub_tts_narrator.review_tui import ReviewApp
+        document = _completed_directory(self.second)[0]
+        app = ReviewApp(self.second, document, revise_directories=revise_directories,
+                        related_directories=related_directories, player=object())
+        line = next(segment for segment in document["segments"] if segment.get("voice_id") == self.pair)
+        app.focus(segment_id=line["id"])
+        options, _ = app.speaker_choices()
+        labels = {label: role_id for role_id, label, _ in options}
+        self.assertIn("Mara (from The Crones)", labels)
+        self.assertTrue(app.set_speakers([labels["Mara (from The Crones)"]]))
+        self.assertIn("Joins this book's cast when you save", app.notice)
+        self.assertEqual(app.speaker_label(labels["Mara (from The Crones)"]), "Mara (from The Crones)")
+        self.assertTrue(app.save(), app.notice)
+        saved = _completed_directory(self.second)[0]
+        self.assertEqual(validate_document(saved), [])
+        self.assertIn("Mara", [item["name"] for item in saved["cast"]["characters"]])
+        self.assertNotIn("Jon", [item["name"] for item in saved["cast"]["characters"]], "only the one used")
+        spoken = next(segment for segment in saved["segments"] if segment["id"] == line["id"])
+        self.assertEqual(spoken["voice_id"], self.earlier["Mara"]["voice_id"])
+        options, _ = app.speaker_choices()
+        self.assertIn("Jon (from The Crones)", [label for _, label, _ in options])
+        self.assertNotIn("Mara (from The Crones)", [label for _, label, _ in options])
+
+    def test_a_choice_changed_back_before_saving_takes_nobody_in(self):
+        from epub_tts_narrator.analysis_revision import related_directories
+        from epub_tts_narrator.review_tui import ReviewApp
+        document = _completed_directory(self.second)[0]
+        app = ReviewApp(self.second, document, revise_directories=revise_directories,
+                        related_directories=related_directories, player=object())
+        line = next(segment for segment in document["segments"] if segment.get("voice_id") == self.pair)
+        app.focus(segment_id=line["id"])
+        options, _ = app.speaker_choices()
+        labels = {label: role_id for role_id, label, _ in options}
+        app.set_speakers([labels["Jon (from The Crones)"]])
+        app.set_speakers([line["role_id"]])
+        app.save()
+        self.assertEqual([item["name"] for item in _completed_directory(self.second)[0]["cast"]["characters"]],
+                         ["the pair"])

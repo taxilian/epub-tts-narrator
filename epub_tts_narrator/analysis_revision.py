@@ -457,9 +457,18 @@ def _revise_directories(revisions, *, directories=None, expected_manifest_hashes
                                  f"again: {path}")
         candidate = revisions.get(path, document)
         if scope == "attribution":
-            if (candidate["source"] != document["source"] or candidate["cast"] != document["cast"]
-                    or candidate["provenance"].get("series") != document["provenance"].get("series")):
+            # A line given to a character only earlier books have takes that book's records in.
+            from .earlier_cast import validate_taken_in
+            trimmed, added_voices = (validate_taken_in(document, candidate, registry) if path in revisions
+                                     else (candidate, []))
+            if (trimmed["source"] != document["source"] or trimmed["cast"] != document["cast"]
+                    or trimmed["provenance"].get("series") != document["provenance"].get("series")):
                 raise ValueError("Speaker revisions must preserve source, cast, and series identities")
+            if added_voices:
+                if reason := _render_active(path):
+                    raise BookBusy("A character from an earlier book joins the cast only while the book is not "
+                                   f"rendering; finish the render first: {path} ({reason})")
+                _rebind_auditions(path, document, candidate, added_voices, sidecars, names, original_hashes)
         elif scope == "source-edit":
             if path in revisions:
                 if (candidate["source"].get("book") != document["source"].get("book")

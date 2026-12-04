@@ -120,10 +120,41 @@ class ReviewApp:
         self.search_start: int | None = None
         self._sync_toc_selection()
         self.page_size = 10
+        self._cast_labels(document)
+        # Characters only earlier books of the series have: offered as speakers too, and taken into the book
+        # with that book's records when a saved edit gives one a line (``earlier_cast``).
+        self.taken = {}
+        self.earlier = self._earlier_choices()
+
+    def _cast_labels(self, document):
         self.roles = {role["id"]: role for role in document["cast"]["roles"]}
         self.labels = _role_labels(document["cast"]["roles"],
                                    {row["id"]: row for row in document["cast"]["characters"]},
                                    document["source"]["book"], document["cast"]["voices"])
+
+    def _earlier_choices(self):
+        from .earlier_cast import earlier_choices
+        try:
+            registry = _completed_directory(self.directory)[1]
+        except (OSError, ValueError, KeyError):
+            return {}
+        return {records["role"]["id"]: records for records in earlier_choices(self.document, registry)}
+
+    def _take(self, role_id):
+        """Bring an earlier book's character into this review (saved with the edit that uses it)."""
+        from .earlier_cast import label as earlier_label
+        records = self.earlier[role_id]
+        self.taken[role_id] = records
+        self.roles[role_id] = records["role"]
+        self.labels[role_id] = earlier_label(records)
+
+    def _with_taken(self, document, edits):
+        """``document`` with the taken-in characters ``edits`` give lines to."""
+        from .earlier_cast import take_in
+        used = {role_id for segment in edits.values()
+                for role_id in [segment.get("role_id"),
+                                *(speaker.get("role_id") for speaker in segment.get("simultaneous_speakers", []))]}
+        return take_in(document, [records for role_id, records in self.taken.items() if role_id in used])
 
     def _manifest_hashes(self):
         return {str(path): hashlib.sha256((path / "manifest.json").read_bytes()).hexdigest()
@@ -135,7 +166,9 @@ class ReviewApp:
         return digest(read_json(regular_file(self.directory / "manifest.json")))
 
     def _effective_document(self):
-        return apply_edits(self.document, self.pending) if self.pending else self.document
+        if not self.pending:
+            return self.document
+        return apply_edits(self._with_taken(self.document, self.pending), self.pending)
 
     def _load_ignored_chapters(self):
         try:
@@ -316,6 +349,8 @@ class ReviewApp:
         self.speaker_reasons = {row["role_id"]: row.get("reason", "") for row in ranked}
         ordered = list(self.speaker_candidates)
         ordered.extend(role["id"] for role in document["cast"]["roles"] if role["id"] not in ordered)
+        # Then every character only earlier books of the series have, marked with its book.
+        ordered.extend(role_id for role_id in [*self.taken, *self.earlier] if role_id not in ordered)
         self.speaker_options = [None, *ordered]
         current: list[str] = metadata(document, self.info_segment_id)["role_ids"]
         self.speaker_selected = list(current)
@@ -350,9 +385,14 @@ class ReviewApp:
     def speaker_choices(self):
         """``([(role_id or None, label, reason)], selected role IDs)`` for the focused passage, ranked."""
         self._load_speaker_options()
-        options = [(role_id, "Unresolved" if role_id is None else self.labels[role_id],
+        options = [(role_id, "Unresolved" if role_id is None else self.speaker_label(role_id),
                     self.speaker_reasons.get(role_id, "")) for role_id in self.speaker_options]
         return options, list(self.speaker_selected)
+
+    def speaker_label(self, role_id):
+        """A speaker choice's name: the cast's, or "Name (from Book)" for an earlier book's character."""
+        from .earlier_cast import label as earlier_label
+        return self.labels.get(role_id) or earlier_label(self.earlier[role_id])
 
     def role_slot(self, role_id):
         """The role's cast position, which picks its color."""
@@ -360,13 +400,21 @@ class ReviewApp:
 
     def set_speakers(self, role_ids):
         """Reassign the focused passage to existing cast members (two or more: simultaneous)."""
+        earlier = [role_id for role_id in role_ids or [] if role_id not in self.roles and role_id in self.earlier]
+        roles = {**self.roles, **{role_id: self.earlier[role_id]["role"] for role_id in earlier}}
+        labels = {**self.labels, **{role_id: self.earlier[role_id]["character"]["name"] for role_id in earlier}}
         try:
             edited = edit_speaker(self._segment(self.info_segment_id), role_ids,
-                                  self.roles, self.labels, candidates=self.speaker_candidates)
+                                  roles, labels, candidates=self.speaker_candidates)
         except ValueError as exc:
             self.notice = str(exc)
             return False
+        for role_id in earlier:
+            self._take(role_id)
         self._store_edit(edited)
+        if earlier:
+            self.notice = ("Joins this book's cast when you save: "
+                           + ", ".join(self.labels[role_id] for role_id in earlier))
         return True
 
     # Search within a chapter (vim ``/``, ``n``, ``N``): every passage stays listed --------
@@ -1045,7 +1093,7 @@ class ReviewApp:
         if not self.pending:
             self.notice = "No unsaved changes"
             return True
-        revised = apply_edits(self.document, self.pending)
+        revised = apply_edits(self._with_taken(self.document, self.pending), self.pending)
         messages = []
         try:
             result = self._revise(
@@ -1058,6 +1106,9 @@ class ReviewApp:
             return False
         self.document = revised
         self.pending.clear()
+        self._cast_labels(revised)
+        self.taken = {}
+        self.earlier = self._earlier_choices()
         self.render_index.reset()
         self.expected_manifest_hashes = self._manifest_hashes()
         self.canonical_manifest_hash = self._canonical_manifest_hash()
@@ -1446,7 +1497,7 @@ class ReviewApp:
         start = max(0, start)
         for line, role_id in enumerate(self.speaker_options[start:start + self.page_size], 3):
             index = start + line - 3
-            label = "Unresolved" if role_id is None else self.labels[role_id]
+            label = "Unresolved" if role_id is None else self.speaker_label(role_id)
             chosen = role_id in self.speaker_selected if role_id is not None else not self.speaker_selected
             reason = self.speaker_reasons.get(role_id, "")
             suffix = "  " + _flat(reason) if reason else ""
