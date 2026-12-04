@@ -87,6 +87,9 @@ def voice_status(row, active=None):
             return "failed", (regeneration.get("error") or "") + note
         return "needs regeneration", note.strip()
     selected = row.get("selected")
+    if selected is None and unheard_group(row):
+        members = len((row.get("ensemble") or {}).get("members", []))
+        return "group", f"heard as its {members} voices; its own voice is not heard, so it needs no recording"
     if selected is None:
         if row.get("candidates"):
             return "pending", f"{len(row['candidates'])} take(s), none accepted"
@@ -107,6 +110,12 @@ def voice_status(row, active=None):
     if selected.get("inherited"):
         return "inherited", f"from {row.get('accent_book') or 'an earlier book'}"
     return "accepted", ""
+
+
+def unheard_group(row):
+    """A group heard only as its members (``"lead": false``): its own voice speaks none of its lines."""
+    chosen = row.get("ensemble") or {}
+    return chosen.get("lead") is False and bool(chosen.get("members"))
 
 
 def voice_users(row, rows):
@@ -345,11 +354,13 @@ BULK_SCOPES = ("missing", "untaken", "chosen")
 def bulk_rows(rows, scope, voice_ids=()):
     """The rows a bulk generation covers: ``missing`` (no voice and no takes), ``untaken`` (no
     accepted take), or ``chosen`` (``voice_ids``, in cast order)."""
+    # A group heard only as its members needs no recording of its own.
     if scope == "missing":
         return [row for row in rows if row.get("selected") is None and not row.get("candidates")
-                and not row.get("regeneration")]
+                and not row.get("regeneration") and not unheard_group(row)]
     if scope == "untaken":
-        return [row for row in rows if row.get("selected") is None and not row.get("regeneration")]
+        return [row for row in rows if row.get("selected") is None and not row.get("regeneration")
+                and not unheard_group(row)]
     if scope == "chosen":
         wanted = set(voice_ids)
         return [row for row in rows if row["voice_id"] in wanted]
@@ -1115,6 +1126,11 @@ class CastController:
     def ensemble_plan(self, row, *, voices, mode, mix=None, named=()):
         from .ensemble_command import plan_ensemble
         return plan_ensemble(self.session.bundle, row["voice_id"], voices=voices, mode=mode, mix=mix, named=named)
+
+    def ensemble_earlier(self, row):
+        """Plan the group's setup as a person made it in an earlier book (``ensemble_command.plan_earlier_setup``)."""
+        from .ensemble_command import plan_earlier_setup
+        return plan_earlier_setup(self.session.bundle, row["voice_id"])
 
     def ensemble_decline(self, row):
         from .ensemble_command import plan_decline

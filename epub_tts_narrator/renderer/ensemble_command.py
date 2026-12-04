@@ -117,7 +117,55 @@ def view(bundle, voice_id):
             "choosable": [(voice, name) for voice, name in named.items()] + [
                 (voice, records["character"]["name"]) for voice, records in others.items()],
             "notes": {voice: note(records) for voice, records in others.items()},
-            "evidence": [item["quote"] for item in (group or {}).get("evidence", [])][:3]}
+            "evidence": [item["quote"] for item in (group or {}).get("evidence", [])][:3],
+            "earlier_setup": earlier_setup_words(bundle, character, chosen)}
+
+
+def _earlier_setup(bundle, character):
+    """``(path, document, receipt, registry, title, ensemble)`` when a person set this group up in an earlier book."""
+    from ..group_setup import earlier_setup
+    path, document, receipt, registry = _load(bundle, with_registry=True)
+    found = earlier_setup(document, registry, character) if registry else None
+    return None if found is None else (path, document, receipt, registry, *found)
+
+
+def _setup_text(record, names):
+    if record.get("mode") == "single":
+        return "one voice (the group's own)"
+    members = [names.get(member, member) for member in record.get("members", [])]
+    heard = members if record.get("lead") is False else ["its own voice", *members]
+    return (f"{len(heard)} voices, {record['mode']}" + (f", mixed {record['mix']}" if record.get("mix") else "")
+            + ": " + ", ".join(heard))
+
+
+def earlier_setup_words(bundle, character, chosen):
+    """``{"book", "text"}``: how a person set this group up in the nearest earlier book that has it, when this
+    book's setup differs (cast ``C`` offers it); else None."""
+    if not bundle.get("directory"):
+        return None
+    found = _earlier_setup(bundle, character)
+    if found is None or found[5] == chosen:
+        return None
+    registry, title, record = found[3], found[4], found[5]
+    names = {row["voice_id"]: row["name"] for book in registry["books"] for row in book["cast"]["characters"]}
+    names.update({row["voice_id"]: row["name"] for row in bundle["cast"]["characters"]})
+    return {"book": title, "text": _setup_text(record, names)}
+
+
+def plan_earlier_setup(bundle, voice_id):
+    """Set the group up as a person did in the nearest earlier book that has it (``group_setup.with_earlier_setup``):
+    its characters this book lacks are taken in, its pool voices carried, this book's unused pool voices removed."""
+    from ..group_setup import with_earlier_setup
+    path, document, receipt = _load(bundle)
+    character = _group(document, voice_id)
+    found = _earlier_setup(bundle, character)
+    if found is None:
+        raise ValueError(f"No earlier book of the series has {character['name']} set up by a person")
+    _, _, _, registry, title, record = found
+    candidate = with_earlier_setup(document, registry, character, record)
+    words = earlier_setup_words(bundle, character, None) or {"text": ""}
+    return EnsemblePlan(path, receipt, candidate, character["name"],
+                        f"{character['name']}: as in {title}, {words['text']}")
 
 
 def plan_ensemble(bundle, voice_id, *, voices, mode, mix=None, named=()):

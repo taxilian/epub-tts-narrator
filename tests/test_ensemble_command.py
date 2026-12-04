@@ -111,6 +111,13 @@ class EnsembleCommandTests(unittest.TestCase):
                          [self.mara, self.jon])
         shown = view(load_bundle(self.path), self.chorus)
         self.assertEqual((shown["voices"], shown["ensemble_voices"]), (2, 2))
+        # The group stays in the cast list (its lines are its own), needing no recording of its own.
+        from epub_tts_narrator.renderer.cast_tui_model import bulk_rows, voice_status
+        from epub_tts_narrator.renderer.casting import speaking_voices
+        self.assertIn(self.chorus, speaking_voices(load_bundle(self.path)))
+        row = {"voice_id": self.chorus, "selected": None, "ensemble": self.lead(document)["ensemble"]}
+        self.assertEqual(voice_status(row)[0], "group")
+        self.assertEqual(bulk_rows([row], "missing"), [])
         # Asking for more voices than the named characters brings the group's own voice back.
         apply(plan_ensemble(load_bundle(self.path), self.chorus, voices=3, mode="unison", named=[self.mara, self.jon]),
               progress=lambda _: None)

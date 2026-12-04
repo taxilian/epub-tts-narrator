@@ -170,8 +170,10 @@ def speaking_voices(bundle):
     for row in rows:
         performers = [row.get("voice_id"), *(speaker.get("voice_id") for speaker in row.get("simultaneous_speakers", []))]
         for voice_id in filter(None, performers):
-            # A group's line is spoken by its ensemble's voices too (``COLLECTIVE_VOICES.md``).
-            speaking.update(lanes_of(voices[voice_id]) if voice_id in voices else [voice_id])
+            # A group's line is spoken by its ensemble's voices too (``COLLECTIVE_VOICES.md``); the line is
+            # still the group's, so the group stays in the cast even when only its members are heard.
+            speaking.add(voice_id)
+            speaking.update(lanes_of(voices[voice_id]) if voice_id in voices else ())
     return speaking
 
 

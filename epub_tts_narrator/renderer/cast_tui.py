@@ -858,9 +858,13 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
         if listen:
             start = [("hear", "Listen to a line in all its voices"), ("murmur", "Listen to its murmur"),
                      ("set", "Change its voices"), ("single", "Keep it as one voice")]
+        if shown.get("earlier_setup"):
+            # How a person set this group up in an earlier book, offered first (book 4's four crones in book 5).
+            start.insert(1 if listen else 0, ("earlier", f"As in {shown['earlier_setup']['book']}: "
+                                                         f"{shown['earlier_setup']['text']}"))
         if shown.get("earlier"):
             # A character an earlier book cast in one voice keeps one voice: only undoing a setup is offered.
-            start = [choice for choice in start if choice[0] in {"hear", "murmur", "single"}]
+            start = [choice for choice in start if choice[0] in {"hear", "murmur", "single", "earlier"}]
             if not (shown["group"] or shown["ensemble"]):
                 self.notify(f"{shown['name']} is one voice in {shown['earlier']}; a character from an earlier "
                             "book of the series keeps one voice", severity="warning", timeout=10)
@@ -874,6 +878,13 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
                 return
             if choice == "own":
                 return confirm(shown["voices"], shown["mode"], shown["mix"], [])
+            if choice == "earlier":
+                plan = self._attempt(lambda: self.controller.ensemble_earlier(row))
+                if plan is not None:
+                    self._confirm(plan.summary + "\n\nSave?",
+                                  lambda: self._attempt(lambda: self.controller.save_ensemble(plan)),
+                                  title="As in an earlier book")
+                return
             if choice == "single":
                 plan = self._attempt(lambda: self.controller.ensemble_decline(row))
                 if plan is not None:

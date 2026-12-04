@@ -282,3 +282,14 @@ class EarlierBookSetupTests(unittest.TestCase):
         apply(plan_decline(load_bundle(self.second), self.crones), progress=lambda _: None)
         self.assertFalse(set_up_groups(self.second, self.config, lambda settings: None, lambda _: None))
         self.assertEqual(self.lead(self.second)["ensemble"]["mode"], "single")
+
+    def test_the_cast_screen_offers_it_and_saving_it_sets_the_group_up_the_same(self):
+        from epub_tts_narrator.renderer.ensemble_command import plan_earlier_setup
+        shown = view(load_bundle(self.second), self.crones)
+        self.assertEqual(shown["earlier_setup"], {"book": "The Crones", "text": "2 voices, unison, mixed tight: Mara, Jon"})
+        plan = plan_earlier_setup(load_bundle(self.second), self.crones)
+        self.assertEqual(plan.summary, "All Crones: as in The Crones, 2 voices, unison, mixed tight: Mara, Jon")
+        apply(plan, progress=lambda _: None)
+        self.assertEqual(self.lead(self.second)["ensemble"], self.lead(self.first)["ensemble"])
+        self.assertEqual(validate_document(_completed_directory(self.second)[0]), [])
+        self.assertIsNone(view(load_bundle(self.second), self.crones)["earlier_setup"])
