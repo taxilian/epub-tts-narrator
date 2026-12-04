@@ -83,12 +83,45 @@ def earlier_records(registry, document, character_id):
             return None
         carried = {key: deepcopy(value) for key, value in character.items() if key not in {"evidence", "series_identity"}}
         carried["evidence"] = []
-        return {"character": carried,
-                "voice": carried_voice(voice, series_id=registry["series_id"], source_fingerprint=book["source_fingerprint"]),
-                "role": {"id": role_id(character_id), "kind": "dialogue", "character_id": character_id,
-                         "voice_id": character["voice_id"], "description": f"Dialogue role for {character['name']}."},
-                "book": book["book"].get("title") or book["source_fingerprint"][:12]}
+        records = {"character": carried,
+                   "voice": carried_voice(voice, series_id=registry["series_id"], source_fingerprint=book["source_fingerprint"]),
+                   "role": {"id": role_id(character_id), "kind": "dialogue", "character_id": character_id,
+                            "voice_id": character["voice_id"], "description": f"Dialogue role for {character['name']}."},
+                   "book": book["book"].get("title") or book["source_fingerprint"][:12]}
+        group = group_records(registry, document, book, voice)
+        if group is None:
+            return None    # one of its group's voices cannot come into this book
+        if group:
+            records["group"] = group
+        return records
     return None
+
+
+def group_records(registry, document, book, voice):
+    """What a group's voice brings with it from ``book``: ``{"voices": [...], "characters": [records...]}``.
+
+    A voice set up as several voices (``ensemble``) lists members this book may lack: the group's own extra
+    (pool) voices, carried as series casting, and the characters it is heard as (``earlier_records``, each with
+    its own voice and role). ``{}`` when it brings nothing, None when a member cannot come into this book.
+    """
+    from .character_merge import carried_voice
+    from .ensembles import ensemble
+    present = {row["id"] for row in document["cast"]["voices"]}
+    voices, characters = [], []
+    for member in (ensemble(voice) or {}).get("members", []):
+        if member in present:
+            continue
+        record = next((row for row in book["cast"]["voices"] if row["id"] == member), None)
+        owner = next((row["id"] for row in book["cast"]["characters"] if row["voice_id"] == member), None)
+        if record is not None and owner is None and record.get("member_of") == voice["id"]:
+            voices.append(carried_voice(record, series_id=registry["series_id"],
+                                        source_fingerprint=book["source_fingerprint"]))
+            continue
+        taken = earlier_records(registry, document, owner) if owner is not None else None
+        if taken is None or taken["voice"]["id"] != member:
+            return None
+        characters.append(taken)
+    return {key: value for key, value in (("voices", voices), ("characters", characters)) if value}
 
 
 def _ledger(document):
@@ -319,10 +352,9 @@ def apply_answers(document, answers, *, design=lambda rows: None):
             "known_speaker", [line, *([{"block_id": block_id, "quote": quote}] if line is None
                                       or (line["block_id"], line["quote"]) != (block_id, quote) else [])],
             f"{row['name']} is named beside the line as its speaker.")
+    from .earlier_cast import append_records
     for records in roles.values():
-        cast["characters"].append(records["character"])
-        cast["voices"].append(records["voice"])
-        cast["roles"].append(records["role"])
+        append_records(cast, records)
     assigned = []
     for segment_id, (row, block_id, quote) in answers.items():
         role = roles[row["key"]]["role"]

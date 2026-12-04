@@ -7,7 +7,7 @@ book that carries the absorbed entry, shows it, and publishes it through the
 receipt-bound revision path (``analysis_revision.revise_directories`` scope
 ``character-merge``, with backups and descendant rebinding). Per-voice choices
 the absorbed voice had (sharing, traits, accent cue and assignment, clip count,
-audition script) are dropped with it; the kept entry's own choices stay. A
+audition script) are dropped with it, as are its group's own (pool) voices; the kept entry's own choices stay. A
 pending speaker-decision journal is restated for the merged cast.
 """
 
@@ -124,8 +124,12 @@ def _voice_state(store, voice_id):
 
 
 def _sidecar_changes(path, original, candidate, absorbed_voice, kept_voice):
-    """This book's per-voice files with the absorbed voice dropped: (records, dropped labels, warnings)."""
+    """This book's per-voice files with the absorbed voice (and its group's own voices) dropped:
+    (records, dropped labels, warnings)."""
     records, dropped, warnings = {}, [], []
+    # The absorbed entry's group voices leave with it (character_merge.merge_document).
+    gone = {absorbed_voice, *(voice["id"] for voice in original["cast"]["voices"]
+                              if voice.get("member_of") == absorbed_voice)}
     for name, (field_name, label) in _VOICE_SETTINGS.items():
         target = path / name
         if not _regular(target):
@@ -136,14 +140,15 @@ def _sidecar_changes(path, original, candidate, absorbed_voice, kept_voice):
             raise ValueError(f"Invalid {name}; fix or remove it before merging characters")
         rebased = {voice: value for voice, value in values.items()
                    if field_name == "clones" and isinstance(value, dict) and value.get("voice_id") == absorbed_voice}
-        if absorbed_voice in values or rebased:
+        if gone & set(values) or rebased:
             updated = deepcopy(record)
-            updated[field_name].pop(absorbed_voice, None)
+            for voice in gone:
+                updated[field_name].pop(voice, None)
             for voice, value in rebased.items():
                 # A voice a person made from the absorbed voice is made from the kept voice now.
                 updated[field_name][voice] = dict(value, voice_id=kept_voice)
             records[name] = updated
-            if absorbed_voice in values:
+            if gone & set(values):
                 dropped.append(label)
     target = path / _ALIASES
     if _regular(target):
@@ -154,8 +159,11 @@ def _sidecar_changes(path, original, candidate, absorbed_voice, kept_voice):
             raise ValueError(f"Invalid {_ALIASES}; fix or remove it before merging characters")
         updated = {}
         for source, destination in aliases.items():
-            if source == absorbed_voice:
+            if source in gone:
                 dropped.append("voice sharing")
+                continue
+            if destination in gone - {absorbed_voice}:
+                warnings.append(f"{source} used a voice of the absorbed entry's group; it goes back to its own voice")
                 continue
             if destination == absorbed_voice:
                 if source == kept_voice:
@@ -177,11 +185,11 @@ def _sidecar_changes(path, original, candidate, absorbed_voice, kept_voice):
         groups = record.get("groups") if isinstance(record, dict) else None
         if not isinstance(groups, list):
             raise ValueError(f"Invalid {_GROUPS}; fix or remove it before merging characters")
-        if any(absorbed_voice in group.get("voice_ids", []) for group in groups):
+        if any(gone & set(group.get("voice_ids", [])) for group in groups):
             updated = deepcopy(record)
             for group in updated["groups"]:
                 pairs = [(voice, name) for voice, name in zip(group["voice_ids"], group["names"])
-                         if voice != absorbed_voice]
+                         if voice not in gone]
                 group["voice_ids"], group["names"] = [voice for voice, _ in pairs], [name for _, name in pairs]
             records[_GROUPS] = updated
             dropped.append("accent group membership")
@@ -192,13 +200,15 @@ def _sidecar_changes(path, original, candidate, absorbed_voice, kept_voice):
                 and record.get("cast_fingerprint") == fingerprint(original["cast"])):
             updated = deepcopy(record)
             updated["cast_fingerprint"] = fingerprint(candidate["cast"])
-            if isinstance(updated.get("scripts"), dict) and updated["scripts"].pop(absorbed_voice, None) is not None:
-                dropped.append("audition script")
-            if isinstance(updated.get("extra_scripts"), dict):
-                updated["extra_scripts"].pop(absorbed_voice, None)
+            for voice in gone:
+                if isinstance(updated.get("scripts"), dict) and updated["scripts"].pop(voice, None) is not None:
+                    dropped.append("audition script")
+                for field in ("extra_scripts", "samples"):
+                    if isinstance(updated.get(field), dict):
+                        updated[field].pop(voice, None)
             if isinstance(updated.get("replaced_voice_ids"), list):
                 updated["replaced_voice_ids"] = [voice for voice in updated["replaced_voice_ids"]
-                                                 if voice != absorbed_voice]
+                                                 if voice not in gone]
             records[_AUDITIONS] = updated
     return records, list(dict.fromkeys(dropped)), warnings
 
@@ -261,8 +271,10 @@ def earlier_changed_voices(registry, document):
     return found
 
 
-def _earlier_records(registry, character_id):
-    """The nearest earlier book's records of ``character_id``, as a book without it takes them in."""
+def _earlier_records(registry, character_id, document):
+    """The nearest earlier book's records of ``character_id``, as ``document`` (a book without it) takes them in:
+    a group set up as several voices brings its own voices and the characters it is heard as (``group``)."""
+    from epub_tts_narrator.known_speakers import group_records
     for book in reversed(registry["books"][:-1]):
         character = next((row for row in book["cast"]["characters"] if row["id"] == character_id), None)
         if character is not None:
@@ -270,8 +282,15 @@ def _earlier_records(registry, character_id):
             carried = {key: deepcopy(value) for key, value in character.items()
                        if key not in {"evidence", "series_identity"}}
             carried["evidence"] = []
-            return {"character": carried, "voice": carried_voice(voice, series_id=registry["series_id"],
-                                                                 source_fingerprint=book["source_fingerprint"])}
+            records = {"character": carried, "voice": carried_voice(voice, series_id=registry["series_id"],
+                                                                    source_fingerprint=book["source_fingerprint"])}
+            group = group_records(registry, document, book, voice)
+            if group is None:
+                raise ValueError(f"{character['name']}'s group voices cannot all come into this book; "
+                                 "change its voices in an earlier book (C) first")
+            if group:
+                records["group"] = group
+            return records
     raise ValueError(f"{character_id} is in no earlier book of this series")
 
 
@@ -417,7 +436,7 @@ def plan_merge(bundle, config, first, second, *, keep=None, name=None, store=Non
         raise ValueError(f"{absent[0]['name']} is not in this book and {kept['name']} comes from an earlier book too; "
                          "merge them in an earlier book that has both")
     # A character only an earlier (or, for cast F, a later) book has is taken into this book with its voice.
-    taken = taken_later if later else (_earlier_records(registry, kept["id"]) if absent else None)
+    taken = taken_later if later else (_earlier_records(registry, kept["id"], document) if absent else None)
     name = (absorbed["name"] if later else kept["name"]) if name is None else name.strip()
     if name_key(name) not in {name_key(item) for item in combined_names(kept, absorbed)}:
         raise ValueError(f"The merged name must be one of: " + ", ".join(combined_names(kept, absorbed)))

@@ -8,7 +8,10 @@ them (the name stays the character's; the book goes in the note beside it,
 ``note``). Choosing one takes it into this
 book with that book's records and voice (``known_speakers.earlier_records``,
 as a merge or a speaker choice takes one in): its character, voice and a
-dialogue role, appended after the saved cast, so nothing saved changes. It
+dialogue role, appended after the saved cast, so nothing saved changes. A
+group set up as several voices comes with every voice it is heard as: its
+own extra (pool) voices and the characters it is heard as
+(``known_speakers.group_records``, ``append_records``). It
 speaks no line of this book until something gives it one, so the cast list
 (which shows the voices this book uses) lists it only once it is used.
 
@@ -55,16 +58,29 @@ def by_voice(document, registry):
     return {records["voice"]["id"]: records for records in earlier_choices(document, registry)}
 
 
+def append_records(cast, records):
+    """Append one earlier character's records to ``cast`` (in place): its character, voice and role, then, for a
+    group set up as several voices, its group's voices and the characters it is heard as (``group``,
+    ``known_speakers.group_records``). Records already in the cast are not appended again."""
+    if not any(row["id"] == records["character"]["id"] for row in cast["characters"]):
+        cast["characters"].append(deepcopy(records["character"]))
+        if not any(row["id"] == records["voice"]["id"] for row in cast["voices"]):
+            cast["voices"].append(deepcopy(records["voice"]))
+        if "role" in records and not any(row["id"] == records["role"]["id"] for row in cast["roles"]):
+            cast["roles"].append(deepcopy(records["role"]))
+    group = records.get("group") or {}
+    for voice in group.get("voices", []):
+        if not any(row["id"] == voice["id"] for row in cast["voices"]):
+            cast["voices"].append(deepcopy(voice))
+    for member in group.get("characters", []):
+        append_records(cast, member)
+
+
 def take_in(document, chosen):
     """``document`` with each of ``chosen`` (``earlier_choices`` records) appended to its cast."""
     candidate = deepcopy(document)
-    cast = candidate["cast"]
     for records in chosen:
-        if any(row["id"] == records["character"]["id"] for row in cast["characters"]):
-            continue
-        cast["characters"].append(deepcopy(records["character"]))
-        cast["voices"].append(deepcopy(records["voice"]))
-        cast["roles"].append(deepcopy(records["role"]))
+        append_records(candidate["cast"], records)
     return candidate
 
 
@@ -74,13 +90,14 @@ def validate_taken_in(document, candidate, registry):
     Refuses taken-in records that are not exactly the nearest earlier book's (``earlier_records``).
     The trimmed candidate is the rest of the revision, for its own scope's checks.
     """
-    from .known_speakers import earlier_records
+    from .known_speakers import earlier_books, earlier_records
     before = {row["id"] for row in document["cast"]["characters"]}
-    new = [row for row in candidate["cast"]["characters"] if row["id"] not in before]
+    # Only characters earlier books have are checked here; any other new character is left in the
+    # trimmed candidate for the revision scope's own check to refuse.
+    earlier = {row["id"] for book in earlier_books(registry, document) for row in book["cast"]["characters"]}
+    new = [row for row in candidate["cast"]["characters"] if row["id"] not in before and row["id"] in earlier]
     if not new:
         return candidate, []
-    if not registry:
-        raise ValueError("Only an earlier book's character can be taken into a book")
     voices = {row["id"]: row for row in candidate["cast"]["voices"]}
     roles = {row["id"]: row for row in candidate["cast"]["roles"]}
     taken_voices, taken_roles = set(), set()
@@ -92,9 +109,15 @@ def validate_taken_in(document, candidate, registry):
             raise ValueError(f"{character.get('name')} must be taken in with its earlier book's records")
         taken_voices.add(records["voice"]["id"])
         taken_roles.add(records["role"]["id"])
+        # A group's own extra voices come with it (the characters it is heard as are checked above as new ones).
+        for voice in (records.get("group") or {}).get("voices", []):
+            if voices.get(voice["id"]) != voice:
+                raise ValueError(f"{character.get('name')} must be taken in with its group's voices")
+            taken_voices.add(voice["id"])
     trimmed = deepcopy(candidate)
     cast = trimmed["cast"]
-    cast["characters"] = [row for row in cast["characters"] if row["id"] in before]
+    taken = {row["id"] for row in new}
+    cast["characters"] = [row for row in cast["characters"] if row["id"] not in taken]
     cast["voices"] = [row for row in cast["voices"] if row["id"] not in taken_voices]
     cast["roles"] = [row for row in cast["roles"] if row["id"] not in taken_roles]
     return trimmed, sorted(taken_voices)

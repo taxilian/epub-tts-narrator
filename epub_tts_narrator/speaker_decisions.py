@@ -493,12 +493,13 @@ def prompt_speaker_decisions(document, *, book_path=None, input_stream=None, out
         for role in choices:
             if role["id"] in roles_by_id:
                 continue
-            records = {key: deepcopy(earlier[role["id"]][key]) for key in ("character", "voice", "role")}
-            result["cast"]["characters"].append(records["character"])
-            result["cast"]["voices"].append(records["voice"])
-            result["cast"]["roles"].append(records["role"])
-            characters[records["character"]["id"]] = records["character"]
-            roles_by_id[records["role"]["id"]] = records["role"]
+            from .earlier_cast import append_records
+            records = {key: deepcopy(earlier[role["id"]][key]) for key in ("character", "voice", "role", "group")
+                       if key in earlier[role["id"]]}
+            append_records(result["cast"], records)
+            characters[records["character"]["id"]] = next(row for row in result["cast"]["characters"]
+                                                          if row["id"] == records["character"]["id"])
+            roles_by_id[records["role"]["id"]] = next(row for row in result["cast"]["roles"] if row["id"] == records["role"]["id"])
             taken.append(deepcopy(records))
         return taken
 

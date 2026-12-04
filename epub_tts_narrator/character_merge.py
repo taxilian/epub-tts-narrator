@@ -169,8 +169,27 @@ def kept_records_for(merged, character_id):
                if key not in {"evidence", "series_identity"}}
     carried["evidence"] = []
     series_id = merged["provenance"].get("series", {}).get("series_id")
-    return {"character": carried,
-            "voice": carried_voice(voice, series_id=series_id, source_fingerprint=fingerprint(merged["source"]))}
+    source = fingerprint(merged["source"])
+    records = {"character": carried, "voice": carried_voice(voice, series_id=series_id, source_fingerprint=source)}
+    # A group set up as several voices brings its own voices and the characters it is heard as.
+    from .ensembles import ensemble
+    voices = {row["id"]: row for row in merged["cast"]["voices"]}
+    owners = {row["voice_id"]: row for row in merged["cast"]["characters"]}
+    group = {"voices": [], "characters": []}
+    for member in (ensemble(voice) or {}).get("members", []):
+        if member in owners:
+            member_records = kept_records_for(merged, owners[member]["id"])
+            role = next((row for row in merged["cast"]["roles"] if row.get("character_id") == owners[member]["id"]
+                         and row["voice_id"] == member and row["kind"] == "dialogue"), None)
+            if role is not None:
+                member_records["role"] = deepcopy(role)
+            group["characters"].append(member_records)
+        elif member in voices:
+            group["voices"].append(carried_voice(voices[member], series_id=series_id, source_fingerprint=source))
+    group = {key: value for key, value in group.items() if value}
+    if group:
+        records["group"] = group
+    return records
 
 
 def _require(condition, message):
@@ -201,7 +220,7 @@ def merge_document(document, merge):
     cast_before = fingerprint(document["cast"])
     records = merge.get("kept_records")
     if kept_id not in characters:
-        _require(isinstance(records, dict) and set(records) == {"character", "voice"}
+        _require(isinstance(records, dict) and {"character", "voice"} <= set(records) <= {"character", "voice", "group"}
                  and isinstance(records["character"], dict) and records["character"].get("id") == kept_id
                  and isinstance(records["voice"], dict)
                  and records["voice"].get("id") == records["character"].get("voice_id"),
@@ -213,6 +232,14 @@ def merge_document(document, merge):
         cast["characters"].append(deepcopy(records["character"]))
         cast["voices"].append(deepcopy(records["voice"]))
         characters[kept_id] = cast["characters"][-1]
+        # Its group's own voices and the characters it is heard as come with it (earlier_cast.append_records).
+        from .earlier_cast import append_records
+        for voice in (records.get("group") or {}).get("voices", []):
+            _require(isinstance(voice, dict) and voice.get("member_of") == records["voice"]["id"],
+                     f"{voice.get('id') if isinstance(voice, dict) else voice} is not one of the kept group's voices")
+        append_records(cast, {"character": records["character"], "voice": records["voice"],
+                              "group": records.get("group") or {}})
+        characters = {row["id"]: row for row in cast["characters"]}
     else:
         _require(records is None, "kept records are only for a book without the kept character")
     kept, absorbed = characters[kept_id], characters[absorbed_id]
@@ -265,7 +292,10 @@ def merge_document(document, merge):
         if isinstance(derived, dict) and derived.get("voice_id") == absorbed_voice:
             derived["voice_id"] = kept_voice
             rebased.add(voice["id"])
-    cast["voices"] = [voice for voice in cast["voices"] if voice["id"] != absorbed_voice]
+    # The absorbed entry's own group voices (pool voices) go with its voice: the kept entry's setup stands.
+    absorbed_pool = {voice["id"] for voice in cast["voices"] if voice.get("member_of") == absorbed_voice}
+    cast["voices"] = [voice for voice in cast["voices"]
+                      if voice["id"] != absorbed_voice and voice["id"] not in absorbed_pool]
     kept_name = kept["name"]
     absorbed_names = [absorbed["name"], *absorbed["aliases"]]
     if into is not None:
@@ -307,6 +337,17 @@ def merge_document(document, merge):
         elif segment.get("role_id"):
             segment["role_id"] = mapped(segment["role_id"])
             segment["voice_id"] = roles[segment["role_id"]]["voice_id"]
+        # A line's own choice of the absorbed group's voices names voices that are gone now.
+        cue = segment.get("ensemble")
+        if absorbed_pool and isinstance(cue, dict) and isinstance(cue.get("members"), list):
+            members = [member for member in cue["members"] if member not in absorbed_pool]
+            if members != cue["members"]:
+                if members:
+                    cue["members"] = members
+                else:
+                    cue.pop("members")
+                if not cue:
+                    segment.pop("ensemble")
     revoiced = [segment["id"] for segment in result["segments"]
                 if segment_speakers(segment) != before[segment["id"]]
                 or any(voice in rebased for _, voice in segment_speakers(segment))]
@@ -324,7 +365,8 @@ def merge_document(document, merge):
     if isinstance(samples, dict):
         for field in ("scripts", "samples", "pending"):
             if isinstance(samples.get(field), dict):
-                samples[field].pop(absorbed_voice, None)
+                for voice_id in (absorbed_voice, *absorbed_pool):
+                    samples[field].pop(voice_id, None)
         if "pending" in samples and not samples["pending"]:
             samples.pop("pending")
         if "cast_fingerprint" in samples:

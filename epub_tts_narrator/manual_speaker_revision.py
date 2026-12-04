@@ -121,17 +121,19 @@ def _apply_decisions(expected, speaker_input, receipt, registry=None):
         for records in taken:
             role_id = records.get("role", {}).get("id") if isinstance(records, dict) else None
             _require(role_id in earlier and role_id in selected_ids and role_id not in available
-                     and records == {key: earlier[role_id][key] for key in ("character", "voice", "role")},
+                     and records == {key: earlier[role_id][key] for key in ("character", "voice", "role", "group")
+                                     if key in earlier[role_id]},
                      "a character taken in must be an earlier book's, with its earlier records")
             created_ids = (records["character"]["id"], records["voice"]["id"], role_id)
             _require(all(value not in known_ids for value in created_ids),
                      "a character taken in collides with an existing record")
             known_ids.update(created_ids)
-            expected["cast"]["characters"].append(deepcopy(records["character"]))
-            expected["cast"]["voices"].append(deepcopy(records["voice"]))
-            expected["cast"]["roles"].append(deepcopy(records["role"]))
-            characters[records["character"]["id"]] = expected["cast"]["characters"][-1]
-            available[role_id] = expected["cast"]["roles"][-1]
+            # A group's own voices and the characters it is heard as come with it (earlier_cast.append_records).
+            from .earlier_cast import append_records
+            append_records(expected["cast"], records)
+            characters[records["character"]["id"]] = next(row for row in expected["cast"]["characters"]
+                                                          if row["id"] == records["character"]["id"])
+            available[role_id] = next(row for row in expected["cast"]["roles"] if row["id"] == role_id)
         _require(all(role_id in available for role_id in selected_ids), "selected role is not available")
         selected = [available[role_id] for role_id in selected_ids]
         _require(selected_voices == [role["voice_id"] for role in selected]

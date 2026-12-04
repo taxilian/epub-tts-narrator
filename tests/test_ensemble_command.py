@@ -274,6 +274,73 @@ class EarlierCharactersAmongAGroupsVoicesTests(EarlierBooks, unittest.TestCase):
             revise_directories({plan.path: plan.candidate}, scope="ensembles", progress=lambda _: None)
 
 
+class EarlierGroupsTakenInTests(unittest.TestCase):
+    """An earlier book's group comes into a later book with every voice it is heard as (book 3's Everyone in book 6)."""
+
+    def setUp(self):
+        from epub_tts_narrator.analysis_directory import continuation_registry
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name).resolve()
+        self.first, self.second = root / "book-1", root / "book-2"
+        one = build("everyone-1", "The Gathering",
+                    [("mara", "Mara", ()), ("jon", "Jon", ()), ("everyone", "Everyone", ()), ("crones", "All Crones", ())],
+                    [[("“Hello,” ", "mara"), ("Mara said.", None)], [("“Hi,” ", "jon"), ("Jon said.", None)],
+                     [("“Welcome!” ", "everyone"), ("everyone shouted.", None)],
+                     [("“Again,” ", "crones"), ("they said as one.", None)]])
+        one = link_analysis(one, fresh_registry(self.first))
+        publish_directory(one, fresh_registry(self.first), self.first, export_bundle)
+        names = {item["name"]: item for item in one["cast"]["characters"]}
+        self.everyone, self.crones = names["Everyone"], names["All Crones"]
+        self.mara, self.jon = names["Mara"], names["Jon"]
+        apply(plan_ensemble(load_bundle(self.first), self.everyone["voice_id"], voices=3, mode="split"),
+              progress=lambda _: None)
+        apply(plan_ensemble(load_bundle(self.first), self.crones["voice_id"], voices=2, mode="unison",
+                            named=[self.mara["voice_id"], self.jon["voice_id"]]), progress=lambda _: None)
+        two = build("everyone-2", "The Return", [("everyone", "Everyone", ())],
+                    [[("“Yes!” ", "everyone"), ("everyone cried.", None)]])
+        registry = continuation_registry(self.first, two["source"])
+        two = link_analysis(two, registry)
+        publish_directory(two, registry, self.second, export_bundle, continue_from=self.first)
+        self.new_everyone = two["cast"]["characters"][0]
+
+    def test_merging_into_an_earlier_books_group_brings_its_own_voices(self):
+        from epub_tts_narrator.renderer.character_merge_command import apply_merge, plan_merge
+        from types import SimpleNamespace
+        store = SimpleNamespace(canonical_id=lambda voice: voice, load=lambda voice: None)
+        # Book 2's own entry was set up as several voices too; those go with it, the kept group's setup stands.
+        apply(plan_ensemble(load_bundle(self.second), self.new_everyone["voice_id"], voices=3, mode="unison"),
+              progress=lambda _: None)
+        apply_merge(plan_merge(load_bundle(self.second), None, self.new_everyone["id"], self.everyone["id"],
+                               store=store), progress=lambda _: None)
+        document = _completed_directory(self.second)[0]
+        self.assertEqual(validate_document(document), [])
+        lead = next(voice for voice in document["cast"]["voices"] if voice["id"] == self.everyone["voice_id"])
+        self.assertEqual(len(lead["ensemble"]["members"]), 2)
+        self.assertEqual([voice["id"] for voice in document["cast"]["voices"] if voice.get("member_of")],
+                         lead["ensemble"]["members"])
+        self.assertEqual(lead["ensemble"]["mode"], "split")
+
+    def test_taking_in_a_group_heard_as_characters_takes_them_in_too(self):
+        from epub_tts_narrator.earlier_cast import by_voice, take_in, validate_taken_in
+        document, registry, _ = _completed_directory(self.second)
+        records = by_voice(document, registry)[self.crones["voice_id"]]
+        candidate = take_in(document, [records])
+        self.assertEqual(validate_document(candidate), [])
+        self.assertEqual([row["name"] for row in candidate["cast"]["characters"]],
+                         ["Everyone", "All Crones", "Mara", "Jon"])
+        self.assertEqual(sorted(validate_taken_in(document, candidate, registry)[1]),
+                         sorted([self.crones["voice_id"], self.mara["voice_id"], self.jon["voice_id"]]))
+        # A group of its own voices brings them along.
+        candidate = take_in(document, [by_voice(document, registry)[self.everyone["voice_id"]]])
+        self.assertEqual(validate_document(candidate), [])
+        self.assertEqual(len([voice for voice in candidate["cast"]["voices"]
+                              if voice.get("member_of") == self.everyone["voice_id"]]), 2)
+        trimmed, added = validate_taken_in(document, candidate, registry)
+        self.assertEqual(trimmed["cast"], document["cast"])
+        self.assertEqual(len(added), 3)
+
+
 class EnsembleDetailsTests(unittest.TestCase):
     def test_the_details_say_what_a_person_chose_or_what_analysis_proposed(self):
         from epub_tts_narrator.renderer.cast_tui_model import ensemble_text
