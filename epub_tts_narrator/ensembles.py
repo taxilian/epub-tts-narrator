@@ -254,15 +254,19 @@ def _without(record: dict[str, Any], keys) -> dict[str, Any]:
     return {key: value for key, value in record.items() if key not in keys}
 
 
-def validate_ensemble_revision(document: dict[str, Any], candidate: dict[str, Any]) -> list[str]:
+def validate_ensemble_revision(document: dict[str, Any], candidate: dict[str, Any], registry=None) -> list[str]:
     """Check an ensemble revision (a person's, or analysis setting up its groups); return the pool voices it adds.
 
     Allowed: set, change or remove a voice's ``ensemble``; add pool voices
     (``member_of``) or remove ones no ensemble lists any more; set, change or
-    remove a character's ``group`` with ``basis: "user"``. Everything else
+    remove a character's ``group`` with ``basis: "user"``; take in earlier
+    books' characters a person named among a group's voices
+    (``earlier_cast.validate_taken_in``, with ``registry``). Everything else
     (source, segments, roles, other voice fields, characters' other fields,
     series identity) must be exactly as before.
     """
+    from .earlier_cast import validate_taken_in
+    candidate, _ = validate_taken_in(document, candidate, registry)
     if (candidate["source"] != document["source"] or candidate["segments"] != document["segments"]
             or candidate["cast"]["roles"] != document["cast"]["roles"]
             or candidate["provenance"].get("series") != document["provenance"].get("series")):

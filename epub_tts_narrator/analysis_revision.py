@@ -332,10 +332,10 @@ def revise_directories(revisions, *, directories=None, expected_manifest_hashes=
     """Publish a revision, coordinating manual decisions with profile refreshes."""
     if scope not in {"attribution", "source-edit", "voice-profiles", "speaker-decisions", "character-merge",
                      "narrators", "character-rename", "ensembles", "group-proposals", "character-split",
-                     "book-details", "chapter-titles", "known-speakers"}:
+                     "book-details", "chapter-titles", "known-speakers", "earlier-characters"}:
         raise ValueError("Revision scope must be attribution, source-edit, voice-profiles, speaker-decisions, "
                          "character-merge, narrators, character-rename, ensembles, group-proposals, "
-                         "character-split, book-details, chapter-titles, or known-speakers")
+                         "character-split, book-details, chapter-titles, known-speakers, or earlier-characters")
     if speaker_decision_inputs is not None and scope != "speaker-decisions":
         raise ValueError("speaker_decision_inputs are accepted only for speaker-decisions revisions")
     if reserved_update_locks is not None and scope == "speaker-decisions":
@@ -507,6 +507,13 @@ def _revise_directories(revisions, *, directories=None, expected_manifest_hashes
                 _rebind_auditions(path, document, candidate, added_voices, sidecars, names, original_hashes)
             elif candidate != document:
                 raise ValueError("Known speakers may change only the selected book")
+        elif scope == "earlier-characters":
+            if path in revisions:
+                from .earlier_cast import validate_take_in_revision
+                added_voices = validate_take_in_revision(document, candidate, registry)
+                _rebind_auditions(path, document, candidate, added_voices, sidecars, names, original_hashes)
+            elif candidate != document:
+                raise ValueError("Taking characters in may change only the selected book")
         elif scope == "narrators":
             if path in revisions:
                 from .narrator_review import validate_narrator_revision
@@ -533,7 +540,7 @@ def _revise_directories(revisions, *, directories=None, expected_manifest_hashes
         elif scope == "ensembles":
             if path in revisions:
                 from .ensembles import validate_ensemble_revision
-                validate_ensemble_revision(document, candidate)
+                validate_ensemble_revision(document, candidate, registry)
                 sidecar = path / "audition-scripts.json"
                 if candidate["cast"] != document["cast"] and (sidecar.exists() or sidecar.is_symlink()):
                     # Audition scripts are bound to the cast; added pool voices get theirs at casting.

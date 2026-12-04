@@ -194,6 +194,58 @@ class EnsembleSeriesTests(unittest.TestCase):
         self.assertTrue(set(pool) <= {voice["id"] for voice in two["cast"]["voices"]})
 
 
+class EarlierBooks:
+    """Book 1 has Mara and Jon; book 2, continuing it, has only "the pair"."""
+
+    def setUp(self):
+        from epub_tts_narrator.analysis_directory import continuation_registry
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name).resolve()
+        first, self.second = root / "book-1", root / "book-2"
+        document = build("crones-1", "The Crones", [("mara", "Mara", ()), ("jon", "Jon", ())],
+                         [[("“Hello,” ", "mara"), ("Mara said.", None)], [("“Hi,” ", "jon"), ("Jon said.", None)]])
+        one = link_analysis(document, fresh_registry(first))
+        publish_directory(one, fresh_registry(first), first, export_bundle)
+        self.earlier = {item["name"]: item for item in one["cast"]["characters"]}
+        second = build("crones-2", "The Crones Return", [("pair", "the pair", ())],
+                       [[("“We return,” ", "pair"), ("they said together.", None)]])
+        two = link_analysis(second, continuation_registry(first, second["source"]))
+        publish_directory(two, continuation_registry(first, second["source"]), self.second, export_bundle)
+        self.pair = two["cast"]["characters"][0]["voice_id"]
+
+
+class EarlierCharactersAmongAGroupsVoicesTests(EarlierBooks, unittest.TestCase):
+    """A group may be heard as characters only earlier books have (book 4's crones, in book 5)."""
+
+    def test_they_are_offered_and_choosing_them_takes_them_into_the_book(self):
+        mara, jon = self.earlier["Mara"]["voice_id"], self.earlier["Jon"]["voice_id"]
+        shown = view(load_bundle(self.second), self.pair)
+        self.assertIn((mara, "Mara (from The Crones)"), shown["choosable"])
+        self.assertIn((jon, "Jon (from The Crones)"), shown["choosable"])
+        apply(plan_ensemble(load_bundle(self.second), self.pair, voices=2, mode="unison", named=[mara, jon]),
+              progress=lambda _: None)
+        document = _completed_directory(self.second)[0]
+        self.assertEqual(validate_document(document), [])
+        self.assertEqual([item["name"] for item in document["cast"]["characters"]], ["the pair", "Mara", "Jon"])
+        self.assertEqual([item["id"] for item in document["cast"]["characters"][1:]],
+                         [self.earlier["Mara"]["id"], self.earlier["Jon"]["id"]])
+        plan = make_plan(load_bundle(self.second), renderer_config())
+        chunk = next(chunk for chapter in plan["chapters"] for chunk in chapter["chunks"]
+                     if chunk["segment"].get("voice_id") == self.pair)
+        self.assertEqual([speaker["voice_id"] for speaker in chunk_speakers(chunk)], [mara, jon])
+        self.assertNotIn((mara, "Mara (from The Crones)"), view(load_bundle(self.second), self.pair)["choosable"])
+
+    def test_a_revision_taking_in_altered_records_is_refused(self):
+        from epub_tts_narrator.analysis_revision import revise_directories
+        mara = self.earlier["Mara"]["voice_id"]
+        plan = plan_ensemble(load_bundle(self.second), self.pair, voices=2, mode="unison", named=[mara])
+        taken = next(item for item in plan.candidate["cast"]["characters"] if item["name"] == "Mara")
+        taken["name"] = "Mara the Elder"
+        with self.assertRaisesRegex(ValueError, "earlier book's records"):
+            revise_directories({plan.path: plan.candidate}, scope="ensembles", progress=lambda _: None)
+
+
 class EnsembleDetailsTests(unittest.TestCase):
     def test_the_details_say_what_a_person_chose_or_what_analysis_proposed(self):
         from epub_tts_narrator.renderer.cast_tui_model import ensemble_text

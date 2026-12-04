@@ -40,15 +40,23 @@ class EnsemblePlan:
     added: tuple = ()  # new pool voices, described properly once saved (``describe_new_voices``)
 
 
-def _load(bundle):
+def _load(bundle, *, with_registry=False):
     from ..analysis_revision import _completed_directory
     path = Path(bundle["directory"]).resolve()
-    document, _, _ = _completed_directory(path)
+    document, registry, _ = _completed_directory(path)
     # Only this book's own state is bound: later books continuing it are only re-linked to its new
     # history, worked out from their files under their locks, so their own saves (an analysis of
     # book 4 running meanwhile) never make this book's change stale.
     receipt = {str(path): hashlib.sha256((path / "manifest.json").read_bytes()).hexdigest()}
-    return path, document, receipt
+    return (path, document, receipt, registry) if with_registry else (path, document, receipt)
+
+
+def _earlier(bundle):
+    """``{voice_id: records}``: characters only earlier books have, which a group may also be heard as."""
+    from ..analysis_directory import _completed_directory
+    from ..earlier_cast import by_voice
+    document, registry, _ = _completed_directory(Path(bundle["directory"]).resolve())
+    return by_voice(document, registry)
 
 
 def _group(document, voice_id):
@@ -84,6 +92,7 @@ def _refuse_earlier(bundle, character):
 
 def view(bundle, voice_id):
     """What the ensemble screen shows: the proposal, the current ensemble and choosable characters."""
+    from ..earlier_cast import label as earlier_label
     cast = bundle["cast"]
     voices = {voice["id"]: voice for voice in cast["voices"]}
     character = next((item for item in cast["characters"] if item.get("voice_id") == voice_id), None)
@@ -102,7 +111,9 @@ def view(bundle, voice_id):
             "mix": (chosen or {}).get("mix"),
             "named_members": [member for member in members if member in named],
             "earlier": from_earlier_book(bundle, character),
-            "choosable": [(voice, name) for voice, name in named.items()],
+            # Every voice of the series: this book's characters, then those only earlier books have.
+            "choosable": [(voice, name) for voice, name in named.items()] + [
+                (voice, earlier_label(records)) for voice, records in _earlier(bundle).items()],
             "evidence": [item["quote"] for item in (group or {}).get("evidence", [])][:3]}
 
 
@@ -118,9 +129,13 @@ def plan_ensemble(bundle, voice_id, *, voices, mode, mix=None, named=()):
     if len(named) > voices:
         raise ValueError(f"{len(named)} characters were chosen for {voices} voices: choose at most {voices}, or "
                          "more voices")
-    path, document, receipt = _load(bundle)
+    path, document, receipt, registry = _load(bundle, with_registry=True)
     character = _group(document, voice_id)
     _refuse_earlier(bundle, character)
+    from ..earlier_cast import by_voice, take_in
+    earlier = by_voice(document, registry)
+    # A character only earlier books have joins this book's cast to be one of the group's voices.
+    document = take_in(document, [earlier[member] for member in named if member in earlier])
     by_id = {voice["id"]: voice for voice in document["cast"]["voices"]}
     for member in named:
         owner = next((item for item in document["cast"]["characters"] if item["voice_id"] == member), None)

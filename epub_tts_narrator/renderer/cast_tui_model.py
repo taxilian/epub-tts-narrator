@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass
+from pathlib import Path
 import threading
 import time
 
@@ -700,13 +701,100 @@ class CastController:
             raise ValueError(f"{label(row)} has no notes for the description to follow")
         return self.revise_descriptions([{**row, "notes": record}], FOLLOW_NOTES, on_ready)
 
+    # Every voice of the series (earlier_cast.py) -----------------------------------
+
+    def series_voices(self, row, *, own_recording=False):
+        """``[{"voice_id", "label", "text", "earlier"}]``: every voice a person may choose for ``row``.
+
+        This book's voices in the cast list, then this book's characters with no line in it, then the
+        characters only earlier books of the series have ("Mara (from Book 1)", ``earlier``: taken into this
+        book when chosen). ``own_recording``: only voices made on their own (not cloned, not sharing).
+        """
+        session = self.session
+        found, seen = [], {row["voice_id"]}
+
+        def add(voice_id, name, earlier=False):
+            if voice_id not in seen:
+                seen.add(voice_id)
+                found.append({"voice_id": voice_id, "label": name, "text": f"{name}  ({voice_id})",
+                              "earlier": earlier})
+        for other in self.rows:
+            if not own_recording or (not other.get("derived_from") and canonical(other) == other["voice_id"]):
+                add(other["voice_id"], label(other))
+        bundle = getattr(session, "bundle", None) or {}
+        profiles = getattr(session, "_profiles", {}) or {}
+        store = getattr(session, "store", None)
+        for character in (bundle.get("cast") or {}).get("characters", []):
+            voice_id = character.get("voice_id")
+            profile = profiles.get(voice_id) or {}
+            if (voice_id and profile and "member_of" not in profile
+                    and (not own_recording or (not profile.get("derived_from")
+                                               and (store is None or store.canonical_id(voice_id) == voice_id)))):
+                add(voice_id, display(session.voice_label(voice_id)))
+        for records in self._earlier_records().values():
+            voice = records["voice"]
+            if own_recording and (voice.get("derived_from") or (
+                    store is not None and store.canonical_id(voice["id"]) != voice["id"])):
+                continue
+            from ..earlier_cast import label as earlier_label
+            add(voice["id"], display(earlier_label(records)), earlier=True)
+        return found
+
+    def _earlier_records(self):
+        directory = (getattr(self.session, "bundle", None) or {}).get("directory")
+        if not directory:
+            return {}
+        from ..analysis_directory import _completed_directory
+        from ..earlier_cast import by_voice
+        try:
+            document, registry, _ = _completed_directory(Path(directory).resolve())
+        except (OSError, ValueError, KeyError):
+            return {}
+        return by_voice(document, registry)
+
+    def _take_in(self, voice_id):
+        """Take the earlier book's character whose voice is ``voice_id`` into this book; the book's path."""
+        import hashlib
+        from ..analysis_directory import _completed_directory
+        from ..analysis_revision import revise_directories
+        from ..earlier_cast import by_voice, label as earlier_label, take_in
+        path = Path(self.session.bundle["directory"]).resolve()
+        receipt = {str(path): hashlib.sha256((path / "manifest.json").read_bytes()).hexdigest()}
+        document, registry, _ = _completed_directory(path)
+        records = by_voice(document, registry).get(voice_id)
+        if records is None:
+            raise ValueError(f"{voice_id} is no character of an earlier book that this book lacks")
+        revise_directories({path: take_in(document, [records])}, expected_manifest_hashes=receipt,
+                           scope="earlier-characters", progress=self.log)
+        self.log(f"Took {earlier_label(records)} into this book")
+        return path
+
+    def _with_earlier(self, row, target, title, act):
+        """Take ``target`` (an earlier book's character) in, then ``act(session)`` on the saved book; reopens."""
+        reason = self.blocked("take-in")
+        if reason:
+            raise ValueError(reason)
+
+        def run():
+            fresh = self.session_for(self._take_in(target["voice_id"]))
+            try:
+                act(fresh)
+            finally:
+                fresh.close()
+            self.reopen = True
+            self.log(f"{title}; reopening the cast")
+        return self.jobs.submit(title, run, scope={"voice": []})
+
     def share(self, row, target):
+        """``target``: a row, or a ``series_voices`` choice."""
         if row["voice_id"] == target["voice_id"]:
             raise ValueError("Choose a different voice to share")
         voice_id, target_id = row["voice_id"], target["voice_id"]
-        return self._submit(f"Share {label(target)}'s voice with {label(row)}",
-                            lambda: self.session.share_voice(voice_id, target_id), row,
-                            voices=[canonical(row), canonical(target)])
+        title = f"Share {label(target)}'s voice with {label(row)}"
+        if target.get("earlier"):
+            return self._with_earlier(row, target, title, lambda session: session.share_voice(voice_id, target_id))
+        return self._submit(title, lambda: self.session.share_voice(voice_id, target_id), row,
+                            voices=[canonical(row), target.get("canonical_voice_id", target_id)])
 
     def stop_sharing(self, row):
         voice_id = row["voice_id"]
@@ -716,20 +804,22 @@ class CastController:
     # Cloning one voice from another (voice_clones.py) ---------------------------
 
     def clone_options(self, row):
-        """``[(voice_id, text)]`` the voices ``row`` may be cloned from: voices made on their own."""
+        """``series_voices`` ``row`` may be cloned from: voices made on their own, earlier books' too."""
         if row.get("derived_from") and row["derived_from"].get("basis") != "user":
             raise ValueError(f"{label(row)} is already cloned from its main voice by the analysis; "
                              "e edits its clone direction")
         if canonical(row) != row["voice_id"]:
             raise ValueError(f"{label(row)} uses another voice's recording; stop sharing it (D) before cloning it")
-        return [(other["voice_id"], f"{label(other)}  ({other['voice_id']})") for other in self.rows
-                if other["voice_id"] != row["voice_id"] and not other.get("derived_from")
-                and canonical(other) == other["voice_id"]]
+        return self.series_voices(row, own_recording=True)
 
     def clone(self, row, base, instruction):
+        """``base``: a row, or a ``series_voices`` choice."""
         voice_id, base_id = row["voice_id"], base["voice_id"]
-        return self._submit_save(f"Clone {label(row)} from {label(base)}'s voice",
-                                 lambda: self.session.clone_voice(voice_id, base_id, instruction), row)
+        title = f"Clone {label(row)} from {label(base)}'s voice"
+        if base.get("earlier"):
+            return self._with_earlier(row, base, title,
+                                      lambda session: session.clone_voice(voice_id, base_id, instruction))
+        return self._submit_save(title, lambda: self.session.clone_voice(voice_id, base_id, instruction), row)
 
     def stop_cloning(self, row):
         voice_id = row["voice_id"]
@@ -917,7 +1007,8 @@ class CastController:
     # What a save would be refused for, asked before a person goes through its dialogs.
     _BLOCKING = {"merge": ("character-merge", "merging characters"),
                  "rename": ("character-rename", "renaming a character"),
-                 "ensemble": ("ensembles", "changing a group's voices")}
+                 "ensemble": ("ensembles", "changing a group's voices"),
+                 "take-in": ("earlier-characters", "taking in a character from an earlier book")}
 
     def blocked(self, action, directories=None):
         """Why saving ``action`` ("merge", "rename", "ensemble", "revise") would be refused now, else None.

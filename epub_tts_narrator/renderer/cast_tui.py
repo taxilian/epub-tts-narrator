@@ -651,17 +651,23 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
         row = self._require_row()
         if row is None:
             return
-        options = [(other["voice_id"], f"{label(other)}  ({other['voice_id']})")
-                   for other in self.controller.rows if other["voice_id"] != row["voice_id"]]
+        # Every voice of the series: this book's, then earlier books' characters this book lacks.
+        choices = self._attempt(lambda: self.controller.series_voices(row)) or []
+        by_id = {choice["voice_id"]: choice for choice in choices}
 
         def chosen(target_id):
             if target_id is not None:
-                target = self.controller.row(target_id)
+                target = by_id[target_id]
+                if target["earlier"] and self._refused("take-in"):
+                    return
+                taken = (f" {label(target)} joins this book's cast first (with no lines of its own)."
+                         if target["earlier"] else "")
                 self._confirm(f"{label(row)} will use {label(target)}'s recorded voice and, unless you chose "
                               f"{label(row)}'s accent yourself, its accent cue too (A changes it for {label(row)} "
-                              "alone). No new sample is generated; D undoes the sharing.",
+                              f"alone). No new sample is generated; D undoes the sharing.{taken}",
                               lambda: self._attempt(lambda: self.controller.share(row, target)))
-        self.push_screen(ChoiceScreen(f"Which voice should {label(row)} use?", options), chosen)
+        self.push_screen(ChoiceScreen(f"Which voice should {label(row)} use?",
+                                      [(choice["voice_id"], choice["text"]) for choice in choices]), chosen)
 
     def action_from_book(self):
         row = self._require_row()
@@ -697,9 +703,11 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
         row = self._require_row()
         if row is None:
             return
-        options = self._attempt(lambda: self.controller.clone_options(row))
-        if options is None:
+        choices = self._attempt(lambda: self.controller.clone_options(row))
+        if choices is None:
             return
+        by_id = {choice["voice_id"]: choice for choice in choices}
+        options = [(choice["voice_id"], choice["text"]) for choice in choices]
         chosen_clone = bool(row.get("derived_from"))  # only a person's clone gets this far
         if chosen_clone:
             options = [("", "Stop cloning: design this voice from its own description")] + options
@@ -715,7 +723,9 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
                               "its current recording stays in use until a new one is accepted.",
                               lambda: self._attempt(lambda: self.controller.stop_cloning(row)))
                 return
-            base = self.controller.row(base_id)
+            base = by_id[base_id]
+            if base["earlier"] and self._refused("take-in"):
+                return
             start = row["prompt"] if chosen_clone else ""
 
             def typed(text):
