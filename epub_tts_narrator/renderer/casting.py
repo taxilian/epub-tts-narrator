@@ -641,7 +641,51 @@ class CastingSession:
         with shared_candidates():
             return self._rows()
 
-    def _rows(self):
+    def unused_rows(self):
+        """The voices the cast list leaves out, for its show-all view.
+
+        This book's voices with no line in it (every action works on them: they are in the cast), then
+        the characters only earlier books of the series have, as read-only rows (``earlier_book``: the
+        nearest such book's title) to see and listen to; choosing one in ``d``/``K``/``C`` takes it in.
+        """
+        from .samples import shared_candidates
+        own = [voice_id for voice_id in self._profiles if voice_id not in self._cast_ids]
+        with shared_candidates():
+            rows = [dict(row, unused=True) for row in self._rows(own)]
+        return rows + self._earlier_rows()
+
+    def _earlier_rows(self):
+        from ..analysis_directory import _completed_directory
+        from ..earlier_cast import by_voice
+        try:
+            document, registry, _ = _completed_directory(Path(self.bundle["directory"]).resolve())
+        except (OSError, ValueError, KeyError):
+            return []
+        rows = []
+        for voice_id, records in by_voice(document, registry).items():
+            voice, name, book = records["voice"], records["character"]["name"], records["book"]
+            try:
+                selected = self.store.load(voice_id)
+            except (OSError, ValueError):
+                selected = None
+            rows.append({
+                "voice_id": voice_id, "canonical_voice_id": voice_id, "label": f"{name} (from {book})",
+                "group": None, "ensemble": deepcopy(voice.get("ensemble")), "member_of": None,
+                "derived_from": None, "clone_stale": False, "clone_pending": False,
+                "characters": [name], "roles": [], "description": voice.get("description", ""),
+                "speech_traits": "", "accent": "", "accent_book": book, "accent_automatic": False,
+                "accent_source": "", "accent_notes_changed": False,
+                "reference_clips": {"count": len((selected or {}).get("creation", {}).get("reference_clips") or [])
+                                    or 1, "source": "earlier book", "designer_records_several": False},
+                "prompt": voice.get("description", ""), "reference_text": (selected or {}).get("reference_text", ""),
+                "sample_source": {"kind": "earlier_book", "book": book}, "accent_suggestion": "",
+                "notes": {}, "pronunciations": [], "notes_source": "",
+                "selected": selected, "regeneration": None, "candidates": [], "rejected": [], "notice": "",
+                "earlier_book": book, "unused": True,
+            })
+        return rows
+
+    def _rows(self, voice_ids=None):
         from epub_tts_narrator.narration_identity import author_narrator_name
         from ..speech_traits import speech_traits
         from .speech_traits import speech_trait_overrides
@@ -670,7 +714,7 @@ class CastingSession:
         several_clips = designer_records_several_clips(self.config)
         attempts = self._attempts_by_voice()
         rows = []
-        for voice_id in self._cast_ids:
+        for voice_id in (self._cast_ids if voice_ids is None else voice_ids):
             profile = self._profiles[voice_id]
             selected = self.store.load(voice_id)
             try:

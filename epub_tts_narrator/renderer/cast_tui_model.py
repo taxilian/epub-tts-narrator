@@ -102,8 +102,10 @@ def voice_status(row, active=None):
         return "derived", f"cloned from {base}{stale}"
     if canonical(row) != row["voice_id"]:
         return "shared", f"uses {canonical(row)}"
+    if row.get("earlier_book"):
+        return "inherited", (f"from {row['earlier_book']}, not in this book; d, K or C on a voice here can use it")
     if selected.get("inherited"):
-        return "inherited", "from an earlier book"
+        return "inherited", f"from {row.get('accent_book') or 'an earlier book'}"
     return "accepted", ""
 
 
@@ -424,6 +426,10 @@ class CastController:
                                    closing=lambda designer=designer: self._close_pool(designer))
         self.filter = CastFilter()
         self._rows = []
+        # The show-all view (H): voices the list leaves out (``CastingSession.unused_rows``), kept apart
+        # from ``rows`` so counts, bulk generation and choosers see only the voices this book uses.
+        self.show_all = False
+        self._unused = []
         self.playing = None
         self.compare = None  # (voice_id, candidate_id) marked for A/B
         self.reopen = False  # a character merge changed the cast: the screen reopens on the saved book
@@ -434,14 +440,22 @@ class CastController:
 
     def refresh(self):
         self._rows = self.session.rows()
+        self._unused = (self.session.unused_rows() if self.show_all and hasattr(self.session, "unused_rows")
+                        else [])
         return self._rows
 
     @property
     def rows(self):
         return self._rows
 
+    def toggle_all(self):
+        """Show or hide the voices this book has no line for, and earlier books' characters; True when shown."""
+        self.show_all = not self.show_all
+        self.refresh()
+        return self.show_all
+
     def row(self, voice_id):
-        return next((row for row in self._rows if row["voice_id"] == voice_id), None)
+        return next((row for row in [*self._rows, *self._unused] if row["voice_id"] == voice_id), None)
 
     def status(self, row):
         return voice_status(row, self.jobs.active_scopes("voice"))
@@ -449,14 +463,16 @@ class CastController:
     def visible(self):
         """``[(row, status, note)]`` as the list shows them: a group's voices right after the group."""
         active = self.jobs.active_scopes("voice")
-        by_id = {row["voice_id"]: row for row in self._rows}
+        listed = [*self._rows, *self._unused]
+        by_id = {row["voice_id"]: row for row in listed}
         result = []
-        for row in self._rows:
+        for row in listed:
             status, note = voice_status(row, active)
             shared = share_note(row, self._rows)
             if status == "shared":
                 note = ""   # the share note says whose voice, by name
-            note = "; ".join(part for part in (group_note(row, by_id), shared, note) if part)
+            unused = "no line in this book" if row.get("unused") and not row.get("earlier_book") else ""
+            note = "; ".join(part for part in (group_note(row, by_id), shared, unused, note) if part)
             # The text filter also finds a voice by whom it shares with.
             if self.filter.matches(row, status, shared):
                 result.append((row, status, note))
@@ -1154,7 +1170,7 @@ class CastController:
 
         A voice sharing another's recording is revised through that voice.
         """
-        return [row for row in rows if canonical(row) == row["voice_id"]]
+        return [row for row in rows if canonical(row) == row["voice_id"] and not row.get("earlier_book")]
 
     def revise_descriptions(self, rows, instructions, on_ready):
         """Ask the text model to revise ``rows``' descriptions as ``instructions`` say; nothing is saved.

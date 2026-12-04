@@ -17,6 +17,12 @@ class StatusTests(unittest.TestCase):
             "v-eli": "failed", "v-fay": "shared", "v-ava-old": "derived",
         })
 
+    def test_an_inherited_voice_says_which_book_it_comes_from(self):
+        dee = next(row for row in cast_rows() if row["voice_id"] == "v-dee")
+        self.assertEqual(voice_status(dee), ("inherited", "from an earlier book"))
+        self.assertEqual(voice_status({**dee, "accent_book": "Seventh Tower 1 - Fall"}),
+                         ("inherited", "from Seventh Tower 1 - Fall"))
+
     def test_failed_status_carries_the_saved_error_and_jobs_override_saved_state(self):
         eli = next(row for row in cast_rows() if row["voice_id"] == "v-eli")
         self.assertEqual(voice_status(eli), ("failed", "verification failed"))

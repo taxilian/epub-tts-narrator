@@ -47,6 +47,34 @@ class CastAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("A calm voice for Ava.", detail)
             self.assertEqual(self.app.query_one("#takes", DataTable).row_count, 2)
 
+    async def test_h_lists_every_voice_of_the_series_and_an_earlier_books_one_is_only_listened_to(self):
+        from cast_tui_fixtures import take, voice_row
+        unused = dict(voice_row("v-gil", "Gil", selected=take("c-gil", selected=True)), unused=True)
+        earlier = dict(voice_row("v-hal", "Hal (from Book 1)", selected=take("c-hal", selected=True, inherited=True)),
+                       unused=True, earlier_book="Book 1", accent_book="Book 1")
+        self.session.unused_rows = lambda: [dict(unused), dict(earlier)]
+        async with self.app.run_test(size=(160, 45)) as pilot:
+            await self.settle(pilot)
+            self.assertNotIn("v-hal", self.voice_keys())
+            await pilot.press("H")
+            await self.settle(pilot)
+            self.assertEqual(self.voice_keys()[-2:], ["v-gil", "v-hal"])
+            self.assertIn("4/7 ready", self.app.sub_title, "the extra voices are not counted")
+            self.assertIn("all voices of the series", self.app.sub_title)
+            table = self.app.query_one("#voices", DataTable)
+            self.assertIn("no line in this book", str(table.get_row("v-gil")[2]))
+            self.assertIn("from Book 1, not in this book", str(table.get_row("v-hal")[2]))
+            await self.select(pilot, "v-hal")
+            await pilot.press("e")
+            await pilot.pause()
+            self.assertNotIsInstance(self.app.screen, TextEditScreen, "an earlier book's voice is not edited here")
+            await pilot.press("p")
+            await self.settle(pilot)
+            self.assertEqual(self.controller.playing[0], "v-hal")
+            await pilot.press("H")
+            await self.settle(pilot)
+            self.assertNotIn("v-gil", self.voice_keys())
+
     async def test_both_sides_of_a_shared_voice_are_marked_in_the_list(self):
         async with self.app.run_test(size=(160, 45)) as pilot:
             await self.settle(pilot)

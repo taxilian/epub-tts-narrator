@@ -175,6 +175,8 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
         Binding("slash", "filter", "Filter", tooltip="Filter by name, voice ID, description or accent"),
         Binding("f", "status_filter", "Status", tooltip="Cycle the status filter"),
         Binding("o", "sort", "Sort", tooltip="Sort by status (what needs attention first) or cast order"),
+        Binding("H", "show_all", "All voices", show=False,
+                tooltip="Also list this book's voices with no line in it and earlier books' characters"),
         Binding("enter,p", "play", "Play", tooltip="Play the highlighted take in Takes, else the accepted take"),
         Binding("space", "stop", "Stop", show=False, tooltip="Stop playback"),
         Binding("greater_than_sign", "speed", "Speed",
@@ -339,6 +341,8 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
             summary += f" · filter: {flt.status or 'any status'}{(' ' + repr(flt.text)) if flt.text else ''}"
         if flt.by_status:
             summary += " · sorted by status"
+        if controller.show_all:
+            summary += " · all voices of the series (H hides those without lines here)"
         if controller.playing is not None:
             summary += " · playing (space stops)"
         summary += " · " + playback_speed.help_text(controller.player)
@@ -438,11 +442,24 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
         takes = self.query_one("#takes", DataTable)
         return highlighted_key(takes) if self.focused is takes else None
 
-    def _require_row(self):
+    def _require_row(self, *, read_only=False):
         row = self.current_row()
         if row is None:
             self.notify("Select a voice first", severity="warning")
+        elif row.get("earlier_book") and not read_only:
+            # Listed by H: an earlier book's character this book does not have yet.
+            self.notify(f"{label(row)} is not in this book: to use it here, choose it in d (share), K (derive "
+                        f"from) or C (several voices) on a voice of this book; to change it, open the cast of "
+                        f"{row['earlier_book']}", severity="warning", timeout=10)
+            return None
         return row
+
+    def action_show_all(self):
+        shown = not self.controller.show_all
+        self.controller.show_all = shown
+        self.notify("Listing every voice of the series: this book's voices with no line here, then earlier "
+                    "books' characters (to listen to)" if shown else "Listing the voices this book uses")
+        self._schedule_reload()
 
     def _attempt(self, action):
         try:
@@ -485,7 +502,7 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
         self.render_all()
 
     def action_play(self):
-        row = self._require_row()
+        row = self._require_row(read_only=True)
         if row is None:
             return
         take = self.current_take()
@@ -554,6 +571,8 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
 
     def action_accept(self):
         row, take = self.current_row(), self.current_take()
+        if row is not None and take is not None and row.get("earlier_book"):
+            row = self._require_row()
         if row is None or take is None:
             self.notify("Highlight a take in the takes table (Tab) to accept it", severity="warning")
             return
