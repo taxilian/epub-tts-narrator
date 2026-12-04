@@ -142,11 +142,10 @@ class ReviewApp:
 
     def _take(self, role_id):
         """Bring an earlier book's character into this review (saved with the edit that uses it)."""
-        from .earlier_cast import label as earlier_label
         records = self.earlier[role_id]
         self.taken[role_id] = records
         self.roles[role_id] = records["role"]
-        self.labels[role_id] = earlier_label(records)
+        self.labels[role_id] = records["character"]["name"]
 
     def _with_taken(self, document, edits):
         """``document`` with the taken-in characters ``edits`` give lines to."""
@@ -385,14 +384,15 @@ class ReviewApp:
     def speaker_choices(self):
         """``([(role_id or None, label, reason)], selected role IDs)`` for the focused passage, ranked."""
         self._load_speaker_options()
+        from .earlier_cast import note
         options = [(role_id, "Unresolved" if role_id is None else self.speaker_label(role_id),
-                    self.speaker_reasons.get(role_id, "")) for role_id in self.speaker_options]
+                    self.speaker_reasons.get(role_id, "") or (note(self.earlier[role_id]) if role_id in self.earlier else ""))
+                   for role_id in self.speaker_options]
         return options, list(self.speaker_selected)
 
     def speaker_label(self, role_id):
-        """A speaker choice's name: the cast's, or "Name (from Book)" for an earlier book's character."""
-        from .earlier_cast import label as earlier_label
-        return self.labels.get(role_id) or earlier_label(self.earlier[role_id])
+        """A speaker choice's name: the cast's, or an earlier book's character's (its book is in the reason)."""
+        return self.labels.get(role_id) or self.earlier[role_id]["character"]["name"]
 
     def role_slot(self, role_id):
         """The role's cast position, which picks its color."""
@@ -1499,12 +1499,13 @@ class ReviewApp:
             index = start + line - 3
             label = "Unresolved" if role_id is None else self.speaker_label(role_id)
             chosen = role_id in self.speaker_selected if role_id is not None else not self.speaker_selected
-            reason = self.speaker_reasons.get(role_id, "")
+            reason = self.speaker_reasons.get(role_id, "") or (
+                f"from {self.earlier[role_id]['book']}" if role_id in self.earlier else "")
             suffix = "  " + _flat(reason) if reason else ""
             marker = "> " if index == self.speaker_index else "  "
             screen.write(line, 0, f"{marker}[{'x' if chosen else ' '}] {_flat(label)}{suffix}",
                          _selected(index == self.speaker_index,
-                                   list(self.roles).index(role_id) if role_id is not None else None))
+                                   list(self.roles).index(role_id) if role_id in self.roles else None))
         self._footer(screen, "Space toggle group  Enter confirm/choose  Unresolved clears assignment  Esc cancel")
 
     def _draw_book(self, screen):

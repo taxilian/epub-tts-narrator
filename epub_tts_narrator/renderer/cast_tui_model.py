@@ -242,6 +242,9 @@ def detail_sections(row, rows, status, note):
         ("Status", status + (f" — {note}" if note else ""), ""),
         *([("Shared", sharing, "d")] if shared else []),
         ("Voice ID", row["voice_id"], ""),
+        # The book whose recording this voice uses (or, listed by H, the only books with the character).
+        *([("Recording from", row["accent_book"] + (": the character is not in this book" if row.get("earlier_book")
+                                                    else ""), "")] if row.get("accent_book") else []),
         ("Characters", ", ".join(row.get("characters", [])) or "—", ""),
         ("Your notes", "(the group's notes: add them to the group)" if row.get("member_of") else notes_text,
          "" if row.get("member_of") else "n"),
@@ -720,20 +723,20 @@ class CastController:
     # Every voice of the series (earlier_cast.py) -----------------------------------
 
     def series_voices(self, row, *, own_recording=False):
-        """``[{"voice_id", "label", "text", "earlier"}]``: every voice a person may choose for ``row``.
+        """``[{"voice_id", "label", "note", "text", "earlier"}]``: every voice a person may choose for ``row``.
 
         This book's voices in the cast list, then this book's characters with no line in it, then the
-        characters only earlier books of the series have ("Mara (from Book 1)", ``earlier``: taken into this
-        book when chosen). ``own_recording``: only voices made on their own (not cloned, not sharing).
+        characters only earlier books of the series have (``note`` "from Book 1" beside the name,
+        ``earlier``: taken into this book when chosen). ``own_recording``: only voices made on their own (not cloned, not sharing).
         """
         session = self.session
         found, seen = [], {row["voice_id"]}
 
-        def add(voice_id, name, earlier=False):
+        def add(voice_id, name, earlier=False, note=""):
             if voice_id not in seen:
                 seen.add(voice_id)
-                found.append({"voice_id": voice_id, "label": name, "text": f"{name}  ({voice_id})",
-                              "earlier": earlier})
+                found.append({"voice_id": voice_id, "label": name, "note": note,
+                              "text": f"{name}  ({voice_id})" + (f"   {note}" if note else ""), "earlier": earlier})
         for other in self.rows:
             if not own_recording or (not other.get("derived_from") and canonical(other) == other["voice_id"]):
                 add(other["voice_id"], label(other))
@@ -752,8 +755,8 @@ class CastController:
             if own_recording and (voice.get("derived_from") or (
                     store is not None and store.canonical_id(voice["id"]) != voice["id"])):
                 continue
-            from ..earlier_cast import label as earlier_label
-            add(voice["id"], display(earlier_label(records)), earlier=True)
+            from ..earlier_cast import note
+            add(voice["id"], display(records["character"]["name"]), earlier=True, note=display(note(records)))
         return found
 
     def _earlier_records(self):
@@ -773,7 +776,7 @@ class CastController:
         import hashlib
         from ..analysis_directory import _completed_directory
         from ..analysis_revision import revise_directories
-        from ..earlier_cast import by_voice, label as earlier_label, take_in
+        from ..earlier_cast import by_voice, note, take_in
         path = Path(self.session.bundle["directory"]).resolve()
         receipt = {str(path): hashlib.sha256((path / "manifest.json").read_bytes()).hexdigest()}
         document, registry, _ = _completed_directory(path)
@@ -782,7 +785,7 @@ class CastController:
             raise ValueError(f"{voice_id} is no character of an earlier book that this book lacks")
         revise_directories({path: take_in(document, [records])}, expected_manifest_hashes=receipt,
                            scope="earlier-characters", progress=self.log)
-        self.log(f"Took {earlier_label(records)} into this book")
+        self.log(f"Took {records['character']['name']} ({note(records)}) into this book")
         return path
 
     def _with_earlier(self, row, target, title, act):

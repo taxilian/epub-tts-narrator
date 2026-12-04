@@ -221,8 +221,9 @@ class EarlierCharactersAmongAGroupsVoicesTests(EarlierBooks, unittest.TestCase):
     def test_they_are_offered_and_choosing_them_takes_them_into_the_book(self):
         mara, jon = self.earlier["Mara"]["voice_id"], self.earlier["Jon"]["voice_id"]
         shown = view(load_bundle(self.second), self.pair)
-        self.assertIn((mara, "Mara (from The Crones)"), shown["choosable"])
-        self.assertIn((jon, "Jon (from The Crones)"), shown["choosable"])
+        self.assertIn((mara, "Mara"), shown["choosable"])
+        self.assertIn((jon, "Jon"), shown["choosable"])
+        self.assertEqual(shown["notes"], {mara: "from The Crones", jon: "from The Crones"})
         apply(plan_ensemble(load_bundle(self.second), self.pair, voices=2, mode="unison", named=[mara, jon]),
               progress=lambda _: None)
         document = _completed_directory(self.second)[0]
@@ -234,7 +235,7 @@ class EarlierCharactersAmongAGroupsVoicesTests(EarlierBooks, unittest.TestCase):
         chunk = next(chunk for chapter in plan["chapters"] for chunk in chapter["chunks"]
                      if chunk["segment"].get("voice_id") == self.pair)
         self.assertEqual([speaker["voice_id"] for speaker in chunk_speakers(chunk)], [mara, jon])
-        self.assertNotIn((mara, "Mara (from The Crones)"), view(load_bundle(self.second), self.pair)["choosable"])
+        self.assertNotIn(mara, view(load_bundle(self.second), self.pair)["notes"])
 
     def test_a_revision_taking_in_altered_records_is_refused(self):
         from epub_tts_narrator.analysis_revision import revise_directories

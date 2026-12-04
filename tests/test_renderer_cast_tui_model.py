@@ -22,6 +22,9 @@ class StatusTests(unittest.TestCase):
         self.assertEqual(voice_status(dee), ("inherited", "from an earlier book"))
         self.assertEqual(voice_status({**dee, "accent_book": "Seventh Tower 1 - Fall"}),
                          ("inherited", "from Seventh Tower 1 - Fall"))
+        from epub_tts_narrator.renderer.cast_tui_model import detail_sections
+        sections = detail_sections({**dee, "accent_book": "Seventh Tower 1 - Fall"}, cast_rows(), "inherited", "")
+        self.assertIn(("Recording from", "Seventh Tower 1 - Fall", ""), sections)
 
     def test_failed_status_carries_the_saved_error_and_jobs_override_saved_state(self):
         eli = next(row for row in cast_rows() if row["voice_id"] == "v-eli")

@@ -92,7 +92,7 @@ def _refuse_earlier(bundle, character):
 
 def view(bundle, voice_id):
     """What the ensemble screen shows: the proposal, the current ensemble and choosable characters."""
-    from ..earlier_cast import label as earlier_label
+    from ..earlier_cast import note
     cast = bundle["cast"]
     voices = {voice["id"]: voice for voice in cast["voices"]}
     character = next((item for item in cast["characters"] if item.get("voice_id") == voice_id), None)
@@ -104,6 +104,7 @@ def view(bundle, voice_id):
              if item["voice_id"] != voice_id and not voices.get(item["voice_id"], {}).get("ensemble")}
     members = list((chosen or {}).get("members", []))
     default = voice_count(voices.get(voice_id)) if chosen and members else (suggested_voices(bundle, character) if group else 3)
+    others = _earlier(bundle)
     return {"name": character["name"], "group": deepcopy(group), "ensemble": deepcopy(chosen),
             "ensemble_voices": voice_count(voices.get(voice_id)) if chosen else None,
             "voices": max(2, min(MAX_VOICES, default)),
@@ -111,9 +112,11 @@ def view(bundle, voice_id):
             "mix": (chosen or {}).get("mix"),
             "named_members": [member for member in members if member in named],
             "earlier": from_earlier_book(bundle, character),
-            # Every voice of the series: this book's characters, then those only earlier books have.
+            # Every voice of the series: this book's characters, then those only earlier books have,
+            # each with where it comes from (``notes``) beside its name.
             "choosable": [(voice, name) for voice, name in named.items()] + [
-                (voice, earlier_label(records)) for voice, records in _earlier(bundle).items()],
+                (voice, records["character"]["name"]) for voice, records in others.items()],
+            "notes": {voice: note(records) for voice, records in others.items()},
             "evidence": [item["quote"] for item in (group or {}).get("evidence", [])][:3]}
 
 

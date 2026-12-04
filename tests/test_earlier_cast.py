@@ -55,7 +55,9 @@ class EarlierCastTests(EarlierBooks, unittest.TestCase):
         controller, _ = self.controller()
         choices = controller.series_voices(controller.row(self.pair))
         labels = [(choice["label"], choice["earlier"]) for choice in choices]
-        self.assertEqual(labels[-2:], [("Mara (from The Crones)", True), ("Jon (from The Crones)", True)])
+        self.assertEqual(labels[-2:], [("Mara", True), ("Jon", True)], "the book is never part of the name")
+        self.assertEqual([choice["note"] for choice in choices[-2:]], ["from The Crones"] * 2)
+        self.assertTrue(choices[-1]["text"].endswith("from The Crones"))
         self.assertTrue(all(not earlier for _, earlier in labels[:-2]), "this book's voices come first")
         self.assertNotIn(self.pair, [choice["voice_id"] for choice in choices], "never the voice itself")
 
@@ -97,10 +99,10 @@ class ReviewSpeakersTests(EarlierBooks, unittest.TestCase):
         app.focus(segment_id=line["id"])
         options, _ = app.speaker_choices()
         labels = {label: role_id for role_id, label, _ in options}
-        self.assertIn("Mara (from The Crones)", labels)
-        self.assertTrue(app.set_speakers([labels["Mara (from The Crones)"]]))
+        self.assertEqual(next(reason for _, label, reason in options if label == "Mara"), "from The Crones")
+        self.assertTrue(app.set_speakers([labels["Mara"]]))
         self.assertIn("Joins this book's cast when you save", app.notice)
-        self.assertEqual(app.speaker_label(labels["Mara (from The Crones)"]), "Mara (from The Crones)")
+        self.assertEqual(app.speaker_label(labels["Mara"]), "Mara")
         self.assertTrue(app.save(), app.notice)
         saved = _completed_directory(self.second)[0]
         self.assertEqual(validate_document(saved), [])
@@ -109,8 +111,8 @@ class ReviewSpeakersTests(EarlierBooks, unittest.TestCase):
         spoken = next(segment for segment in saved["segments"] if segment["id"] == line["id"])
         self.assertEqual(spoken["voice_id"], self.earlier["Mara"]["voice_id"])
         options, _ = app.speaker_choices()
-        self.assertIn("Jon (from The Crones)", [label for _, label, _ in options])
-        self.assertNotIn("Mara (from The Crones)", [label for _, label, _ in options])
+        self.assertEqual([(label, reason) for _, label, reason in options if label in {"Mara", "Jon"}],
+                         [("Mara", ""), ("Jon", "from The Crones")])
 
     def test_a_choice_changed_back_before_saving_takes_nobody_in(self):
         from epub_tts_narrator.analysis_revision import related_directories
@@ -122,7 +124,7 @@ class ReviewSpeakersTests(EarlierBooks, unittest.TestCase):
         app.focus(segment_id=line["id"])
         options, _ = app.speaker_choices()
         labels = {label: role_id for role_id, label, _ in options}
-        app.set_speakers([labels["Jon (from The Crones)"]])
+        app.set_speakers([labels["Jon"]])
         app.set_speakers([line["role_id"]])
         app.save()
         self.assertEqual([item["name"] for item in _completed_directory(self.second)[0]["cast"]["characters"]],

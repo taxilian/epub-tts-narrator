@@ -913,7 +913,9 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
 
             def pick():
                 options = [(None, "None of them: new voices for the group")] + [
-                    (voice_id, f"{name} ({voice_id})") for voice_id, name in shown["choosable"]]
+                    (voice_id, f"{name} ({voice_id})" + (f"   {shown['notes'][voice_id]}"
+                                                          if voice_id in shown.get("notes", {}) else ""))
+                    for voice_id, name in shown["choosable"]]
                 self.push_screen(MultiChoiceScreen(
                     f"Which characters in the cast are among the {voices} voices? Space marks several; choosing "
                     f"{voices} makes them the whole group, without {shown['name']}'s own voice", options,

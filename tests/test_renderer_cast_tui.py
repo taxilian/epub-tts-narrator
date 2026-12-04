@@ -50,7 +50,7 @@ class CastAppTests(unittest.IsolatedAsyncioTestCase):
     async def test_h_lists_every_voice_of_the_series_and_an_earlier_books_one_is_only_listened_to(self):
         from cast_tui_fixtures import take, voice_row
         unused = dict(voice_row("v-gil", "Gil", selected=take("c-gil", selected=True)), unused=True)
-        earlier = dict(voice_row("v-hal", "Hal (from Book 1)", selected=take("c-hal", selected=True, inherited=True)),
+        earlier = dict(voice_row("v-hal", "Hal", selected=take("c-hal", selected=True, inherited=True)),
                        unused=True, earlier_book="Book 1", accent_book="Book 1")
         self.session.unused_rows = lambda: [dict(unused), dict(earlier)]
         async with self.app.run_test(size=(160, 45)) as pilot:
@@ -64,7 +64,10 @@ class CastAppTests(unittest.IsolatedAsyncioTestCase):
             table = self.app.query_one("#voices", DataTable)
             self.assertIn("no line in this book", str(table.get_row("v-gil")[2]))
             self.assertIn("from Book 1, not in this book", str(table.get_row("v-hal")[2]))
+            self.assertEqual(str(table.get_row("v-hal")[0]), "Hal", "the book is in the note, not the name")
             await self.select(pilot, "v-hal")
+            self.assertIn("Recording from: Book 1: the character is not in this book",
+                          str(self.app.query_one("#detail").render()))
             await pilot.press("e")
             await pilot.pause()
             self.assertNotIsInstance(self.app.screen, TextEditScreen, "an earlier book's voice is not edited here")

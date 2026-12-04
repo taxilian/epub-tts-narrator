@@ -669,7 +669,7 @@ class CastingSession:
             except (OSError, ValueError):
                 selected = None
             rows.append({
-                "voice_id": voice_id, "canonical_voice_id": voice_id, "label": f"{name} (from {book})",
+                "voice_id": voice_id, "canonical_voice_id": voice_id, "label": name,
                 "group": None, "ensemble": deepcopy(voice.get("ensemble")), "member_of": None,
                 "derived_from": None, "clone_stale": False, "clone_pending": False,
                 "characters": [name], "roles": [], "description": voice.get("description", ""),

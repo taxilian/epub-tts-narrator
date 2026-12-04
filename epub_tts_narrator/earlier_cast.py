@@ -4,7 +4,8 @@ A book's cast holds only the characters it has; the series registry holds
 every earlier book's. Wherever a person chooses a voice for something (a
 group's voices, a voice to share or clone from), the characters only
 earlier books have are offered too, labelled with the nearest book that has
-them ("Mother Crone (from Seventh Tower 4)"). Choosing one takes it into this
+them (the name stays the character's; the book goes in the note beside it,
+``note``). Choosing one takes it into this
 book with that book's records and voice (``known_speakers.earlier_records``,
 as a merge or a speaker choice takes one in): its character, voice and a
 dialogue role, appended after the saved cast, so nothing saved changes. It
@@ -44,8 +45,9 @@ def earlier_choices(document, registry):
     return found
 
 
-def label(records):
-    return f"{records['character']['name']} (from {records['book']})"
+def note(records):
+    """Where a character only earlier books have comes from, for the note beside its name."""
+    return f"from {records['book']}"
 
 
 def by_voice(document, registry):
