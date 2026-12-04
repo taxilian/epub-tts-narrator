@@ -1040,6 +1040,45 @@ class BookOutcomeBoardTests(QueueFixtureTests):
         self.assertEqual(answers, [(True, "book-1 stops at safe boundaries, then reads the book again and "
                                           "starts over")])
 
+    def test_a_chapter_ignored_while_its_book_renders_is_left_out_once_the_book_is_refreshed(self):
+        import shutil
+        from epub_tts_narrator import chapter_ignores
+        from epub_tts_narrator.renderer.bundle import load_bundle
+        from test_chapter_ignores import multi_chapter_document
+        shutil.rmtree(self.books[0])
+        export_bundle(multi_chapter_document(), self.books[0])
+        snapshots, answers = [], []
+        controls = {}
+
+        def ignore_then_refresh():
+            # In review-ui a person ignores chapter 2 of the rendering book, then presses U in the run shell.
+            bundle = load_bundle(self.books[0])
+            chapter_ignores.set_ignored(self.books[0], chapter_ignores.bundle_document(bundle), 1, True,
+                                        expected_manifest_hash=bundle["bundle_hash"])
+            answers.append(controls["refresh"]("book-1"))
+
+        def behavior(bundle, config, engine, verifier, **kwargs):
+            snapshots.append(config[chapter_ignores.SNAPSHOT_KEY])
+            if len(snapshots) == 1:
+                self.render_until_stopped(ignore_then_refresh)
+            return {"chapters": []}
+
+        lines = []
+
+        def on_event(event):
+            self.never_hang(event)
+            if event.kind == "adder" and event.data["add"] is not None:
+                controls.update(event.data)
+            if event.kind == "log":
+                lines.append(event.text)
+
+        with patch("epub_tts_narrator.renderer.render_queue._ensure_missing_voices",
+                   side_effect=lambda bundle, *args: bundle):  # the fixture book has no voices to set up
+            self.assertEqual(self.run_in_shell_board(behavior, on_event, count=1), 0, lines[-8:])
+        self.assertEqual(answers[0][0], True)
+        # The running render keeps the choices it started with; the refreshed one leaves chapter 2 out.
+        self.assertEqual(snapshots, [frozenset(), frozenset({1})])
+
     def test_a_finished_book_refreshed_renders_again_and_a_failed_one_cancelled_is_no_failure(self):
         rendered, holds, answers = [], [], []
 

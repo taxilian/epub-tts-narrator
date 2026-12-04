@@ -203,6 +203,7 @@ class RunApp(VimKeysMixin, CapturePrintMixin, App):
         Binding("U", "refresh_book", "Refresh book", tooltip="Read the highlighted book again (its analysis, voices "
                 "and notes) and render it in its place; a rendering one stops first (asks); completed work is "
                 "reused"),
+        Binding("u", "refresh_book", "Refresh book", show=False, tooltip="Same as U"),
         Binding("X", "dismiss_done", "Dismiss done", tooltip="Clear the finished and cancelled books from the lists "
                                                              "(their audiobooks stay; a adds one back)"),
         Binding("o", "switch_node", "Node on/off", tooltip="Turn a speech node off (its takes finish; the local "
