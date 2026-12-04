@@ -269,6 +269,14 @@ class PipelineTests(unittest.TestCase):
         self.assertTrue(character["id"].endswith("_" + allocated_id))
         self.assertEqual(character["description"], "A character who speaks softly.")
         self.assertEqual(character["aliases"], [])
+        # Its voice records where it came from: the quotation casting found the character by.
+        voice = next(item for item in document["cast"]["voices"] if item["id"] == character["voice_id"])
+        self.assertEqual(voice["origin"]["kind"], "casting")
+        self.assertEqual(voice["origin"]["evidence"], character["evidence"][:1])
+        self.assertTrue(voice["origin"]["evidence"])
+        self.assertTrue(all("origin" not in item for _, payload in client.calls
+                            for item in (payload.get("cast") or {}).get("voices", [])),
+                        "no request carries it")
         self.assertEqual(document["provenance"]["source_fingerprint"], fingerprint(self.source))
         self.assertEqual(self.source, original)
         self.assertTrue(document["provenance"]["casting"]["coverage"]["regions"])

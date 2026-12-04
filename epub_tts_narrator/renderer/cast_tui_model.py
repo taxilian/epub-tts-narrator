@@ -246,6 +246,8 @@ def detail_sections(row, rows, status, note):
         *([("Recording from", row["accent_book"] + (": the character is not in this book" if row.get("earlier_book")
                                                     else ""), "")] if row.get("accent_book") else []),
         ("Characters", ", ".join(row.get("characters", [])) or "—", ""),
+        # The passage that made the voice, to find it in the book (voice_origins.describe).
+        *([("Created from", row["origin"], "")] if row.get("origin") else []),
         ("Your notes", "(the group's notes: add them to the group)" if row.get("member_of") else notes_text,
          "" if row.get("member_of") else "n"),
         ("Pronunciations", "; ".join(f"{word}: {reading}" for word, reading in (row.get("pronunciations") or {}).items())

@@ -94,7 +94,13 @@ def _apply_decisions(expected, speaker_input, receipt, registry=None):
             _require(isinstance(name, str) and bool(name.strip()) and name == name.strip()
                      and isinstance(description, str) and bool(description.strip()),
                  "defined voice needs the entered name and description")
-            character, voice, role = _create_voice_records(expected, name, description)
+            # Where the voice came from: the passage it was made for, which may be an answer since
+            # taken back (``B``), the character staying with a later answer that uses it. None: made
+            # before voices kept it. The contract checks its quote against the book.
+            origin = defined["created"]["voice"].get("origin")
+            _require(origin is None or (isinstance(origin, dict) and origin.get("kind") == "person"),
+                     "a voice a person made records the passage it was made for")
+            character, voice, role = _create_voice_records(expected, name, description, origin=origin)
             created = {"character": character, "voice": voice, "role": role}
             _require(created == defined["created"]
                      and defined.get("character_id") == character["id"]

@@ -713,6 +713,7 @@ class CastingSession:
         clip_counts = clip_overrides(self.bundle, self.config)
         several_clips = designer_records_several_clips(self.config)
         attempts = self._attempts_by_voice()
+        origin_of = self._origins(accent_books)
         rows = []
         for voice_id in (self._cast_ids if voice_ids is None else voice_ids):
             profile = self._profiles[voice_id]
@@ -782,6 +783,8 @@ class CastingSession:
                     [name for character in cast["characters"] if character.get("voice_id") == voice_id
                      for name in [character["name"], *character.get("aliases", [])]]
                     + changed_names(profile) + (notes.get(voice_id) or {}).get("names", [])), readings),
+                # Where the voice came from: the passage that made it (voice_origins).
+                "origin": origin_of(voice_id),
                 "notes_source": ("" if not notes.get(voice_id)
                                  else "this book" if voice_id in own_notes else "earlier book"),
                 "selected": selected,
@@ -792,6 +795,19 @@ class CastingSession:
                 "notice": self.notice,
             })
         return rows
+
+    def _origins(self, earlier):
+        """``voice_id -> text``: where each voice came from, with its chapter and paragraph
+        (``voice_origins.describe``); ``earlier`` names the earlier book a carried voice is from."""
+        from ..voice_origins import describe, places
+        if "chapters" not in self.bundle:
+            return lambda voice_id: ""
+        document = {"source": self.bundle["source"], "cast": self.bundle["cast"],
+                    "segments": [row for chapter in self.bundle["chapters"] for row in chapter["rows"]],
+                    "provenance": (self.bundle.get("manifest") or {}).get("provenance") or {}}
+        found = places(document)
+        return lambda voice_id: describe(document, voice_id, found,
+                                         earlier_book=(earlier.get(voice_id) or {}).get("title"))
 
     def share_voice(self, voice_id, target_voice_id):
         """Use another row's voice through book-local policy, preserving both casts.

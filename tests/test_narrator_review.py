@@ -473,6 +473,11 @@ class NarratorReviewTests(AttributionCLIHarness):
         linked = next(voice for voice in revised["cast"]["voices"]
                       if voice["id"] == narrator_review.narrator_voice_id(self.analysis(), f"narrator_{cast['Mara']['id']}"))
         self.assertEqual(linked["speechTraits"], voices[cast["Mara"]["voice_id"]]["speechTraits"])
+        # It records where it came from: the first narration it reads.
+        first = next(row for row in revised["segments"] if row.get("voice_id") == linked["id"])
+        self.assertEqual(linked["origin"]["kind"], "narration")
+        self.assertEqual(linked["origin"]["evidence"], [{"block_id": block, "quote": first["text"].strip()}])
+        self.assertEqual(linked["origin"]["reason"], "Narration told by Mara.")
         narrator_review.validate_narrator_revision(self.analysis(), revised)
         linked["speechTraits"] = "something else"
         with self.assertRaisesRegex(ValueError, "one plain linked voice"):

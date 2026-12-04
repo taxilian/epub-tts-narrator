@@ -103,6 +103,9 @@ class SpeakerDecisionTests(unittest.TestCase):
         defined = audit["decisions"][0]["defined_voice"]
         self.assertEqual(defined["name"], "Kessa")
         self.assertEqual(defined["created"], {"character": character, "voice": voice, "role": role})
+        # Where the voice came from: the passage it was made for.
+        self.assertEqual(voice["origin"], {"kind": "person", "reason": "Made while choosing who says this passage.",
+                                           "evidence": [{"block_id": selected["block_id"], "quote": selected["text"]}]})
         self.assertIn("N. New voice — define a new character", output)
         self.assertIn("Defined new voice: Kessa.", output)
         self.assertTrue(result["readiness"]["ready"])

@@ -307,11 +307,22 @@ def apply_answers(document, answers, *, design=lambda rows: None):
             new.append((row["ledger"], records))
         roles[row["key"]] = records
     design(new)
+    # Where a new character's voice came from: the first line given to it, and the words naming it there.
+    from .voice_origins import make, segment_citation
+    segments = {segment["id"]: segment for segment in result["segments"]}
+    for row_ledger, records in new:
+        key = next(key for key, value in roles.items() if value is records)
+        segment_id, (row, block_id, quote) = next((segment_id, answer) for segment_id, answer in answers.items()
+                                                  if answer[0]["key"] == key)
+        line = segment_citation(result, segments[segment_id])
+        records["voice"]["origin"] = make(
+            "known_speaker", [line, *([{"block_id": block_id, "quote": quote}] if line is None
+                                      or (line["block_id"], line["quote"]) != (block_id, quote) else [])],
+            f"{row['name']} is named beside the line as its speaker.")
     for records in roles.values():
         cast["characters"].append(records["character"])
         cast["voices"].append(records["voice"])
         cast["roles"].append(records["role"])
-    segments = {segment["id"]: segment for segment in result["segments"]}
     assigned = []
     for segment_id, (row, block_id, quote) in answers.items():
         role = roles[row["key"]]["role"]

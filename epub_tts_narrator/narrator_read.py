@@ -2586,6 +2586,10 @@ def narrated_analyze(source, client, cache_dir, *, series_registry=None, policy=
         document["provenance"]["narrator_read"]["metrics"] = metrics
         document = apply_bracket_delivery(document, policy.get("bracketed_text", BRACKET_DIRECTION))
         document = repair_narration_boundaries(document, progress=progress)
+        # Where each voice the read made came from (its first line, its change, its group), recorded
+        # last so no request of the read carries it.
+        from .voice_origins import fill as fill_origins
+        document = fill_origins(document, "narrator_read")
         state = readiness(document)
         if state["errors"]:
             raise ValueError("; ".join(state["errors"][:12]))

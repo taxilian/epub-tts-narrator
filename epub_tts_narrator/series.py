@@ -158,6 +158,8 @@ def carried_voice(registry, source, voice_id):
     _, _, voices, _ = _history(registry, source)
     record = voices[voice_id]
     voice = deepcopy(record["voice"])
+    # Where it came from cites the earlier book's text (voice_origins).
+    voice.pop("origin", None)
     origin = {"kind": "series_casting_reuse", "series_id": registry["series_id"],
               "source_fingerprint": record["source_fingerprint"], "voice_id": voice_id}
     voice["series_origin"] = origin
@@ -482,6 +484,7 @@ def reconcile_series_cast(source, cast, registry, *, confirmed_identity_matches=
     def inherited_voice(identity, proposed):
         record = author_voice_records.get(identity, prior_voices[identity])
         voice = deepcopy(record["voice"])
+        voice.pop("origin", None)    # it cites the earlier book's text (voice_origins)
         if "speechTraits" in proposed:
             owner = prior_voices[identity]
             if "speechTraits" not in owner["voice"]:

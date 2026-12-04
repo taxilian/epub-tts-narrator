@@ -1302,6 +1302,13 @@ class ReviewApp:
                 self.view = "passages"
         return self.running
 
+    def voice_origin(self, voice_id):
+        """Where a voice came from: the chapter, paragraph and quote that made it (``voice_origins``)."""
+        from .voice_origins import describe, places
+        if getattr(self, "_origin_places", (None, None))[0] is not self.document:
+            self._origin_places = (self.document, places(self.document))
+        return describe(self.document, voice_id, self._origin_places[1])
+
     def _info_rows(self):
         data: dict[str, Any] = metadata(self._effective_document(), self.info_segment_id)
         attribution = data["attribution"]
@@ -1324,6 +1331,10 @@ class ReviewApp:
         ]
         for index, description in enumerate(data["voice_descriptions"], 1):
             rows.append((None, f"Voice {index} description: {description}"))
+        for index, voice_id in enumerate(data["voice_ids"], 1):
+            origin = self.voice_origin(voice_id)
+            if origin:
+                rows.append((None, f"Voice {index} created from: {origin}"))
         rows.extend([
             (None, "Attribution basis: " + attribution["basis"]),
             (None, "Attribution reason: " + attribution["reason"]),

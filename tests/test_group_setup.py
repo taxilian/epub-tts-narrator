@@ -72,6 +72,10 @@ class SettingUpTests(unittest.TestCase):
         pool = [voice for voice in candidate["cast"]["voices"] if voice.get("member_of") == dryads["voice_id"]]
         self.assertEqual(len({voice["description"] for voice in pool}), 2, "each pool voice is described apart")
         self.assertEqual(done, [("Dryad girls", 3, "pool", ("v_dryads-pool-2", "v_dryads-pool-3"), None)])
+        # Each pool voice records where it came from: the words the group was proposed from.
+        self.assertEqual([voice["origin"] for voice in pool],
+                         [{"kind": "group_voice", "evidence": group()["evidence"],
+                           "reason": "One of the voices Dryad girls is heard as."}] * 2)
 
     def test_slots_are_counted_per_chapter_since_a_voice_is_kept_only_within_one(self):
         document = book()

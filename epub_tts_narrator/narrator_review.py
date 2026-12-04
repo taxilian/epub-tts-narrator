@@ -266,10 +266,14 @@ def apply_readers(document, readers, main=None):
                 or segment["attribution"].get("basis") == "user"):
             continue
         segment["role_id"], segment["voice_id"] = role["id"], role["voice_id"]
+    # Where each narration voice made here came from: the first narration it reads.
+    from .voice_origins import fill
+    before = {voice["id"] for voice in document["cast"]["voices"]}
+    revised = fill(revised, "narration", voice_ids={voice["id"] for voice in cast["voices"]} - before)
     samples = revised["provenance"].get("voice_samples")
     if isinstance(samples, dict) and "cast_fingerprint" in samples:
         from .pipeline import fingerprint
-        samples["cast_fingerprint"] = fingerprint(cast)
+        samples["cast_fingerprint"] = fingerprint(revised["cast"])
     return revised
 
 
@@ -376,7 +380,8 @@ def validate_narrator_revision(document, candidate):
         if role["kind"] == "narration" and own is not None:
             traits_of[role["voice_id"]] = own.get("speechTraits")
     if sorted(added_voices) != sorted([*upgraded.values(), *(role["voice_id"] for role in new_roles)]) or any(
-            not {"id", "description", "traits"} <= set(voices[voice_id]) <= {"id", "description", "traits", "speechTraits"}
+            not {"id", "description", "traits"} <= set(voices[voice_id]) <= {"id", "description", "traits", "speechTraits",
+                                                                              "origin"}
             or voices[voice_id]["traits"] or voices[voice_id].get("speechTraits") != traits_of.get(voice_id)
             for voice_id in added_voices):
         raise ValueError("A narrator revision may add only one plain linked voice per new narration role")

@@ -119,8 +119,15 @@ class KnownSpeakerTests(unittest.TestCase):
         self.assertIn("Mara from The Lantern", output)
         wren = self.speaker(document, "b3")
         self.assertEqual(wren["name"], "Wren")
-        self.assertTrue(next(row for row in document["cast"]["voices"] if row["id"] == wren["voice_id"])
-                        ["description"].startswith("Female"), "a new character's voice is designed")
+        wren_voice = next(row for row in document["cast"]["voices"] if row["id"] == wren["voice_id"])
+        self.assertTrue(wren_voice["description"].startswith("Female"), "a new character's voice is designed")
+        # Where Wren's voice came from: the line given to her, and the words naming her beside it.
+        line = next(row for row in document["segments"] if row["block_id"] == "b3" and row["kind"] == "dialogue")
+        self.assertEqual(wren_voice["origin"]["kind"], "known_speaker")
+        self.assertEqual(wren_voice["origin"]["evidence"][0], {"block_id": "b3", "quote": line["text"]})
+        self.assertEqual(wren_voice["origin"]["evidence"][1]["block_id"], "b3")
+        self.assertNotIn("origin", next(row for row in document["cast"]["voices"] if row["id"] == mara["voice_id"]),
+                         "book 1's voice cites none of this book")
         self.assertIsNone(self.speaker(document, "b4"), "a line nobody known is named beside stays for a person")
         self.assertEqual([row["name"] for row in document["provenance"]["known_speakers"]], ["Mara", "Wren"])
         validate_registry(registry)

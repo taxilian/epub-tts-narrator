@@ -1283,6 +1283,10 @@ def analyze(source, client, cache_dir, *, chunk_chars=12000, repair_attempts=1,
     from .speaker_completion import complete_speakers
     document = complete_speakers(document, requests, workers=min(5, attribution_workers), progress=progress)
     document = repair_narration_boundaries(document, progress=progress)
+    # Where each voice came from (the quotation casting found its character by), recorded last so
+    # no request of the analysis carries it.
+    from .voice_origins import fill as fill_origins
+    document = fill_origins(document, "casting")
     meter(0.99, "Validating analysis")
     state = readiness(document)
     if state["errors"]:

@@ -226,6 +226,10 @@ class _Validator:
                 self.string(trait.get("value"), f"{trait_path}.value")
                 self.choice(trait.get("basis"), {"text", "casting"}, f"{trait_path}.basis")
                 self.evidence(trait.get("evidence"), f"{trait_path}.evidence", required=trait.get("basis") == "text")
+            if "origin" in voice:
+                # Where the voice came from: the passage that made it (voice_origins.py).
+                from .voice_origins import validate as validate_origin
+                validate_origin(self, voice, f"{path}.origin")
         for i, voice in enumerate(voices):
             if "derived_from" not in voice:
                 continue

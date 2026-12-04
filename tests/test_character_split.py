@@ -149,6 +149,20 @@ class CharacterSplitTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "at least one line"):
             validate_character_split(document, deepcopy(document))
 
+    def test_a_new_character_from_a_split_records_the_quote_that_split_it(self):
+        self.publish()
+        document = _completed_directory(self.path)[0]
+        eater = next(row["id"] for row in document["cast"]["characters"] if row["name"] == "Third Eaterling")
+        evidence = {"block_id": "b5", "quote": "a third voice"}
+        found = {"name": "Hollow Voice", "description": "x", "blocks": ["b5"], "evidence": evidence}
+        candidate, _, _, target, created = split_document(document, eater, found)
+        self.assertTrue(created)
+        voice = next(row for row in candidate["cast"]["voices"] if row["id"] == target["voice_id"])
+        self.assertEqual(voice["origin"], {"kind": "split", "evidence": [evidence],
+                                           "reason": "Split from Third Eaterling's lines."})
+        self.assertEqual(validate_character_split(document, candidate), [voice["id"]])
+        self.assertEqual(validate_document(candidate), [])
+
 
 class SplitScreenTests(unittest.IsolatedAsyncioTestCase):
     async def test_the_screen_lists_the_lines_and_answers_with_a_letter(self):

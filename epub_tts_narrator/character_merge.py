@@ -149,6 +149,7 @@ def earlier_changed_voice(voice, *, series_id, source_fingerprint):
 def carried_voice(voice, *, series_id, source_fingerprint):
     """The survivor's voice record as a later book inherits it: casting-only, citing no text of its own."""
     voice = deepcopy(voice)
+    voice.pop("origin", None)    # where it came from cites the earlier book's text (voice_origins)
     if "series_origin" in voice:
         return voice
     origin = {"kind": "series_casting_reuse", "series_id": series_id,

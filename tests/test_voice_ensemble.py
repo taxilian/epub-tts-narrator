@@ -18,6 +18,14 @@ def cast_patch(**values):
                  "issues": [], "summary": "Mara speaks softly, then the group leaves."}, **values)
 
 
+def without_origins(cast):
+    """``cast`` as the analysis's requests saw it: origins are recorded after them."""
+    cast = deepcopy(cast)
+    for voice in cast["voices"]:
+        voice.pop("origin", None)
+    return cast
+
+
 class EnsembleClient:
     """A deterministic fixture model; the ensemble handler is configurable."""
 
@@ -105,7 +113,8 @@ class VoiceEnsembleTests(unittest.TestCase):
         self.assertEqual(payload["book"], self.source["book"])
         self.assertEqual({section["id"] for section in payload["cast"]["voices"]},
                          {voice["id"] for voice in document["cast"]["voices"]})
-        self.assertEqual(payload["cast"], document["cast"])
+        # Where each voice came from is recorded after the last request (voice_origins).
+        self.assertEqual(payload["cast"], without_origins(document["cast"]))
         self.assertEqual(payload["contrast_findings"],
                          document["provenance"]["voice_ensemble"]["contrast_findings_before"])
         self.assertEqual(document["provenance"]["voice_ensemble"]["contrast_findings_after"],
@@ -144,7 +153,7 @@ class VoiceEnsembleTests(unittest.TestCase):
                          "articulation, and a steady conversational pace.")
         self.assertEqual(ensemble["updated"][voice["id"]]["reason"], "Separate the two measured voices by resonance and pace as casting.")
         self.assertNotEqual(ensemble["cast_fingerprint_before"], ensemble["cast_fingerprint_after"])
-        self.assertEqual(ensemble["cast_fingerprint_after"], fingerprint(document["cast"]))
+        self.assertEqual(ensemble["cast_fingerprint_after"], fingerprint(without_origins(document["cast"])))
         self.assertEqual([finding["kind"] for finding in ensemble["contrast_findings_before"]],
                          ["insufficient_known_contrast"])
         self.assertEqual([finding["kind"] for finding in ensemble["contrast_findings_after"]], [])

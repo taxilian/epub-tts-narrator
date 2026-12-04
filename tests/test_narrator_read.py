@@ -439,6 +439,12 @@ class NarratedAnalyzeTests(unittest.TestCase):
         self.assertEqual(rows['The sign read "North Station" in faded paint.']["role_id"], "narrator_main")
         mara = next(c for c in document["cast"]["characters"] if c["name"] == "Mara")
         self.assertEqual(mara["evidence"], [{"block_id": "b000003", "quote": "Her voice was husky and low."}])
+        # Each voice the read made records where it came from: its character's first line.
+        jon = next(c for c in document["cast"]["characters"] if c["name"] == "Jon")
+        origin = next(v for v in document["cast"]["voices"] if v["id"] == jon["voice_id"])["origin"]
+        line = rows['"You never listen,"']
+        self.assertEqual(origin, {"kind": "narrator_read", "reason": "New character Jon.",
+                                  "evidence": [{"block_id": line["block_id"], "quote": line["text"]}]})
         modes = [call["mode"] for call in client.calls]
         self.assertEqual(modes.count("narrator_prep"), 1)
         self.assertNotIn("narrator_merge_check", modes)
@@ -1297,6 +1303,8 @@ class NarratedAnalyzeTests(unittest.TestCase):
         self.assertFalse(young["derived_from"]["through_end"])
         self.assertEqual(young["description"], f"A clear male voice number {start[1:]}.")
         self.assertEqual(young["derived_from"]["instruction"], young["description"])
+        self.assertEqual(young["origin"]["kind"], "changed_voice", "it came from the text of the change")
+        self.assertEqual(young["origin"]["evidence"], young["derived_from"]["evidence"][:1])
         self.assertEqual(rows['"Can you hear me?"']["voice_effect"]["preset"], "helmet")
         self.assertNotIn("voice_effect", rows['"Visor up,"'])     # the line's own exception
         self.assertNotIn("voice_effect", rows['"Better,"'])       # after the helmet came off
@@ -1957,6 +1965,11 @@ class NarratorCliTests(unittest.TestCase):
         carried = next(voice for voice in books[2]["cast"]["voices"] if voice["id"] == older)
         self.assertEqual(carried["derived_from"]["evidence"], [])
         self.assertIn("series_origin", carried)
+        self.assertIn("origin", later, "book two made it")
+        self.assertNotIn("origin", carried, "where it came from cites book two's text, not book three's")
+        self.assertIn("origin", next(voice for voice in books[0]["cast"]["voices"] if voice["id"] == grown))
+        self.assertNotIn("origin", next(voice for voice in books[1]["cast"]["voices"] if voice["id"] == grown),
+                         "an inherited main voice cites none of book two")
 
     def named_changed_voice_books(self, series_answer="y"):
         """Book one gives Jon a growling changed voice a person names "Teeth"; book two has Teeth speak."""

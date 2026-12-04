@@ -122,6 +122,10 @@ def with_ensemble(document, voice_id, *, voices, mode, mix=None, named=(), basis
             candidate["cast"]["voices"].append(
                 {"id": member, "description": description, "traits": [], "member_of": voice_id})
             added.append(member)
+    if added:
+        # Where each new pool voice came from: its group's evidence, else the group's first line.
+        from .voice_origins import fill
+        candidate = fill(candidate, "group_voice", voice_ids=set(added))
     return candidate, tuple(added)
 
 

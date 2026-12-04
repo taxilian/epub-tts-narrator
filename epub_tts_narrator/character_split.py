@@ -152,7 +152,10 @@ def split_document(document, character_id, found, *, reconsider_choices=False):
                    {_key(name) for name in [row["name"], *row.get("aliases", [])]}), None)
     created = target is None
     if created:
-        target, _, role = _create_voice_records(candidate, found["name"], found["description"])
+        from .voice_origins import make
+        target, _, role = _create_voice_records(
+            candidate, found["name"], found["description"],
+            origin=make("split", [found["evidence"]], f"Split from {source['name']}'s lines."))
     else:
         role = next((row for row in cast["roles"] if row.get("character_id") == target["id"]
                      and row.get("kind") == "dialogue"), None)

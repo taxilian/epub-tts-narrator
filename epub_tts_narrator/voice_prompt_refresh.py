@@ -59,6 +59,8 @@ def _evidence(records, blocks):
 
 def _record_context(record, blocks):
     result = deepcopy(record)
+    # Where a voice came from is for a person finding it in the book, not for its design.
+    result.pop("origin", None)
     if "evidence" in result:
         result["evidence"] = _evidence(result["evidence"], blocks)
     if "traits" in result:

@@ -104,6 +104,11 @@ class ManualSpeakerRevisionTests(unittest.TestCase):
         self.assertEqual(created["name"], "Later Revealed Speaker")
         self.assertEqual(created["evidence"], [])
         self.assertEqual(revised["segments"][0]["voice_id"], created["voice_id"])
+        # The new voice records the passage it was made for.
+        origin = revised["cast"]["voices"][-1]["origin"]
+        self.assertEqual(origin["kind"], "person")
+        self.assertEqual(origin["evidence"], [{"block_id": revised["segments"][0]["block_id"],
+                                               "quote": revised["segments"][0]["text"].strip()}])
         self.assertEqual(revised["provenance"]["speaker_decisions"],
                          candidate["provenance"]["speaker_decisions"])
         samples = revised["provenance"]["voice_samples"]
@@ -121,6 +126,15 @@ class ManualSpeakerRevisionTests(unittest.TestCase):
             self.assertEqual((path / "voices/reference.wav").read_bytes(), b"untouched voice")
             self.assertEqual((path / "render-work/accepted.json").read_text(), "untouched cache")
             self.assertEqual((path / "voice-aliases.json").read_text(), "untouched aliases")
+
+    def test_a_new_voice_receipt_from_before_voices_kept_their_origin_still_publishes(self):
+        from unittest.mock import patch
+        # A journal answered before: its new voice has no origin.
+        with patch("epub_tts_narrator.speaker_decisions.person_origin", return_value=None):
+            speaker_input, candidate = self.candidate()
+        self.revise(speaker_input, candidate)
+        revised, _, _ = _completed_directory(self.paths[0])
+        self.assertNotIn("origin", revised["cast"]["voices"][-1])
 
     def test_existing_role_and_automatic_only_calls_keep_prior_receipts_and_sidecar_bytes(self):
         speaker_input, candidate = self.candidate("1\n", prepare=False)

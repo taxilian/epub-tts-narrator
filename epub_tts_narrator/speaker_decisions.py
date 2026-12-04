@@ -313,12 +313,23 @@ def _mint_series_ids(document, name):
             "role_prompt_" + uuid.uuid5(namespace, base + ":role").hex[:16])
 
 
-def _create_voice_records(document, name, description):
-    """Append a prompt-defined character, voice, and dialogue role to the cast."""
+def person_origin(document, block_id, start, end):
+    """The origin of a voice a person made while choosing who says ``block_id[start:end]``."""
+    from .voice_origins import citation, make
+    text = next((block["text"] for block in document["source"]["blocks"] if block["id"] == block_id), "")
+    return make("person", [citation(text, block_id, start, end)], "Made while choosing who says this passage.")
+
+
+def _create_voice_records(document, name, description, origin=None):
+    """Append a prompt-defined character, voice, and dialogue role to the cast.
+
+    ``origin`` (``voice_origins``) records where the voice came from: the passage it was made for."""
     character_id, voice_id, role_id = _mint_series_ids(document, name)
     character = {"id": character_id, "name": name, "aliases": [], "description": description,
                  "evidence": [], "voice_id": voice_id}
     voice = {"id": voice_id, "description": description, "traits": []}
+    if origin is not None:
+        voice["origin"] = deepcopy(origin)
     role = {"id": role_id, "kind": "dialogue", "character_id": character_id,
             "voice_id": voice_id, "description": name + " speaking."}
     document["cast"]["characters"].append(character)
@@ -532,7 +543,7 @@ def prompt_speaker_decisions(document, *, book_path=None, input_stream=None, out
         if not quiet:
             say("Assigned to " + selected + (" together." if len(choices) > 1 else "."))
 
-    def define_new_voice():
+    def define_new_voice(item):
         prose("Define a new character and voice. It joins this book's cast and carries into the series.")
         print("New character name: ", end="", file=output_stream, flush=True)
         try:
@@ -553,7 +564,8 @@ def prompt_speaker_decisions(document, *, book_path=None, input_stream=None, out
         if not description:
             say("No description given; passage left unchanged.")
             return None
-        character, voice, role = _create_voice_records(result, name, description)
+        character, voice, role = _create_voice_records(
+            result, name, description, origin=person_origin(result, item["block_id"], item["start"], item["end"]))
         characters[character["id"]] = character
         roles_by_id[role["id"]] = role
         labels[role["id"]] = name
@@ -747,7 +759,9 @@ def prompt_speaker_decisions(document, *, book_path=None, input_stream=None, out
                 if name_taken(name):
                     error = f"{name} is already defined; choose it from the list instead."
                     continue
-                character, voice, role = _create_voice_records(result, name, description)
+                character, voice, role = _create_voice_records(
+                    result, name, description,
+                    origin=person_origin(result, item["block_id"], item["start"], item["end"]))
                 characters[character["id"]] = character
                 roles_by_id[role["id"]] = role
                 labels[role["id"]] = name
@@ -892,7 +906,7 @@ def prompt_speaker_decisions(document, *, book_path=None, input_stream=None, out
                     continue
                 return "back"
             if answer in {"n", "new"}:
-                created = define_new_voice()
+                created = define_new_voice(item)
                 if created is None:
                     continue
                 character, voice, role = created
