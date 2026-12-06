@@ -75,6 +75,16 @@ class ContractTests(unittest.TestCase):
         self.doc["cast"]["voices"][-1]["derived_from"]["voice_id"] = "vn"
         self.assert_error("dialogue role voice must match its character voice or a voice derived from it")
 
+    def test_a_derived_voice_pitch_is_whole_semitones_within_an_octave(self):
+        self.doc["cast"]["voices"].append({"id": "v1_older", "description": "Mara, older.", "traits": [],
+                                           "derived_from": {"voice_id": "v1", "kind": "condition", "pitch": -4,
+                                                            "instruction": "pitched lower",
+                                                            "evidence": [{"block_id": "b1", "quote": "Mara"}]}})
+        self.assertEqual(validate_document(self.doc), [])
+        for value in (13, 2.5, True, "-3"):
+            self.doc["cast"]["voices"][-1]["derived_from"]["pitch"] = value
+            self.assert_error("derived_from.pitch")
+
     def test_derived_voice_needs_a_base_kind_instruction_and_exact_evidence(self):
         self.doc["cast"]["voices"].append({"id": "vx", "description": "x", "traits": [],
                                            "derived_from": {"voice_id": "vx", "kind": "mood", "instruction": "",

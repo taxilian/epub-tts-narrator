@@ -422,6 +422,26 @@ class CastingSession:
         return {"prompt": prompt, "reference_text": sample["reference_text"], "sample_source": source}
 
     def _draft(self, voice_id, selected=None):
+        """The voice's next generation: prompt, sample script and, for a changed voice with one, its ``pitch``.
+
+        A changed voice's ``pitch`` (semitones, 0 = unshifted) is a person's
+        choice when they made one, else the one its recording was made with,
+        else the analysis's ``derived_from.pitch``; absent when none applies.
+        """
+        draft = self._draft_without_pitch(voice_id, selected)
+        derived = self._profile(voice_id).get("derived_from")
+        if not isinstance(derived, dict):
+            draft.pop("pitch", None)
+            return draft
+        if "pitch" not in draft:
+            made = ((selected or {}).get("creation") or {}).get("derived_from")
+            pitch = made.get("pitch") if isinstance(made, dict) else None
+            pitch = pitch if type(pitch) is int else derived.get("pitch")
+            if type(pitch) is int:
+                draft["pitch"] = pitch
+        return draft
+
+    def _draft_without_pitch(self, voice_id, selected=None):
         profile = self._profile(voice_id)
         voice_id = self.store.canonical_id(voice_id)
         path = self._draft_path(voice_id)
@@ -456,8 +476,14 @@ class CastingSession:
         keys = {"format", "version", "series_id", "voice_id", "prompt", "reference_text", "sha256"}
         if isinstance(record, dict) and record.get("version") == 2:
             keys.add("sample_source")
+            if "pitch" in record:
+                keys.add("pitch")  # a changed voice's chosen pitch (``pitch_shift``)
         if not isinstance(record, dict) or set(record) != keys:
             raise ValueError("Invalid casting draft")
+        if "pitch" in record:
+            from .pitch_shift import valid_pitch
+            if record["pitch"] != 0 and not valid_pitch(record["pitch"]):
+                raise ValueError("Invalid casting draft pitch")
         payload = {key: value for key, value in record.items() if key != "sha256"}
         if (record["format"] != "audiobook-casting-draft" or type(record["version"]) is not int
                 or record["version"] not in {1, 2} or record["series_id"] != self.store.series_id
@@ -470,9 +496,12 @@ class CastingSession:
                 not isinstance(source, dict) or source.get("kind") not in {
                     "user", "book_excerpt", "book_excerpts", "casting_script", "fallback"}):
             raise ValueError("Invalid casting sample source")
-        return self._sample_draft(record["prompt"], record["reference_text"], source, voice_id)
+        draft = self._sample_draft(record["prompt"], record["reference_text"], source, voice_id)
+        return {**draft, "pitch": record["pitch"]} if "pitch" in record else draft
 
     def _save_draft(self, voice_id, draft):
+        if not isinstance(self._profile(voice_id).get("derived_from"), dict):
+            draft = {key: value for key, value in draft.items() if key != "pitch"}
         voice_id = self.store.canonical_id(voice_id)
         payload = {
             "format": "audiobook-casting-draft", "version": 2,
@@ -768,7 +797,7 @@ class CastingSession:
             roles = [role for role in cast["roles"] if role.get("voice_id") == voice_id]
             derived = profile.get("derived_from") if isinstance(profile.get("derived_from"), dict) else None
             label = self.voice_label(voice_id)
-            clone_stale = clone_pending = False
+            clone_stale = clone_pending = pitch_stale = False
             if derived and selected is not None:
                 cloned = selected.get("creation", {}).get("derived_from", {})
                 # A voice a person chose to clone keeps the recording it had until a clone is accepted.
@@ -776,6 +805,9 @@ class CastingSession:
                 base_now = self.store.load(derived.get("voice_id"))
                 clone_stale = bool(not clone_pending and base_now
                                    and cloned.get("reference_sha256") != base_now.get("reference_sha256"))
+                # Its recording was cloned at another pitch shift than the one set now (P, or the analysis's).
+                pitch_stale = bool(not clone_pending and isinstance(cloned, dict)
+                                   and (cloned.get("pitch") or 0) != (draft.get("pitch") or 0))
             own = next((character for character in cast["characters"] if character.get("voice_id") == voice_id), None)
             rows.append({
                 "voice_id": voice_id,
@@ -788,7 +820,10 @@ class CastingSession:
                 "ensemble": deepcopy(profile.get("ensemble")),
                 "member_of": profile.get("member_of"),
                 "derived_from": deepcopy(derived),
+                # A changed voice's pitch shift for its next clone (semitones; cast e sets it).
+                "pitch": draft.get("pitch") if derived else None,
                 "clone_stale": clone_stale,
+                "pitch_stale": pitch_stale,
                 "clone_pending": clone_pending,
                 "characters": characters,
                 "roles": [role["id"] for role in roles],
@@ -1061,10 +1096,17 @@ class CastingSession:
         return record
 
     def update_prompt(self, voice_id, prompt=None, reference_text=None, speech_traits=None, accent=None,
-                      accent_in_earlier_book=False):
+                      accent_in_earlier_book=False, pitch=None):
         """``accent_in_earlier_book``: the person was told the accent of a voice from an earlier book is
-        saved in that book (``speech_traits.save_earlier_accent``); without it such a save is refused."""
-        self._profile(voice_id)
+        saved in that book (``speech_traits.save_earlier_accent``); without it such a save is refused.
+        ``pitch``: a changed voice's shift in semitones for its next clone (0 = its base recording unshifted)."""
+        profile = self._profile(voice_id)
+        if pitch is not None:
+            from .pitch_shift import PITCH_LIMIT, valid_pitch
+            if not isinstance(profile.get("derived_from"), dict):
+                raise ValueError("Only a changed voice (cloned from another voice) has a pitch shift")
+            if pitch != 0 and not valid_pitch(pitch):
+                raise ValueError(f"Pitch must be a whole number of semitones from -{PITCH_LIMIT} to {PITCH_LIMIT}")
         requested_id = voice_id
         if speech_traits is not None and speech_traits != "":
             from ..speech_traits import validate_speech_traits
@@ -1081,7 +1123,7 @@ class CastingSession:
                     save_earlier_accent(self.bundle, self.config, requested_id, accent)
                 else:
                     save_accent(self.bundle, self.config, requested_id, accent)
-            if prompt is None and reference_text is None and speech_traits is None:
+            if prompt is None and reference_text is None and speech_traits is None and pitch is None:
                 return {"accent": accent}
         if prompt is not None:
             _validate_text(prompt, "Voice prompt", MAX_PROMPT_CHARACTERS)
@@ -1089,7 +1131,7 @@ class CastingSession:
             _validate_text(reference_text, "Sample text", MAX_REFERENCE_CHARACTERS)
         with self._locked():
             from .speech_traits import save_speech_traits
-            if prompt is None and reference_text is None and speech_traits is not None:
+            if prompt is None and reference_text is None and speech_traits is not None and pitch is None:
                 save_speech_traits(self.bundle, self.config, requested_id, speech_traits)
                 return {"speech_traits": speech_traits}
             draft = self._draft(voice_id, self.store.load(voice_id))
@@ -1099,6 +1141,8 @@ class CastingSession:
             if reference_text is not None:
                 draft["reference_text"] = reference_text
                 draft["sample_source"] = {"kind": "user"}
+            if pitch is not None:
+                draft["pitch"] = pitch
             _validate_text(draft["prompt"], "Voice prompt", MAX_PROMPT_CHARACTERS)
             _validate_text(draft["reference_text"], "Sample text", MAX_REFERENCE_CHARACTERS)
             path = self._draft_path(voice_id)
@@ -1756,7 +1800,7 @@ class CastingSession:
             engine, verifier, self.config, base, profile, text,
             Path(self.config["render"]["work_dir"]) / "casting-candidates",
             series_id=self.store.series_id, voice_id=voice_id, notify=self.notify, nonce=nonce,
-            instruction=draft["prompt"], accent=accent)
+            instruction=draft["prompt"], accent=accent, pitch=draft.get("pitch"))
         metadata.update(candidate_id=nonce, created_at=datetime.now(timezone.utc).isoformat(),
                         sample_source=deepcopy(draft["sample_source"]))
         return self.store.publish_candidate(voice_id, deepcopy(profile), wav, metadata["reference_text"],

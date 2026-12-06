@@ -218,6 +218,8 @@ def parser():
             command.add_argument("--text-file", type=Path, help="UTF-8 spoken sample text for the next generation")
             command.add_argument("--speech-traits", help="Book-local accent/cadence traits for passages; empty text clears them (--action edit or generate)")
             command.add_argument("--accent", help="Short accent cue said before every line in this voice, e.g. \"heavy Brooklyn accent\"; empty text clears it (--action edit or generate)")
+            command.add_argument("--pitch", type=int,
+                                 help="A changed voice's pitch shift in semitones for its next clone, e.g. -3 (lower) or 2 (higher); 0 clones from the base recording unshifted (--action edit or generate)")
             command.add_argument("--attempt-file", type=Path,
                                  help="Saved attempt JSON to recheck without resynthesis (--action recover)")
             command.add_argument("--keep-unselected", action="store_true",

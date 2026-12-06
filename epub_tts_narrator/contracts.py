@@ -246,6 +246,9 @@ class _Validator:
             self.evidence(derived.get("evidence"), f"{path}.evidence", required="series_origin" not in voice)
             if "through_end" in derived and type(derived["through_end"]) is not bool:
                 self.error(f"{path}.through_end", "must be a boolean")
+            # Semitones the base recording is shifted before cloning (voice_pitch; 0 = decided unshifted).
+            if "pitch" in derived and (type(derived["pitch"]) is not int or abs(derived["pitch"]) > 12):
+                self.error(f"{path}.pitch", "must be a whole number of semitones from -12 to 12")
             # A changed voice the book names (an inner dragon called "Teeth"): its own name and other names.
             names = []
             if "name" in derived:

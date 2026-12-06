@@ -337,11 +337,12 @@ def revise_directories(revisions, *, directories=None, expected_manifest_hashes=
     """
     if scope not in {"attribution", "source-edit", "voice-profiles", "speaker-decisions", "character-merge",
                      "narrators", "character-rename", "ensembles", "group-proposals", "character-split",
-                     "book-details", "chapter-titles", "known-speakers", "earlier-characters", "voice-changes"}:
+                     "book-details", "chapter-titles", "known-speakers", "earlier-characters", "voice-changes",
+                     "voice-pitch"}:
         raise ValueError("Revision scope must be attribution, source-edit, voice-profiles, speaker-decisions, "
                          "character-merge, narrators, character-rename, ensembles, group-proposals, "
                          "character-split, book-details, chapter-titles, known-speakers, earlier-characters, "
-                         "or voice-changes")
+                         "voice-changes, or voice-pitch")
     if speaker_decision_inputs is not None and scope != "speaker-decisions":
         raise ValueError("speaker_decision_inputs are accepted only for speaker-decisions revisions")
     if reserved_update_locks is not None and scope == "speaker-decisions":
@@ -536,6 +537,13 @@ def _revise_directories(revisions, *, directories=None, expected_manifest_hashes
                 _rebind_auditions(path, document, candidate, added_voices, sidecars, names, original_hashes)
             elif candidate != document:
                 raise ValueError("Voice changes may change only the selected book")
+        elif scope == "voice-pitch":
+            if path in revisions:
+                from .voice_pitch import validate_voice_pitch
+                validate_voice_pitch(document, candidate)
+                _rebind_auditions(path, document, candidate, [], sidecars, names, original_hashes)
+            elif candidate != document:
+                raise ValueError("A voice pitch decision may change only the selected book")
         elif scope == "earlier-characters":
             if path in revisions:
                 from .earlier_cast import validate_take_in_revision

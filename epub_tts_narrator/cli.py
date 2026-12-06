@@ -571,12 +571,14 @@ def main(argv=None, *, in_shell=False):
             from .author_review import needs_author, review_author
             from .chapter_titles import review_chapter_titles, unhelpful
             from .narrator_review import first_person, inherits_point_of_view
+            from .voice_pitch import undecided as pitch_undecided
             planned = [*(["author"] if needs_author(original) else []),
                        *(["chapter-titles"] if unhelpful(original) else []), "splits", "cast", "names", *(["character-splits"] if notes("character-splits") else []), "genders",
                        *(["narrators"] if notes("narrators") or original["provenance"].get("narrator_review")
                          or first_person(original) or inherits_point_of_view(directory, original) else []),
                        "joint-lines", "groups", "attribution", "known-speakers",
-                       *(["voice-changes"] if notes("voice-changes") else []), "directions"]
+                       *(["voice-changes"] if notes("voice-changes") else []),
+                       *(["voice-pitch"] if notes("voice-changes") or pitch_undecided(original) else []), "directions"]
             labels = {"author": "who wrote the book (its EPUB names no author)",
                       "chapter-titles": "chapters whose title does not name them",
                       "splits": "paragraphs whose speech and narration are divided wrongly",
@@ -589,6 +591,7 @@ def main(argv=None, *, in_shell=False):
                       "attribution": "every paragraph's speakers and speech splits",
                       "known-speakers": "unassigned lines of characters the book already knows",
                       "voice-changes": "lines your notes give a changed voice (a disguise)",
+                      "voice-pitch": "how far each changed voice is pitched",
                       "directions": "every line's direction"}
 
             def check(step):
@@ -788,6 +791,13 @@ def main(argv=None, *, in_shell=False):
                     original_manifest_hash = hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest()
             else:
                 done("voice-changes")   # no notes ask for one: nothing to recheck
+            # Drama 3 copies pitch from the recording, so a changed voice gets a pitch shift for its clone.
+            if "voice-pitch" in planned:
+                check("voice-pitch")
+                from .voice_pitch import review_voice_pitch
+                if free(lambda: review_voice_pitch(directory, config, provider_client, progress), "voice-pitch"):
+                    original = _completed_directory(directory)[0]
+                    original_manifest_hash = hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest()
             # Directions made with older rules are directed again; typed ones stay.
             check("directions")
             from .direction_refresh_command import refresh_outdated_directions

@@ -163,6 +163,44 @@ class DerivedVoiceCastingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "cloned voices keep their directions"):
             session.refresh_prompts(voice_ids=["voice_mara_young"])
 
+    def test_a_pitched_change_is_cloned_from_the_base_recording_shifted_and_a_person_sets_the_pitch(self):
+        voice = next(row for row in self.bundle["cast"]["voices"] if row["id"] == "voice_mara_young")
+        voice["derived_from"]["pitch"] = 3
+        session = self.session()
+        base = session.ensure_ready("voice_mara")
+        young = session.ensure_ready("voice_mara_young")
+        call = self.engine.speech_calls[-1]
+        # Drama 3 copies pitch from the recording, so the clone hears a shifted copy of Mara's own recording.
+        self.assertEqual(call["voice_id"], "voice_mara")
+        self.assertNotEqual(call["reference_audio"], base["reference_audio"])
+        self.assertTrue(Path(call["reference_audio"]).name.endswith("-reference-raised-3-semitones.wav"))
+        self.assertNotEqual(call["asset_hash"], base["asset_hash"])
+        self.assertEqual(young["creation"]["derived_from"]["pitch"], 3)
+        self.assertEqual(young["creation"]["derived_from"]["reference_sha256"], base["reference_sha256"])
+        row = next(row for row in session.rows() if row["voice_id"] == "voice_mara_young")
+        self.assertEqual(row["pitch"], 3)
+        self.assertFalse(row["pitch_stale"])
+        # A person's pitch replaces the analysis's for the next clone; 0 clones from the recording itself.
+        session.update_prompt("voice_mara_young", pitch=0)
+        row = next(row for row in session.rows() if row["voice_id"] == "voice_mara_young")
+        self.assertEqual((row["pitch"], row["pitch_stale"]), (0, True))
+        again = session.regenerate("voice_mara_young")
+        self.assertEqual(self.engine.speech_calls[-1]["reference_audio"], base["reference_audio"])
+        self.assertEqual(again["creation"]["derived_from"]["pitch"], 0, "a person's 0 is kept as their choice")
+        self.assertFalse(next(row for row in session.rows() if row["voice_id"] == "voice_mara_young")["pitch_stale"])
+        with self.assertRaisesRegex(ValueError, "Only a changed voice"):
+            session.update_prompt("voice_mara", pitch=-2)
+        with self.assertRaisesRegex(ValueError, "from -12 to 12"):
+            session.update_prompt("voice_mara_young", pitch=13)
+
+    def test_an_unpitched_clone_asks_for_exactly_what_it_did_before(self):
+        session = self.session()
+        base = session.ensure_ready("voice_mara")
+        young = session.ensure_ready("voice_mara_young")
+        self.assertEqual(self.engine.speech_calls[-1]["reference_audio"], base["reference_audio"])
+        self.assertNotIn("pitch", young["creation"]["derived_from"])
+        self.assertIsNone(next(row for row in session.rows() if row["voice_id"] == "voice_mara_young")["pitch"])
+
     def test_the_clone_speaks_with_its_accent_cue_and_recloning_starts_from_the_change(self):
         from epub_tts_narrator.renderer.speech_traits import save_accent
         session = self.session()

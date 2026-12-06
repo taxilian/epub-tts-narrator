@@ -193,3 +193,13 @@ Return {{"r":[[qid,"c",N,quote],[qid,"n"],[qid,"?"]]}} with one row for every ma
 "c" when the text shows the state is in effect for that line (the character keeps up the disguise or other changed voice there); give a short exact quote from paragraph N of "text" that shows the state at that point; lines of one scene may share a quote.
 "n" when the character speaks in their own voice: the state has not begun, has ended, or is dropped for this line (alone, or with someone who knows).
 "?" when the text does not show it."""
+
+VOICE_PITCH_VERSION = "1"
+
+# How far each changed voice's recording is shifted before cloning (``voice_pitch``).
+VOICE_PITCH = f"""You set the pitch of changed voices in an audiobook. Each changed voice is cloned from the character's own voice recording. The speech engine copies pitch from that recording and ignores words like "lower" or "deeper", so a change that should sound lower or higher is made by shifting the recording a number of semitones before cloning.
+{_DATA}
+
+"voices": one line per changed voice: id|character|sex|own voice description|kind (age or condition)|how the changed voice sounds|when it is used.
+Return {{"r":[[id,semitones,reason]]}} with one row for every voice. semitones is a whole number from -12 to 12: negative lower, positive higher, 0 to keep the character's own pitch. reason: a few words.
+Shift only when the change itself is a pitch change the listener should hear: a voice deliberately pitched lower or higher (a woman passing as a boy or a man: about -3 to -5; a man passing as a woman: about +3 to +4), a voice aged into childhood (+2 to +4) or deepened by puberty (-3 to -5). Old age, illness, hoarseness, exhaustion, an accent, drunkenness or a manner of speaking keep 0: the clone's direction carries them. When unsure, 0."""

@@ -47,11 +47,31 @@ FIELDS = {
     "reference_text": "Audition script",
     "speech_traits": "Speech traits",
     "accent": "Accent cue",
+    "pitch": "Pitch shift",
 }
 
 
 def label(row):
     return display(_label(row))
+
+
+def pitch_words(semitones):
+    from .pitch_shift import pitch_words as words
+    return words(semitones)
+
+
+def parse_pitch(value):
+    """A typed pitch shift ("-3", "+2", "0") as semitones; ``ValueError`` names the allowed range."""
+    from .pitch_shift import PITCH_LIMIT
+    text = str(value).strip()
+    try:
+        semitones = int(text)
+    except ValueError:
+        semitones = None
+    if semitones is None or abs(semitones) > PITCH_LIMIT:
+        raise ValueError(f"Pitch shift must be a whole number of semitones from -{PITCH_LIMIT} to {PITCH_LIMIT} "
+                         "(negative is lower, 0 is the base voice's own pitch)")
+    return semitones
 
 
 def _changed(owner, voice):
@@ -102,6 +122,8 @@ def voice_status(row, active=None):
         if row.get("clone_pending"):
             return "derived", f"to be cloned from {base}; g clones it (its own recording is used until then)"
         stale = "; its main voice changed since cloning" if row.get("clone_stale") else ""
+        if row.get("pitch_stale"):
+            stale += f"; cloned at another pitch than the one set now ({pitch_words(row.get('pitch') or 0)}): g clones it again"
         return "derived", f"cloned from {base}{stale}"
     if canonical(row) != row["voice_id"]:
         return "shared", f"uses {canonical(row)}"
@@ -264,6 +286,9 @@ def detail_sections(row, rows, status, note):
          or "(no names to pronounce: w types a word)", "w"),
         *([("Check", conflict, "")] if conflict else []),
         ("Clone direction" if derived else FIELDS["prompt"], row.get("prompt", ""), "e"),
+        # Drama 3 takes pitch from the recording, so a changed voice is cloned from a shifted one (pitch_shift).
+        *([(FIELDS["pitch"], pitch_words(row.get("pitch") or 0) + " (the base recording is shifted before cloning; "
+            "P changes it, g clones again)", "P")] if derived else []),
         ("Analysis description", row.get("description", ""), ""),
         (FIELDS["reference_text"], row.get("reference_text", ""), "s"),
         ("Script source", script_source, ""),
@@ -667,12 +692,18 @@ class CastController:
             if value != "":
                 from .speech_traits import validate_accent
                 validate_accent(value)
+        elif field == "pitch":
+            parse_pitch(value)
+            if not row.get("derived_from"):
+                raise ValueError("Only a changed voice (cloned from another voice) has a pitch shift")
         else:
             raise ValueError("Unknown voice field")
 
     def field_value(self, row, field):
         if field not in FIELDS:
             raise ValueError("Unknown voice field")
+        if field == "pitch":
+            return str(row.get("pitch") or 0)
         if field == "accent" and not row.get("accent"):
             # Offer the cue the voice description suggests; saving it is still the person's choice.
             return row.get("accent_suggestion") or ""
@@ -686,6 +717,8 @@ class CastController:
             return self._submit_save(f"Save the accent cue for {label(row)} in {row['accent_book']}",
                                      lambda: self.session.update_prompt(voice_id, accent=value,
                                                                         accent_in_earlier_book=True), row)
+        if field == "pitch":
+            value = parse_pitch(value)
         return self._submit_save(f"Save {FIELDS[field].lower()} for {label(row)}",
                                  lambda: self.session.update_prompt(voice_id, **{field: value}), row)
 

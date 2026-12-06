@@ -754,6 +754,7 @@ def casting_command(args, bundle, config):
     include_inherited = getattr(args, "include_inherited", False)
     speech_traits = getattr(args, "speech_traits", None)
     accent = getattr(args, "accent", None)
+    pitch = getattr(args, "pitch", None)
     if include_inherited and action != "regenerate-all":
         raise ValueError("--include-inherited is used with --action regenerate-all")
     if action in {"generate", "edit", "play", "accept", "recover"} and not args.voice_id:
@@ -768,8 +769,11 @@ def casting_command(args, bundle, config):
         raise ValueError("--speech-traits is used with --action generate or edit")
     if accent is not None and action not in {"generate", "edit"}:
         raise ValueError("--accent is used with --action generate or edit")
-    if action == "edit" and not (args.prompt_file or args.text_file or speech_traits is not None or accent is not None):
-        raise ValueError("Provide --prompt-file, --text-file, --speech-traits, or --accent to save casting edits")
+    if pitch is not None and action not in {"generate", "edit"}:
+        raise ValueError("--pitch is used with --action generate or edit")
+    if action == "edit" and not (args.prompt_file or args.text_file or speech_traits is not None or accent is not None
+                                 or pitch is not None):
+        raise ValueError("Provide --prompt-file, --text-file, --speech-traits, --accent, or --pitch to save casting edits")
     if args.voice_id and action in {"interactive", "generate-missing", "regenerate-all", "prepare-samples", "normalize-samples"}:
         raise ValueError("--voice-id is not used with this action")
     if action == "recover" and not attempt_file:
@@ -830,7 +834,7 @@ def casting_command(args, bundle, config):
         row = next((r for r in rows if r["voice_id"] == args.voice_id), None)
         if args.voice_id and row is None:
             raise ValueError("Voice ID is not in the bundle cast")
-        if args.prompt_file or args.text_file or speech_traits is not None or accent is not None:
+        if args.prompt_file or args.text_file or speech_traits is not None or accent is not None or pitch is not None:
             edits = {}
             if args.prompt_file:
                 edits["prompt"] = args.prompt_file.read_text(encoding="utf-8")
@@ -840,6 +844,8 @@ def casting_command(args, bundle, config):
                 edits["speech_traits"] = speech_traits
             if accent is not None:
                 edits["accent"] = accent
+            if pitch is not None:
+                edits["pitch"] = pitch
             session.update_prompt(args.voice_id, **edits)
         if action == "interactive" and use_tui:
             from .cast_tui import run_cast_tui

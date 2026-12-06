@@ -1406,29 +1406,42 @@ def line_cues(bundle, config, *, store=None):
 
 
 def derive_voice_take(engine, verifier, config, base, profile, text, directory, *, series_id, voice_id,
-                      notify=print, resume_attempt=None, nonce=None, instruction=None, accent=None):
+                      notify=print, resume_attempt=None, nonce=None, instruction=None, accent=None,
+                      pitch=None):
     """Clone a changed voice from ``base``'s reference recording.
 
     The engine speaks ``text`` in the base voice with the voice's accent cue and
     the change as separate tags (``derived_direction``), the form every
     rendered line uses, and the take passes the same reference verification as
-    any designed voice. Returns (wav, accepted, request, metadata) for publication.
+    any designed voice. Drama 3 takes pitch from the recording, not the tags,
+    so a voice with a pitch (``pitch`` = a person's choice, 0 for none, else
+    ``derived_from.pitch``) is cloned from the base recording shifted that many
+    semitones (``pitch_shift.shifted_reference``). Returns (wav, accepted,
+    request, metadata) for publication.
     """
+    from .pitch_shift import pitch_words, shifted_reference, valid_pitch
     derived = profile["derived_from"]
     direction = derived_direction(derived, instruction, accent)
+    semitones = pitch if pitch is not None else derived.get("pitch")
+    semitones = semitones if valid_pitch(semitones) else None
     request = {"kind": "derive_voice", "version": DERIVED_VOICE_VERSION, "engine": engine.identity,
                "series_id": series_id, "voice_id": voice_id, "profile": profile, "text": text,
                "base": {"voice_id": base["voice_id"], "reference_sha256": base["reference_sha256"]},
                "direction": direction, "base_seed": config["render"]["seed"]}
+    if semitones is not None:
+        request["pitch"] = semitones
     if nonce is not None:
         request["nonce"] = nonce
+    source = base if semitones is None else shifted_reference(
+        base, semitones, Path(directory) / "pitch-shifted-references", config["render"]["ffmpeg"])
     directory = Path(directory) / digest(request)
 
     def generate(path, seed):
-        return {**engine.synthesize(text, base, path, seed=seed, direction=direction),
+        return {**engine.synthesize(text, source, path, seed=seed, direction=direction),
                 "description_applied": True}
 
-    notify(f"Cloning {voice_id} from {base['voice_id']}: {direction}")
+    shift = f" ({pitch_words(semitones)})" if semitones is not None else ""
+    notify(f"Cloning {voice_id} from {base['voice_id']}{shift}: {direction}")
     wav, accepted = verified_take(text, generate, directory, request, verifier, config,
                                   notify=notify, purpose="reference", resume_attempt=resume_attempt)
     reference_text = accepted["report"].get("reference_text", text)
@@ -1439,11 +1452,13 @@ def derive_voice_take(engine, verifier, config, base, profile, text, directory, 
                          "kind": derived["kind"], "direction": direction,
                          # The change as written (the cast menu's ``e`` starts from it).
                          "instruction": instruction if isinstance(instruction, str) and instruction.strip()
-                         else derived["instruction"]},
+                         else derived["instruction"],
+                         # The shift it was cloned with; a person's 0 (unshifted) is kept as a choice.
+                         **({"pitch": semitones or 0} if semitones is not None or pitch == 0 else {})},
         "requested_description": profile["description"], "requested_reference_text": text,
         "reference_text": reference_text, "engine": engine.identity,
-        "note": "Cloned from the base voice's reference with the change as its direction; "
-                "listening determines suitability.",
+        "note": "Cloned from the base voice's reference" + (f" shifted {pitch_words(semitones)}" if semitones else "")
+                + " with the change as its direction; listening determines suitability.",
         "seed": accepted["seed"], "request_hash": accepted["request_hash"],
         "verifier": deepcopy(verifier.identity), "quality": deepcopy(config["quality"]),
         "validation_key": make_validation_key(reference_text, verifier, config["quality"], purpose="reference"),

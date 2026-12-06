@@ -189,6 +189,9 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
         Binding("e", "edit('prompt')", "Description",
                 tooltip="Edit the voice description (the clone direction for a derived voice)"),
         Binding("s", "edit('reference_text')", "Script", tooltip="Edit the audition script"),
+        Binding("P", "edit('pitch')", "Pitch", show=False,
+                tooltip="A changed voice's pitch shift in semitones (e.g. -3 lower), applied to the base recording "
+                        "before cloning"),
         Binding("t", "edit('speech_traits')", "Traits", tooltip="Edit speech traits"),
         Binding("A", "edit('accent')", "Accent",
                 tooltip="Edit the accent cue said before every line in this voice (empty means none)"),
@@ -612,19 +615,27 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
                 title = f"{FIELDS[field]} in {row['accent_book']}"
                 help_text = (f"This voice is from {row['accent_book']}, so its accent is that book's: saving changes "
                              f"it in {row['accent_book']}, and this book (and any between) follow it. " + help_text)
+        elif field == "pitch":
+            if not row.get("derived_from"):
+                self.notify("Only a changed voice (cloned from another voice) has a pitch shift", severity="warning")
+                return
+            help_text = ("Semitones to shift the base voice's recording before cloning: negative is lower "
+                         "(-3 to -5 turns a woman's voice boyish), positive higher, 0 none. Drama 3 copies pitch "
+                         "from the recording, so the clone direction alone cannot change it. Applies the next time "
+                         "this voice is cloned (g). " + help_text)
         elif field == "prompt" and row.get("derived_from"):
             help_text = CLONE_HELP + " Applies the next time this voice is cloned (g). " + help_text
         elif field in {"prompt", "reference_text"}:
             help_text = "Applies the next time this voice is generated. " + help_text
 
-        current = row.get(field) or ""
+        current = self.controller.field_value(row, field) if field == "pitch" else row.get(field) or ""
 
         def saved(value):
             if value is not None and value != current:
                 self._attempt(lambda: self.controller.save_field(row, field, value))
 
         self.push_screen(TextEditScreen(f"{title} — {label(row)}", self.controller.field_value(row, field),
-                                        help_text=help_text, single_line=field == "accent",
+                                        help_text=help_text, single_line=field in {"accent", "pitch"},
                                         validate=lambda value: self.controller.validate_field(row, field, value)),
                          saved)
 
