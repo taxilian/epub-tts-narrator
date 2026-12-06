@@ -130,6 +130,33 @@ class VoiceChangeTests(unittest.TestCase):
         self.assertEqual([call["mode"] for call in client.calls], ["voice_change_nominate"])
         self.assertFalse(self.review(Client(), notes="")[0], "no notes, no request")
 
+    def test_numbered_line_ids_and_inexact_quotes_are_read_and_an_unshown_change_leaves_the_line(self):
+        class Loose(Client):
+            def complete(self, system, payload):
+                if payload["mode"] != "voice_change_check":
+                    return super().complete(system, payload)
+                self.calls.append(deepcopy(payload))
+                rows = []
+                for line in payload["text"].splitlines():
+                    number, _, text = line.partition("|")
+                    for qid in re.findall(r"⟦q(\d+)⟧", text):
+                        if int(number) == 2:   # the quote's paragraph given wrongly, and an aside added
+                            rows.append([int(qid), "c", 5, "pitched her voice low… (her disguise)"])
+                        elif int(number) == 4:   # no quote from the book: left as it is
+                            rows.append([int(qid), "c", 4, "she is clearly still in disguise"])
+                        else:
+                            rows.append([qid, "n"])
+                return {"r": rows}
+        changed, _ = self.review(Loose())
+        self.assertTrue(changed)
+        document, _, _ = _completed_directory(self.path)
+        isa = next(row for row in document["cast"]["characters"] if row["name"] == "Isa")
+        voices = self.voices(document)
+        self.assertNotEqual(voices["b2"], isa["voice_id"])
+        self.assertEqual(voices["b4"], isa["voice_id"], "a change the text was not shown to back stays as it was")
+        record = next(row for row in document["cast"]["voices"] if row["id"] == voices["b2"])
+        self.assertEqual(record["derived_from"]["evidence"], [{"block_id": "b2", "quote": "pitched her voice low"}])
+
     def test_a_revision_moving_a_line_to_another_character_is_refused(self):
         self.review(Client())
         document, registry, _ = _completed_directory(self.path)

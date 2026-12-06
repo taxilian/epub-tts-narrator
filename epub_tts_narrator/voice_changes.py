@@ -141,7 +141,8 @@ def _mark(block, lines):
 def check_lines(document, state, lines, run, *, notes, workers=1):
     """``{segment_id: ("c", evidence) | ("n", None)}`` for ``lines`` (``[(qid, segment)]``); "?" lines left out."""
     from .narration_spans import BEFORE_CHARS, windows
-    from .narrator_read import _numbers, _parallel, _unwrap
+    from .narrator_ledger import exact_quote
+    from .narrator_read import _item_row, _numbers, _parallel, _unwrap
     from .rerun_review_prompts import VOICE_CHANGE_CHECK, VOICE_CHANGE_VERSION
     if not lines:
         return {}
@@ -168,6 +169,7 @@ def check_lines(document, state, lines, run, *, notes, workers=1):
             before.insert(0, block["text"])
             size += len(block["text"])
         marked = {qid: segment for block in shown for qid, segment in by_block.get(block["id"], [])}
+        quoted = [*shown, *blocks[max(0, start - 40):start]]
         payload = {"mode": "voice_change_check", "v": VOICE_CHANGE_VERSION, "notes": notes, "character": label,
                    "state": f"{state['when']} ({state['instruction']})", "before": "\n".join(before),
                    "text": "\n".join(f"{numbers[block['id']]}|{_mark(block, by_block.get(block['id'], []))}"
@@ -180,18 +182,16 @@ def check_lines(document, state, lines, run, *, notes, workers=1):
                 raise ValueError('response must be {"r":[[qid,"c",N,quote],[qid,"n"],[qid,"?"]]}')
             result = {}
             for row in rows:
+                row = _item_row(row, "q")   # 72 or "72" names q72
                 if not (isinstance(row, list) and len(row) >= 2 and isinstance(row[0], str)):
                     raise ValueError('each row must be [qid,"c",N,quote], [qid,"n"] or [qid,"?"]')
                 qid = row[0].strip().strip("⟦⟧/")
                 if qid not in marked:
                     raise ValueError(f"{qid[:20]!r} is not a marked line in text")
                 if row[1] == "c":
-                    block = by_number.get(row[2]) if len(row) >= 4 and type(row[2]) is int else None
-                    quote = row[3].strip() if len(row) >= 4 and isinstance(row[3], str) else ""
-                    if block is None or not quote or quote not in block["text"]:
-                        raise ValueError(f'{qid}: "c" needs [qid,"c",N,quote] with an exact quote from paragraph N '
-                                         'of text')
-                    result[qid] = ("c", {"block_id": block["id"], "quote": quote})
+                    evidence = _evidence(row, by_number, quoted, exact_quote)
+                    # A changed voice needs the text showing it: without a quote found there the line stays.
+                    result[qid] = ("c", evidence) if evidence is not None else ("?", None)
                 elif row[1] in {"n", "?"}:
                     result[qid] = (row[1], None)
                 else:
@@ -205,6 +205,22 @@ def check_lines(document, state, lines, run, *, notes, workers=1):
     for result in _parallel(ask, jobs, workers):
         answers.update(result)
     return answers
+
+
+def _evidence(row, by_number, blocks, exact_quote):
+    """``{"block_id", "quote"}`` for a "c" row: its quote in paragraph N, else in another paragraph shown (the
+    text before included); a quote's longest verbatim piece counts (``narrator_ledger.exact_quote``). None when
+    the quote is not the book's text."""
+    quote = row[3] if len(row) >= 4 and isinstance(row[3], str) else ""
+    number = row[2] if len(row) >= 3 else None
+    if isinstance(number, str) and number.strip().isdigit():
+        number = int(number.strip())
+    first = by_number.get(number) if type(number) is int else None
+    for block in ([first] if first is not None else []) + [block for block in blocks if block is not first]:
+        found = exact_quote(quote.strip(), block["text"])
+        if found:
+            return {"block_id": block["id"], "quote": found}
+    return None
 
 
 def _new_voice(document, character, state, evidence):
