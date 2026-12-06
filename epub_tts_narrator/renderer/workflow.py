@@ -1415,11 +1415,12 @@ def derive_voice_take(engine, verifier, config, base, profile, text, directory, 
     rendered line uses, and the take passes the same reference verification as
     any designed voice. Drama 3 takes pitch from the recording, not the tags,
     so a voice with a pitch (``pitch`` = a person's choice, 0 for none, else
-    ``derived_from.pitch``) is cloned from the base recording shifted that many
-    semitones (``pitch_shift.shifted_reference``). Returns (wav, accepted,
+    ``derived_from.pitch``) is cloned from the base recording transformed that
+    many semitones away (``pitch_shift.shifted_reference``: pitch, a third as
+    much formant shift, flatter intonation when lowered). Returns (wav, accepted,
     request, metadata) for publication.
     """
-    from .pitch_shift import pitch_words, shifted_reference, valid_pitch
+    from .pitch_shift import METHOD as PITCH_METHOD, pitch_words, shifted_reference, valid_pitch
     derived = profile["derived_from"]
     direction = derived_direction(derived, instruction, accent)
     semitones = pitch if pitch is not None else derived.get("pitch")
@@ -1429,7 +1430,7 @@ def derive_voice_take(engine, verifier, config, base, profile, text, directory, 
                "base": {"voice_id": base["voice_id"], "reference_sha256": base["reference_sha256"]},
                "direction": direction, "base_seed": config["render"]["seed"]}
     if semitones is not None:
-        request["pitch"] = semitones
+        request.update(pitch=semitones, pitch_method=PITCH_METHOD)
     if nonce is not None:
         request["nonce"] = nonce
     source = base if semitones is None else shifted_reference(
@@ -1454,7 +1455,8 @@ def derive_voice_take(engine, verifier, config, base, profile, text, directory, 
                          "instruction": instruction if isinstance(instruction, str) and instruction.strip()
                          else derived["instruction"],
                          # The shift it was cloned with; a person's 0 (unshifted) is kept as a choice.
-                         **({"pitch": semitones or 0} if semitones is not None or pitch == 0 else {})},
+                         **({"pitch": semitones or 0} if semitones is not None or pitch == 0 else {}),
+                         **({"pitch_method": PITCH_METHOD} if semitones is not None else {})},
         "requested_description": profile["description"], "requested_reference_text": text,
         "reference_text": reference_text, "engine": engine.identity,
         "note": "Cloned from the base voice's reference" + (f" shifted {pitch_words(semitones)}" if semitones else "")

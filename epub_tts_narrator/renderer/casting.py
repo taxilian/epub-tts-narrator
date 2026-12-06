@@ -805,9 +805,12 @@ class CastingSession:
                 base_now = self.store.load(derived.get("voice_id"))
                 clone_stale = bool(not clone_pending and base_now
                                    and cloned.get("reference_sha256") != base_now.get("reference_sha256"))
-                # Its recording was cloned at another pitch shift than the one set now (P, or the analysis's).
-                pitch_stale = bool(not clone_pending and isinstance(cloned, dict)
-                                   and (cloned.get("pitch") or 0) != (draft.get("pitch") or 0))
+                # Its recording was cloned at another pitch shift than the one set now (P, or the analysis's),
+                # or shifted with an earlier transform (pitch_shift.METHOD).
+                from .pitch_shift import METHOD as PITCH_METHOD
+                pitch_stale = bool(not clone_pending and isinstance(cloned, dict) and (
+                    (cloned.get("pitch") or 0) != (draft.get("pitch") or 0)
+                    or (cloned.get("pitch") and cloned.get("pitch_method") != PITCH_METHOD)))
             own = next((character for character in cast["characters"] if character.get("voice_id") == voice_id), None)
             rows.append({
                 "voice_id": voice_id,

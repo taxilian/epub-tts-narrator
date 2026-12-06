@@ -2,16 +2,12 @@
 
 import math
 from pathlib import Path
-import shutil
 import struct
 import tempfile
 import unittest
 import wave
 
 from epub_tts_narrator.voice_pitch import decide, undecided, validate_voice_pitch, with_pitches
-
-FFMPEG = shutil.which("ffmpeg")
-
 
 def document():
     evidence = [{"block_id": "b1", "quote": "she dressed as a boy"}]
@@ -74,53 +70,71 @@ class VoicePitchDecisionTests(unittest.TestCase):
             validate_voice_pitch(book, moved)
 
 
-@unittest.skipUnless(FFMPEG, "FFmpeg is required to shift a recording")
 class ShiftedReferenceTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve()
 
-    def tone(self, frequency, seconds=1.0, rate=24000):
+    def voice(self, seconds=1.5, rate=24000):
+        """A harmonic-rich voiced sound around 200 Hz whose pitch glides two semitones up and down."""
         path = self.root / "mara-reference-fixture.wav"
+        phase, frames = 0.0, []
+        for i in range(int(seconds * rate)):
+            frequency = 200 * 2 ** (2 * math.sin(2 * math.pi * 1.5 * i / rate) / 12)
+            phase += 2 * math.pi * frequency / rate
+            frames.append(sum(math.sin(k * phase) / k for k in range(1, 16)))
+        peak = max(abs(value) for value in frames)
         with wave.open(str(path), "wb") as audio:
             audio.setnchannels(1)
             audio.setsampwidth(2)
             audio.setframerate(rate)
-            audio.writeframes(b"".join(struct.pack("<h", int(12000 * math.sin(2 * math.pi * frequency * i / rate)))
-                                       for i in range(int(seconds * rate))))
+            audio.writeframes(b"".join(struct.pack("<h", int(20000 * value / peak)) for value in frames))
         return path
 
     @staticmethod
     def measure(path):
+        import numpy as np
+        import parselmouth
+        sound = parselmouth.Sound(str(path))
+        frequencies = sound.to_pitch(pitch_floor=60, pitch_ceiling=600).selected_array["frequency"]
+        voiced = frequencies[frequencies > 0]
+        spread = 12 * math.log2(np.percentile(voiced, 90) / np.percentile(voiced, 10))
         with wave.open(str(path), "rb") as audio:
-            rate, frames = audio.getframerate(), audio.readframes(audio.getnframes())
-        samples = struct.unpack(f"<{len(frames) // 2}h", frames)
-        crossings = sum(1 for a, b in zip(samples, samples[1:]) if a < 0 <= b)
-        return crossings / (len(samples) / rate), len(samples) / rate, rate
+            return float(np.median(voiced)), spread, audio.getnframes() / audio.getframerate(), audio.getframerate()
 
-    def test_an_octave_down_halves_the_pitch_and_keeps_the_length_and_rate(self):
+    def test_lowering_moves_the_pitch_flattens_the_intonation_and_keeps_length_and_rate(self):
         from epub_tts_narrator.renderer.common import file_hash
-        from epub_tts_narrator.renderer.pitch_shift import shifted_reference
-        source = self.tone(400)
+        from epub_tts_narrator.renderer.pitch_shift import METHOD, shifted_reference
+        source = self.voice()
         base = {"voice_id": "voice_mara", "reference_audio": str(source), "reference_sha256": file_hash(source),
                 "reference_text": "Words.", "asset_hash": "a" * 64}
-        shifted = shifted_reference(base, -12, self.root / "shifted", FFMPEG)
+        median, spread, seconds, rate = self.measure(source)
+        shifted = shifted_reference(base, -12, self.root / "shifted")
         path = Path(shifted["reference_audio"])
         self.assertEqual(path.name, "voice_mara-reference-lowered-12-semitones.wav")
-        frequency, seconds, rate = self.measure(path)
-        self.assertAlmostEqual(frequency, 200, delta=10)
-        self.assertAlmostEqual(seconds, 1.0, delta=0.05)
-        self.assertEqual(rate, 24000)
+        new_median, new_spread, new_seconds, new_rate = self.measure(path)
+        self.assertAlmostEqual(new_median / median, 0.5, delta=0.04)
+        self.assertLess(new_spread, spread * 0.75, "a lowered voice's intonation is flattened")
+        self.assertAlmostEqual(new_seconds, seconds, delta=0.05)
+        self.assertEqual(new_rate, rate)
         self.assertEqual(shifted["reference_sha256"], file_hash(path))
+        self.assertEqual(shifted["pitch_shift"], {"semitones": -12, "method": METHOD,
+                                                  "source_sha256": base["reference_sha256"]})
         self.assertEqual(shifted["reference_text"], "Words.")
         self.assertNotEqual(shifted["asset_hash"], base["asset_hash"])
         # Made once: a second clone reuses the same copy.
         modified = path.stat().st_mtime_ns
-        self.assertEqual(shifted_reference(base, -12, self.root / "shifted", FFMPEG), shifted)
+        self.assertEqual(shifted_reference(base, -12, self.root / "shifted"), shifted)
         self.assertEqual(path.stat().st_mtime_ns, modified)
+        # Raising keeps the intonation's range.
+        raised = Path(shifted_reference(base, 5, self.root / "shifted")["reference_audio"])
+        self.assertEqual(raised.name, "voice_mara-reference-raised-5-semitones.wav")
+        up_median, up_spread, _, _ = self.measure(raised)
+        self.assertAlmostEqual(up_median / median, 2 ** (5 / 12), delta=0.05)
+        self.assertAlmostEqual(up_spread, spread, delta=0.6)
         with self.assertRaisesRegex(ValueError, "nonzero whole number"):
-            shifted_reference(base, 0, self.root / "shifted", FFMPEG)
+            shifted_reference(base, 0, self.root / "shifted")
 
 
 if __name__ == "__main__":

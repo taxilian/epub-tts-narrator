@@ -5,6 +5,8 @@ mlx-audio>=0.6.1,<0.7
 mlx-whisper==0.4.3
 Metaphone==0.6
 soundfile==0.13.1
+# A changed voice's pitch transform before cloning (renderer/pitch_shift.py; Praat, GPL-3.0).
+praat-parselmouth==0.4.7
 packaging>=24.0
 msgpack>=1.1,<2
 # Full-screen terminal interfaces (casting, run shell); same pin as the tui extra.

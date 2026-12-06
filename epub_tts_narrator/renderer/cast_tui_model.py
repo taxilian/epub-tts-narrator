@@ -123,7 +123,8 @@ def voice_status(row, active=None):
             return "derived", f"to be cloned from {base}; g clones it (its own recording is used until then)"
         stale = "; its main voice changed since cloning" if row.get("clone_stale") else ""
         if row.get("pitch_stale"):
-            stale += f"; cloned at another pitch than the one set now ({pitch_words(row.get('pitch') or 0)}): g clones it again"
+            stale += (f"; cloned at another pitch or with an older pitch transform than the one set now "
+                      f"({pitch_words(row.get('pitch') or 0)}): g clones it again")
         return "derived", f"cloned from {base}{stale}"
     if canonical(row) != row["voice_id"]:
         return "shared", f"uses {canonical(row)}"

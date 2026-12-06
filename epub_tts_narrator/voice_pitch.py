@@ -3,7 +3,7 @@
 A changed voice (``derived_from``: an age change, a disguise) is cloned by the renderer from its character's
 own recording with the change as a direction. Drama 3 copies pitch from the recording and not from the
 direction, so a disguise "pitched lower" sounded like the character's own voice. The renderer therefore clones
-from the recording shifted ``derived_from.pitch`` semitones (``renderer/pitch_shift``), and this step decides
+from the recording transformed ``derived_from.pitch`` semitones away (``renderer/pitch_shift``), and this step decides
 that number once for every changed voice that has none: one request (``rerun_review_prompts.VOICE_PITCH``)
 answers each voice with its semitones (0 = the character's own pitch). A voice carried from an earlier book
 keeps that book's decision. A person's choice in the cast tool (``P``) replaces it for the next clone.

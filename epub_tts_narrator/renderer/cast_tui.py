@@ -190,7 +190,7 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
                 tooltip="Edit the voice description (the clone direction for a derived voice)"),
         Binding("s", "edit('reference_text')", "Script", tooltip="Edit the audition script"),
         Binding("P", "edit('pitch')", "Pitch", show=False,
-                tooltip="A changed voice's pitch shift in semitones (e.g. -3 lower), applied to the base recording "
+                tooltip="A changed voice's pitch shift in semitones (e.g. -5 lower), applied to the base recording "
                         "before cloning"),
         Binding("t", "edit('speech_traits')", "Traits", tooltip="Edit speech traits"),
         Binding("A", "edit('accent')", "Accent",
@@ -620,7 +620,7 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
                 self.notify("Only a changed voice (cloned from another voice) has a pitch shift", severity="warning")
                 return
             help_text = ("Semitones to shift the base voice's recording before cloning: negative is lower "
-                         "(-3 to -5 turns a woman's voice boyish), positive higher, 0 none. Drama 3 copies pitch "
+                         "(-4 to -6 turns a woman's voice boyish; the formants move a third as far and a lowered voice's intonation flattens), positive higher, 0 none. Drama 3 copies pitch "
                          "from the recording, so the clone direction alone cannot change it. Applies the next time "
                          "this voice is cloned (g). " + help_text)
         elif field == "prompt" and row.get("derived_from"):
