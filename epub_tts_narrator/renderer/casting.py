@@ -161,20 +161,32 @@ def speaking_voices(bundle):
     them. Without chapter rows (a bundle loaded without its scripts) nothing
     can be told apart, so every voice counts.
     """
+    counts = passage_counts(bundle)
+    return None if counts is None else set(counts)
+
+
+def passage_counts(bundle):
+    """``{voice_id: passages}``: how many of this book's passages each voice speaks in, or None without chapter rows.
+
+    A passage counts once for every voice heard in it: its speaker, the speakers saying it with them, and a
+    group's ensemble voices (``COLLECTIVE_VOICES.md``; the line is still the group's, so the group counts too,
+    even when only its members are heard).
+    """
     rows = [row for chapter in bundle.get("chapters", []) for row in chapter.get("rows", [])]
     if not rows:
         return None
     from ..ensembles import lanes_of
     voices = {voice["id"]: voice for voice in bundle.get("cast", {}).get("voices", [])}
-    speaking = set()
+    counts = {}
     for row in rows:
         performers = [row.get("voice_id"), *(speaker.get("voice_id") for speaker in row.get("simultaneous_speakers", []))]
+        heard = set()
         for voice_id in filter(None, performers):
-            # A group's line is spoken by its ensemble's voices too (``COLLECTIVE_VOICES.md``); the line is
-            # still the group's, so the group stays in the cast even when only its members are heard.
-            speaking.add(voice_id)
-            speaking.update(lanes_of(voices[voice_id]) if voice_id in voices else ())
-    return speaking
+            heard.add(voice_id)
+            heard.update(lanes_of(voices[voice_id]) if voice_id in voices else ())
+        for voice_id in heard:
+            counts[voice_id] = counts.get(voice_id, 0) + 1
+    return counts
 
 
 def _require_available_confirmation(report):
@@ -264,7 +276,8 @@ class CastingSession:
         self._profiles = {voice["id"]: deepcopy(voice) for voice in cast_voices(self.bundle, self.config)}
         if len(self._profiles) != len(bundle["cast"]["voices"]):
             raise ValueError("Duplicate voice ID in cast")
-        speaking = speaking_voices(bundle)
+        self._passages = passage_counts(bundle)
+        speaking = None if self._passages is None else set(self._passages)
         # Voices casting offers: those with lines in this book (profiles keep every voice for shared recordings).
         self._cast_ids = [voice_id for voice_id in self._profiles if speaking is None or voice_id in speaking]
         self._validate_paths()
@@ -766,6 +779,8 @@ class CastingSession:
             own = next((character for character in cast["characters"] if character.get("voice_id") == voice_id), None)
             rows.append({
                 "voice_id": voice_id,
+                # How many passages it speaks in: the cast list puts the busiest voices first.
+                "passages": (self._passages or {}).get(voice_id, 0),
                 "canonical_voice_id": self.store.canonical_id(voice_id),
                 "label": label,
                 # Collective voices (COLLECTIVE_VOICES.md): analysis's proposal, a person's ensemble, a pool voice.

@@ -760,3 +760,21 @@ class CastingTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PassageCountTests(unittest.TestCase):
+    def test_each_passage_counts_once_for_every_voice_heard_in_it(self):
+        from epub_tts_narrator.renderer.casting import passage_counts, speaking_voices
+        bundle = {
+            "cast": {"voices": [{"id": "v-crowd", "ensemble": {"members": ["v-a", "v-b"], "lead": False}},
+                                {"id": "v-a"}, {"id": "v-b"}, {"id": "v-nar"}]},
+            "chapters": [{"rows": [
+                {"voice_id": "v-nar"}, {"voice_id": "v-nar"}, {"voice_id": "v-a"},
+                # A joint line counts for each speaker; the group's line for the group and its voices.
+                {"voice_id": "v-a", "simultaneous_speakers": [{"voice_id": "v-a"}, {"voice_id": "v-nar"}]},
+                {"voice_id": "v-crowd"},
+            ]}],
+        }
+        self.assertEqual(passage_counts(bundle), {"v-nar": 3, "v-a": 3, "v-crowd": 1, "v-b": 1})
+        self.assertEqual(speaking_voices(bundle), {"v-nar", "v-a", "v-crowd", "v-b"})
+        self.assertIsNone(passage_counts({"cast": {"voices": []}, "chapters": [{"rows": []}]}))

@@ -73,6 +73,18 @@ class ControllerTests(unittest.TestCase):
         self.controller.filter.by_status = True
         self.assertEqual(self.visible_ids()[:3], ["v-eli", "v-ben", "v-cole"])
 
+    def test_the_list_puts_the_voices_with_the_most_passages_first(self):
+        counts = {"v-ava": 2, "v-ben": 40, "v-cole": 7, "v-dee": 7, "v-eli": 0, "v-fay": 5, "v-ava-old": 9}
+        for row in self.session._rows:
+            row["passages"] = counts[row["voice_id"]]
+        self.controller.refresh()
+        self.assertEqual(self.visible_ids(), ["v-ben", "v-ava-old", "v-cole", "v-dee", "v-fay", "v-ava", "v-eli"],
+                         "ties keep the cast's own order")
+        sections = {title: value for title, value, _ in self.controller.details(self.row("v-ben"))}
+        self.assertEqual(sections["Passages"], "40")
+        self.controller.filter.by_status = True
+        self.assertEqual(self.visible_ids()[0], "v-eli", "sorting by status still puts attention first")
+
     def test_details_name_every_editable_field_and_its_key(self):
         sections = {title: (value, key) for title, value, key in self.controller.details(self.row("v-ava"))}
         self.assertEqual(sections["Voice description"], ("A calm voice for Ava.", "e"))

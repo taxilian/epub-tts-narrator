@@ -255,6 +255,7 @@ def detail_sections(row, rows, status, note):
         *([("Recording from", row["accent_book"] + (": the character is not in this book" if row.get("earlier_book")
                                                     else ""), "")] if row.get("accent_book") else []),
         ("Characters", ", ".join(row.get("characters", [])) or "—", ""),
+        *([("Passages", str(row["passages"]), "")] if "passages" in row else []),
         # The passage that made the voice, to find it in the book (voice_origins.describe).
         *([("Created from", row["origin"], "")] if row.get("origin") else []),
         ("Your notes", "(the group's notes: add them to the group)" if row.get("member_of") else notes_text,
@@ -495,6 +496,8 @@ class CastController:
         if self.filter.by_status:
             result.sort(key=lambda item: (STATUSES.index(item[1]), label(item[0]).casefold()))
             return result
+        # The voices with the most passages first; a group's voices follow it, the busiest first too.
+        result.sort(key=lambda item: -(item[0].get("passages") or 0))
         shown = {item[0]["voice_id"] for item in result}
         members = {}
         for item in result:

@@ -440,6 +440,14 @@ class GroupListTests(unittest.TestCase):
             ("v-mara", "no voice yet; g generates one"),
             ("v-crowd", "proposed group of 5: C sets up its voices; no voice yet; g generates one")])
 
+    def test_a_groups_voices_stay_under_it_when_the_list_is_ordered_by_passages(self):
+        counts = {"v-chorus": 3, "v-pool-2": 3, "v-pool-3": 9, "v-mara": 12, "v-crowd": 1}
+        for row in self.controller.session._rows:
+            row["passages"] = counts[row["voice_id"]]
+        self.controller.refresh()
+        self.assertEqual([voice for voice, _ in self.listed()],
+                         ["v-mara", "v-chorus", "v-pool-3", "v-pool-2", "v-crowd"])
+
     def test_sorting_by_status_lists_every_voice_on_its_own(self):
         self.controller.filter.by_status = True
         self.assertEqual(len(self.listed()), 5)
