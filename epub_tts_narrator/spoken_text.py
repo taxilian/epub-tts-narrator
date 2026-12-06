@@ -13,6 +13,8 @@ from collections.abc import Mapping
 
 
 MAX_DELIVERY_CHARACTERS = 1200
+# Every speech edit has these; a person's correction (``text_edits``) adds ``basis: "user"``.
+EDIT_FIELDS = frozenset({"start", "end", "original", "replacement", "direction", "reason"})
 
 
 def _plain(value, label, *, maximum=None):
@@ -45,15 +47,18 @@ def validate_normalization(row):
         raise ValueError("Invalid speech normalization version or edits")
     cursor = 0
     for edit in record["edits"]:
-        if not isinstance(edit, dict) or set(edit) != {
-                "start", "end", "original", "replacement", "direction", "reason"}:
+        if not isinstance(edit, dict) or set(edit) - {"basis"} != EDIT_FIELDS:
             raise ValueError("Speech edits need source bounds, original, replacement, direction and reason")
+        if "basis" in edit and edit["basis"] != "user":
+            raise ValueError("A speech edit's basis may only be \"user\" (a person's correction)")
         a, b = edit["start"], edit["end"]
         if (type(a) is not int or type(b) is not int or not cursor <= a < b <= len(text)
                 or not isinstance(edit["original"], str) or edit["original"] != text[a:b]):
             raise ValueError("Speech edits must be ordered, nonoverlapping exact source substrings")
         _plain(edit["replacement"], "Speech replacement")
-        _plain(edit["direction"], "Speech delivery direction", maximum=240)
+        if edit.get("basis") != "user" or edit["direction"] != "":
+            # A person's correction of the words needs no delivery direction of its own.
+            _plain(edit["direction"], "Speech delivery direction", maximum=240)
         _plain(edit["reason"], "Speech normalization reason", maximum=1000)
         if edit["replacement"] == edit["original"] and not edit["direction"].strip():
             raise ValueError("A speech normalization edit must change its source spelling or add a delivery direction")

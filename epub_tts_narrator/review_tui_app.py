@@ -4,8 +4,8 @@ Chapters on the left, the highlighted chapter's passages on the right (each
 speaker in its own color) and the highlighted passage's metadata below them;
 a log of what happened at the bottom. Every decision is ``review_tui.ReviewApp``'s
 (the controller the curses view also drives): reassigning a passage to existing
-cast members (several make a simultaneous line), its delivery direction, its
-review flag, ignoring chapters, saving through ``revise_directories``. Takes
+cast members (several make a simultaneous line), its delivery direction, the
+words it reads aloud (a typo fixed; ``text_edits``), its review flag, ignoring chapters, saving through ``revise_directories``. Takes
 open in the run shell's ``TakesScreen`` over ``renderer/take_review``, so there
 is one take player. No voices are created and no model is called.
 
@@ -32,7 +32,8 @@ from .tui_widgets import (
 
 PASSAGE_CHARACTERS = 300
 CHAPTER_TITLE_CHARACTERS = 28
-_FIELD_KEYS = {"speaker": "e", "direction": "d", "voices": "v", "murmur": "m", "review": "r", "takes": "t"}
+_FIELD_KEYS = {"speaker": "e", "direction": "d", "voices": "v", "murmur": "m", "review": "r", "takes": "t",
+               "text": "x"}
 MATCH_STYLE = "bold black on yellow"  # A search match in the passage list and detail.
 _TROUBLE = ("Save failed", "Ignore save failed", "Could not", "Playback failed", "Checkpoint archive failed")
 
@@ -64,6 +65,8 @@ class ReviewTuiApp(VimKeysMixin, CapturePrintMixin, App):
         Binding("S,ctrl+s", "save", "Save", tooltip="Publish the edits (backups kept; series books rebound)"),
         Binding("e,f2", "speaker", "Speaker", tooltip="Reassign the passage to existing cast members"),
         Binding("d,f3", "direction", "Direction", tooltip="Edit the delivery direction (at most 240 characters)"),
+        Binding("x,f5", "text", "Text",
+                tooltip="Correct the words read aloud for the passage (a typo); empty restores the book's words"),
         Binding("r,f4", "review", "Review flag", tooltip="Turn the passage's review flag on or off"),
         Binding("v", "voices", "Voices",
                 tooltip="For a group's line or a line said together: how its several voices speak"),
@@ -233,6 +236,8 @@ class ReviewTuiApp(VimKeysMixin, CapturePrintMixin, App):
             badge = Text(_KIND_BADGES.get(row["kind"], "?"))
             if row["review_required"]:
                 badge.append("!", style="bold yellow")
+            if row.get("corrected"):
+                badge.append("✎", style="dim")  # its words were corrected by a person
             if row.get("failed"):
                 badge.append(" FAILED", style="bold red")
             passage = _flat(row["text"])
@@ -310,6 +315,7 @@ class ReviewTuiApp(VimKeysMixin, CapturePrintMixin, App):
         if self._passage() is None:
             return
         options = [("speaker", "Change the speaker (existing cast only)"), ("direction", "Edit the delivery direction"),
+                   ("text", "Correct the text read aloud (a typo)"),
                    *([("voices", "How this line's several voices speak")] if self.controller.voices_kind() else []),
                    ("review", "Turn the review flag on or off"), ("play", "Play the accepted take"),
                    ("takes", "Listen to every take; change which one is used")]
@@ -353,6 +359,26 @@ class ReviewTuiApp(VimKeysMixin, CapturePrintMixin, App):
                                         single_line=True,
                                         help_text="At most 240 characters; empty means none · Enter saves · "
                                                   "Escape cancels"), chosen)
+
+    def action_text(self):
+        if self._passage() is None:
+            return
+        controller = self.controller
+
+        def check(text):
+            from .text_edits import edit_spoken_text
+            edit_spoken_text(controller._segment(controller.info_segment_id), text)
+
+        def chosen(text):
+            if text is not None:
+                ok = controller.set_spoken_text(text)
+                self.refresh_all(ok)
+        book = controller.book_text()
+        self.push_screen(TextEditScreen(
+            "Text read aloud", controller.spoken_text(), validate=check,
+            help_text=("Fix a typo; the book's text is kept and only this passage renders again · empty restores "
+                       "the book's words" + (f" (“{_flat(book)}”)" if book is not None else "")
+                       + " · Ctrl+S saves · Escape cancels")), chosen)
 
     def action_voices(self):
         if self._passage() is None:

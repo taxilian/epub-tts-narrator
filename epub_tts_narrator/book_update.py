@@ -763,6 +763,13 @@ def merge_update(saved, delta, comparison, *, epub_sha256=None, keep_cast=False)
     document.update(source=deepcopy(source), cast=cast, segments=segments, issues=issues,
                     provenance=provenance)
     document.pop("readiness", None)
+    # A person's corrections of a passage's words follow those words into the re-read or edited paragraphs.
+    from .text_edits import carry
+    document, carried = carry(saved, document, block_map=comparison.get("block_map"),
+                              split_blocks=comparison.get("split_blocks"))
+    if carried["restored"] or carried["lost"]:
+        document["provenance"]["book_updates"][-1]["text_corrections"] = {
+            "restored": carried["restored"], "lost": carried["lost"]}
     errors = validate_document(document)
     if errors:
         raise ValueError("The new and edited chapters could not be merged into the saved book: "
@@ -1051,6 +1058,9 @@ def describe_update(document):
     if update.get("context_reviews"):
         lines.append(f"{len(update['context_reviews'])} unchanged paragraph(s) next to an edit now read "
                      "differently; their saved speakers were kept and added to the review list.")
+    if update.get("text_corrections"):
+        from .text_edits import describe
+        lines.extend(describe(update["text_corrections"]))
     if update.get("rebased_traits"):
         lines.append(f"{len(update['rebased_traits'])} voice trait(s) lost their quoted evidence to an edit "
                      "and are now marked as casting choices.")

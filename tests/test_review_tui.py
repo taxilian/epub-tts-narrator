@@ -1036,6 +1036,60 @@ class ReviewAppTests(unittest.TestCase):
         self.assertIn("Not rendered: this book has no render-work directory.", app.notice)
         self.assertIn("No rendered clips for this passage.", screen.text)
 
+    def test_x_corrects_the_words_read_aloud_marks_the_passage_and_shows_the_books_text(self):
+        app, revision, _ = self.app()
+        app.handle_key("ENTER")
+        app.handle_key("DOWN")
+        app.handle_key("DOWN")
+        app.handle_key("x")
+        self.assertEqual((app.view, app.text_buffer, app.text_cursor), ("text", "They left.", 10))
+        for key in ("LEFT", "BACKSPACE", "BACKSPACE", "BACKSPACE", "BACKSPACE", *"lft"):
+            app.handle_key(key)
+        screen = FakeScreen()
+        app.draw(screen)
+        self.assertIn("They lft.", screen.text)
+        app.handle_key("ENTER")
+
+        self.assertEqual(app.view, "info")
+        self.assertEqual(app.pending["s3"]["text"], "They left.", "the book's text is kept")
+        self.assertEqual(app.pending["s3"]["spoken_text"], "They lft.")
+        row = app.passage_rows()[2]
+        self.assertEqual((row["text"], row["corrected"]), ("They lft.", True))
+        details = [text for _, text in app.detail_rows()]
+        self.assertIn("Passage (corrected): They lft.", details)
+        self.assertIn("Book's text: They left.", details)
+        app.handle_key("ESC")
+        screen = FakeScreen()
+        app.draw(screen)
+        self.assertIn("✎ They lft.", screen.text)
+
+        app.handle_key("S")
+        self.assertTrue(revision.calls[0]["person_text"])
+        self.assertEqual(revision.calls[0]["revisions"][app.directory]["segments"][2]["spoken_text"], "They lft.")
+        self.assertIn("render again", app.notice)
+
+        # Emptied (Ctrl+U), the passage reads the book's words again.
+        app.handle_key("x")
+        app.handle_key("\x15")
+        app.handle_key("ENTER")
+        self.assertNotIn("speech_normalization", app.pending["s3"])
+        self.assertFalse(app.passage_rows()[2]["corrected"])
+
+    def test_text_the_passage_cannot_say_keeps_the_editor_open_with_the_reason(self):
+        app, _, _ = self.app()
+        app.handle_key("ENTER")
+        app.handle_key("DOWN")
+        app.handle_key("DOWN")
+        app.handle_key("ENTER")
+        app.handle_key("x")
+        for key in ("HOME", *"[", "END", *"]"):
+            app.handle_key(key)
+        self.assertEqual(app.text_buffer, "[They left.]")
+        app.handle_key("ENTER")
+        self.assertEqual(app.view, "text")
+        self.assertIn("brackets", app.notice)
+        self.assertEqual(app.pending, {})
+
     def test_save_publishes_revised_document_and_clears_pending_edits(self):
         app, revision, related_calls = self.app()
         original_hash = hashlib.sha256((app.directory / "manifest.json").read_bytes()).hexdigest()

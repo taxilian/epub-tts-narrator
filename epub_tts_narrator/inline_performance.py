@@ -119,7 +119,8 @@ def _annotations(row, block_id, audit):
             result.append({"kind": "edit", "start": row["start"] + edit["start"],
                            "end": row["start"] + edit["end"], "record_version": record["version"],
                            "edit": {key: deepcopy(edit[key])
-                                    for key in ("original", "replacement", "direction", "reason")}})
+                                    for key in ("original", "replacement", "direction", "reason", "basis")
+                                    if key in edit}})
     if "performance_controls" in row:
         for control in validate_performance(row["performance_controls"], spoken)["controls"]:
             payload = {key: deepcopy(value) for key, value in control.items()}

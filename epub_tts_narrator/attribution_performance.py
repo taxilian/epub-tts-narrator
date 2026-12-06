@@ -191,6 +191,10 @@ def _collect(rows, blocks, names, prekept=None):
                              or b < len(row["text"]) and word_character(row["text"][b - 1])
                              and word_character(row["text"][b]))):
                     record["outcome"] = "uncovered"
+                if any(edit.get("basis") == "user" and edit["start"] < b and a < edit["end"]
+                       for edit in row.get("speech_normalization", {}).get("edits", [])):
+                    # A person corrected these words (``text_edits``); their wording stands.
+                    record["outcome"] = "person_text"
             elif prekept is not None and prekept(kind, spec):
                 record["outcome"] = "direction"
             records.append(record)
@@ -366,14 +370,15 @@ def _mapped_control(record, spans, spoken):
 
 
 def _apply_edits(row, records):
-    """Write approved six-field edits with source-row-local offsets."""
+    """Write approved six-field edits with source-row-local offsets; a person's corrections stay."""
     text = row["text"]
+    people = [edit for edit in row.get("speech_normalization", {}).get("edits", []) if edit.get("basis") == "user"]
     edits = [{"start": record["start"] - row["start"], "end": record["end"] - row["start"],
               "original": text[record["start"] - row["start"]:record["end"] - row["start"]],
               "replacement": record["spec"]["replacement"], "direction": record["spec"]["direction"],
               "reason": record["spec"]["reason"]}
              for record in records]
-    row["speech_normalization"] = {"version": 1, "edits": edits}
+    row["speech_normalization"] = {"version": 1, "edits": sorted(people + edits, key=lambda edit: edit["start"])}
 
 
 def _publish(rows, records):

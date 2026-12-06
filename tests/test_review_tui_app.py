@@ -210,6 +210,30 @@ class ReviewTuiAppTests(unittest.IsolatedAsyncioTestCase):
                              "Quietly")
             self.assertIn("Saved revision", self.logged())
 
+    async def test_x_corrects_the_text_read_aloud_and_the_detail_shows_the_books_words(self):
+        from epub_tts_narrator.tui_widgets import TextEditScreen
+        app = self.make()
+        async with app.run_test(size=(150, 45)) as pilot:
+            await self.open_mara(pilot)
+            await pilot.press("x")
+            self.assertIsInstance(app.screen, TextEditScreen)
+            self.assertEqual(app.screen.text(), "“Hello.”")
+            # Curly quotes are no keys a pilot can press: put the edited words in the editor, then save.
+            app.screen.query_one("#editor").load_text("“Helo.”")
+            await pilot.press("ctrl+s")
+            await pilot.pause()
+            self.assertEqual(self.controller.pending["s2"]["spoken_text"], "“Helo.”")
+            detail = app.query_one("#detail").render().plain
+            self.assertIn("Passage (corrected): “Helo.”", detail)
+            self.assertIn("Book's text: “Hello.”", detail)
+            table = app.query_one("#passages")
+            self.assertIn("✎", table.get_row_at(1)[0].plain)
+
+            await pilot.press("S")
+            await self.wait_for(pilot, lambda: not self.controller.pending)
+            self.assertTrue(self.revision.calls[0]["person_text"])
+            self.assertIn("render again", self.logged())
+
     async def test_two_marked_speakers_are_offered_as_one_simultaneous_line(self):
         app = self.make()
         async with app.run_test(size=(150, 45)) as pilot:

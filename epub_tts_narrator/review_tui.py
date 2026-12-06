@@ -91,6 +91,9 @@ class ReviewApp:
         self.speaker_candidates = []
         self.speaker_reasons = {}
         self.direction_buffer = ""
+        # The passage-text editor (``x``): the words typed so far and the cursor position in them.
+        self.text_buffer = ""
+        self.text_cursor = 0
         self.takes_segment_id: str | None = None
         self.takes_chapter: ChapterIndex | None = None
         self.takes_clips: list[ClipRef] = []
@@ -288,8 +291,11 @@ class ReviewApp:
         rows = self._passage_rows()
         return rows[self.passage_index]["segment_id"] if rows else None
 
+    def _original(self, segment_id):
+        return next(row for row in self.document["segments"] if row["id"] == segment_id)
+
     def _store_edit(self, segment):
-        original = next(row for row in self.document["segments"] if row["id"] == segment["id"])
+        original = self._original(segment["id"])
         if segment == original:
             self.pending.pop(segment["id"], None)
         else:
@@ -694,6 +700,35 @@ class ReviewApp:
         self._store_edit(edited)
         return True
 
+    def spoken_text(self):
+        """The words the focused passage is read with (a person's corrections included), without its outer spaces."""
+        from .spoken_text import build_spoken
+        return build_spoken(self._segment(self.info_segment_id))[0].strip()
+
+    def book_text(self):
+        """The book's own words for the focused passage when a person corrected them, else None."""
+        from .text_edits import book_words, corrected
+        segment = self._segment(self.info_segment_id)
+        return book_words(segment).strip() if corrected(segment) else None
+
+    def set_spoken_text(self, text):
+        """Correct the words the focused passage reads aloud (a typo); empty text restores the book's words.
+
+        The book's text stays as it is (``text_edits``); the correction is a person's
+        speech edit, saved with the other edits and kept by every rerun. Only this
+        passage renders again.
+        """
+        from .text_edits import edit_spoken_text
+        try:
+            edited = edit_spoken_text(self._segment(self.info_segment_id), text)
+        except ValueError as exc:
+            self.notice = str(exc)
+            return False
+        self._store_edit(edited)
+        if not text.strip():
+            self.notice = "The passage reads the book's words again" + (" (unsaved)" if self.pending else "")
+        return True
+
     def book(self):
         """The book's title and authors as the audiobook names them (a chosen title/author included)."""
         from .book_details import document_book
@@ -905,6 +940,10 @@ class ReviewApp:
         elif field == "direction":
             self.direction_buffer = self.direction()
             self.view = "direction"
+        elif field == "text":
+            self.text_buffer = self.spoken_text()
+            self.text_cursor = len(self.text_buffer)
+            self.view = "text"
         elif field == "review":
             self._toggle_review()
         elif field == "takes":
@@ -1094,12 +1133,16 @@ class ReviewApp:
             self.notice = "No unsaved changes"
             return True
         revised = apply_edits(self._with_taken(self.document, self.pending), self.pending)
+        from .spoken_text import build_spoken
+        reworded = sum(build_spoken(segment)[0] != build_spoken(self._original(segment_id))[0]
+                       for segment_id, segment in self.pending.items())
         messages = []
         try:
+            # The edits state the person's text corrections themselves, removals included.
             result = self._revise(
                 {self.directory: revised}, directories=self.directories,
                 expected_manifest_hashes=self.expected_manifest_hashes,
-                scope="attribution", progress=messages.append,
+                scope="attribution", progress=messages.append, person_text=True,
             )
         except (ValueError, OSError) as exc:
             self.notice = "Save failed: " + str(exc)
@@ -1117,6 +1160,9 @@ class ReviewApp:
         if backup:
             self.progress.append("Original analysis files and revision journal: " + str(backup))
         self.notice = "Saved revision"
+        if reworded:
+            self.notice = (f"Saved revision; {reworded} passage(s) with changed text render again "
+                           "on the next render")
         if self.render_index.failures():
             self.progress.append("Render failures are unchanged: failed chapters still need a successful rerender.")
             self.notice = "Saved revision; recorded render failures still need a successful rerender"
@@ -1145,6 +1191,32 @@ class ReviewApp:
             self.direction_buffer += " "
         elif isinstance(key, str) and len(key) == 1 and key.isprintable():
             self.direction_buffer += key
+
+    def _handle_text(self, key):
+        """The passage-text editor: type, move with the arrows and Home/End, Ctrl+U empties it."""
+        buffer, cursor = self.text_buffer, self.text_cursor
+        if key == "ENTER":
+            if self.set_spoken_text(buffer):
+                self.view = "info"
+        elif key == "ESC":
+            self.view = "info"
+        elif key == "BACKSPACE" and cursor:
+            self.text_buffer, self.text_cursor = buffer[:cursor - 1] + buffer[cursor:], cursor - 1
+        elif key == "DELETE":
+            self.text_buffer = buffer[:cursor] + buffer[cursor + 1:]
+        elif key == "LEFT":
+            self.text_cursor = max(0, cursor - 1)
+        elif key == "RIGHT":
+            self.text_cursor = min(len(buffer), cursor + 1)
+        elif key in {"HOME", "\x01"}:
+            self.text_cursor = 0
+        elif key in {"END", "\x05"}:
+            self.text_cursor = len(buffer)
+        elif key == "\x15":
+            self.text_buffer, self.text_cursor = "", 0
+        elif key == "SPACE" or isinstance(key, str) and len(key) == 1 and key.isprintable():
+            character = " " if key == "SPACE" else key
+            self.text_buffer, self.text_cursor = buffer[:cursor] + character + buffer[cursor:], cursor + 1
 
     def _handle_speaker(self, key):
         if key == "ESC":
@@ -1200,6 +1272,9 @@ class ReviewApp:
             return self.running
         if self.view == "direction":
             self._handle_direction(key)
+            return self.running
+        if self.view == "text":
+            self._handle_text(key)
             return self.running
         if self.view == "book_edit":
             self._handle_book_edit(key)
@@ -1264,6 +1339,10 @@ class ReviewApp:
                 self._move_passage(self.page_size)
             elif key == "ENTER":
                 self._open_info()
+            elif key in {"x", "F5"}:
+                self._open_info()
+                if self.view == "info":
+                    self._activate_info_field("text")
             elif key in {"f", "F"}:
                 self._jump_to_failure()
             elif key in {"/", "?"}:
@@ -1290,6 +1369,8 @@ class ReviewApp:
                 self._open_speaker()
             elif key == "F3":
                 self._activate_info_field("direction")
+            elif key in {"x", "F5"}:
+                self._activate_info_field("text")
             elif key in {"F4", "r"}:
                 self._toggle_review()
             elif key in {"t", "T"}:
@@ -1322,7 +1403,7 @@ class ReviewApp:
             ("review", "Review required: " + ("yes" if attribution["review_required"] else "no")),
             ("takes", "Takes: view and play rendered attempts"),
             (None, ""),
-            (None, "Passage: " + data["text"]),
+            *self._text_rows(data),
             (None, f"ID: {data['id']}  Block: {data['block_id']}  Chapter: {data['chapter_id']}"),
             (None, f"Sequence: {data['sequence']}  Kind: {data['kind']}  "
                    f"Offsets: {data['offsets']['start']}-{data['offsets']['end']}"),
@@ -1368,6 +1449,14 @@ class ReviewApp:
         if data["additional"]:
             rows.append((None, "Additional metadata: " + json.dumps(data["additional"], ensure_ascii=False)))
         return rows
+
+    def _text_rows(self, data):
+        """The passage's words: what is read aloud, and the book's words beside a person's correction."""
+        if not data["corrected"]:
+            return [("text", "Passage: " + data["spoken_text"])]
+        return [("text", "Passage (corrected): " + data["spoken_text"]),
+                (None, "Book's text: " + data["book_text"]),
+                (None, "Renders again with the corrected words on the next render.")]
 
     def _header(self, screen, title):
         _, width = screen.size()
@@ -1436,8 +1525,10 @@ class ReviewApp:
             else:
                 screen.write(line, x, "Unassigned", _selected(selected))
                 x += len("Unassigned")
-            self._write_marked(screen, line, x, "  " + _flat(row["text"]), selected)
-        self._footer(screen, "Enter info  / ? search  n/N match  F failed  Esc chapters  S save  Q quit")
+            # A small mark on a passage whose words a person corrected (it lists the corrected words).
+            self._write_marked(screen, line, x, "  " + ("✎ " if row.get("corrected") else "") + _flat(row["text"]),
+                               selected)
+        self._footer(screen, "Enter info  X text  /? search  n/N match  F failed  Esc back  S save  Q quit")
 
     def _draw_info(self, screen):
         height, _ = screen.size()
@@ -1452,7 +1543,7 @@ class ReviewApp:
             index = self.info_scroll + line - 3
             marker = "> " if index == self.info_cursor and field else "  "
             self._write_marked(screen, line, 0, marker + _flat(text), index == self.info_cursor and field is not None)
-        self._footer(screen, "Enter edit/action  P play  T takes  F2 speaker  F3 direction  F4/R review  "
+        self._footer(screen, "Enter edit/action  P play  T takes  F2 speaker  F3 direction  X text  F4/R review  "
                      + self._speed_help() + "  Esc back  S save")
 
     def _draw_takes(self, screen):
@@ -1544,6 +1635,26 @@ class ReviewApp:
                            "Empty repeats the last search" + repeat + ".", None)
         self._footer(screen, "Printable text  Backspace delete  Enter search  Esc cancel  then n/N next/previous")
 
+    def _draw_text(self, screen):
+        height, width = screen.size()
+        self._header(screen, "Edit the text read aloud (the book's text is kept)")
+        line_width = max(10, width - 1)
+        buffer = self.text_buffer + " "
+        lines = [buffer[start:start + line_width] for start in range(0, len(buffer), line_width)]
+        row, column = divmod(self.text_cursor, line_width)
+        y = 3
+        for index, text in enumerate(lines[:max(1, height - 8)]):
+            screen.write(y + index, 0, text, None)
+            if index == row:
+                screen.write(y + index, column, buffer[self.text_cursor], {"reverse": True})
+        y += min(len(lines), max(1, height - 8)) + 1
+        book = self.book_text()
+        if book is not None:
+            screen.write(y, 0, "Book's text: " + _flat(book), None)
+        screen.write(y + 1, 0, "Fix a typo; empty restores the book's words. Only this passage renders again.", None)
+        self._footer(screen, "Type  Left/Right Home/End move  Backspace/Del delete  Ctrl+U clear  Enter apply  "
+                             "Esc cancel")
+
     def _draw_direction(self, screen):
         self._header(screen, "Edit delivery direction")
         screen.write(3, 0, self.direction_buffer, None)
@@ -1569,6 +1680,8 @@ class ReviewApp:
             self._draw_speaker(screen)
         elif self.view == "direction":
             self._draw_direction(screen)
+        elif self.view == "text":
+            self._draw_text(screen)
         elif self.view == "search":
             self._draw_search(screen)
         elif self.view == "book":
@@ -1646,6 +1759,7 @@ class CursesScreen:
                 self.curses.KEY_PPAGE: "PPAGE", self.curses.KEY_NPAGE: "NPAGE",
                 self.curses.KEY_HOME: "HOME", self.curses.KEY_END: "END",
                 self.curses.KEY_ENTER: "ENTER", self.curses.KEY_BACKSPACE: "BACKSPACE",
+                self.curses.KEY_DC: "DELETE", self.curses.KEY_F5: "F5",
                 self.curses.KEY_F2: "F2", self.curses.KEY_F3: "F3", self.curses.KEY_F4: "F4",
                 self.curses.KEY_RESIZE: "RESIZE",
             }

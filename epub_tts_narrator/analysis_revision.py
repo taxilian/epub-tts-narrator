@@ -328,8 +328,13 @@ def _rebind_auditions(path, document, candidate, added_voices, sidecars, names, 
 
 def revise_directories(revisions, *, directories=None, expected_manifest_hashes=None, progress=print,
                        scope="attribution", sidecars=None, speaker_decision_inputs=None,
-                       reserved_update_locks=None):
-    """Publish a revision, coordinating manual decisions with profile refreshes."""
+                       reserved_update_locks=None, person_text=False):
+    """Publish a revision, coordinating manual decisions with profile refreshes.
+
+    A person's text corrections (``text_edits``) the revised books had are put back
+    where the revision rebuilt their passages without them, unless ``person_text``
+    says the revision states them itself (review-ui, where a person may undo one).
+    """
     if scope not in {"attribution", "source-edit", "voice-profiles", "speaker-decisions", "character-merge",
                      "narrators", "character-rename", "ensembles", "group-proposals", "character-split",
                      "book-details", "chapter-titles", "known-speakers", "earlier-characters", "voice-changes"}:
@@ -345,7 +350,7 @@ def revise_directories(revisions, *, directories=None, expected_manifest_hashes=
         return _revise_directories(revisions, directories=directories,
                                    expected_manifest_hashes=expected_manifest_hashes,
                                    progress=progress, scope=scope, sidecars=sidecars,
-                                   reserved_update_locks=reserved_update_locks)
+                                   reserved_update_locks=reserved_update_locks, person_text=person_text)
     if speaker_decision_inputs is None:
         raise ValueError("speaker-decisions revisions require trusted pre-UI input documents")
     from .voice_profile_guard import _require_ready, refresh_locks, require_valid_profiles
@@ -365,12 +370,12 @@ def revise_directories(revisions, *, directories=None, expected_manifest_hashes=
         return _revise_directories(revisions, directories=paths,
                                    expected_manifest_hashes=expected_manifest_hashes,
                                    progress=progress, scope=scope, sidecars=sidecars,
-                                   speaker_decision_inputs=speaker_decision_inputs)
+                                   speaker_decision_inputs=speaker_decision_inputs, person_text=person_text)
 
 
 def _revise_directories(revisions, *, directories=None, expected_manifest_hashes=None, progress=print,
                         scope="attribution", sidecars=None, speaker_decision_inputs=None,
-                        reserved_update_locks=None):
+                        reserved_update_locks=None, person_text=False):
     """Stage and validate all changes, back up originals, and refresh descendants.
 
     This operation revises attribution and its audit/review state. Source and book
@@ -457,6 +462,13 @@ def _revise_directories(revisions, *, directories=None, expected_manifest_hashes
                 raise ValueError(f"The saved book changed after this change was prepared; reopen it and try "
                                  f"again: {path}")
         candidate = revisions.get(path, document)
+        if path in revisions and not person_text:
+            # A rerun that rebuilt a passage never undoes a person's correction of its words.
+            from .text_edits import carry, describe
+            candidate, carried = carry(document, candidate)
+            revisions[path] = candidate
+            for line in describe(carried):
+                progress(line)
         if scope == "attribution":
             # A line given to a character only earlier books have takes that book's records in.
             from .earlier_cast import validate_taken_in

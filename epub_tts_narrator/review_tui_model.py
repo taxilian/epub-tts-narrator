@@ -8,6 +8,8 @@ from copy import deepcopy
 from .attribution_edits import apply_edits, edit_direction, edit_review, edit_speaker
 from .contracts import has_assigned_speakers
 from .speaker_decisions import _role_labels
+from .spoken_text import build_spoken
+from .text_edits import book_words, corrected
 
 
 # Exact xterm-256 RGB derivation: the standard base palette, the 6x6x6 color
@@ -175,9 +177,12 @@ def passages(document, chapter_index):
     for sequence, segment in enumerate(chapter_segments, start):
         role_ids = _role_ids(segment)
         speaker_labels = [labels[role_id] for role_id in role_ids]
+        fixed = corrected(segment)
         rows.append({
             "segment_id": segment["id"],
-            "text": segment["text"],
+            # A passage a person corrected is listed with the words it now says (``text_edits``).
+            "text": build_spoken(segment)[0] if fixed else segment["text"],
+            "corrected": fixed,
             "kind": segment["kind"],
             "from_label": ", ".join(speaker_labels) if speaker_labels else "Unassigned",
             "speaker_labels": speaker_labels,
@@ -214,6 +219,10 @@ def metadata(document, segment_id) -> dict:
             "sequence": sequence,
             "kind": segment["kind"],
             "text": segment["text"],
+            # What is read aloud; a person's correction (``text_edits``) also keeps the book's words.
+            "spoken_text": build_spoken(segment)[0],
+            "corrected": corrected(segment),
+            **({"book_text": book_words(segment)} if corrected(segment) else {}),
             "speaker_labels": [speaker["label"] for speaker in speakers],
             "role_ids": role_ids,
             "voice_ids": voice_ids,
@@ -226,12 +235,14 @@ def metadata(document, segment_id) -> dict:
                 "kinds": dict(Counter(control["kind"] for control in controls)),
                 "read_only": True,
             },
-            "editable": ["speaker", "direction", "review_required"],
+            "editable": ["speaker", "direction", "review_required", "text"],
         }
         if "simultaneous_speakers" in segment:
             result["simultaneous_speakers"] = deepcopy(segment["simultaneous_speakers"])
         core = {"id", "block_id", "start", "end", "text", "kind", "role_id", "voice_id",
                 "attribution", "delivery", "performance_controls", "simultaneous_speakers"}
+        if result["corrected"]:
+            core |= {"spoken_text", "speech_normalization"}  # shown as the corrected words beside the book's
         result["additional"] = {key: deepcopy(value) for key, value in segment.items() if key not in core}
         return result
     raise ValueError(f"Unknown segment id: {segment_id}")
