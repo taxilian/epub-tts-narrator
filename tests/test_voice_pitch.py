@@ -136,6 +136,21 @@ class ShiftedReferenceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "nonzero whole number"):
             shifted_reference(base, 0, self.root / "shifted")
 
+    def test_a_recording_without_voiced_speech_is_refused_never_passed_through_unchanged(self):
+        from epub_tts_narrator.renderer.common import file_hash
+        from epub_tts_narrator.renderer.pitch_shift import shifted_reference
+        path = self.root / "mara-reference-noise-fixture.wav"
+        with wave.open(str(path), "wb") as audio:
+            audio.setnchannels(1)
+            audio.setsampwidth(2)
+            audio.setframerate(24000)
+            audio.writeframes(bytes(48000))
+        base = {"voice_id": "voice_mara", "reference_audio": str(path), "reference_sha256": file_hash(path),
+                "reference_text": "Words.", "asset_hash": "a" * 64}
+        with self.assertRaisesRegex(ValueError, "Could not shift voice_mara's reference recording"):
+            shifted_reference(base, -5, self.root / "shifted")
+        self.assertEqual(list((self.root / "shifted").rglob("*.wav")), [], "nothing half-made is left to reuse")
+
 
 if __name__ == "__main__":
     unittest.main()

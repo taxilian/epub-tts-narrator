@@ -288,8 +288,9 @@ def detail_sections(row, rows, status, note):
         *([("Check", conflict, "")] if conflict else []),
         ("Clone direction" if derived else FIELDS["prompt"], row.get("prompt", ""), "e"),
         # Drama 3 takes pitch from the recording, so a changed voice is cloned from a shifted one (pitch_shift).
-        *([(FIELDS["pitch"], pitch_words(row.get("pitch") or 0) + " (the base recording is shifted before cloning; "
-            "P changes it, g clones again)", "P")] if derived else []),
+        *([(FIELDS["pitch"], "not decided: g asks first, and an analyze BOOK rerun decides it" if row.get("pitch") is None
+            else pitch_words(row["pitch"]) + " (the base recording is shifted before cloning; P changes it, g clones "
+                                             "again)", "P")] if derived else []),
         ("Analysis description", row.get("description", ""), ""),
         (FIELDS["reference_text"], row.get("reference_text", ""), "s"),
         ("Script source", script_source, ""),
@@ -637,7 +638,8 @@ class CastController:
         """Why ``row``'s voice cannot be generated (a group heard only as its characters), else None."""
         return self.session.unheard_reason(row["voice_id"])
 
-    def regenerate(self, row, designer="local"):
+    def regenerate(self, row, designer="local", *, pitch=None):
+        """Generate ``row``'s voice; ``pitch`` (a changed voice's shift, typed text) is saved first in the same job."""
         if designer not in DESIGNERS:
             raise ValueError("Unknown voice designer")
         reason = self.generation_refused(row)
@@ -645,6 +647,14 @@ class CastController:
             raise ValueError(reason)
         voice_id = row["voice_id"]
         title = f"Generate {label(row)} {DESIGNERS[designer]}"
+        if pitch is not None:
+            self.validate_field(row, "pitch", pitch)
+            semitones = parse_pitch(pitch)
+
+            def pitched():
+                self.session.update_prompt(voice_id, pitch=semitones)
+                return self.session.regenerate(voice_id, voice_designer=designer)
+            return self._submit(f"{title} ({pitch_words(semitones)})", pitched, row)
         if self.generation_limits.get(designer, 1) > 1 and not row.get("derived_from"):
             # A changed voice is cloned from its main voice by the local model, so it stays serial.
             return self.jobs.submit(title, lambda: self._pools[designer].regenerate(voice_id),

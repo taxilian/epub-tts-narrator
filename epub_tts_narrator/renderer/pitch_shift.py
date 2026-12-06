@@ -98,8 +98,12 @@ def _transform(source, target, semitones):
     if voiced.size < 10:
         raise ValueError("the recording has too little voiced speech to measure its pitch")
     median = float(np.median(voiced))
-    changed = call(sound, "Change gender", 60, 600, 2 ** (semitones * FORMANT_SHARE / 12),
-                   median * 2 ** (semitones / 12), LOWERED_INTONATION if semitones < 0 else 1.0, 1.0)
+    import warnings
+    with warnings.catch_warnings():
+        # Praat warns and returns the recording unchanged when it finds no voiced speech: never clone from that.
+        warnings.simplefilter("error", parselmouth.PraatWarning)
+        changed = call(sound, "Change gender", 60, 600, 2 ** (semitones * FORMANT_SHARE / 12),
+                       median * 2 ** (semitones / 12), LOWERED_INTONATION if semitones < 0 else 1.0, 1.0)
     if round(changed.sampling_frequency) != rate:
         changed = changed.resample(rate)
     samples = np.clip(changed.values[0], -1.0, 1.0)

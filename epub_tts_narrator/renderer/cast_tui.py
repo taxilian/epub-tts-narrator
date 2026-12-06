@@ -561,6 +561,30 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
         if reason:
             self.notify(reason, severity="warning", timeout=10)
             return
+        if row.get("derived_from") and row.get("pitch") is None:
+            # Drama 3 copies pitch from the recording, so a clone with no pitch decided would sound like its base
+            # voice whatever its direction says: the person decides how far to shift it first.
+            self._ask_pitch(row, then=lambda pitch: self._choose_designer(row, pitch))
+            return
+        self._choose_designer(row)
+
+    def _ask_pitch(self, row, then):
+        help_text = ("No pitch shift is set for this changed voice yet, and Drama 3 copies pitch from the recording, "
+                     "so its direction alone cannot make it lower or higher. Semitones to shift the base voice's "
+                     "recording before cloning: negative is lower (-4 to -6 turns a woman's voice boyish), positive "
+                     "higher, 0 keeps the base voice's pitch. The formants move a third as far and a lowered voice's "
+                     "intonation flattens. Ctrl+S saves and clones · Escape cancels")
+
+        def saved(value):
+            if value is not None:
+                then(value)   # saved by the clone's own job, just before it clones
+
+        self.push_screen(TextEditScreen(f"{FIELDS['pitch']} — {label(row)}", "", help_text=help_text,
+                                        single_line=True,
+                                        validate=lambda value: self.controller.validate_field(row, "pitch", value)),
+                         saved)
+
+    def _choose_designer(self, row, pitch=None):
         default = (getattr(self.controller.session, "config", {}).get("voice_design") or {}).get("type")
         order = ["gemini", "local", "elevenlabs"] if default == "gemini" else ["local", "gemini", "elevenlabs"]
         options = [(name, f"Generate {DESIGNERS[name]}") for name in order]
@@ -569,7 +593,7 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
             if designer is None:
                 return
             warning = self.controller.regenerate_warning(row)
-            submit = lambda: self._attempt(lambda: self.controller.regenerate(row, designer))  # noqa: E731
+            submit = lambda: self._attempt(lambda: self.controller.regenerate(row, designer, pitch=pitch))  # noqa: E731
             if warning:
                 self._confirm(warning, submit, title=f"Generate {label(row)} {DESIGNERS[designer]}?")
             else:
