@@ -174,6 +174,7 @@ class NotesInTheRerunTests(AttributionCLIHarness):
              "joint-lines": "epub_tts_narrator.joint_lines.review_joint_lines",
              "attribution": "epub_tts_narrator.attribution_recheck.recheck_attributions",
              "known-speakers": "epub_tts_narrator.known_speakers.review_known_speakers",
+             "voice-changes": "epub_tts_narrator.voice_changes.review_voice_changes",
              "refresh": "epub_tts_narrator.direction_refresh_command.refresh_outdated_directions",
              "directions": "epub_tts_narrator.direction_review.review_book_directions"}
 
@@ -218,11 +219,12 @@ class NotesInTheRerunTests(AttributionCLIHarness):
                          "kept notes alone check only paragraphs not yet checked")
         for step in ("refresh", "directions"):
             self.assertEqual(self.given(mocks[step]), "Avalon sounds calm.", step)
+        self.assertEqual(self.given(mocks["voice-changes"]), "Horde all hiss.", "how characters sound")
 
     def test_instructions_for_this_run_only_reach_every_check_and_check_every_paragraph_once(self):
         self.make_book(risk=False)
         mocks, _ = self.rerun("--instructions", "The third voice is not the eaterling.")
-        for step in ("names", "genders", "joint-lines", "attribution", "directions"):
+        for step in ("names", "genders", "joint-lines", "attribution", "voice-changes", "directions"):
             self.assertEqual(self.given(mocks[step]), "The third voice is not the eaterling.", step)
         self.assertTrue(mocks["attribution"].call_args.kwargs["new_notes_recheck"])
         self.assertEqual(series_notes.in_effect(self.book), [], "nothing kept without a terminal or --save-notes")

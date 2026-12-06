@@ -575,7 +575,8 @@ def main(argv=None, *, in_shell=False):
                        *(["chapter-titles"] if unhelpful(original) else []), "splits", "cast", "names", *(["character-splits"] if notes("character-splits") else []), "genders",
                        *(["narrators"] if notes("narrators") or original["provenance"].get("narrator_review")
                          or first_person(original) or inherits_point_of_view(directory, original) else []),
-                       "joint-lines", "groups", "attribution", "known-speakers", "directions"]
+                       "joint-lines", "groups", "attribution", "known-speakers",
+                       *(["voice-changes"] if notes("voice-changes") else []), "directions"]
             labels = {"author": "who wrote the book (its EPUB names no author)",
                       "chapter-titles": "chapters whose title does not name them",
                       "splits": "paragraphs whose speech and narration are divided wrongly",
@@ -587,6 +588,7 @@ def main(argv=None, *, in_shell=False):
                       "joint-lines": "lines several characters say together",
                       "attribution": "every paragraph's speakers and speech splits",
                       "known-speakers": "unassigned lines of characters the book already knows",
+                      "voice-changes": "lines your notes give a changed voice (a disguise)",
                       "directions": "every line's direction"}
 
             def check(step):
@@ -773,6 +775,19 @@ def main(argv=None, *, in_shell=False):
             if changed:
                 original = _completed_directory(directory)[0]
                 original_manifest_hash = hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest()
+            # A changed voice a person's notes ask for (a disguise) goes to the lines it fits.
+            if "voice-changes" in planned:
+                check("voice-changes")
+                from .voice_changes import review_voice_changes
+                changed = free(lambda: review_voice_changes(directory, config, provider_client, progress,
+                                                            notes=notes("voice-changes"),
+                                                            recheck_cache=fresh("voice-changes")), "voice-changes")
+                done("voice-changes")
+                if changed:
+                    original = _completed_directory(directory)[0]
+                    original_manifest_hash = hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest()
+            else:
+                done("voice-changes")   # no notes ask for one: nothing to recheck
             # Directions made with older rules are directed again; typed ones stay.
             check("directions")
             from .direction_refresh_command import refresh_outdated_directions

@@ -56,7 +56,8 @@ CAST_HINT_MODES = frozenset({"narrator_prep", "narrator_merge_check", "narrator_
 ATTRIBUTION_HINT_MODES = frozenset({"narrator_markup", "narrator_verify", "narrator_verify_tiebreak"})
 # Request mode -> the topics of a person's series notes it receives (``series_notes``, SERIES_NOTES.md §5).
 SERIES_NOTE_TOPICS = {
-    "narrator_prep": ("cast", "narration"),
+    # The prep read marks where a voice changes (a disguise a person's notes describe): "voices" reach it.
+    "narrator_prep": ("cast", "narration", "voices"),
     "narrator_merge_check": ("cast",), "narrator_alias_check": ("cast",), "narrator_duplicate_check": ("cast",),
     "narrator_series_check": ("cast",), "narrator_series_name_check": ("cast",), "name_review_nominate": ("cast",), "name_review_check": ("cast",),
     "narrator_markup": ("speakers", "delivery"),
@@ -1677,7 +1678,9 @@ def design_voices(source, requests, meter, ledger, cast, partners, *, workers=1,
             continue
         partner_names = [character(ledger, identifier)["name"] for identifier, _ in partners.get(row["id"], Counter()).most_common(3)
                          if character(ledger, identifier) is not None]
-        later = [change for change in row.get("changes", []) if change["kind"] in IDENTITY_CHANGES]
+        # A condition's return (a disguise taken up again) is the same state: designed once.
+        later = [change for change in row.get("changes", []) if change["kind"] in IDENTITY_CHANGES
+                 and not change.get("same_as")]
         name = f"{row['name']} (at the start of the book, before any change)" if later else row["name"]
         entries.append([f"v{number}", name, row["sex"], row["note"],
                         " / ".join(item["quote"] for item in row["voice"][:4]), ", ".join(partner_names)])
@@ -1692,7 +1695,7 @@ def design_voices(source, requests, meter, ledger, cast, partners, *, workers=1,
                             "Keep their manner; change only what this describes.",
                             "", ", ".join(partner_names)])
     for voice, row in inherited_changes:
-        for change in (item for item in row["changes"] if item["kind"] in IDENTITY_CHANGES):
+        for change in (item for item in row["changes"] if item["kind"] in IDENTITY_CHANGES and not item.get("same_as")):
             short = f"v{len(targets) + len(changes_by_short) + 1}"
             changes_by_short[short] = change["id"]
             entries.append([short, f"{row['name']} (later: {change['instruction']})", row["sex"],
@@ -2044,6 +2047,10 @@ def add_voice_variants(cast, ledger, *, registry=None, source=None, profiles=Non
     derived voices instead, and the last one carries into the next book
     (``through_end``).
 
+    A condition that ends and returns (a disguise taken up again: the change
+    names the earlier one, ``same_as``) is one state: every span of it uses one
+    voice.
+
     Returns (cast, {change_id: role_id}, {ledger_id: role_id for lines outside
     any change}). A change whose state is the main voice maps to no role.
     """
@@ -2089,38 +2096,53 @@ def add_voice_variants(cast, ledger, *, registry=None, source=None, profiles=Non
             default_roles[row["id"]] = role_id
         if not changes:
             continue
+        # A condition can end and return (a disguise taken up again): every span of one state is one voice,
+        # keyed by the state's first change.
+        states = {}
+        for change in changes:
+            states.setdefault(change.get("same_as") or change["id"], []).append(change)
+
+        def first(spans):
+            return next(change for change in changes if change["id"] == (spans[0].get("same_as") or spans[0]["id"]))
         if "series_origin" in base_voice:
             # Inherited main voice: each later state is derived from it; the last
             # state still in effect at the end carries into the next book.
-            for change in changes:
+            for spans in states.values():
+                change = first(spans)
                 profile = _state_profile(profiles, change["id"], base_voice,
                                          f"Later ({change['kind']}): {change['instruction']}.")
-                variant_roles[change["id"]] = add(
-                    row, base_role, base_voice, change["id"], profile, change, change["instruction"],
-                    f"Later in the book ({change['kind']}): {change['instruction']}.",
-                    through_end=change["end"] is None and change is changes[-1])
+                role_id = add(row, base_role, base_voice, change["id"], profile, change, change["instruction"],
+                              f"Later in the book ({change['kind']}): {change['instruction']}.",
+                              through_end=changes[-1]["end"] is None and changes[-1] in spans)
+                for span in spans:
+                    variant_roles[span["id"]] = role_id
             continue
         # A new character: the state at the end of the book is the main voice.
         final = changes[-1] if changes[-1]["end"] is None else None
+        final_state = (final.get("same_as") or final["id"]) if final is not None else None
         start_profile = _state_profile(profiles, f"start:{row['id']}", base_voice, "")
         if final is not None:
-            base_voice.update(_state_profile(profiles, final["id"], base_voice,
-                                             f"Later ({final['kind']}): {final['instruction']}."))
-            first = changes[0]
+            ending = first(states[final_state])
+            base_voice.update(_state_profile(profiles, ending["id"], base_voice,
+                                             f"Later ({ending['kind']}): {ending['instruction']}."))
+            opening = changes[0]
             default_roles[row["id"]] = add(
-                row, base_role, base_voice, "start", start_profile, first,
-                start_profile["description"] or f"before: {first['instruction']}",
-                f"Earlier in the book, before the {first['kind']} change.", through_end=False)
+                row, base_role, base_voice, "start", start_profile, opening,
+                start_profile["description"] or f"before: {opening['instruction']}",
+                f"Earlier in the book, before the {opening['kind']} change.", through_end=False)
         else:
             base_voice.update(start_profile)
-        for change in changes:
-            if change is final:
-                continue
+        for key, spans in states.items():
+            if key == final_state:
+                continue    # its spans are the main voice
+            change = first(spans)
             profile = _state_profile(profiles, change["id"], base_voice,
                                      f"Later ({change['kind']}): {change['instruction']}.")
-            variant_roles[change["id"]] = add(
-                row, base_role, base_voice, change["id"], profile, change, change["instruction"],
-                f"At another point in the book ({change['kind']}): {change['instruction']}.", through_end=False)
+            role_id = add(row, base_role, base_voice, change["id"], profile, change, change["instruction"],
+                          f"At another point in the book ({change['kind']}): {change['instruction']}.",
+                          through_end=False)
+            for span in spans:
+                variant_roles[span["id"]] = role_id
     return cast, variant_roles, default_roles
 
 

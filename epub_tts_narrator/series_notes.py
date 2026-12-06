@@ -493,7 +493,7 @@ STEP_TOPICS = {
     "cast": ("cast",), "names": ("cast",), "character-splits": ("cast",), "genders": ("cast",),
     "narrators": ("narration",), "group-tags": ("cast",), "joint-lines": ("speakers",),
     "attribution": ("speakers",), "known-speakers": ("speakers",), "directions": ("delivery",),
-    "verify-attribution": ("speakers",), "refresh-directions": ("delivery",),
+    "verify-attribution": ("speakers",), "refresh-directions": ("delivery",), "voice-changes": ("voices",),
 }
 # Checks that look only at paragraphs not checked since they changed: notes that changed after they ran
 # reach every paragraph only when a person asks for it.

@@ -170,3 +170,26 @@ Each item gives numbered paragraphs (N|text); the line to decide is marked ⟦li
 {{"r":[[item_id,option_id,N,quote],[item_id,"-"]]}} for every item:
 an option id only when the text shows that character says, thinks or sends the marked line: an action beat or speech tag of theirs right beside it ("Arno flapped his wings."), or the line answering in a way only they fit. Give a short exact quote from paragraph N that contains the character's name and shows it.
 "-" when the line is someone else's, the narrator's own, or these paragraphs do not show whose it is."""
+
+VOICE_CHANGE_VERSION = "1"
+
+# A person's notes asking for a changed voice for part of the book (a disguise): ``voice_changes``.
+VOICE_CHANGE_NOMINATE = f"""You read a listener's notes about how an audiobook's characters sound, looking for characters whose voice the notes say changes for part of the book.
+{_DATA}
+
+"notes": the listener's own words. "cast": one line per character: id|name|aliases|description. "changed_voices" (may be empty): changed voices the series already has: id|cast id|kind|instruction|where.
+Return {{"r":[[cast_id,kind,instruction,when,voice]]}}, one row for each changed state the notes ask for, or {{"r":[]}} when they ask for none (notes about accents or a character's ordinary voice ask for none):
+- kind: "condition" (a disguise or other voice the character puts on, an injury, illness or transformation) or "age" (older or younger);
+- instruction: at most 12 words for how the changed voice sounds, from the notes ("pitched lower, like a boy");
+- when: at most 15 words saying when the changed voice is used, from the notes ("while she pretends to be a boy");
+- voice: the id of a "changed_voices" entry of that character that is this same state, else ""."""
+
+# Which of one character's lines are in the changed state, one window of the book at a time.
+VOICE_CHANGE_CHECK = f"""You decide which of a character's lines in an audiobook are spoken in a changed voice.
+{_DATA}
+
+"notes": the listener's own words. "character": name|aliases. "state": when the changed voice is used. "before": the text just before. "text": numbered paragraphs (N|text); each of the character's lines to decide is marked ⟦qN⟧…⟦/qN⟧.
+Return {{"r":[[qid,"c",N,quote],[qid,"n"],[qid,"?"]]}} with one row for every marked line:
+"c" when the text shows the state is in effect for that line (the character keeps up the disguise or other changed voice there); give a short exact quote from paragraph N of "text" that shows the state at that point; lines of one scene may share a quote.
+"n" when the character speaks in their own voice: the state has not begun, has ended, or is dropped for this line (alone, or with someone who knows).
+"?" when the text does not show it."""

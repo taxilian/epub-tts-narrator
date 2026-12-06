@@ -1152,7 +1152,9 @@ class NarratedAnalyzeTests(unittest.TestCase):
         sent = {}
         for call in noted.calls:
             sent.setdefault(call["mode"], set()).add(call.get("series_notes"))
-        self.assertEqual(sent["narrator_prep"], {"Jon and Mara are siblings.\nSystem text is read by the narrator."})
+        # The prep read marks voice changes, so how characters sound reaches it too.
+        self.assertEqual(sent["narrator_prep"], {"Jon and Mara are siblings.\nSystem text is read by the narrator."
+                                                 "\nElsie sounds hoarse."})
         self.assertEqual(sent["narrator_markup"], {"Elsie speaks from offstage.\nMara whispers in the library."})
         self.assertEqual(sent["narrator_voices"], {"Jon and Mara are siblings.\nElsie sounds hoarse."})
         systems = dict(noted.systems)
@@ -1312,6 +1314,45 @@ class NarratedAnalyzeTests(unittest.TestCase):
         # Chapter two's helmet never comes off in the text: it ends with its chapter, flagged for review.
         self.assertTrue(any(issue["kind"] == "voice_change" for issue in document["issues"]))
         self.assertEqual(document["provenance"]["narrator_read"]["dropped_ledger_claims"].get("change"), 1)
+
+    def test_a_disguise_that_comes_and_goes_is_one_condition_voice_and_the_own_voice_stays_main(self):
+        self.source = make_source([
+            [("Chapter One", "h1"), ('"Hello," Mara said.', "p"),
+             ("Mara pulled the cap low and made her voice gruff like a boy's.", "p"), ('"Fetch the horses," Mara said.', "p"),
+             ("Alone again, Mara let her own voice come back.", "p"), ('"At last," Mara said.', "p"),
+             ("At the inn Mara made her voice gruff again.", "p"), ('"A room, please," Mara said.', "p"),
+             ("Mara dropped the boy's voice for good.", "p"), ('"Done," Mara said.', "p")]])
+
+        class Disguised(NarratorClient):
+            def complete(self, system, payload):
+                result = super().complete(system, payload)
+                if payload.get("mode") == "narrator_prep":
+                    numbers = {line.partition("|")[2]: int(line.partition("|")[0]) for line in payload["text"].splitlines()}
+                    at = {key: next(number for text, number in numbers.items() if key in text)
+                          for key in ("cap low", "come back", "gruff again", "for good")}
+                    # The same reply starts it again by repeating its instruction.
+                    result["change"] = [["Mara", at["cap low"], "made her voice gruff", "condition", "posing as a boy, gruff and low"],
+                                        ["Mara", at["gruff again"], "made her voice gruff again", "condition", "Posing as a boy,  gruff and low"]]
+                    result["end"] = [["Mara", at["come back"], "let her own voice come back", "condition"],
+                                     ["Mara", at["for good"], "dropped the boy's voice", "condition"]]
+                return result
+
+        client = Disguised()
+        document = self.analyze(client)
+        self.assertEqual(readiness(document)["errors"], [])
+        names = [row[1] for call in client.calls if call["mode"] == "narrator_voices" for row in call["voices"]]
+        self.assertEqual(sum(1 for name in names if name.startswith("Mara (later")), 1, "one state, designed once")
+        rows = self.by_text(document)
+        roles = {role["id"]: role for role in document["cast"]["roles"]}
+        mara = next(person for person in document["cast"]["characters"] if person["name"] == "Mara")
+        voice = {text: roles[rows[text]["role_id"]]["voice_id"] for text in
+                 ('"Hello,"', '"Fetch the horses,"', '"At last,"', '"A room, please,"', '"Done,"')}
+        self.assertEqual({voice['"Hello,"'], voice['"At last,"'], voice['"Done,"']}, {mara["voice_id"]},
+                         "her own voice is the main one")
+        disguise = voice['"Fetch the horses,"']
+        self.assertEqual(voice['"A room, please,"'], disguise, "the disguise returns in the same voice")
+        derived = next(row for row in document["cast"]["voices"] if row["id"] == disguise)["derived_from"]
+        self.assertEqual((derived["voice_id"], derived["kind"]), (mara["voice_id"], "condition"))
 
     def test_bracketed_ability_names_never_reach_spoken_text(self):
         self.source = make_source([[("Chapter One", "h1"),

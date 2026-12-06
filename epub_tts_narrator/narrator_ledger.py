@@ -277,8 +277,8 @@ def render(ledger, *, include_unseen=True, include_questions=True):
     """Return (cast_text, prior_text) prompt lines."""
     def line(row):
         note = row["note"]
-        changes = [f"{item['kind']}{' (' + item['instruction'] + ')' if item['instruction'] else ''} from "
-                   f"{item['number']}{'' if item['end'] is None else ' until it ends'}" for item in row.get("changes", [])]
+        changes = [f"{item['kind']} {item['id']}{' (' + item['instruction'] + ')' if item['instruction'] else ''} "
+                   f"from {item['number']}{'' if item['end'] is None else ', ended'}" for item in row.get("changes", [])]
         if changes:
             note = f"{note}; voice changes: {', '.join(changes)}"
         if row.get("known"):
@@ -312,6 +312,60 @@ def _rows(value, kind, minimum, ledger):
             continue
         rows.append(row)
     return rows
+
+
+def _apply_change(ledger, row, resolve, quote_ok):
+    record, evidence = resolve(row[0]), quote_ok(_number(row[1]), row[2])
+    kind = row[3].strip().casefold() if isinstance(row[3], str) else ""
+    instruction = _clean(row[4], MAX_NOTE) if len(row) > 4 else ""
+    if record is None or evidence is None or kind not in (*IDENTITY_CHANGES, *EFFECT_PRESETS) or (
+            kind in IDENTITY_CHANGES and not instruction):
+        _drop(ledger, "change")
+        return
+    changes = record.setdefault("changes", [])
+    # A condition that ended and returns (a disguise taken up again) names the earlier change, or repeats its
+    # instruction (the same reply cannot know its ID): one voice.
+    wanted = " ".join(instruction.casefold().split())
+    again = next((item for item in changes if kind == "condition" and item["kind"] == kind and item["end"] is not None
+                  and wanted in {item["id"], " ".join(item["instruction"].casefold().split())}), None)
+    if again is None and not change_supported(kind, evidence["quote"]):
+        _drop(ledger, "change_unsupported")
+        return
+    if again is not None:
+        # Returns of one state are spans like an effect's; only distinct states are limited to a few.
+        if sum(1 for item in changes if item.get("same_as")) >= MAX_EFFECT_SPANS:
+            _drop(ledger, "change_limit")
+            return
+    else:
+        limit = MAX_IDENTITY_CHANGES if kind in IDENTITY_CHANGES else MAX_EFFECT_SPANS
+        if sum(1 for item in changes if not item.get("same_as")
+               and (item["kind"] in IDENTITY_CHANGES) == (kind in IDENTITY_CHANGES)) >= limit:
+            _drop(ledger, "change_limit")
+            return
+    if any(item["kind"] == kind and item["start"] == evidence["block_id"] for item in changes):
+        return
+    ledger["next_change"] = ledger.get("next_change", 1) + 1
+    changes.append({"id": f"x{ledger['next_change'] - 1}",
+                    "kind": kind, "instruction": (again["instruction"] if again is not None
+                                                  else instruction if kind in IDENTITY_CHANGES else ""),
+                    "start": evidence["block_id"], "number": _number(row[1]), "end": None,
+                    "evidence": [evidence], "end_evidence": [],
+                    **({"same_as": again.get("same_as") or again["id"]} if again is not None else {})})
+
+
+def _apply_end(ledger, row, resolve, quote_ok):
+    record, evidence = resolve(row[0]), quote_ok(_number(row[1]), row[2])
+    kind = row[3].strip().casefold() if isinstance(row[3], str) else ""
+    number = _number(row[1])
+    # The most recent open change of that kind that started before this paragraph.
+    open_changes = sorted((item for item in (record or {}).get("changes", [])
+                           if item["kind"] == kind and item["end"] is None
+                           and item["number"] is not None and number is not None and item["number"] < number),
+                          key=lambda item: item["number"])
+    if evidence is None or not open_changes:
+        _drop(ledger, "end")
+        return
+    open_changes[-1]["end"], open_changes[-1]["end_evidence"] = evidence["block_id"], [evidence]
 
 
 def apply_delta(ledger, delta, blocks, window_numbers):
@@ -429,42 +483,14 @@ def apply_delta(ledger, delta, blocks, window_numbers):
             continue
         if evidence not in record["voice"] and len(record["voice"]) < 6:
             record["voice"].append(evidence)
-    for row in _rows(delta.get("change"), "change", 4, ledger):
-        record, evidence = resolve(row[0]), quote_ok(_number(row[1]), row[2])
-        kind = row[3].strip().casefold() if isinstance(row[3], str) else ""
-        instruction = _clean(row[4], MAX_NOTE) if len(row) > 4 else ""
-        if record is None or evidence is None or kind not in (*IDENTITY_CHANGES, *EFFECT_PRESETS) or (
-                kind in IDENTITY_CHANGES and not instruction):
-            _drop(ledger, "change")
-            continue
-        if not change_supported(kind, evidence["quote"]):
-            _drop(ledger, "change_unsupported")
-            continue
-        changes = record.setdefault("changes", [])
-        limit = MAX_IDENTITY_CHANGES if kind in IDENTITY_CHANGES else MAX_EFFECT_SPANS
-        if sum(1 for item in changes if (item["kind"] in IDENTITY_CHANGES) == (kind in IDENTITY_CHANGES)) >= limit:
-            _drop(ledger, "change_limit")
-            continue
-        if any(item["kind"] == kind and item["start"] == evidence["block_id"] for item in changes):
-            continue
-        ledger["next_change"] = ledger.get("next_change", 1) + 1
-        changes.append({"id": f"x{ledger['next_change'] - 1}",
-                        "kind": kind, "instruction": instruction if kind in IDENTITY_CHANGES else "",
-                        "start": evidence["block_id"], "number": _number(row[1]), "end": None,
-                        "evidence": [evidence], "end_evidence": []})
-    for row in _rows(delta.get("end"), "end", 4, ledger):
-        record, evidence = resolve(row[0]), quote_ok(_number(row[1]), row[2])
-        kind = row[3].strip().casefold() if isinstance(row[3], str) else ""
-        number = _number(row[1])
-        # The most recent open change of that kind that started before this paragraph.
-        open_changes = sorted((item for item in (record or {}).get("changes", [])
-                               if item["kind"] == kind and item["end"] is None
-                               and item["number"] is not None and number is not None and item["number"] < number),
-                              key=lambda item: item["number"])
-        if evidence is None or not open_changes:
-            _drop(ledger, "end")
-            continue
-        open_changes[-1]["end"], open_changes[-1]["end_evidence"] = evidence["block_id"], [evidence]
+    # Changes and ends in paragraph order, so a reply may end a condition and start it again.
+    events = [(_number(row[1]), 0, "change", row) for row in _rows(delta.get("change"), "change", 4, ledger)]
+    events += [(_number(row[1]), 1, "end", row) for row in _rows(delta.get("end"), "end", 4, ledger)]
+    for _, _, event, row in sorted(events, key=lambda item: (item[0] if item[0] is not None else -1, item[1])):
+        if event == "change":
+            _apply_change(ledger, row, resolve, quote_ok)
+        else:
+            _apply_end(ledger, row, resolve, quote_ok)
     for row in _rows(delta.get("same"), "same", 4, ledger):
         source, target = resolve(row[0]), resolve(row[1])
         evidence = quote_ok(row[2], row[3])
