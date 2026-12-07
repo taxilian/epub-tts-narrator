@@ -398,6 +398,33 @@ MAX_SERVER_RESTARTS = 3  # starts of the auto-started local server per render be
 REPROBE_SECONDS = 30.0  # how often a set-aside worker is asked whether it is back
 
 
+def _take_identity(pool_settings, selected, sampling):
+    """A pool's saved-take identity: model, revision and sampling, never workers, URLs, keys or paths."""
+    return {
+        "engine": "fish_tts_pool", "model": selected.repo, "contract_version": 1,
+        "model_revision": pool_settings.get("model_revision", selected.revision),
+        "sampling": sampling,
+    }
+
+
+def _all_multi_speaker(workers):
+    return all(worker["type"] == "local" or worker.get(
+        "multi_speaker", default_multi_speaker(worker.get("protocol"))) for worker in workers)
+
+
+def planned_identity(config):
+    """(identity, multi_speaker) of the pool ``create_render_engine`` would build for a drama3_mlx render.
+
+    From the configuration alone: no engine, model, server or worker is created or contacted, so
+    reading which saved takes a render would reuse (``cache-report``, ``prune``) never loads weights.
+    """
+    settings = config.get("render_pool", {})
+    workers = settings.get("workers") or [{"name": "local", "type": "local", "concurrency": 1}]
+    selected = get_drama3_model(config["engine"].get("model", DEFAULT_DRAMA3_MODEL))
+    tts = [worker for worker in workers if "tts" in worker.get("roles", ["tts"])]
+    return _take_identity(settings, selected, pool_sampling(config)), _all_multi_speaker(tts)
+
+
 class RenderPool:
     """A work-conserving pool; transport details do not change saved take identity.
 
@@ -479,18 +506,12 @@ class RenderPool:
             self._logical = LogicalClipScheduler(
                 self._effective["max_inflight"], self._effective["chapter_concurrency"],
                 name="render-pool-logical")
-        self._identity = {
-            "engine": "fish_tts_pool", "model": selected.repo, "contract_version": 1,
-            "model_revision": settings.get("model_revision", selected.revision),
-            "sampling": self.sampling,
-        }
+        self._identity = _take_identity(settings, selected, self.sampling)
         self.capabilities = {
             "reference_voice": True,
             "voice_design": selected.runtime == "sogni" and any(w.local for w in self._workers),
             "preset_voice": False, "delivery_control": True,
-            "multi_speaker": all(w.local or w.settings.get(
-                "multi_speaker", default_multi_speaker(w.settings.get("protocol")))
-                                 for w in self._workers),
+            "multi_speaker": _all_multi_speaker(worker.settings for worker in self._workers),
             "single_speaker_paragraph": all(
                 w.local or w.settings.get("multi_speaker", True)
                 or w.settings.get("protocol") == "fish_sglang_drama3" for w in self._workers),

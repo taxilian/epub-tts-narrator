@@ -539,13 +539,12 @@ def plan_takes(bundle, config):
     if config["engine"]["type"] != "drama3_mlx":
         raise ClipsUnavailable("Cleaning clips supports the built-in Drama/Fish engines only; use --only voices,chapters")
     from .cache_report import cache_report
-    from .pool import create_render_engine
-    engine = create_render_engine(config)
-    identity = (engine.get_identity(cache_fingerprints=False)
-                if hasattr(engine, "get_identity") else engine.identity)
+    from .pool import planned_identity
+    # From the configuration alone: never start the local server or load the model just to read the cache.
+    identity, multi_speaker = planned_identity(config)
     reused, resumed = set(), set()
     try:
-        cache_report(bundle, config, identity, multi_speaker=engine.capabilities.get("multi_speaker", False),
+        cache_report(bundle, config, identity, multi_speaker=multi_speaker,
                      max_examples=0, needed=reused, resumed=resumed)
     except ValueError as exc:
         problems = [line for line in str(exc).splitlines() if line.strip()]

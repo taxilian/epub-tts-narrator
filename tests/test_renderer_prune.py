@@ -337,6 +337,39 @@ class ClipsGroupTests(PruneFixture):
         self.assertIn("and 2 more", summary)
         self.assertNotIn("b3:0:4", summary)
 
+    def test_reading_which_takes_a_render_reuses_never_starts_the_server_or_loads_the_model(self):
+        # Given the default configuration, where a render routes its local worker to an auto-started
+        # local server, and one remote worker that cannot speak several voices in one request.
+        from epub_tts_narrator.renderer.pool import RenderPool
+        self.assertIs(self.config["server"]["auto_start"], True)
+        remote = {"name": "other-mac", "type": "fish_http", "url": "http://other-mac.local:8080/v1/tts",
+                  "api_key": "private-token", "model": "drama-3", "timeout_seconds": 300,
+                  "concurrency": 1, "multi_speaker": False}
+        seen = {}
+
+        def report(bundle, config, identity, *, multi_speaker, needed, resumed, **options):
+            seen.update(identity=identity, multi_speaker=multi_speaker)
+
+        for workers in ([], [{"name": "local", "type": "local", "concurrency": 1}, remote]):
+            with self.subTest(workers=[worker["name"] for worker in workers]):
+                config = {**self.config, "_config_path": str(self.config_path),
+                          "render_pool": {**self.config["render_pool"], "workers": workers}}
+                with (patch("epub_tts_narrator.renderer.auto_serve.resolve_small_job_engine",
+                            side_effect=AssertionError("started the local server")),
+                      patch("epub_tts_narrator.renderer.pool.create_render_engine",
+                            side_effect=AssertionError("created a render engine")),
+                      patch("epub_tts_narrator.renderer.engines.create_engine",
+                            side_effect=AssertionError("created a TTS engine")),
+                      patch("epub_tts_narrator.renderer.cache_report.cache_report", report)):
+                    prune.plan_takes(self.bundle, config)
+                # Then the identity is the one the render's pool records on its takes.
+                pool = RenderPool({**config, "render_pool": {
+                    **config["render_pool"],
+                    "workers": workers or [{"name": "local", "type": "local", "concurrency": 1}]}})
+                self.assertEqual(seen["identity"], pool.identity)
+                self.assertEqual(seen["multi_speaker"], pool.capabilities["multi_speaker"])
+                self.assertIs(seen["multi_speaker"], not workers)
+
 
 class PruneSafetyTests(PruneFixture):
     def stale_material(self):

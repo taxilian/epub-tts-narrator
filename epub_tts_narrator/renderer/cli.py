@@ -832,16 +832,13 @@ def _main(argv=None, *, in_shell=False):
             if config["engine"]["type"] != "drama3_mlx":
                 raise ValueError("cache-report currently supports the built-in Drama/Fish engines")
             from .cache_report import cache_report
-            from .pool import create_render_engine
-            # Built-in adapters expose identity lazily by reading model files.
-            # Do not set up/download models, initialize inference, or create ASR.
-            engine = create_render_engine(config)
+            from .pool import planned_identity
+            # From the configuration alone: do not start the local server, set up/download models,
+            # initialize inference, or create ASR.
+            identity, multi_speaker = planned_identity(config)
             print("Inspecting saved audio and model fingerprints; no audio will be generated.",
                   file=sys.stderr)
-            identity = (engine.get_identity(cache_fingerprints=False)
-                        if hasattr(engine, "get_identity") else engine.identity)
-            report = cache_report(bundle, config, identity,
-                multi_speaker=engine.capabilities.get("multi_speaker", False),
+            report = cache_report(bundle, config, identity, multi_speaker=multi_speaker,
                 max_examples=args.max_examples)
             report["renderer_source"] = str(Path(__file__).resolve())
             print(json.dumps(report, ensure_ascii=False, indent=2))

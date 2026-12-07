@@ -174,6 +174,8 @@ class RendererCLITests(unittest.TestCase):
                             side_effect=AssertionError("No TTS")),
                       patch("epub_tts_narrator.renderer.model_setup.ModelSetup.ensure",
                             side_effect=AssertionError("No downloads")),
+                      patch("epub_tts_narrator.renderer.auto_serve.resolve_small_job_engine",
+                            side_effect=AssertionError("No local server")),
                       patch("epub_tts_narrator.renderer.verification.create_verifier",
                             side_effect=AssertionError("No ASR"))):
                     status, output, error = self.run_cli("cache-report", self.bundle,
