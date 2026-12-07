@@ -125,6 +125,51 @@ class GroupProposalTests(unittest.TestCase):
             [("“Korodullin,” ", "nobles"), ("they replied.", None)]])
         self.assertIn("nobles", groups)
 
+    def test_unnamed_members_listed_under_one_role_name_are_a_pool_of_individuals(self):
+        # The read listed every waiter as "Waiter"; the tags say several different ones speak, each alone.
+        candidate, groups, lines, _ = proposed([("waiter", "Waiter", ()), ("helena", "Helena", ())], [
+            [("“Are we still paid?” ", "waiter"), ("one of the waiters asked.", None)],
+            [("“Of course,” ", "helena"), ("Helena said.", None)],
+            [("“Nothing is cooked,” ", "waiter"), ("another added. ", None), ("“We have only wine.”", "waiter")],
+            [("“Excuse me,” ", "waiter"), ("one of the wait staff said.", None)],
+            [("“This way,” ", "waiter"), ("the waiter said.", None)]])
+        self.assertEqual(validate_document(candidate), [])
+        self.assertEqual(set(groups), {"waiter"})
+        self.assertEqual((groups["waiter"]["proposed_mode"], groups["waiter"]["basis"]), ("pool", "analysis"))
+        self.assertEqual(groups["waiter"]["evidence"][0]["quote"], "one of the waiters asked.")
+        # The second waiter's two quotations under one tag are one individual: one slot, one voice.
+        # "the waiter said" right after is that third waiter going on.
+        self.assertEqual([lines[key]["slot"] for key in ("b1:0", "b3:0", "b3:2", "b4:0", "b5:0")], [1, 2, 2, 3, 3])
+
+    def test_one_unnamed_member_under_a_role_name_stays_one_voice(self):
+        # One occasion, even with two quotations under its tag, is one person.
+        _, groups, _, _ = proposed([("waiter", "Waiter", ())], [
+            [("“Nothing is cooked,” ", "waiter"), ("one of the waiters said. ", None),
+             ("“We have only wine.”", "waiter")]])
+        self.assertEqual(groups, {})
+        # Tags naming one person outnumber the members' tags.
+        _, groups, _, _ = proposed([("waiter", "Waiter", ())], [
+            [("“Are we paid?” ", "waiter"), ("one of the waiters asked.", None)],
+            [("“Soup?” ", "waiter"), ("the waiter said.", None)],
+            [("“Bread?” ", "waiter"), ("the waiter said.", None)],
+            [("“Wine?” ", "waiter"), ("another asked.", None)]])
+        self.assertEqual(groups, {})
+
+    def test_a_persons_name_is_never_a_pool_whatever_its_tags_say(self):
+        _, groups, _, _ = proposed([("vex", "Vex", ())], [
+            [("Vex came in.", None)],
+            [("“Halt,” ", "vex"), ("one of the guards said.", None)],
+            [("“Who goes?” ", "vex"), ("another asked.", None)]])
+        self.assertEqual(groups, {}, "a person's name with these tags stays a flag for a person")
+
+    def test_a_further_quotation_under_the_same_tag_keeps_its_individual(self):
+        _, groups, lines, _ = proposed([("dryads", "Dryad girls", ())], [
+            [("“It looks healthy,” ", "dryads"), ("one of the others observed. ", None),
+             ("“Very healthy.”", "dryads")],
+            [("“Let us keep it,” ", "dryads"), ("another one said.", None)]])
+        self.assertEqual(groups["dryads"]["proposed_mode"], "pool")
+        self.assertEqual([lines[key]["slot"] for key in ("b1:0", "b1:2", "b2:0")], [1, 1, 2])
+
     def test_a_band_named_after_its_leader_is_proposed_from_one_plural_tag(self):
         # "band", "troop", "retinue" name several people; "those behind Mara" is several of them speaking.
         _, groups, _, _ = proposed([("mara", "Mara", ()), ("band", "Mara's band", ())], [

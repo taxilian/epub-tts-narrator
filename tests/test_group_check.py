@@ -115,6 +115,52 @@ class GroupCheckTests(unittest.TestCase):
         from epub_tts_narrator.rerun_review_prompts import GROUP_CHECK
         self.assertIn('"staggered"', GROUP_CHECK)
 
+    def test_a_role_name_with_one_unnamed_members_tag_is_asked_about_with_its_other_lines(self):
+        waiter = [("waiter", "Waiter", ())]
+        document = build("waiters", "Waiters", waiter, [
+            [("“Are we paid?” ", "waiter"), ("one of the waiters asked.", None)],
+            [("“Soup?” ", "waiter"), ("the waiter said.", None)]])
+        self.assertEqual([(character["name"], blocks) for character, blocks in unclear(document)],
+                         [("Waiter", ["b1", "b2"])], "its other lines may be other waiters'")
+        one = build("waiter", "Waiter", waiter, [
+            [("“Nothing is cooked,” ", "waiter"), ("one of the waiters said. ", None),
+             ("“We have only wine.”", "waiter")]])
+        self.assertEqual(unclear(one), [], "lines in one paragraph are one occasion: never several waiters")
+        janitor = build("janitor", "Janitor", [("janitor", "Janitor", ())], [
+            [("“Stop there,” ", "janitor"), ("a voice called.", None)],
+            [("“Not that door,” ", "janitor"), ("he said.", None)],
+            [("“Never that door,” ", "janitor"), ("he said.", None)]])
+        self.assertEqual(unclear(janitor), [], "a voice, then he: one man")
+
+    def test_a_confirmed_pool_gets_its_lines_individuals(self):
+        path = self.path.parent / "waiters"
+        document = build("waiters", "Waiters", [("waiter", "Waiter", ()), ("mara", "Mara", ())], [
+            [("“Are we paid?” ", "waiter"), ("one of the waiters asked.", None)],
+            [("“Of course,” ", "mara"), ("Mara said.", None)],
+            [("“Soup?” ", "waiter"), ("the waiter said. ", None), ("“Hot soup?”", "waiter")]])
+        linked = link_analysis(document, fresh_registry(path))
+        linked["provenance"]["voice_samples"] = {
+            "version": 1, "source_fingerprint": fingerprint(linked["source"]),
+            "cast_fingerprint": fingerprint(linked["cast"]),
+            "scripts": {voice["id"]: deepcopy(AUDITION) for voice in linked["cast"]["voices"]}, "samples": {}}
+        publish_directory(linked, fresh_registry(path), path, export_bundle)
+
+        class Pool(GroupClient):
+            def complete(self, system, payload):
+                self.calls.append(deepcopy(payload))
+                return {"r": [[item["id"], "y", int(item["text"].splitlines()[0].split("|")[0]),
+                               "one of the waiters asked", "pool"] for item in payload["items"]]}
+        self.path = path
+        changed, output = self.run_check(Pool(set()))
+        self.assertTrue(changed, output)
+        saved = _completed_directory(path)[0]
+        waiter = next(row for row in saved["cast"]["characters"] if row["name"] == "Waiter")
+        self.assertEqual(waiter["group"]["proposed_mode"], "pool")
+        slots = {row["id"]: row["ensemble"].get("slot") for row in saved["segments"] if "ensemble" in row}
+        self.assertEqual(slots.get("b1:0"), 1, "one of the waiters opens an individual")
+        self.assertEqual((slots.get("b3:0"), slots.get("b3:2")), (1, 1),
+                         "the waiter goes on speaking, and one tag over two quotations is one individual")
+
     def test_a_chorus_of_the_scenes_cast_characters_waits_for_the_joint_line_check(self):
         from test_group_proposals import COMPANION_SCENE, COMPANIONS
         document = build("companions", "Companions", COMPANIONS, COMPANION_SCENE)

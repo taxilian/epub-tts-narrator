@@ -35,7 +35,9 @@ HOW = ("unison", "staggered", "split", "pool")
 def unclear(document, settled=(), solo=()):
     """``[(character, [block ids])]``: characters the tags leave undecided.
 
-    A name of one person with a plural tag that did not qualify as a group, and a name that names several
+    A name of one person with a plural tag, or with an unnamed member's tag ("one of the waiters asked"),
+    lines in more than one paragraph and no more tags naming one person, that did not qualify as a group,
+    and a name that names several
     ("Crowd", "Onlookers") whose lines carry no tag saying who speaks ("“Hail!” came the shout", "asking
     “what?”"), so the tags never showed it. ``solo``: characters earlier books cast in one voice; never asked."""
     from .group_proposals import _effective, _own_words, _personal, _plural_name, _tags, book_text, open_lines
@@ -66,8 +68,20 @@ def unclear(document, settled=(), solo=()):
             continue
         plural = [row["block_id"] for row in rows
                   if any(_effective(kind, head, set()) == "plural" for kind, head, _ in tags.get(row["id"], []))]
-        if plural:
-            result.append((character, list(dict.fromkeys(plural))[:4]))
+        # One unnamed member's tag ("one of the waiters asked") on an entry heard in more than one paragraph:
+        # its other lines may be other members'. Not when tags naming one person outnumber it ("a voice
+        # called", then "he said" three times: that one man).
+        # Each tag once: one tag over two quotations is one occasion.
+        kinds = list({(row["block_id"], clause): _effective(kind, head, set())
+                      for row in rows for kind, head, clause in tags.get(row["id"], [])}.values())
+        member = [row["block_id"] for row in rows
+                  if any(_effective(kind, head, set()) == "member" for kind, head, _ in tags.get(row["id"], []))]
+        if member and (len({row["block_id"] for row in rows}) < 2 or kinds.count("singular") > kinds.count("member")):
+            member = []
+        if plural or member:
+            # For a member's tag the entry's other lines are shown too: they may be another member's.
+            others = [row["block_id"] for row in rows] if member else []
+            result.append((character, list(dict.fromkeys([*plural, *member, *others]))[:4]))
     return result
 
 
@@ -134,7 +148,7 @@ def review_group_tags(directory, config, client_factory, progress, *, recheck_ca
     from .analysis_progress import analysis_cache_directory
     from .analysis_revision import related_directories, revise_directories
     from .ensembles import proposed_voices
-    from .group_proposals import _scale, _size
+    from .group_proposals import _scale, _size, add_line_cues
     from .pipeline import CachedRequests
     directory = Path(directory).resolve()
     original_manifest_hash = hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest()
@@ -173,6 +187,8 @@ def review_group_tags(directory, config, client_factory, progress, *, recheck_ca
                               "proposed_voices": proposed_voices(size, scale), "proposed_mode": how,
                               "basis": "analysis", "evidence": [{"block_id": block["id"], "quote": quote}]}
         names.append(character["name"])
+    # Its lines' tags give a confirmed group's line cues: pool slots ("another added" opens a new individual).
+    add_line_cues(revised, set(confirmed))
     directories = related_directories([directory])
     hashes = {str(path): hashlib.sha256((path / "manifest.json").read_bytes()).hexdigest() for path in directories}
     if hashes[str(directory)] != original_manifest_hash:

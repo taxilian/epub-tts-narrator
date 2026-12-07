@@ -14,14 +14,18 @@ personal name (every word capitalized, none plural, e.g. "Beltira") is never
 proposed, so a plural tag on one twin stays a ``group_cues`` flag for a person;
 a name that itself names several ("Dryad girls", "eunuch chorus") needs its
 group tags to outnumber the others, and any other name ("stout farmer", whose
-"the farmer said" is that one man) needs repeated plural tags.
+"the farmer said" is that one man) needs repeated plural tags, or unnamed
+members' tags on at least two occasions ("one of the waiters asked", "another
+added" on an entry the read called "Waiter") outnumbering the tags naming one
+person: then it is a ``pool`` of individuals each speaking alone.
 
 From the same tags come the proposal's size ("the seven", "two dozen"), scale
 ("the throng" → crowd), voice count and mode (in unison → unison; mostly "one
 of them" → pool; "repeating", "echoed back" → staggered), and per-line
 overrides with the tag as evidence: ``lanes`` for "half of them" / "several of
 them", ``mode`` where one line differs, and pool ``slot``s ("one of the others"
-opens a new individual; "the Dryad" or "she" right after keeps the same one).
+opens a new individual; "the Dryad" or "she" right after, or a further
+quotation under the same tag in the same paragraph, keeps the same one).
 
 A chorus of the scene's own characters is no group: a plural tag ("the
 companions said together") on a line whose scene has two or more other cast
@@ -289,25 +293,33 @@ def propose_groups(document, settled=(), solo=()):
         plural_name = _plural_name(character["name"], text)
         own = _own_words(character) if plural_name else set()
         counted = {"plural": 0, "member": 0, "singular": 0}
-        evidence, heads = [], []
+        evidence, heads, members = [], [], set()
         for row in rows:
             for kind, head, clause in tags[row["id"]]:
                 kind = _effective(kind, head, own)
                 counted[kind] += 1
                 if kind == "singular":
                     continue
+                if kind == "member":
+                    # Two quotations under one tag ("another added") are one occasion, one individual.
+                    members.add((row["block_id"], clause))
                 heads.append(head)
                 quote = _quote(texts[row["block_id"]], clause)
                 # Plural tags are the strongest evidence; a member tag is kept only when no other is found.
                 if quote and len(evidence) < 3 and (kind == "plural" or not evidence):
                     evidence.append({"block_id": row["block_id"], "quote": quote})
         grouped = counted["plural"] + counted["member"]
+        anonymous = False
         if plural_name:
             # Its own word in a tag ("the Dryad") is one of its members; the tags must still say so.
             qualifies = grouped > counted["singular"] and (counted["plural"] >= 1 or counted["member"] >= 2)
         else:
             # A one-person name needs repeated plural tags: one is more likely a misattribution (a flag).
             qualifies = counted["plural"] >= 2 and counted["plural"] > counted["singular"]
+            # Or several unnamed members, each speaking alone ("one of the waiters asked", "another added"):
+            # an entry the read named for their role ("Waiter") holds different people's lines.
+            anonymous = not qualifies and len(members) >= 2 and grouped > counted["singular"]
+            qualifies = qualifies or anonymous
         if not evidence or not qualifies:
             continue
         size = _size(heads)
@@ -315,7 +327,9 @@ def propose_groups(document, settled=(), solo=()):
         # The way most of its tags say it speaks; one line said otherwise gets its own mode below.
         stated = [mode for row in rows for _, _, clause in tags[row["id"]] if (mode := _tag_mode(clause))]
         order = ("staggered", "unison", "split")
-        if stated:
+        if anonymous:
+            mode = "pool"
+        elif stated:
             mode = max(order, key=lambda name: (stated.count(name), -order.index(name)))
         elif counted["member"] > counted["plural"]:
             mode = "pool"
@@ -325,9 +339,24 @@ def propose_groups(document, settled=(), solo=()):
                  "proposed_mode": mode, "basis": "analysis", "evidence": evidence[:3]}
         character["group"] = group
         changes.append({"character_id": character["id"], "name": character["name"], "group": deepcopy(group)})
-        _line_cues(rows, tags, texts, group, own, changes)
+        # Once its members' tags made it a pool, "the waiter said" is one of them, as "the Dryad offered" is.
+        _line_cues(rows, tags, texts, group, _own_words(character) if anonymous else own, changes)
     propose_murmurs(candidate, changes)
     return candidate, changes
+
+
+def add_line_cues(document, character_ids):
+    """Give ``document``'s lines of these proposed groups (``character_ids``) their tag cues, in place."""
+    roles = {role["id"]: role.get("character_id") for role in document["cast"]["roles"]}
+    texts = {block["id"]: block["text"] for block in document["source"]["blocks"]}
+    tags = _tags(document)
+    for character in document["cast"]["characters"]:
+        if character["id"] not in character_ids or not isinstance(character.get("group"), dict):
+            continue
+        rows = [row for row in document["segments"]
+                if roles.get(row.get("role_id") or "") == character["id"] and row["id"] in tags]
+        # Confirmed a group, its own word in a tag ("the noble said") is one of its members.
+        _line_cues(rows, tags, texts, character["group"], _own_words(character), [])
 
 
 def _own_words(character):
@@ -353,7 +382,7 @@ def _effective(kind, head, own):
 
 def _line_cues(rows, tags, texts, group, own, changes):
     """Per-line overrides for one proposed group's lines, each with its tag as evidence."""
-    slot, previous = 0, None
+    slot, previous, previous_tag, previous_slot = 0, None, None, None
     voices = group.get("proposed_voices")
     for row in rows:
         if "ensemble" in row:
@@ -366,11 +395,18 @@ def _line_cues(rows, tags, texts, group, own, changes):
             continue
         override = {}
         text = f"{head} {clause}"
+        # A quotation under the same tag as the line before, in the same paragraph ("“…,” another added.
+        # “…”"), is that individual still speaking.
+        same_tag = previous is not None and previous_tag == (row["block_id"], clause)
         if _HALF.search(head) and voices:
             override["lanes"] = max(1, voices // 2)
         elif _SEVERAL.search(head) and voices and voices > 3:
             override["lanes"] = 3
-        if group["proposed_mode"] == "pool":
+        if same_tag and previous_slot is not None:
+            if group["proposed_mode"] != "pool":
+                override["mode"] = "pool"
+            override["slot"] = previous_slot
+        elif group["proposed_mode"] == "pool":
             if kind == "plural" and _UNISON.search(text):
                 override["mode"] = "unison"
             elif kind == "member" and re.match(r"^(?:one|another|someone|somebody|a voice)", head, re.IGNORECASE):
@@ -386,7 +422,7 @@ def _line_cues(rows, tags, texts, group, own, changes):
         elif kind == "plural" and (line := _tag_mode(text)) and line != group["proposed_mode"]:
             # This line's own tag says how it is said ("muttered" in a chanting crowd, "as one" in a talking one).
             override["mode"] = line
-        previous = row["id"]
+        previous, previous_tag, previous_slot = row["id"], (row["block_id"], clause), override.get("slot")
         if override:
             row["ensemble"] = dict(override, basis="explicit",
                                    evidence=[{"block_id": row["block_id"], "quote": quote}])
