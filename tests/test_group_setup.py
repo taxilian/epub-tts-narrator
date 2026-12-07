@@ -214,6 +214,35 @@ class SavedBookTests(unittest.TestCase):
                     if voice["id"] == self.dryads)
         self.assertEqual(len(lead["ensemble"]["members"]), 2)
 
+    def test_removing_pool_voices_takes_their_saved_scripts_with_them_and_the_book_still_casts(self):
+        # cookbooks-and-demons: a later setup dropped two pool voices whose audition scripts the analysis had saved;
+        # the cast screen then refused the book ("Invalid saved character audition script").
+        from epub_tts_narrator.audition_scripts import _saved
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        path = Path(temporary.name).resolve() / "book"
+        linked, _ = set_up(link_analysis(book(), fresh_registry(path)))
+        pool = [voice["id"] for voice in linked["cast"]["voices"] if voice.get("member_of")]
+        self.assertEqual(len(pool), 2)
+        linked["provenance"]["voice_samples"] = {
+            "version": 1, "source_fingerprint": fingerprint(linked["source"]),
+            "cast_fingerprint": fingerprint(linked["cast"]),
+            "scripts": {voice["id"]: deepcopy(AUDITION) for voice in linked["cast"]["voices"]}, "samples": {}}
+        publish_directory(linked, fresh_registry(path), path, export_bundle)
+        dryads = next(item for item in linked["cast"]["characters"] if item["name"] == "Dryad girls")["voice_id"]
+        apply(plan_decline(load_bundle(path), dryads), progress=lambda _: None)
+        document = _completed_directory(path)[0]
+        samples = document["provenance"]["voice_samples"]
+        self.assertFalse(set(pool) & set(samples["scripts"]), "the removed pool voices' scripts leave with them")
+        self.assertEqual(samples["cast_fingerprint"], fingerprint(document["cast"]))
+        self.assertEqual(set(_saved(load_bundle(path))), {voice["id"] for voice in document["cast"]["voices"]})
+
+    def test_a_book_saved_with_scripts_of_voices_no_longer_in_its_cast_still_opens_for_casting(self):
+        from epub_tts_narrator.audition_scripts import _saved
+        bundle = load_bundle(self.path)
+        bundle["manifest"]["provenance"]["voice_samples"]["scripts"]["v_gone-pool-2"] = deepcopy(AUDITION)
+        self.assertNotIn("v_gone-pool-2", _saved(bundle))
+
 
 if __name__ == "__main__":
     unittest.main()

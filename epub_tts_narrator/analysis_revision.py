@@ -299,6 +299,24 @@ def _uncited(value):
     return value
 
 
+def _bind_voice_samples(candidate, removed):
+    """``candidate`` with ``provenance.voice_samples`` following its cast: ``removed`` voices' records leave, and
+    a recorded cast binding names the candidate's cast (as ``character_merge`` does for an absorbed voice)."""
+    samples = candidate["provenance"].get("voice_samples")
+    if not isinstance(samples, dict):
+        return candidate
+    candidate = deepcopy(candidate)
+    samples = candidate["provenance"]["voice_samples"]
+    for field in ("scripts", "samples", "pending", "extra_scripts"):
+        if isinstance(samples.get(field), dict):
+            samples[field] = {voice: value for voice, value in samples[field].items() if voice not in set(removed)}
+    if "pending" in samples and not samples["pending"]:
+        samples.pop("pending")
+    if "cast_fingerprint" in samples:
+        samples["cast_fingerprint"] = fingerprint(candidate["cast"])
+    return candidate
+
+
 def _rebind_auditions(path, document, candidate, added_voices, sidecars, names, original_hashes):
     """A changed cast (new voices, or only new roles) changes the fingerprint the book's audition scripts are bound to."""
     sidecar = path / "audition-scripts.json"
@@ -578,18 +596,24 @@ def _revise_directories(revisions, *, directories=None, expected_manifest_hashes
             if path in revisions:
                 from .ensembles import validate_ensemble_revision
                 validate_ensemble_revision(document, candidate, registry)
+                kept = {voice["id"] for voice in candidate["cast"]["voices"]}
+                removed = [voice["id"] for voice in document["cast"]["voices"] if voice["id"] not in kept]
+                if candidate["cast"] != document["cast"]:
+                    # The analysis's own audition records follow the cast too: removed pool voices' scripts
+                    # leave, and they are bound to the new cast.
+                    candidate = _bind_voice_samples(candidate, removed)
+                    revisions[path] = candidate
                 sidecar = path / "audition-scripts.json"
                 if candidate["cast"] != document["cast"] and (sidecar.exists() or sidecar.is_symlink()):
                     # Audition scripts are bound to the cast; added pool voices get theirs at casting,
                     # and removed ones' scripts leave with them.
                     from .voice_profile_refresh import audition_sidecar_rebind
-                    kept = {voice["id"] for voice in candidate["cast"]["voices"]}
                     sidecars.setdefault(path, {})[sidecar.name] = audition_sidecar_rebind(
                         sidecar, source_fingerprint=fingerprint(document["source"]),
                         cast_fingerprint_before=fingerprint(document["cast"]),
                         cast_fingerprint_after=fingerprint(candidate["cast"]),
                         voice_ids=[voice["id"] for voice in candidate["cast"]["voices"]],
-                        removed=[voice["id"] for voice in document["cast"]["voices"] if voice["id"] not in kept])
+                        removed=removed)
                     names[path].append(sidecar.name)
                     original_hashes[path][sidecar.name] = _hash(sidecar)
             elif candidate != document:

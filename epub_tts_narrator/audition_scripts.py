@@ -116,6 +116,8 @@ def _pending(bundle):
         raise ValueError("Invalid saved character audition script metadata")
     pending = prepared.get("pending", {})
     known = {voice["id"] for voice in bundle["cast"]["voices"]}
+    if isinstance(pending, dict):
+        pending = _cast_voices_only(pending, known)
     if (not isinstance(pending, dict) or any(
             voice not in known or not isinstance(row, dict) or set(row) != {"name", "error"}
             or any(not isinstance(row[key], str) or not row[key].strip() or len(row[key]) > limit
@@ -157,12 +159,12 @@ def _saved(bundle):
     if not isinstance(inherited, dict) or not isinstance(sidecar, dict):
         raise ValueError("Saved character audition scripts must be an object keyed by voice ID")
     replaced = set(_overrides(bundle))
+    known = {voice["id"] for voice in bundle["cast"]["voices"]}
     scripts = {voice["id"]: deepcopy(voice["sample_script"])
                for voice in bundle["cast"]["voices"] if voice.get("sample_script") is not None}
-    scripts.update(deepcopy(inherited))
+    scripts.update(deepcopy(_cast_voices_only(inherited, known)))
     scripts = {voice: script for voice, script in scripts.items() if voice not in replaced}
     scripts.update(deepcopy(sidecar))
-    known = {voice["id"] for voice in bundle["cast"]["voices"]}
     for voice, script in scripts.items():
         if voice not in known or not isinstance(script, dict) or script.get("basis") != "casting":
             raise ValueError("Invalid saved character audition script")
@@ -170,6 +172,16 @@ def _saved(bundle):
         # replace them. New model responses obey the stricter prose contract.
         validate_script({key: script.get(key) for key in ("text", "reason")}, require_plain_prose=False)
     return scripts
+
+
+def _cast_voices_only(saved, known):
+    """``saved`` (voice ID → record, from the analysis's ``voice_samples``) without voices the cast no longer has.
+
+    A group's pool voice a later setup removed may have left its script there
+    (books saved before ensemble revisions dropped them); it describes no voice
+    of this book, so it is ignored rather than refusing the whole book.
+    """
+    return {voice: record for voice, record in saved.items() if voice in known}
 
 
 def _overrides(bundle):
