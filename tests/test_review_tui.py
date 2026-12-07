@@ -17,6 +17,7 @@ import wave
 
 from epub_tts_narrator.analysis_directory import fresh_registry, publish_directory
 from epub_tts_narrator.cli import export_bundle, main
+from epub_tts_narrator.renderer.continuity_codes import history_digest
 from epub_tts_narrator.review_tui import CursesScreen, ReviewApp, run_review
 from epub_tts_narrator.series import link_analysis
 from tests.test_contracts import valid_document
@@ -703,6 +704,50 @@ class ReviewAppTests(unittest.TestCase):
                 self.assertNotIn("\x1b", app.notice)
                 self.assertNotIn("\n", app.notice)
                 self.assertTrue(app.running)
+
+    def test_o_shows_exactly_what_drama3_was_given_for_the_passage(self):
+        # Given a rendered passage whose accepted take records its own generation (wire text and codes).
+        app, fixture, _, _ = self.rendered_app()
+        self.open_second_passage(app)
+        clips = [clip for clip in fixture["clips"].values() if clip["segment_id"] == app.info_segment_id]
+        self.assertTrue(clips)
+        for index, clip in enumerate(clips):
+            accepted_path = clip["directory"] / "accepted.json"
+            accepted = json.loads(accepted_path.read_text(encoding="utf-8"))
+            wire = f"<|speaker:0|> [Scandinavian accent][quiet] Part {index}."
+            (clip["directory"] / f"take-{index}.codes.json").write_text(json.dumps(
+                {"version": 2, "codebook_size": 10, "text": wire, "speakers": ["asset"], "codes": [[1], [2]]}),
+                encoding="utf-8")
+            accepted["attempt"] = 2
+            accepted["request"].update(engine={"sampling": {"temperature": 0.7}}, continuity={"takes": []},
+                                       synthesis_identity={"voice": {"reference_text": "A reference line."}})
+            accepted["engine_metadata"] = {"render_worker": "local", "seed": 5, "history_turns": 0,
+                                           "history_sha256": history_digest([]),
+                                           "continuity_codes": {"file": f"take-{index}.codes.json"}}
+            accepted_path.write_text(json.dumps(accepted), encoding="utf-8")
+
+        # When the person presses o in the passage's details.
+        app.handle_key("o")
+        screen = FakeScreen()
+        app.draw(screen)
+
+        # Then every chunk's literal prompt is shown, confirmed against its records, and Esc goes back.
+        self.assertEqual(app.view, "sent")
+        text = "\n".join(app.sent_lines)
+        self.assertIn("Text: <|speaker:0|> A reference line.", text)
+        self.assertIn("<|speaker:0|> [Scandinavian accent][quiet] Part 0.<|im_end|>", text)
+        self.assertIn("Confirmed against the take's recorded history digest.", text)
+        self.assertIn("Sent to Drama 3", screen.text)
+        self.assertIn("[Scandinavian accent][quiet] Part 0.", screen.text)
+        app.handle_key("ESC")
+        self.assertEqual(app.view, "info")
+
+    def test_o_on_a_take_without_its_own_generation_says_why(self):
+        app, _, _, _ = self.rendered_app()
+        self.open_second_passage(app)
+        app.handle_key("o")
+        self.assertEqual(app.view, "sent")
+        self.assertIn("not one Drama 3 generation", "\n".join(app.sent_lines))
 
     def test_info_play_key_plays_the_accepted_take(self):
         app, _, _, playback = self.rendered_app()

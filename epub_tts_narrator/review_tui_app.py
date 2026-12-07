@@ -25,7 +25,8 @@ from textual.widgets import DataTable, Footer, Header, Static
 from .review_tui import _KIND_BADGES, _flat
 from .review_tui_model import palette
 from .tui_widgets import (
-    BASE_CSS, CapturePrintMixin, ChoiceScreen, VimKeysMixin, ConfirmScreen, KeysScreen, MessageLog, MultiChoiceScreen,
+    BASE_CSS, CapturePrintMixin, ChoiceScreen, VimKeysMixin, ConfirmScreen, DetailScreen, KeysScreen, MessageLog,
+    MultiChoiceScreen,
     TextEditScreen, highlighted_key, sync_table,
 )
 
@@ -76,6 +77,7 @@ class ReviewTuiApp(VimKeysMixin, CapturePrintMixin, App):
         Binding("greater_than_sign", "speed", "Speed",
                 tooltip="Play at 2x or 1x (pitch unchanged); also in Takes and every other listening screen"),
         Binding("t", "takes", "Takes", tooltip="Listen to every take of the passage and change which one is used"),
+        Binding("o", "sent", "Sent", tooltip="Show exactly what Drama 3 was given for the passage's accepted take"),
         Binding("f,F", "failed", "Failed", tooltip="Go to the chapter's first failed passage"),
         Binding("i,I", "ignore", "Ignore", tooltip="Ignore the chapter in the next render and assemble, or restore it"),
         Binding("h,H", "show_ignored", "Ignored", show=False, tooltip="Show or hide ignored chapters"),
@@ -318,7 +320,8 @@ class ReviewTuiApp(VimKeysMixin, CapturePrintMixin, App):
                    ("text", "Correct the text read aloud (a typo)"),
                    *([("voices", "How this line's several voices speak")] if self.controller.voices_kind() else []),
                    ("review", "Turn the review flag on or off"), ("play", "Play the accepted take"),
-                   ("takes", "Listen to every take; change which one is used")]
+                   ("takes", "Listen to every take; change which one is used"),
+                   ("sent", "Show exactly what Drama 3 was given")]
 
         def chosen(value):
             if value is not None:
@@ -742,6 +745,15 @@ class ReviewTuiApp(VimKeysMixin, CapturePrintMixin, App):
             self.playing = None
             self._log("Playback finished")
             self._subtitle()
+
+    def action_sent(self):
+        if self._passage() is None:
+            return
+        lines = self.controller.sent_to_drama3()
+        if lines is None:
+            self._say(ok=False)
+            return
+        self.push_screen(DetailScreen("Sent to Drama 3 (audio shown as «…»)", "\n".join(lines)))
 
     def action_takes(self):
         if self._passage() is None:

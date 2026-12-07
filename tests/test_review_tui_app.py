@@ -296,6 +296,19 @@ class ReviewTuiAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(app.playing)
             self.assertIn("Playback stopped", self.logged())
 
+    async def test_o_opens_what_drama3_was_given_for_the_passage(self):
+        from epub_tts_narrator.tui_widgets import DetailScreen
+        app = self.make(rendered=True)
+        async with app.run_test(size=(150, 45)) as pilot:
+            await self.open_mara(pilot)
+            await pilot.press("o")
+            await self.wait_for(pilot, lambda: isinstance(app.screen, DetailScreen))
+            self.assertIn("Sent to Drama 3", app.screen.title_text)
+            # The fixture's takes record no generation of their own, so each chunk says so rather than guessing.
+            self.assertIn("not one Drama 3 generation", app.screen.text)
+            await pilot.press("escape")
+            await self.wait_for(pilot, lambda: not isinstance(app.screen, DetailScreen))
+
     async def test_greater_than_switches_playback_speed_and_restarts_the_take_playing(self):
         from epub_tts_narrator.renderer.playback_speed import PlaybackSpeed
         app = self.make(rendered=True)

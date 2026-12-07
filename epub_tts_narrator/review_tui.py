@@ -94,6 +94,9 @@ class ReviewApp:
         # The passage-text editor (``x``): the words typed so far and the cursor position in them.
         self.text_buffer = ""
         self.text_cursor = 0
+        # What Drama 3 was given (``o``): its lines and the first one shown.
+        self.sent_lines: list[str] = []
+        self.sent_scroll = 0
         self.takes_segment_id: str | None = None
         self.takes_chapter: ChapterIndex | None = None
         self.takes_clips: list[ClipRef] = []
@@ -900,6 +903,61 @@ class ReviewApp:
             self.notice = "Not rendered: this passage has no accepted take."
         return accepted
 
+    def sent_to_drama3(self):
+        """Lines showing exactly what Drama 3 was given for the focused passage's accepted take(s).
+
+        One section per rendered chunk (or per voice of a line several voices
+        say), each the literal prompt ``renderer/sent_prompt`` rebuilds from the
+        take's records. None when nothing is rendered (``notice`` says why).
+        """
+        chapter, clips = self.passage_clips()
+        if not clips:
+            return None
+        from .renderer import sent_prompt
+        names = {voice_id: self._sent_voice_name(voice_id) for voice_id in self._voices_by_id()}
+        result = []
+        for index, clip in enumerate(clips):
+            if len(clips) > 1:
+                who = (self.voice_label(clip["voice_id"]) if clip.get("voice_id")
+                       else f"chunk {index + 1} of {len(clips)}")
+                result += [*([""] if result else []), f"── {who} ──"]
+            try:
+                described = sent_prompt.describe(chapter["work_directory"] / "clips" / clip["request_hash"],
+                                                 voice_names=names)
+                result += sent_prompt.lines(described)
+            except (ValueError, OSError) as exc:
+                result.append(_flat(exc))
+        return result
+
+    def _sent_voice_name(self, voice_id):
+        """A voice's name for the prompt view; a changed voice names its character."""
+        derived = (self._voices_by_id().get(voice_id) or {}).get("derived_from") or {}
+        if derived.get("voice_id") and self.voice_label(voice_id) == voice_id:
+            return f"{self.voice_label(derived['voice_id'])} (changed voice {voice_id})"
+        return self.voice_label(voice_id)
+
+    def _open_sent(self):
+        lines = self.sent_to_drama3()
+        if lines is None:
+            return
+        self.sent_lines, self.sent_scroll = lines, 0
+        self.view = "sent"
+
+    def _handle_sent(self, key):
+        last = max(0, len(self.sent_lines) - 1)
+        if key in {"UP", "k"}:
+            self.sent_scroll = max(0, self.sent_scroll - 1)
+        elif key in {"DOWN", "j"}:
+            self.sent_scroll = min(last, self.sent_scroll + 1)
+        elif key == "PPAGE":
+            self.sent_scroll = max(0, self.sent_scroll - self.page_size)
+        elif key == "NPAGE":
+            self.sent_scroll = min(last, self.sent_scroll + self.page_size)
+        elif key in {"HOME", "END"}:
+            self.sent_scroll = 0 if key == "HOME" else last
+        elif key in {"ESC", "q", "Q", "o", "O"}:
+            self.view = "info"
+
     def take_review(self, chapter, clip):
         """The shared take review (``renderer/take_review``) of one rendered chunk: listen, mark."""
         from .renderer.take_review import TakeReview
@@ -1289,6 +1347,9 @@ class ReviewApp:
         key = VIM_KEYS.get(key, key)
         if self.view == "takes" and key in {"h", "l"}:
             key = "LEFT" if key == "h" else "RIGHT"
+        if self.view == "sent":
+            self._handle_sent(key)
+            return self.running
         if key in {"HOME", "END"}:
             self._jump(key)
             return self.running
@@ -1343,6 +1404,10 @@ class ReviewApp:
                 self._open_info()
                 if self.view == "info":
                     self._activate_info_field("text")
+            elif key in {"o", "O"}:
+                self._open_info()
+                if self.view == "info":
+                    self._open_sent()
             elif key in {"f", "F"}:
                 self._jump_to_failure()
             elif key in {"/", "?"}:
@@ -1375,6 +1440,8 @@ class ReviewApp:
                 self._toggle_review()
             elif key in {"t", "T"}:
                 self._open_takes()
+            elif key in {"o", "O"}:
+                self._open_sent()
             elif key in {"p", "P"}:
                 self._play_info_accepted(screen)
             elif key == playback_speed.KEY:
@@ -1528,7 +1595,7 @@ class ReviewApp:
             # A small mark on a passage whose words a person corrected (it lists the corrected words).
             self._write_marked(screen, line, x, "  " + ("✎ " if row.get("corrected") else "") + _flat(row["text"]),
                                selected)
-        self._footer(screen, "Enter info  X text  /? search  n/N match  F failed  Esc back  S save  Q quit")
+        self._footer(screen, "Enter info  X text  O sent  /? search  n/N  F failed  Esc back  S save  Q quit")
 
     def _draw_info(self, screen):
         height, _ = screen.size()
@@ -1543,7 +1610,7 @@ class ReviewApp:
             index = self.info_scroll + line - 3
             marker = "> " if index == self.info_cursor and field else "  "
             self._write_marked(screen, line, 0, marker + _flat(text), index == self.info_cursor and field is not None)
-        self._footer(screen, "Enter edit/action  P play  T takes  F2 speaker  F3 direction  X text  F4/R review  "
+        self._footer(screen, "Enter edit/action  P play  T takes  O sent  F2 speaker  F3 direction  X text  F4/R review  "
                      + self._speed_help() + "  Esc back  S save")
 
     def _draw_takes(self, screen):
@@ -1655,6 +1722,20 @@ class ReviewApp:
         self._footer(screen, "Type  Left/Right Home/End move  Backspace/Del delete  Ctrl+U clear  Enter apply  "
                              "Esc cancel")
 
+    def _draw_sent(self, screen):
+        height, width = screen.size()
+        self._header(screen, "Sent to Drama 3 for this passage (audio shown as «…»)")
+        rows = []
+        for line in self.sent_lines:
+            # Wrapped, never cut: the point is to see every character that was sent.
+            width_ = max(10, width - 1)
+            rows += [line[start:start + width_] for start in range(0, len(line), width_)] or [""]
+        visible = max(1, height - 5)
+        start = min(self.sent_scroll, max(0, len(rows) - visible))
+        for offset, text in enumerate(rows[start:start + visible]):
+            screen.write(3 + offset, 0, text, None)
+        self._footer(screen, "Up/Down PgUp/PgDn Home/End scroll  O/Esc back")
+
     def _draw_direction(self, screen):
         self._header(screen, "Edit delivery direction")
         screen.write(3, 0, self.direction_buffer, None)
@@ -1682,6 +1763,8 @@ class ReviewApp:
             self._draw_direction(screen)
         elif self.view == "text":
             self._draw_text(screen)
+        elif self.view == "sent":
+            self._draw_sent(screen)
         elif self.view == "search":
             self._draw_search(screen)
         elif self.view == "book":
