@@ -277,14 +277,22 @@ def render_all(engines, root, name, plan_requests, references, *, seeds, seed_ba
         seed = (seed_base + request["number"] * 1000 + index * 100) % 2**32
         return render_one(engines[worker], worker, request, references[request["reference"]], output, seed)
 
-    for count, job in enumerate(alone, 1):
-        notify(f"  {count} of {len(alone)}: {job[1]['variant']} line {job[1]['number']} on {job[0]}, "
-               f"seed {job[2] + 1}")
-        run(job)
-    if together:
-        notify(f"  {len(together)} batched renders, sent together")
-        with ThreadPoolExecutor(max_workers=min(8, len(together))) as pool:
-            list(pool.map(run, together))
+    def on_worker(worker):
+        # Each worker takes its requests one at a time, then its batched ones all at once;
+        # workers run beside each other.
+        mine = [job for job in alone if job[0] == worker]
+        for count, job in enumerate(mine, 1):
+            notify(f"  {worker} {count} of {len(mine)}: {job[1]['variant']} line {job[1]['number']}, "
+                   f"seed {job[2] + 1}")
+            run(job)
+        batch = [job for job in together if job[0] == worker]
+        if batch:
+            notify(f"  {worker}: {len(batch)} batched renders, sent together")
+            with ThreadPoolExecutor(max_workers=min(8, len(batch))) as pool:
+                list(pool.map(run, batch))
+
+    with ThreadPoolExecutor(max_workers=len(engines)) as pool:
+        list(pool.map(on_worker, list(engines)))
 
 
 # ---------------------------------------------------------------- the page
