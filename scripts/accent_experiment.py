@@ -1,0 +1,486 @@
+#!/usr/bin/env python3
+"""Listen to what makes a voice's accent come and go: the same lines under changed prompts.
+
+``run`` picks some of one voice's spoken lines whose takes the book already
+accepted (or the ``--segments`` you name), and for each one rebuilds exactly
+what Drama 3 was given (``renderer/sent_prompt.describe``: the wire text, the
+chapter history turns with their codes, the take's own sampling). It then
+renders every line again under each variant below, with the same seeds in
+every variant and on every worker, so only the variant differs:
+
+``as-rendered``      the book's prompt as it was sent, history included
+``batched``          the same prompts, all sent at once so a worker decodes them
+                     together (the others are sent one at a time)
+``no-history``       the line's text and sampling, no chapter history
+``accent-last``      no history; the delivery tags first and the accent tag last,
+                     right before the words (a tag lasts until the next tag)
+``accent-only``      no history; only the accent tag opens the line
+``one-bracket``      no history; one bracket, "[accent, quiet, uncertain]"
+``strong-accent``    no history; delivery tags, then "[speaking with a strong …]"
+``fish-sampling``    no history; the engine's own sampling ([engine]) instead of
+                     the line's ([dialogue_sampling])
+``accented-history`` the book's line with ``--accented-take`` segments as its only
+                     history (only when given): does a heard accent carry over?
+``other-reference``  no history; ``--reference-voice``'s recording instead of the
+                     voice's own (only when given)
+
+Renders go to each worker named by ``--workers`` (``local`` is this Mac's
+``serve`` worker, started if none is running; others are ``[[render_pool.workers]]``
+names). Nothing is verified or kept by the book: this writes only under
+``--output`` (default ``render-work/accent-experiment/<voice>``), with an
+``index.html`` that puts each line's book take beside every variant.
+
+Rerun the same command to resume; finished renders are reused. ``--dry-run``
+lists the chosen lines and the exact text each variant sends, without loading
+any model: the tags each variant sends, never the book's words (those are only in
+``index.html``).
+"""
+
+from __future__ import annotations
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
+import html
+import json
+import os
+from pathlib import Path
+import re
+import sys
+
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from epub_tts_narrator.renderer.audio_naming import descriptive_audio_filename
+from epub_tts_narrator.renderer.common import digest, file_hash, read_json, write_json
+
+
+VERSION = 1
+VARIANTS = ("as-rendered", "batched", "no-history", "accent-last", "accent-only", "one-bracket", "strong-accent",
+            "fish-sampling", "accented-history", "other-reference")
+OPTIONAL = {"accented-history": "accented_take", "other-reference": "reference_voice"}
+LABELS = {
+    "as-rendered": "As the book sent it (history included)",
+    "batched": "As sent, decoded together",
+    "no-history": "No history",
+    "accent-last": "No history, accent tag last",
+    "accent-only": "No history, accent tag only",
+    "one-bracket": "No history, one bracket",
+    "strong-accent": "No history, strong accent last",
+    "fish-sampling": "No history, engine sampling",
+    "accented-history": "Accented take as history",
+    "other-reference": "No history, other reference",
+}
+SPEAKER = re.compile(r"^(\s*<\|speaker:[0-9]+\|>\s*)")
+LEADING_TAGS = re.compile(r"^((?:\[[^\[\]]*\])+)\s*")
+TAG = re.compile(r"\[([^\[\]]*)\]")
+WORDS = re.compile(r"[\w’']+")
+MIN_WORDS, MAX_WORDS = 3, 25
+ATTEMPTS = 2
+
+
+# ---------------------------------------------------------------- the line's text
+
+def split_text(text):
+    """``(speaker prefix, leading tag contents, the rest)`` of a wire text."""
+    speaker = SPEAKER.match(text)
+    prefix = speaker.group(1) if speaker else ""
+    body = text[len(prefix):]
+    tags = LEADING_TAGS.match(body)
+    if not tags:
+        return prefix, [], body
+    return prefix, TAG.findall(tags.group(1)), body[tags.end():]
+
+
+def join_text(prefix, tags, rest):
+    opening = "".join(f"[{tag}]" for tag in tags)
+    return f"{prefix}{opening} {rest}" if opening else f"{prefix}{rest}"
+
+
+def variant_text(text, variant, accent):
+    """The wire text ``variant`` sends for a line whose leading tags include ``accent``."""
+    prefix, tags, rest = split_text(text)
+    others = [tag for tag in tags if tag != accent]
+    if variant == "accent-last":
+        return join_text(prefix, [*others, accent], rest)
+    if variant == "accent-only":
+        return join_text(prefix, [accent], rest)
+    if variant == "one-bracket":
+        return join_text(prefix, [", ".join([accent, *others])], rest)
+    if variant == "strong-accent":
+        return join_text(prefix, [*others, f"speaking with a strong {accent}"], rest)
+    return text
+
+
+# ---------------------------------------------------------------- choosing lines
+
+def voice_takes(work_dir, voice_id):
+    """``(sequence, segment ID, clip directory)`` of every accepted single take spoken in ``voice_id``."""
+    found = []
+    for accepted in sorted(Path(work_dir, "clips").glob("*/accepted.json")):
+        record = read_json(accepted)
+        request = record.get("request") or {}
+        chunk = request.get("chunk") or {}
+        segment = chunk.get("segment") or {}
+        metadata = record.get("engine_metadata") or {}
+        if segment.get("voice_id") != voice_id or not isinstance(metadata.get("continuity_codes"), dict):
+            continue
+        found.append((segment.get("sequence", 0), segment.get("id"), accepted.parent))
+    return sorted(found, key=lambda item: (item[0], str(item[1])))
+
+
+def accent_of(clip, voice_id):
+    """The accent cue the voice's lines open with, from the take's own request."""
+    chunk = (read_json(Path(clip) / "accepted.json").get("request") or {}).get("chunk") or {}
+    return ((chunk.get("speech_traits") or {}).get(voice_id) or "").strip()
+
+
+def eligible(text, accent):
+    _prefix, tags, rest = split_text(text)
+    return accent in tags and len(tags) >= 2 and MIN_WORDS <= len(WORDS.findall(rest)) <= MAX_WORDS
+
+
+def choose_lines(takes, count, describe, voice_id, segments=None):
+    """``count`` lines spread over the voice's takes (or exactly ``segments``), each with its prompt."""
+    by_segment = {segment: (sequence, clip) for sequence, segment, clip in takes}
+    if segments:
+        missing = [segment for segment in segments if segment not in by_segment]
+        if missing:
+            raise ValueError(f"No accepted single take of this voice for segment(s) {', '.join(missing)}")
+        picked = [(segment, by_segment[segment][1]) for segment in segments]
+        return [line(segment, clip, describe, voice_id) for segment, clip in picked]
+    candidates = []
+    for _sequence, segment, clip in takes:
+        try:
+            item = line(segment, clip, describe, voice_id)
+        except ValueError:
+            continue
+        if item["accent"] and item["confirmed"] and eligible(item["text"], item["accent"]):
+            candidates.append(item)
+    if len(candidates) <= count:
+        return candidates
+    step = len(candidates) / count
+    return [candidates[int(index * step)] for index in range(count)]
+
+
+def line(segment, clip, describe, voice_id):
+    described = describe(clip)
+    record = read_json(Path(clip) / "accepted.json")
+    chunk = (record.get("request") or {}).get("chunk") or {}
+    wire = described["wire"]
+    return {"segment": segment, "clip": str(clip), "chapter": (chunk.get("segment") or {}).get("chapter_id"),
+            "words": chunk.get("spoken_text", ""), "accent": accent_of(clip, voice_id), "text": wire["text"],
+            "history": wire["history"], "sampling": wire["sampling"], "confirmed": described["confirmed"],
+            "book_audio": book_audio(clip, record)}
+
+
+def book_audio(clip, record):
+    path = Path(clip) / str(record.get("audio_file", ""))
+    if path.is_file():
+        return str(path)
+    stored = path.with_suffix(".flac")
+    return str(stored) if stored.is_file() else None
+
+
+# ---------------------------------------------------------------- the requests
+
+def requests(lines, variants, *, accented_history=None, engine_sampling=None):
+    """Every ``(variant, line number, text, history, sampling, reference key)`` to render."""
+    result = []
+    for number, item in enumerate(lines, 1):
+        accent = item["accent"]
+        for variant in variants:
+            text, history, sampling, reference = item["text"], [], item["sampling"], "own"
+            if variant in ("as-rendered", "batched"):
+                history = item["history"]
+            elif variant == "accented-history":
+                history = accented_history or []
+            elif variant == "fish-sampling":
+                sampling = engine_sampling or {}
+            elif variant == "other-reference":
+                reference = "other"
+            elif accent:
+                text = variant_text(item["text"], variant, accent)
+            result.append({"variant": variant, "number": number, "text": text, "history": history,
+                           "sampling": sampling, "reference": reference})
+    return result
+
+
+def render_path(root, name, request, worker, seed_index):
+    folder = Path(root) / "renders" / request["variant"] / worker
+    return folder / descriptive_audio_filename(
+        f"{request['variant']}-{worker}-line-{request['number']:02d}-seed-{seed_index}", name, suffix=".wav")
+
+
+def binding(request, reference, worker, seed):
+    return digest({"text": request["text"], "history": digest([[text, codes] for text, codes in request["history"]]),
+                   "sampling": request["sampling"], "reference": reference["reference_sha256"],
+                   "worker": worker, "seed": seed, "version": VERSION})
+
+
+def render_one(engine, worker, request, reference, output, seed):
+    """One take; a saved one made from the same inputs is reused. Returns its record."""
+    from epub_tts_narrator.renderer.engines import EngineError
+    from epub_tts_narrator.renderer.request_sampling import request_sampling
+    record_path = output.with_suffix(".json")
+    key = binding(request, reference, worker, seed)
+    if record_path.is_file() and output.is_file():
+        record = read_json(record_path)
+        if record.get("binding_sha256") == key and record.get("audio_sha256") == file_hash(output):
+            return record
+        raise ValueError(f"Saved render {output} was made from other inputs; remove it to render again")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    voice = {**reference, "speaker": 0}
+    failures = []
+    for attempt in range(ATTEMPTS):
+        try:
+            with request_sampling(request["sampling"]) if request["sampling"] else nullcontext():
+                metadata = engine.synthesize_fish(request["text"], [voice], output, seed=(seed + attempt) % 2**32,
+                                                  history=request["history"])
+            break
+        except EngineError as exc:
+            output.unlink(missing_ok=True)
+            failures.append(str(exc))
+    else:
+        record = {"binding_sha256": key, "failed": "; ".join(failures)}
+        write_json(record_path, record)
+        return record
+    record = {"binding_sha256": key, "audio_sha256": file_hash(output), "seed": (seed + attempt) % 2**32,
+              "history_turns": metadata.get("history_turns"), "finish_reason": metadata.get("finish_reason"),
+              "duration_seconds": metadata.get("duration_seconds"), "worker": worker}
+    write_json(record_path, record)
+    return record
+
+
+def render_all(engines, root, name, plan_requests, references, *, seeds, seed_base, notify=print):
+    """Every request on every worker with every seed; ``batched`` ones are sent together."""
+    jobs = [(worker, request, index) for worker in engines for request in plan_requests
+            for index in range(seeds)]
+    alone = [job for job in jobs if job[1]["variant"] != "batched"]
+    together = [job for job in jobs if job[1]["variant"] == "batched"]
+
+    def run(job):
+        worker, request, index = job
+        output = render_path(root, name, request, worker, index + 1)
+        record_path = output.with_suffix(".json")
+        if record_path.is_file() and read_json(record_path).get("failed") and not output.is_file():
+            record_path.unlink()  # a failed render is tried again on a rerun
+        seed = (seed_base + request["number"] * 1000 + index * 100) % 2**32
+        return render_one(engines[worker], worker, request, references[request["reference"]], output, seed)
+
+    for count, job in enumerate(alone, 1):
+        notify(f"  {count} of {len(alone)}: {job[1]['variant']} line {job[1]['number']} on {job[0]}, "
+               f"seed {job[2] + 1}")
+        run(job)
+    if together:
+        notify(f"  {len(together)} batched renders, sent together")
+        with ThreadPoolExecutor(max_workers=min(8, len(together))) as pool:
+            list(pool.map(run, together))
+
+
+# ---------------------------------------------------------------- the page
+
+def relative(path, root):
+    return os.path.relpath(Path(path).resolve(), Path(root).resolve())
+
+
+def write_index(root, plan, plan_requests, workers, seeds):
+    root = Path(root)
+    escape = html.escape
+    parts = ["<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width'>"
+             f"<title>Accent experiment: {escape(plan['name'])}</title><style>"
+             "body{font:15px/1.4 system-ui,sans-serif;margin:16px}"
+             "table{border-collapse:collapse;margin:8px 0 28px}"
+             "td,th{border:1px solid #ccc;padding:6px;vertical-align:top;text-align:left}"
+             "audio{width:200px;display:block}code{font-size:12px;white-space:pre-wrap}.wire{max-width:360px}"
+             ".failed{color:#a00}</style></head><body>",
+             f"<h1>Accent experiment: {escape(plan['name'])}</h1>",
+             "<p>Each line is rendered again under every variant with the same seeds on every worker, so only "
+             "the variant differs. Seed N is the same seed in each column. The first row is the take the book "
+             "accepted.</p>"]
+    by_line = {}
+    for request in plan_requests:
+        by_line.setdefault(request["number"], []).append(request)
+    for number, item in enumerate(plan["lines"], 1):
+        parts.append(f"<h2>Line {number}: {escape(item['segment'])} ({escape(str(item['chapter']))})</h2>"
+                     f"<p>{escape(item['words'])}</p><table><tr><th>Variant</th><th>Sent</th>"
+                     + "".join(f"<th>{escape(worker)}</th>" for worker in workers) + "</tr>")
+        book = (f"<audio controls preload='none' src='{escape(relative(item['book_audio'], root))}'></audio>"
+                if item.get("book_audio") else "missing")
+        parts.append(f"<tr><td><b>Book's take</b></td><td class='wire'><code>{escape(item['text'])}</code><br>"
+                     f"{item.get('history_turns', len(item.get('history', [])))} history turns</td>"
+                     f"<td colspan='{len(workers)}'>{book}</td></tr>")
+        for request in by_line.get(number, []):
+            cells = []
+            for worker in workers:
+                players = []
+                for index in range(seeds):
+                    wav = render_path(root, plan["name"], request, worker, index + 1)
+                    record_path = wav.with_suffix(".json")
+                    record = read_json(record_path) if record_path.is_file() else {}
+                    if wav.is_file():
+                        players.append(f"seed {index + 1}<audio controls preload='none' "
+                                       f"src='{escape(relative(wav, root))}'></audio>")
+                    elif record.get("failed"):
+                        players.append(f"<span class='failed'>seed {index + 1} failed</span>")
+                    else:
+                        players.append(f"seed {index + 1}: not rendered")
+                cells.append("<td>" + "".join(players) + "</td>")
+            sent = (f"<code>{escape(request['text'])}</code><br>{len(request['history'])} history turns"
+                    + (f"; {escape(json.dumps(request['sampling']))}" if request["sampling"] else "")
+                    + ("; other reference" if request["reference"] == "other" else ""))
+            parts.append(f"<tr><td><b>{escape(LABELS[request['variant']])}</b></td><td class='wire'>{sent}</td>"
+                         + "".join(cells) + "</tr>")
+        parts.append("</table>")
+    parts.append("</body></html>")
+    page = root / "index.html"
+    page.write_text("".join(parts), encoding="utf-8")
+    return page
+
+
+# ---------------------------------------------------------------- run
+
+def worker_engines(config, names, notify=print):
+    from epub_tts_narrator.renderer.pool import pool_sampling
+    engines = {}
+    configured = {worker["name"]: worker for worker in (config.get("render_pool") or {}).get("workers", [])}
+    for name in names:
+        if name == "local":
+            from epub_tts_narrator.renderer.auto_serve import resolve_small_job_engine
+            engine = resolve_small_job_engine(config, notify=notify)
+        elif name in configured and configured[name].get("type") == "fish_http":
+            from epub_tts_narrator.renderer.fish_http import FishHTTPEngine
+            engine = FishHTTPEngine(configured[name], sampling=pool_sampling(config))
+        else:
+            raise ValueError(f"{name!r} is neither 'local' nor a fish_http worker in [[render_pool.workers]]")
+        engine.check_continuity()
+        engines[name] = engine
+    return engines
+
+
+def reference_of(binding_record):
+    return {"kind": "reference", "reference_audio": binding_record["reference_audio"],
+            "reference_text": binding_record["reference_text"],
+            "reference_sha256": binding_record["reference_sha256"]}
+
+
+def run(args):
+    from functools import partial
+    from compare_reference_clips import resolve_voice, voice_name
+    from epub_tts_narrator.config import resolve_config_path
+    from epub_tts_narrator.renderer.book_context import resolve_book_config, voice_store
+    from epub_tts_narrator.renderer.bundle import load_bundle
+    from epub_tts_narrator.renderer.config import SAMPLING_DEFAULTS, load_config
+    from epub_tts_narrator.renderer import sent_prompt
+
+    bundle = load_bundle(args.book)
+    config = load_config(args.config)
+    config["_config_path"] = str(resolve_config_path(args.config).resolve())
+    config = resolve_book_config(bundle, config)
+    voice_id = resolve_voice(bundle, args.voice)
+    name = voice_name(bundle, voice_id)
+    work_dir = Path(config["render"]["work_dir"])
+    root = Path(args.output or work_dir / "accent-experiment" / (re.sub(r"[^A-Za-z0-9]+", "-", name).strip("-") or "voice"))
+    store = voice_store(bundle, config)
+    names = {voice["id"]: voice_name(bundle, voice["id"]) for voice in bundle["cast"]["voices"]}
+    describe = partial(sent_prompt.describe, voice_names=names)
+
+    takes = voice_takes(work_dir, voice_id)
+    lines = choose_lines(takes, args.lines, describe, voice_id, args.segments)
+    if not lines:
+        raise ValueError(f"{name} has no accepted take with its accent tag and a delivery tag to experiment on")
+    own = store.load(voice_id)
+    if own is None:
+        raise ValueError(f"{name} has no selected voice recording")
+    references = {"own": reference_of(own)}
+    variants = [variant for variant in (args.variants or VARIANTS)
+                if variant not in OPTIONAL or getattr(args, OPTIONAL[variant])]
+    accented = None
+    if "accented-history" in variants:
+        by_segment = {segment: clip for _sequence, segment, clip in takes}
+        accented = []
+        for segment in args.accented_take:
+            if segment not in by_segment:
+                raise ValueError(f"No accepted single take of {name} for segment {segment}")
+            accented.append((describe(by_segment[segment])["wire"]["text"],
+                             read_json(_own_codes(by_segment[segment]))["codes"]))
+    if "other-reference" in variants:
+        other = store.load(args.reference_voice)
+        if other is None:
+            raise ValueError(f"{args.reference_voice!r} has no selected voice recording in this book's series")
+        references["other"] = reference_of(other)
+    engine_sampling = {key: config["engine"].get(key, SAMPLING_DEFAULTS[key]) for key in ("temperature", "top_p", "top_k")}
+    plan_requests = requests(lines, variants, accented_history=accented, engine_sampling=engine_sampling)
+    differing = [item["segment"] for item in lines
+                 if (read_json(Path(item["clip"]) / "accepted.json").get("request") or {})
+                 .get("synthesis_identity", {}).get("voice", {}).get("reference_sha256")
+                 not in (None, references["own"]["reference_sha256"])]
+
+    print(f"{name} ({voice_id}): {len(lines)} lines, {len(variants)} variants, {args.seeds} seeds, "
+          f"workers {', '.join(args.workers)}: {len(plan_requests) * args.seeds * len(args.workers)} renders")
+    if differing:
+        print(f"Note: {len(differing)} of these takes were made from an earlier recording of the voice; "
+              "the experiment uses the current one.")
+    if args.dry_run:
+        for request in plan_requests:
+            prefix, tags, rest = split_text(request["text"])
+            print(f"line {request['number']} {request['variant']}: "
+                  f"{''.join(f'[{tag}]' for tag in tags)} … ({len(WORDS.findall(rest))} words, "
+                  f"{len(request['history'])} history turns)")
+        print(f"Output: {root}")
+        return 0
+    root.mkdir(parents=True, exist_ok=True)
+    plan = {"format": "accent-experiment", "version": VERSION, "book": str(Path(args.book).resolve()),
+            "voice_id": voice_id, "name": name, "variants": variants, "workers": list(args.workers),
+            "seeds": args.seeds,
+            "lines": [{key: value for key, value in item.items() if key != "history"} | {"history_turns": len(item["history"])}
+                      for item in lines]}
+    write_json(root / "plan.json", plan)
+    engines = worker_engines(config, args.workers)
+    try:
+        render_all(engines, root, name, plan_requests, references, seeds=args.seeds,
+                   seed_base=config["render"]["seed"])
+    finally:
+        for engine in engines.values():
+            close = getattr(engine, "close", None)
+            if callable(close):
+                close()
+    page = write_index(root, plan, plan_requests, list(args.workers), args.seeds)
+    print(f"Open {page}")
+    return 0
+
+
+def _own_codes(clip):
+    """The codes file a take generated (its ``engine_metadata.continuity_codes``)."""
+    marker = (read_json(Path(clip) / "accepted.json").get("engine_metadata") or {}).get("continuity_codes") or {}
+    return Path(clip) / marker["file"]
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    commands = parser.add_subparsers(dest="command", required=True)
+    run_parser = commands.add_parser("run", help="render the lines under every variant and write index.html")
+    run_parser.add_argument("book", help="published book directory")
+    run_parser.add_argument("--voice", required=True, help="voice ID, character name or alias")
+    run_parser.add_argument("--config", default=None, help="configuration file (default: the usual one)")
+    run_parser.add_argument("--lines", type=int, default=8, help="lines to pick when --segments is not given")
+    run_parser.add_argument("--segments", nargs="+", help="exact segment IDs to use instead")
+    run_parser.add_argument("--seeds", type=int, default=3, help="seeds per line and variant")
+    run_parser.add_argument("--workers", nargs="+", default=["local"],
+                            help="'local' and/or [[render_pool.workers]] names (default: local)")
+    run_parser.add_argument("--variants", nargs="+", choices=VARIANTS, help="only these variants")
+    run_parser.add_argument("--accented-take", nargs="+", default=[], metavar="SEGMENT",
+                            help="segments whose takes clearly have the accent, used as history")
+    run_parser.add_argument("--reference-voice", help="another voice ID whose recording to try")
+    run_parser.add_argument("--output", help="output directory")
+    run_parser.add_argument("--dry-run", action="store_true", help="list lines and variant texts; load no model")
+    args = parser.parse_args(argv)
+    if args.lines < 1 or args.seeds < 1:
+        parser.error("--lines and --seeds must be at least 1")
+    return run(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

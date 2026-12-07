@@ -116,6 +116,10 @@ class DescribeTakes(unittest.TestCase):
             "<|im_start|>assistant\n<|voice|>«audio: take of b2:0:11 \"Five times.\", Milla, 1.5 s»<|im_end|>\n"
             "<|im_start|>user\n<|speaker:0|> [Scandinavian accent][quiet] Where do we go?<|im_end|>\n"
             "<|im_start|>assistant\n<|voice|>"))
+        self.assertEqual(described["wire"], {
+            "text": "<|speaker:0|> [Scandinavian accent][quiet] Where do we go?",
+            "history": [(first["text"], first["codes"]), (latest["text"], latest["codes"])],
+            "sampling": {"temperature": 0.7, "top_p": 0.7, "top_k": 30}})
         text = "\n".join(sent_prompt.lines(described))
         self.assertIn("seed 7; temperature 0.7, top_p 0.7, top_k 30", text)
         self.assertIn("history turns heard: 2 of 2", text)

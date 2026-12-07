@@ -113,8 +113,10 @@ def describe(clip_directory, *, voice_names=None):
     """What Drama 3 was given for the accepted take in ``clip_directory``.
 
     Returns ``{"take", "worker", "sampling", "seed", "layout", "recovery",
-    "confirmed", "note", "segments", "prompt"}``; ``prompt`` is the literal
-    prompt text with ``«…»`` audio placeholders. Raises ``Unavailable``.
+    "confirmed", "note", "segments", "prompt", "wire"}``; ``prompt`` is the
+    literal prompt text with ``«…»`` audio placeholders, ``wire`` the line's
+    text, history turns (text, codes) and sampling as a worker is sent them.
+    Raises ``Unavailable``.
     """
     names = voice_names or {}
     clip = Path(clip_directory)
@@ -229,7 +231,11 @@ def describe(clip_directory, *, voice_names=None):
             "sampling": {key: sampling[key] for key in ("temperature", "top_p", "top_k") if key in sampling},
             "seed": metadata.get("seed"), "layout": layout, "recovery": recovery, "confirmed": confirmed,
             "note": note, "history_heard": len(history), "history_available": len(available),
-            "segments": segments, "prompt": prompt}
+            "segments": segments, "prompt": prompt,
+            # What a worker is sent to repeat this prompt: the line's wire text and each kept turn's
+            # wire text with its generated codes.
+            "wire": {"text": text, "history": [(words, turn["codes"]["codes"]) for words, turn in history],
+                     "sampling": dict(sampling)}}
 
 
 def _codes(directory, marker):

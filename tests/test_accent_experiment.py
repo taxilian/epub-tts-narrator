@@ -1,0 +1,134 @@
+"""The accent experiment: each variant's wire text, the requests, resumable renders and the page."""
+
+from pathlib import Path
+import sys
+import tempfile
+import threading
+import unittest
+
+SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
+sys.path.insert(0, str(SCRIPTS))
+try:
+    import accent_experiment as experiment
+finally:
+    sys.path.remove(str(SCRIPTS))
+
+from epub_tts_narrator.renderer.common import read_json
+from epub_tts_narrator.renderer.engines import EngineError
+
+ACCENT = "Scandinavian accent"
+TEXT = "<|speaker:0|> [Scandinavian accent][quiet][uncertain] Where do we go? [laughs] Nowhere."
+
+
+class VariantTexts(unittest.TestCase):
+    def test_each_variant_moves_only_the_opening_tags(self):
+        cases = {
+            "as-rendered": TEXT,
+            "accent-last": "<|speaker:0|> [quiet][uncertain][Scandinavian accent] Where do we go? [laughs] Nowhere.",
+            "accent-only": "<|speaker:0|> [Scandinavian accent] Where do we go? [laughs] Nowhere.",
+            "one-bracket": "<|speaker:0|> [Scandinavian accent, quiet, uncertain] Where do we go? [laughs] Nowhere.",
+            "strong-accent": ("<|speaker:0|> [quiet][uncertain][speaking with a strong Scandinavian accent] "
+                              "Where do we go? [laughs] Nowhere."),
+        }
+        for variant, expected in cases.items():
+            with self.subTest(variant):
+                self.assertEqual(experiment.variant_text(TEXT, variant, ACCENT), expected)
+
+    def test_a_line_needs_its_accent_a_delivery_tag_and_a_few_words(self):
+        self.assertTrue(experiment.eligible(TEXT, ACCENT))
+        self.assertFalse(experiment.eligible("<|speaker:0|> [Scandinavian accent] Where do we go?", ACCENT))
+        self.assertFalse(experiment.eligible("<|speaker:0|> [quiet][uncertain] Where do we go?", ACCENT))
+        self.assertFalse(experiment.eligible("<|speaker:0|> [Scandinavian accent][sharp] No!", ACCENT))
+
+
+def line(number):
+    return {"segment": f"b{number}:0:5", "clip": "", "chapter": "ch0001", "words": f"Line {number}.",
+            "accent": ACCENT, "text": TEXT, "history": [("<|speaker:0|> [Scandinavian accent] Run!", [[1, 2], [3, 4]])],
+            "sampling": {"temperature": 0.95, "top_p": 0.8}, "confirmed": True, "book_audio": None}
+
+
+class Requests(unittest.TestCase):
+    def test_only_the_book_prompt_and_batched_keep_history_and_fish_sampling_uses_the_engines(self):
+        built = experiment.requests([line(1)], ["as-rendered", "batched", "no-history", "accent-last",
+                                                "fish-sampling", "accented-history", "other-reference"],
+                                    accented_history=[("<|speaker:0|> [Scandinavian accent] Yes.", [[5], [6]])],
+                                    engine_sampling={"temperature": 0.7, "top_p": 0.7, "top_k": 30})
+        by_variant = {request["variant"]: request for request in built}
+        self.assertEqual(len(by_variant["as-rendered"]["history"]), 1)
+        self.assertEqual(by_variant["batched"]["history"], by_variant["as-rendered"]["history"])
+        self.assertEqual(by_variant["no-history"]["history"], [])
+        self.assertEqual(by_variant["no-history"]["text"], TEXT)
+        self.assertIn("[uncertain][Scandinavian accent] Where", by_variant["accent-last"]["text"])
+        self.assertEqual(by_variant["fish-sampling"]["sampling"], {"temperature": 0.7, "top_p": 0.7, "top_k": 30})
+        self.assertEqual(by_variant["accented-history"]["history"][0][0], "<|speaker:0|> [Scandinavian accent] Yes.")
+        self.assertEqual(by_variant["other-reference"]["reference"], "other")
+        self.assertEqual(by_variant["accent-last"]["sampling"], {"temperature": 0.95, "top_p": 0.8})
+
+
+class FakeEngine:
+    def __init__(self, fail=False):
+        self.calls, self.fail, self.lock = [], fail, threading.Lock()
+
+    def synthesize_fish(self, text, voices, output, *, seed, history=()):
+        from epub_tts_narrator.renderer.request_sampling import current_sampling
+        with self.lock:
+            self.calls.append({"text": text, "seed": seed, "history": list(history), "voices": voices,
+                               "sampling": current_sampling()})
+        if self.fail:
+            raise EngineError("worker said no")
+        Path(output).write_bytes(f"audio {text} {seed}".encode())
+        return {"history_turns": len(history), "finish_reason": "eos", "duration_seconds": 1.0}
+
+
+class Renders(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        self.references = {"own": {"kind": "reference", "reference_audio": "/voice.wav", "reference_text": "Hi.",
+                                   "reference_sha256": "r" * 64}}
+        self.requests = experiment.requests([line(1), line(2)], ["as-rendered", "batched", "accent-only"])
+
+    def test_every_variant_uses_the_same_seeds_on_every_worker_and_a_rerun_reuses_them(self):
+        engines = {"local": FakeEngine(), "second-mac": FakeEngine()}
+        experiment.render_all(engines, self.root, "Milla", self.requests, self.references, seeds=2, seed_base=1729,
+                              notify=lambda _message: None)
+
+        for engine in engines.values():
+            self.assertEqual(len(engine.calls), 12)
+            seeds = {(call["text"], len(call["history"]), call["seed"]) for call in engine.calls}
+            self.assertEqual({seed for *_rest, seed in seeds}, {2729, 2829, 3729, 3829})
+            self.assertTrue(all(call["voices"][0]["speaker"] == 0 for call in engine.calls))
+            self.assertTrue(all(call["sampling"] == {"temperature": 0.95, "top_p": 0.8} for call in engine.calls))
+        self.assertEqual(sorted(call["seed"] for call in engines["local"].calls),
+                         sorted(call["seed"] for call in engines["second-mac"].calls))
+
+        again = {"local": FakeEngine(), "second-mac": FakeEngine()}
+        experiment.render_all(again, self.root, "Milla", self.requests, self.references, seeds=2, seed_base=1729,
+                              notify=lambda _message: None)
+        self.assertEqual(again["local"].calls + again["second-mac"].calls, [])
+
+        # The saved plan keeps a line's history turn count, not its codes.
+        plan = {"name": "Milla", "lines": [{**{key: value for key, value in line(number).items() if key != "history"},
+                                            "history_turns": 1} for number in (1, 2)]}
+        page = experiment.write_index(self.root, plan, self.requests, ["local", "second-mac"], 2).read_text()
+        self.assertEqual(page.count("<audio"), 2 * 3 * 2 * 2)
+        self.assertIn("As sent, decoded together", page)
+        self.assertIn("[Scandinavian accent] Where do we go?", page)
+
+    def test_a_failed_render_is_shown_and_tried_again_on_the_next_run(self):
+        experiment.render_all({"local": FakeEngine(fail=True)}, self.root, "Milla", self.requests[:1],
+                              self.references, seeds=1, seed_base=1, notify=lambda _message: None)
+        plan = {"name": "Milla", "lines": [line(1)]}
+        self.assertIn("seed 1 failed", experiment.write_index(self.root, plan, self.requests[:1], ["local"], 1)
+                      .read_text())
+
+        engine = FakeEngine()
+        experiment.render_all({"local": engine}, self.root, "Milla", self.requests[:1], self.references, seeds=1,
+                              seed_base=1, notify=lambda _message: None)
+        self.assertEqual(len(engine.calls), 1)
+        output = experiment.render_path(self.root, "Milla", self.requests[0], "local", 1)
+        self.assertIn("audio_sha256", read_json(output.with_suffix(".json")))
+        self.assertTrue(output.is_file())
+
+
+if __name__ == "__main__":
+    unittest.main()
