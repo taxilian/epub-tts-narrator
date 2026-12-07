@@ -161,7 +161,7 @@ def cache_report(bundle, config, engine_identity, *, multi_speaker=True, max_exa
     if type(max_examples) is not int or max_examples < 0:
         raise ValueError("max_examples must be a nonnegative integer")
     config = resolve_book_config(bundle, config)
-    plan = make_render_plan(bundle, config, multi_speaker=multi_speaker)
+    plan = make_render_plan(bundle, config, multi_speaker=multi_speaker, read_only=True)
     if plan["errors"]:
         raise ValueError("\n".join(plan["errors"]))
     store = voice_store(bundle, config)

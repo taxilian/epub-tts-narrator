@@ -864,7 +864,7 @@ def _main(argv=None, *, in_shell=False):
             workers = config.get("render_pool", {}).get("workers", [])
             multi_speaker = (all(worker.get("multi_speaker", True) for worker in workers)
                              if workers else config["engine"]["type"] == "drama3_mlx")
-            plan = make_render_plan(bundle, config, multi_speaker=multi_speaker)
+            plan = make_render_plan(bundle, config, multi_speaker=multi_speaker, read_only=True)
             # Chapters with no planned speech work render nothing and never join
             # the M4B, so the estimate lists only chapters that actually speak.
             spoken = [c for c in plan["chapters"] if c["chunks"]]

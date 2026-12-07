@@ -68,6 +68,19 @@ class ExportSequenceIdentityTests(unittest.TestCase):
         with mock.patch.object(incremental_identity, "read_json", side_effect=AssertionError("read again")):
             self.assertEqual(accepted_plan_rows(self.work), rows)
 
+    def test_read_only_planning_uses_the_snapshot_but_never_writes_it(self):
+        from epub_tts_narrator.renderer.incremental_identity import ANCHOR_SNAPSHOT, accepted_plan_rows
+        for chunk in self.chunks:
+            self.save_request(self.request(chunk))
+        snapshot = Path(self.work) / ANCHOR_SNAPSHOT
+        rows = accepted_plan_rows(self.work, save=False)
+        self.assertFalse(snapshot.exists())
+        self.assertEqual(accepted_plan_rows(self.work), rows)
+        saved = snapshot.read_bytes()
+        self.save_request({**self.request(self.chunks[0]), "chunk_id": "another"})
+        accepted_plan_rows(self.work, save=False)
+        self.assertEqual(snapshot.read_bytes(), saved)
+
     def test_voice_source_direction_and_offset_changes_do_not_reuse_metadata(self):
         request = self.request(self.chunks[0])
         for field, value in (("voice_id", "different"), ("role_id", "other"),

@@ -77,12 +77,13 @@ def _plan_row(request):
     return row
 
 
-def accepted_plan_rows(work):
+def accepted_plan_rows(work, *, save=True):
     """``_plan_row`` of every passing accepted take, in ``accepted_requests`` order.
 
     Kept in a stat-checked snapshot (``file_snapshot``): planning a render
     read every take's ``accepted.json`` of the book (tens of thousands) only
-    for these few values.
+    for these few values. ``save=False`` (read-only commands) uses a saved
+    snapshot but never writes one.
     """
     import os
     from . import file_snapshot
@@ -112,7 +113,7 @@ def accepted_plan_rows(work):
                 current[name] = [key, row]
         if row is not None:
             rows.append(row)
-    if current != previous:
+    if save and current != previous:
         file_snapshot.save(snapshot, "accepted-plan-rows", None, current)
     return rows
 

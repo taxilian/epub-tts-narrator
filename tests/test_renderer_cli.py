@@ -262,7 +262,9 @@ class RendererCLITests(unittest.TestCase):
                 status, output, error = self.run_cli("plan", self.bundle, "--config", self.config,
                                                    "--chapters", selection)
                 self.assertEqual(status, 0, error)
-                self.assertEqual(json.loads(output)["chapter_titles"][0]["number"], 1)
+                # The spoken opening (numbered last+2) plays first, then
+                # chapter 1, then the spoken ending.
+                self.assertEqual([c["number"] for c in json.loads(output)["chapter_titles"]], [3, 1, 2])
                 self.assertEqual(self.config.read_bytes(), before)
 
     def test_invalid_chapter_selection_stops_before_loading_models(self):

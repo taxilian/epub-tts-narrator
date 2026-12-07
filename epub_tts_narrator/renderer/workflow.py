@@ -1900,8 +1900,12 @@ def _reuse_digest(chunk):
         return None
 
 
-def make_render_plan(bundle, config, *, multi_speaker=True, single_speaker_paragraph=False, ending=True):
+def make_render_plan(bundle, config, *, multi_speaker=True, single_speaker_paragraph=False, ending=True,
+                     read_only=False):
     """Group new paragraphs while preserving legacy accepted chunk boundaries.
+
+    ``read_only=True`` (``plan``, ``cache-report``, ``prune``) leaves the
+    book's render work untouched: the saved-takes snapshot is read, never saved.
 
     A whole-book plan opens with the spoken opening chapter and ends with the
     spoken ending chapter (``spoken_ending``) unless ``[render] opening`` or
@@ -1914,7 +1918,7 @@ def make_render_plan(bundle, config, *, multi_speaker=True, single_speaker_parag
     if work:
         from .incremental_identity import accepted_plan_rows, completed_chunks, reanchor_export_sequences
         try:
-            saved_takes = accepted_plan_rows(work)
+            saved_takes = accepted_plan_rows(work, save=not read_only)
             plan = reanchor_export_sequences(
                 plan, anchors=[anchor for row in saved_takes for anchor in row["anchors"]], completed=completed_chunks(
                     # Ignored chapters are never read: a corrupt old checkpoint
