@@ -1,0 +1,81 @@
+# Drama 3 sampling: what we know
+
+Findings on temperature, top-p and top-k for Drama 3, gathered from four investigations (2026-11-05 to 2026-11-26) and the commits that came out of them. Read this before you describe, change or test sampling. Add new measurements here.
+
+## The short version
+
+- **0.7 / 0.7 / 30 is not "Fish's default" without qualification.** It is the setting from Fish's evaluation and the default in its code and inference docs. Fish's own production benchmark, its training rollouts, its newer serving guidance and every maintained port use hotter settings, with no top-k cap on the main token.
+- Our measurements agree with the hotter direction where we have them:
+  - **Silence stalls:** 0.7 / 0.7 / 30 stalled far more often than the model card's settings or the open main-token rule.
+  - **Verification:** dialogue at 0.95 / 0.8 cost nothing in first-attempt acceptance.
+- **Temperature is not a fix for history echo.** At 1.0, takes echoed as often as at 0.7.
+- **For accents, a direction mattered far more than sampling.** That test used lines with no delivery direction. How sampling interacts with an accent tag followed by delivery tags is untested.
+- **Sampling is part of a take's identity.** Changing `[engine]` re-renders every narration line in every book. Changing `[dialogue_sampling]` re-renders every character line. The main-token rule is the exception: it is not part of identity (see below).
+
+## Settings in this project
+
+| Setting | Values | Applies to |
+|---|---|---|
+| `[engine]` temperature / top_p / top_k | 0.7 / 0.7 / 30 | Narration, headings, mixed paragraphs; and `top_k`/`max_new_tokens` for everything |
+| `[dialogue_sampling]` temperature / top_p (34729d2) | 0.95 / 0.8 in the user's config; the example TOML shows 0.95 / 0.7 | Requests in which every passage is a character's speech (`dialogue`, `thought`, `letter`) |
+| `[narration_sampling] open_main_token` (bab9021) | on by default | Requests not under `[dialogue_sampling]`. Main token only, drawn at T 1.0, top-p 0.95, keeping the token that crosses top-p, no top-k cap, dropping p < 0.001. Codebook values keep `[engine]` sampling |
+
+Mechanics worth knowing:
+
+- **Main token.** Drama 3 draws each frame's main token (the stop token, or a semantic token) and then the residual codebook values.
+  - The vendored sampler (`vendor/drama3-mlx/drama3_mlx/sampling.py`, `tower.py`) drops the token whose cumulative probability crosses top-p, and caps at top-k for both the main token and the codebooks.
+  - Repetition-aware resampling redraws a semantic main token that repeats one of the last 16 frames, at T 1.0, top-p 0.95, top-k 30. It never redraws the stop token.
+- **Where the open rule applies.** It runs only on single-request decoders: the local MLX loop, and `serve` workers that advertise `main_token_rules`.
+  - Batched decoders (`concurrency` / `batch_rows` above 1), MLX-Audio and Runpod's CUDA engine draw as the vendored runtime does.
+  - On 2026-12-07, no take in `runs/7tower5` or `runs/7tower6` recorded `engine_metadata.main_token`, and both Macs are configured at concurrency 8 (batched). Either those takes predate bab9021, or batched decoding never applies the rule. In that setup, narration has probably drawn its main token at 0.7 / 0.7 / 30 throughout.
+- **What is part of a take's identity.** `[dialogue_sampling]` values are part of a request's engine identity. The main-token rule is recorded on the take but is not part of its identity.
+- **Remote workers.** `serve` workers must echo the exact sampling they used, or the take is refused (`fish_http`). They never use their own configuration's sampling.
+
+## What the sources say
+
+| Source | Temperature / top-p / top-k | Context |
+|---|---|---|
+| [Drama 3 technical report](https://arxiv.org/html/2610.18010v2), evaluation (§5) | 0.7 / 0.7 / 30 | Quality evaluation; takes failing signal checks (silence, runaway length) were regenerated. After RL, 1.84% of first takes still failed (Table 4) |
+| Same report, RL rollouts (§3.3) | 1.0, no top-p or top-k | The distribution the policy was tuned on |
+| [Drama 3 model card](https://huggingface.co/fishaudio/drama-3), production benchmark | 1.0 / 0.9 / 30 | Fish's serving benchmark |
+| [Fish inference docs](https://speech.fish.audio/inference/), fish-speech `sampling.py`, vendored drama3-mlx | 0.7 / 0.7 / 30 | Code defaults (may predate Drama 3's serving setup). `repetition_penalty` is ignored by Drama 3 |
+| [SGLang-Omni Drama 3 cookbook](https://sgl-project.github.io/sglang-omni/cookbook/fishaudio_drama3.html) | 1.0 / 0.9, no main-token top-k | Warns that a top-k of 30 on the main token lets a stream fall silent; codebook heads keep 30 |
+| fish-speech reference sampler (PR #1368, `--reference-sampling`) | 1.0 / 1.0 / none, epsilon 1e-3 on the main token | Fish's own opt-in sampler |
+| [sglang-omni #2890](https://github.com/sgl-project/sglang-omni/pull/2890), [#2823](https://github.com/sgl-project/sglang-omni/issues/2823), [#2810](https://github.com/sgl-project/sglang-omni/pull/2810) | measured | Main-token cap 30: 20/80 collapses; uncapped (codebooks still at 30): 6–7/80, speaker similarity 64.35 → 63.86. 11/40 → 0/40 by removing the cap; 0.7 / 0.7 was worse (17/40). Keeping the crossing token: 47/56 → 56/56 clean finishes |
+| [drama3-mlx README](https://github.com/Sogni-AI/drama3-mlx#sampling-stalls-at-fishs-sdk-defaults) | measured | Model-card line complete 14/24 at 0.7 / 0.7 / 30 vs 20/24 at 1.0 / 0.9 |
+| [fish-speech #1356](https://github.com/fishaudio/fish-speech/issues/1356), [#1357](https://github.com/fishaudio/fish-speech/issues/1357) | measured | French: 14/104 broken at 0.7 / 0.7 vs 6–9/104 at 1.0 / 0.9. A stall is decided about 8–15 frames in |
+| [mlx-audio #1074](https://github.com/Blaizzy/mlx-audio/pull/1074), [ComfyUI-Drama3](https://github.com/PedroMarinhoDev/ComfyUI-Drama3) | 1.0 / 0.9 / no main-token cap | Ports moved to the newer settings; ComfyUI says these are the Drama 3 Space's defaults |
+
+## Our measurements
+
+| When | What | Result |
+|---|---|---|
+| 2026-11-06 | History-echo replay: 16 real echo cases, 3 seeds, 48 takes per prompt | Correct takes: 6/48 at 0.7 and 7/48 at 1.0. Temperature does not fix echo; the streaming layout did (47/48). See RENDERER.md "History echo" |
+| 2026-11-07 | Run-on probe (`batched-drama3-status.md` in the shared notes) | In stuck silence p(eos) ≈ 0.01–0.04 at rank 2–8, always cut by top-p 0.7. Run-on rate: 1.7% with no direction, 3.8% with a direction, 11.8% with an ellipsis, 47% with `[pause for N seconds]`. Stripping directions on prone lines: 34/90 → 16/90 silent |
+| 2026-11-10 (34729d2) | Belgariad 1, 48 lines (24 narrator, 24 character), two seed sets, at 0.7 / 0.7, 0.8 / 0.8 and 0.95 / 0.8 | First-attempt acceptance 45–46/48 (character) and 46–47/48 (narrator) at every setting: no measurable verification cost at 0.95 |
+| 2026-11-12 | Blind accent test, 11 sets: plain vs `[accent]` direction vs looser sampling (1.0 / 0.95), same seed, three-clip references | Accent direction chosen 9/11, looser sampling 2/11, plain 0/11. Lines had **no** delivery direction. Led to the per-voice accent cue |
+| 2026-11-25 | About 56,000 takes since Nov 15 | Silent stops per sentence end: narration (0.7 / 0.7) 6.0%, dialogue (0.95 / 0.8) 2.6%. Voices range 0–12%. Different voices read each kind, so voice and setting cannot be separated |
+| 2026-11-26 | Stalled takes by line length, all 9 books | Under 15 words: narration 0.6%, dialogue 0.8%. 15–40 words: 4.3% vs 2.5%. Over 40 words: 11.5% vs 4.7% |
+| 2026-11-26 | A/B on 40 narration passages that had gone silent (5 voices, 2 seeds, 80 takes per setting). Main token only; codebooks at 0.7 / 0.7 / 30 throughout | Stalled takes: 27/80 at 0.7 / 0.7 / 30; 5/80 at 1.0 / 0.9 / 30; **0/80** with the open rule. Transcript coverage equal. Open-rule takes were about 7% shorter. Not listened to. Led to bab9021 |
+
+## Open questions
+
+- **Temperature or cut-off rule?** It is untested whether the open rule's gain comes from T 1.0 or from the cut-off rule. The planned runs would show it:
+  - D: the rule at narration's 0.7.
+  - E: the rule at dialogue's 0.95 / 0.8, on dialogue lines that had stalled.
+
+  Neither has run.
+- **Listening.** Nobody has listened to the open rule against the old draw for voice or pace.
+- **Codebook sampling.** Residual codebooks are sampled at the request's top-p and top-k, which may trim timbre detail. A separate codebook sampling in our decode copy (never in vendor) is unbuilt and untested.
+- **Batched decoders and the open rule.** If batched decoding never applies it, narration rendered at concurrency above 1 does not get the stall fix.
+- **Accents.** How sampling affects an accent tag followed by delivery tags is untested. `scripts/accent_experiment.py` compares the line's own sampling with `[engine]`'s and with the model card's.
+
+## How to talk about it
+
+- Name the source with the numbers:
+  - "Fish's evaluation and code defaults, 0.7 / 0.7 / 30"
+  - "the model card's production benchmark, 1.0 / 0.9 / 30"
+  - "the open main-token rule"
+
+  Never "Fish's defaults" alone.
+- Any sampling change re-renders the takes it touches. Measure it first: stall rate, verification acceptance and a listening check, on copies, with the local node off while a test holds the model.

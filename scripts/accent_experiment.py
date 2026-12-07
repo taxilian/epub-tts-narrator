@@ -17,8 +17,10 @@ every variant and on every worker, so only the variant differs:
 ``accent-only``      no history; only the accent tag opens the line
 ``one-bracket``      no history; one bracket, "[accent, quiet, uncertain]"
 ``strong-accent``    no history; delivery tags, then "[speaking with a strong …]"
-``fish-sampling``    no history; the engine's own sampling ([engine]) instead of
-                     the line's ([dialogue_sampling])
+``engine-sampling``  no history; ``[engine]`` sampling (0.7 / 0.7 / 30 by default) instead
+                     of the line's own (``[dialogue_sampling]`` for character speech)
+``card-sampling``    no history; the Drama 3 model card's production benchmark
+                     sampling, 1.0 / 0.9 / 30 (see DRAMA3_SAMPLING.md)
 ``accented-history`` the book's line with ``--accented-take`` segments as its only
                      history (only when given): does a heard accent carry over?
 ``other-reference``  no history; ``--reference-voice``'s recording instead of the
@@ -59,7 +61,7 @@ from epub_tts_narrator.renderer.common import digest, file_hash, read_json, writ
 
 VERSION = 1
 VARIANTS = ("as-rendered", "batched", "no-history", "accent-last", "accent-only", "one-bracket", "strong-accent",
-            "fish-sampling", "accented-history", "other-reference")
+            "engine-sampling", "card-sampling", "accented-history", "other-reference")
 OPTIONAL = {"accented-history": "accented_take", "other-reference": "reference_voice"}
 LABELS = {
     "as-rendered": "As the book sent it (history included)",
@@ -69,7 +71,8 @@ LABELS = {
     "accent-only": "No history, accent tag only",
     "one-bracket": "No history, one bracket",
     "strong-accent": "No history, strong accent last",
-    "fish-sampling": "No history, engine sampling",
+    "engine-sampling": "No history, [engine] sampling",
+    "card-sampling": "No history, model-card sampling",
     "accented-history": "Accented take as history",
     "other-reference": "No history, other reference",
 }
@@ -79,6 +82,8 @@ TAG = re.compile(r"\[([^\[\]]*)\]")
 WORDS = re.compile(r"[\w’']+")
 MIN_WORDS, MAX_WORDS = 3, 25
 ATTEMPTS = 2
+# The Drama 3 model card's production benchmark (DRAMA3_SAMPLING.md).
+CARD_SAMPLING = {"temperature": 1.0, "top_p": 0.9, "top_k": 30}
 
 
 # ---------------------------------------------------------------- the line's text
@@ -197,8 +202,10 @@ def requests(lines, variants, *, accented_history=None, engine_sampling=None):
                 history = item["history"]
             elif variant == "accented-history":
                 history = accented_history or []
-            elif variant == "fish-sampling":
+            elif variant == "engine-sampling":
                 sampling = engine_sampling or {}
+            elif variant == "card-sampling":
+                sampling = dict(CARD_SAMPLING)
             elif variant == "other-reference":
                 reference = "other"
             elif accent:

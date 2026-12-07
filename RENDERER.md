@@ -597,9 +597,12 @@ A change to the continuity policy itself (which takes a line hears) refreshes
 audio in both modes. Remote chapter services (`serve-chapters`) apply their own
 configuration's setting.
 
-Sampling defaults are Fish's own evaluation settings: `temperature = 0.7`,
-`top_p = 0.7`, `top_k = 30`. Stalls and off-voice takes are caught by the
-normal verification and retried.
+`[engine]` sampling defaults to `temperature = 0.7`, `top_p = 0.7`, `top_k = 30`:
+Fish's evaluation settings and code defaults. Fish's production benchmark and
+newer serving guidance run hotter (1.0 / 0.9, no top-k cap on the main token);
+[DRAMA3_SAMPLING.md](DRAMA3_SAMPLING.md) collects the sources and this
+project's measurements. Stalls and off-voice takes are caught by the normal
+verification and retried.
 
 Character speech can use its own sampling while narration keeps the `[engine]`
 values:
