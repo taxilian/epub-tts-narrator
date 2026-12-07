@@ -57,6 +57,7 @@ Mechanics worth knowing:
 | 2026-11-25 | About 56,000 takes since Nov 15 | Silent stops per sentence end: narration (0.7 / 0.7) 6.0%, dialogue (0.95 / 0.8) 2.6%. Voices range 0–12%. Different voices read each kind, so voice and setting cannot be separated |
 | 2026-11-26 | Stalled takes by line length, all 9 books | Under 15 words: narration 0.6%, dialogue 0.8%. 15–40 words: 4.3% vs 2.5%. Over 40 words: 11.5% vs 4.7% |
 | 2026-11-26 | A/B on 40 narration passages that had gone silent (5 voices, 2 seeds, 80 takes per setting). Main token only; codebooks at 0.7 / 0.7 / 30 throughout | Stalled takes: 27/80 at 0.7 / 0.7 / 30; 5/80 at 1.0 / 0.9 / 30; **0/80** with the open rule. Transcript coverage equal. Open-rule takes were about 7% shorter. Not listened to. Led to bab9021 |
+| 2026-12-07 | Accent A/B (`scripts/accent_experiment.py`): Milla, book 3, lines whose accent tag is followed by delivery tags, at the line's own 0.95 / 0.8. Listened: 3 lines (plus 3 takes of a fourth), 3 seeds, both Macs, blind marks accent/none | Accent heard: line's own sampling 9/18 (no history), `[engine]` 0.7 / 0.7 / 30 9/17, model card 1.0 / 0.9 / 30 11/18: **sampling made no difference**. Neither did history (10/18), the Mac (50/88 vs 47/87) or book 1's reference (6/12). The tags did more: accent tag alone, delivery tags dropped 14/18; `[speaking with a strong … accent]` last 12/18; accent tag moved last 8/18. The line mattered most (screamed 4-word line 44/60, calm 11-word line 16/53). No comparison is significant at this size |
 
 ## Open questions
 
@@ -68,7 +69,7 @@ Mechanics worth knowing:
 - **Listening.** Nobody has listened to the open rule against the old draw for voice or pace.
 - **Codebook sampling.** Residual codebooks are sampled at the request's top-p and top-k, which may trim timbre detail. A separate codebook sampling in our decode copy (never in vendor) is unbuilt and untested.
 - **Batched decoders and the open rule.** If batched decoding never applies it, narration rendered at concurrency above 1 does not get the stall fix.
-- **Accents.** How sampling affects an accent tag followed by delivery tags is untested. `scripts/accent_experiment.py` compares the line's own sampling with `[engine]`'s and with the model card's.
+- **Accents.** On 2026-12-07 sampling made no measurable difference to an accent tag followed by delivery tags (see the table). Whether "strong" wording or fewer delivery tags keeps it is suggested, not shown: more lines are needed.
 
 ## How to talk about it
 
