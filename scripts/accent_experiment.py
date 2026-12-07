@@ -310,11 +310,17 @@ def write_index(root, plan, plan_requests, workers, seeds):
              "table{border-collapse:collapse;margin:8px 0 28px}"
              "td,th{border:1px solid #ccc;padding:6px;vertical-align:top;text-align:left}"
              "audio{width:200px;display:block}code{font-size:12px;white-space:pre-wrap}.wire{max-width:360px}"
-             ".failed{color:#a00}</style></head><body>",
+             ".failed{color:#a00}.marks button{margin:2px 4px 8px 0}.marks button.on.yes{background:#2a7;color:#fff}"
+             ".marks button.on.no{background:#c44;color:#fff}body.blind .label{color:transparent;user-select:none}"
+             "#tally td,#tally th{text-align:right}#tally td:first-child{text-align:left}</style></head><body>",
              f"<h1>Accent experiment: {escape(plan['name'])}</h1>",
              "<p>Each line is rendered again under every variant with the same seeds on every worker, so only "
              "the variant differs. Seed N is the same seed in each column. The first row is the take the book "
-             "accepted.</p>"]
+             "accepted.</p>"
+             "<p>Mark each take <b>accent</b> or <b>none</b> as you listen; marks are kept in this browser and "
+             "counted below. <label><input type='checkbox' id='blind'> Blind: hide what each row is and shuffle "
+             "the rows</label></p><h2>Tally (accented / marked)</h2><table id='tally'></table>"
+             "<p><button id='copy'>Copy the tally</button> <button id='clear'>Clear all marks</button></p>"]
     by_line = {}
     for request in plan_requests:
         by_line.setdefault(request["number"], []).append(request)
@@ -323,8 +329,8 @@ def write_index(root, plan, plan_requests, workers, seeds):
                      f"<p>{escape(item['words'])}</p><table><tr><th>Variant</th><th>Sent</th>"
                      + "".join(f"<th>{escape(worker)}</th>" for worker in workers) + "</tr>")
         book = (f"<audio controls preload='none' src='{escape(relative(item['book_audio'], root))}'></audio>"
-                if item.get("book_audio") else "missing")
-        parts.append(f"<tr><td><b>Book's take</b></td><td class='wire'><code>{escape(item['text'])}</code><br>"
+                + marks("book", "book", number, 1) if item.get("book_audio") else "missing")
+        parts.append(f"<tr class='book'><td><b>Book's take</b></td><td class='wire'><code>{escape(item['text'])}</code><br>"
                      f"{item.get('history_turns', len(item.get('history', [])))} history turns</td>"
                      f"<td colspan='{len(workers)}'>{book}</td></tr>")
         for request in by_line.get(number, []):
@@ -337,7 +343,8 @@ def write_index(root, plan, plan_requests, workers, seeds):
                     record = read_json(record_path) if record_path.is_file() else {}
                     if wav.is_file():
                         players.append(f"seed {index + 1}<audio controls preload='none' "
-                                       f"src='{escape(relative(wav, root))}'></audio>")
+                                       f"src='{escape(relative(wav, root))}'></audio>"
+                                       + marks(request["variant"], worker, number, index + 1))
                     elif record.get("failed"):
                         players.append(f"<span class='failed'>seed {index + 1} failed</span>")
                     else:
@@ -346,13 +353,84 @@ def write_index(root, plan, plan_requests, workers, seeds):
             sent = (f"<code>{escape(request['text'])}</code><br>{len(request['history'])} history turns"
                     + (f"; {escape(json.dumps(request['sampling']))}" if request["sampling"] else "")
                     + ("; other reference" if request["reference"] == "other" else ""))
-            parts.append(f"<tr><td><b>{escape(LABELS[request['variant']])}</b></td><td class='wire'>{sent}</td>"
+            parts.append(f"<tr class='variant'><td class='label'><b>{escape(LABELS[request['variant']])}</b></td>"
+                         f"<td class='wire label'>{sent}</td>"
                          + "".join(cells) + "</tr>")
         parts.append("</table>")
-    parts.append("</body></html>")
+    order = ["book", *dict.fromkeys(request["variant"] for request in plan_requests)]
+    labels = {"book": "Book's take", **{variant: LABELS[variant] for variant in order[1:]}}
+    parts.append("<script>" + TALLY_SCRIPT.replace("__ORDER__", json.dumps(order))
+                 .replace("__LABELS__", json.dumps(labels)).replace("__WORKERS__", json.dumps(list(workers)))
+                 .replace("__STORE__", json.dumps(f"accent-marks:{plan['voice_id']}:{plan.get('book', '')}"))
+                 + "</script></body></html>")
     page = root / "index.html"
     page.write_text("".join(parts), encoding="utf-8")
     return page
+
+
+def marks(variant, worker, number, seed):
+    key = html.escape(f"{variant}|{worker}|{number}|{seed}")
+    return (f"<div class='marks' data-key='{key}'><button class='yes'>accent</button>"
+            f"<button class='no'>none</button></div>")
+
+
+TALLY_SCRIPT = r"""
+const ORDER = __ORDER__, LABELS = __LABELS__, WORKERS = __WORKERS__, STORE = __STORE__;
+let marks = JSON.parse(localStorage.getItem(STORE) || "{}");
+function save() { localStorage.setItem(STORE, JSON.stringify(marks)); draw(); }
+function draw() {
+  document.querySelectorAll(".marks").forEach(box => {
+    const mark = marks[box.dataset.key];
+    box.querySelector(".yes").classList.toggle("on", mark === "yes");
+    box.querySelector(".no").classList.toggle("on", mark === "no");
+  });
+  const count = {};
+  for (const [key, mark] of Object.entries(marks)) {
+    const [variant, worker] = key.split("|");
+    const cell = count[variant + "|" + worker] ??= {yes: 0, all: 0};
+    cell.all++; if (mark === "yes") cell.yes++;
+  }
+  const rows = ["<tr><th>Variant</th>" + WORKERS.map(w => "<th>" + w + "</th>").join("") + "<th>all</th></tr>"];
+  for (const variant of ORDER) {
+    const cells = variant === "book" ? ["book"] : WORKERS;
+    let yes = 0, all = 0;
+    const tds = WORKERS.map(worker => {
+      const cell = count[variant + "|" + (variant === "book" ? "book" : worker)];
+      if (variant === "book") return "";
+      if (cell) { yes += cell.yes; all += cell.all; }
+      return "<td>" + (cell ? cell.yes + " / " + cell.all : "") + "</td>";
+    });
+    if (variant === "book") { const cell = count["book|book"]; if (cell) { yes = cell.yes; all = cell.all; } }
+    rows.push("<tr><td>" + LABELS[variant] + "</td>" + (variant === "book" ? "<td colspan=" + WORKERS.length + "></td>" : tds.join(""))
+              + "<td>" + (all ? yes + " / " + all : "") + "</td></tr>");
+  }
+  document.getElementById("tally").innerHTML = rows.join("");
+}
+document.addEventListener("click", event => {
+  const box = event.target.closest(".marks");
+  if (!box || event.target.tagName !== "BUTTON") return;
+  const value = event.target.classList.contains("yes") ? "yes" : "no";
+  if (marks[box.dataset.key] === value) delete marks[box.dataset.key]; else marks[box.dataset.key] = value;
+  save();
+});
+document.getElementById("clear").onclick = () => { if (confirm("Clear every mark?")) { marks = {}; save(); } };
+document.getElementById("copy").onclick = () => {
+  const lines = [...document.querySelectorAll("#tally tr")].map(tr => [...tr.children].map(td => td.textContent).join("\t"));
+  navigator.clipboard.writeText(lines.join("\n") + "\n\n" + JSON.stringify(marks));
+};
+const original = new Map();
+document.getElementById("blind").onchange = event => {
+  document.body.classList.toggle("blind", event.target.checked);
+  document.querySelectorAll("table:not(#tally) tbody").forEach(body => {
+    const rows = [...body.querySelectorAll("tr.variant")];
+    if (!original.has(body)) original.set(body, rows);
+    const ordered = event.target.checked ? rows.map(row => [Math.random(), row]).sort((a, b) => a[0] - b[0]).map(pair => pair[1])
+                                         : original.get(body);
+    ordered.forEach(row => body.appendChild(row));
+  });
+};
+draw();
+"""
 
 
 # ---------------------------------------------------------------- run
@@ -438,6 +516,10 @@ def run(args):
     if differing:
         print(f"Note: {len(differing)} of these takes were made from an earlier recording of the voice; "
               "the experiment uses the current one.")
+    if args.page_only:
+        plan = read_json(root / "plan.json")
+        print(f"Open {write_index(root, plan, plan_requests, list(args.workers), args.seeds)}")
+        return 0
     if args.dry_run:
         for request in plan_requests:
             prefix, tags, rest = split_text(request["text"])
@@ -491,6 +573,8 @@ def main(argv=None):
     run_parser.add_argument("--reference-voice", help="another voice ID whose recording to try")
     run_parser.add_argument("--output", help="output directory")
     run_parser.add_argument("--dry-run", action="store_true", help="list lines and variant texts; load no model")
+    run_parser.add_argument("--page-only", action="store_true",
+                            help="rewrite index.html from the saved renders; load no model")
     args = parser.parse_args(argv)
     if args.lines < 1 or args.seeds < 1:
         parser.error("--lines and --seeds must be at least 1")

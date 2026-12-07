@@ -109,17 +109,21 @@ class Renders(unittest.TestCase):
         self.assertEqual(again["local"].calls + again["second-mac"].calls, [])
 
         # The saved plan keeps a line's history turn count, not its codes.
-        plan = {"name": "Milla", "lines": [{**{key: value for key, value in line(number).items() if key != "history"},
+        plan = {"name": "Milla", "voice_id": "voice-milla", "lines": [{**{key: value for key, value in line(number).items() if key != "history"},
                                             "history_turns": 1} for number in (1, 2)]}
         page = experiment.write_index(self.root, plan, self.requests, ["local", "second-mac"], 2).read_text()
         self.assertEqual(page.count("<audio"), 2 * 3 * 2 * 2)
         self.assertIn("As sent, decoded together", page)
         self.assertIn("[Scandinavian accent] Where do we go?", page)
+        # Every take (and the book's, when it has audio) can be marked accented or not; the marks are tallied per variant.
+        self.assertEqual(page.count("class='marks'"), 2 * 3 * 2 * 2)  # these lines have no book audio
+        self.assertIn("data-key='accent-only|second-mac|2|2'", page)
+        self.assertIn('"accent-marks:voice-milla:"', page)
 
     def test_a_failed_render_is_shown_and_tried_again_on_the_next_run(self):
         experiment.render_all({"local": FakeEngine(fail=True)}, self.root, "Milla", self.requests[:1],
                               self.references, seeds=1, seed_base=1, notify=lambda _message: None)
-        plan = {"name": "Milla", "lines": [line(1)]}
+        plan = {"name": "Milla", "voice_id": "voice-milla", "lines": [line(1)]}
         self.assertIn("seed 1 failed", experiment.write_index(self.root, plan, self.requests[:1], ["local"], 1)
                       .read_text())
 
