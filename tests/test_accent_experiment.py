@@ -29,6 +29,7 @@ class VariantTexts(unittest.TestCase):
             "one-bracket": "<|speaker:0|> [Scandinavian accent, quiet, uncertain] Where do we go? [laughs] Nowhere.",
             "strong-accent": ("<|speaker:0|> [quiet][uncertain][speaking with a strong Scandinavian accent] "
                               "Where do we go? [laughs] Nowhere."),
+            "strong-only": "<|speaker:0|> [speaking with a strong Scandinavian accent] Where do we go? [laughs] Nowhere.",
         }
         for variant, expected in cases.items():
             with self.subTest(variant):
@@ -119,6 +120,11 @@ class Renders(unittest.TestCase):
         self.assertEqual(page.count("class='marks'"), 2 * 3 * 2 * 2)  # these lines have no book audio
         self.assertIn("data-key='accent-only|second-mac|2|2'", page)
         self.assertIn('"accent-marks:voice-milla:"', page)
+
+        # A named follow-up run keeps its marks apart from the first run's, which used the same line numbers.
+        follow_up = experiment.write_index(self.root, {**plan, "run": "follow-up"}, self.requests,
+                                           ["local", "second-mac"], 2).read_text()
+        self.assertIn('"accent-marks:voice-milla::follow-up"', follow_up)
 
     def test_a_failed_render_is_shown_and_tried_again_on_the_next_run(self):
         experiment.render_all({"local": FakeEngine(fail=True)}, self.root, "Milla", self.requests[:1],

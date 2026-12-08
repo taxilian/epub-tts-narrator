@@ -17,6 +17,7 @@ every variant and on every worker, so only the variant differs:
 ``accent-only``      no history; only the accent tag opens the line
 ``one-bracket``      no history; one bracket, "[accent, quiet, uncertain]"
 ``strong-accent``    no history; delivery tags, then "[speaking with a strong …]"
+``strong-only``      no history; only "[speaking with a strong …]" opens the line
 ``engine-sampling``  no history; ``[engine]`` sampling (0.7 / 0.7 / 30 by default) instead
                      of the line's own (``[dialogue_sampling]`` for character speech)
 ``card-sampling``    no history; the Drama 3 model card's production benchmark
@@ -31,6 +32,9 @@ Renders go to each worker named by ``--workers`` (``local`` is this Mac's
 names). Nothing is verified or kept by the book: this writes only under
 ``--output`` (default ``render-work/accent-experiment/<voice>``), with an
 ``index.html`` that puts each line's book take beside every variant.
+``--run NAME`` makes a follow-up its own experiment: its own folder
+(``<voice>-<NAME>``) and its own marks in the browser, so marks of one run
+never land on another run's lines.
 
 Rerun the same command to resume; finished renders are reused. ``--dry-run``
 lists the chosen lines and the exact text each variant sends, without loading
@@ -61,7 +65,7 @@ from epub_tts_narrator.renderer.common import digest, file_hash, read_json, writ
 
 VERSION = 1
 VARIANTS = ("as-rendered", "batched", "no-history", "accent-last", "accent-only", "one-bracket", "strong-accent",
-            "engine-sampling", "card-sampling", "accented-history", "other-reference")
+            "strong-only", "engine-sampling", "card-sampling", "accented-history", "other-reference")
 OPTIONAL = {"accented-history": "accented_take", "other-reference": "reference_voice"}
 LABELS = {
     "as-rendered": "As the book sent it (history included)",
@@ -71,6 +75,7 @@ LABELS = {
     "accent-only": "No history, accent tag only",
     "one-bracket": "No history, one bracket",
     "strong-accent": "No history, strong accent last",
+    "strong-only": "No history, strong accent only",
     "engine-sampling": "No history, [engine] sampling",
     "card-sampling": "No history, model-card sampling",
     "accented-history": "Accented take as history",
@@ -116,6 +121,8 @@ def variant_text(text, variant, accent):
         return join_text(prefix, [", ".join([accent, *others])], rest)
     if variant == "strong-accent":
         return join_text(prefix, [*others, f"speaking with a strong {accent}"], rest)
+    if variant == "strong-only":
+        return join_text(prefix, [f"speaking with a strong {accent}"], rest)
     return text
 
 
@@ -361,11 +368,17 @@ def write_index(root, plan, plan_requests, workers, seeds):
     labels = {"book": "Book's take", **{variant: LABELS[variant] for variant in order[1:]}}
     parts.append("<script>" + TALLY_SCRIPT.replace("__ORDER__", json.dumps(order))
                  .replace("__LABELS__", json.dumps(labels)).replace("__WORKERS__", json.dumps(list(workers)))
-                 .replace("__STORE__", json.dumps(f"accent-marks:{plan['voice_id']}:{plan.get('book', '')}"))
+                 .replace("__STORE__", json.dumps(store_key(plan)))
                  + "</script></body></html>")
     page = root / "index.html"
     page.write_text("".join(parts), encoding="utf-8")
     return page
+
+
+def store_key(plan):
+    """Where the page keeps its marks in the browser: one place per voice, book and named run."""
+    key = f"accent-marks:{plan['voice_id']}:{plan.get('book', '')}"
+    return f"{key}:{plan['run']}" if plan.get("run") else key
 
 
 def marks(variant, worker, number, seed):
@@ -475,7 +488,8 @@ def run(args):
     voice_id = resolve_voice(bundle, args.voice)
     name = voice_name(bundle, voice_id)
     work_dir = Path(config["render"]["work_dir"])
-    root = Path(args.output or work_dir / "accent-experiment" / (re.sub(r"[^A-Za-z0-9]+", "-", name).strip("-") or "voice"))
+    folder = re.sub(r"[^A-Za-z0-9]+", "-", name + (f" {args.run}" if args.run else "")).strip("-") or "voice"
+    root = Path(args.output or work_dir / "accent-experiment" / folder)
     store = voice_store(bundle, config)
     names = {voice["id"]: voice_name(bundle, voice["id"]) for voice in bundle["cast"]["voices"]}
     describe = partial(sent_prompt.describe, voice_names=names)
@@ -530,7 +544,7 @@ def run(args):
         return 0
     root.mkdir(parents=True, exist_ok=True)
     plan = {"format": "accent-experiment", "version": VERSION, "book": str(Path(args.book).resolve()),
-            "voice_id": voice_id, "name": name, "variants": variants, "workers": list(args.workers),
+            "voice_id": voice_id, "name": name, "run": args.run, "variants": variants, "workers": list(args.workers),
             "seeds": args.seeds,
             "lines": [{key: value for key, value in item.items() if key != "history"} | {"history_turns": len(item["history"])}
                       for item in lines]}
@@ -572,6 +586,7 @@ def main(argv=None):
                             help="segments whose takes clearly have the accent, used as history")
     run_parser.add_argument("--reference-voice", help="another voice ID whose recording to try")
     run_parser.add_argument("--output", help="output directory")
+    run_parser.add_argument("--run", help="name of a follow-up run: its own folder and its own marks in the browser")
     run_parser.add_argument("--dry-run", action="store_true", help="list lines and variant texts; load no model")
     run_parser.add_argument("--page-only", action="store_true",
                             help="rewrite index.html from the saved renders; load no model")
