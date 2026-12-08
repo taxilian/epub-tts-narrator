@@ -51,7 +51,7 @@ def line(number):
 class Requests(unittest.TestCase):
     def test_only_the_book_prompt_and_batched_keep_history_and_sampling_variants_set_their_own(self):
         built = experiment.requests([line(1)], ["as-rendered", "batched", "no-history", "accent-last",
-                                                "engine-sampling", "card-sampling", "accented-history",
+                                                "engine-sampling", "card-sampling", "strong-card", "accented-history",
                                                 "other-reference"],
                                     accented_history=[("<|speaker:0|> [Scandinavian accent] Yes.", [[5], [6]])],
                                     engine_sampling={"temperature": 0.7, "top_p": 0.7, "top_k": 30})
@@ -63,6 +63,9 @@ class Requests(unittest.TestCase):
         self.assertIn("[uncertain][Scandinavian accent] Where", by_variant["accent-last"]["text"])
         self.assertEqual(by_variant["engine-sampling"]["sampling"], {"temperature": 0.7, "top_p": 0.7, "top_k": 30})
         self.assertEqual(by_variant["card-sampling"]["sampling"], {"temperature": 1.0, "top_p": 0.9, "top_k": 30})
+        self.assertEqual(by_variant["strong-card"]["sampling"], {"temperature": 1.0, "top_p": 0.9, "top_k": 30})
+        self.assertEqual(by_variant["strong-card"]["text"], experiment.variant_text(TEXT, "strong-accent", ACCENT))
+        self.assertEqual(by_variant["strong-card"]["history"], [])
         self.assertEqual(by_variant["accented-history"]["history"][0][0], "<|speaker:0|> [Scandinavian accent] Yes.")
         self.assertEqual(by_variant["other-reference"]["reference"], "other")
         self.assertEqual(by_variant["accent-last"]["sampling"], {"temperature": 0.95, "top_p": 0.8})

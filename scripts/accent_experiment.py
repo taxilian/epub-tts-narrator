@@ -18,6 +18,7 @@ every variant and on every worker, so only the variant differs:
 ``one-bracket``      no history; one bracket, "[accent, quiet, uncertain]"
 ``strong-accent``    no history; delivery tags, then "[speaking with a strong …]"
 ``strong-only``      no history; only "[speaking with a strong …]" opens the line
+``strong-card``      ``strong-accent`` at the model card's sampling (below)
 ``engine-sampling``  no history; ``[engine]`` sampling (0.7 / 0.7 / 30 by default) instead
                      of the line's own (``[dialogue_sampling]`` for character speech)
 ``card-sampling``    no history; the Drama 3 model card's production benchmark
@@ -65,7 +66,7 @@ from epub_tts_narrator.renderer.common import digest, file_hash, read_json, writ
 
 VERSION = 1
 VARIANTS = ("as-rendered", "batched", "no-history", "accent-last", "accent-only", "one-bracket", "strong-accent",
-            "strong-only", "engine-sampling", "card-sampling", "accented-history", "other-reference")
+            "strong-only", "strong-card", "engine-sampling", "card-sampling", "accented-history", "other-reference")
 OPTIONAL = {"accented-history": "accented_take", "other-reference": "reference_voice"}
 LABELS = {
     "as-rendered": "As the book sent it (history included)",
@@ -76,6 +77,7 @@ LABELS = {
     "one-bracket": "No history, one bracket",
     "strong-accent": "No history, strong accent last",
     "strong-only": "No history, strong accent only",
+    "strong-card": "No history, strong accent last, model-card sampling",
     "engine-sampling": "No history, [engine] sampling",
     "card-sampling": "No history, model-card sampling",
     "accented-history": "Accented take as history",
@@ -213,6 +215,9 @@ def requests(lines, variants, *, accented_history=None, engine_sampling=None):
                 sampling = engine_sampling or {}
             elif variant == "card-sampling":
                 sampling = dict(CARD_SAMPLING)
+            elif variant == "strong-card":
+                sampling = dict(CARD_SAMPLING)
+                text = variant_text(item["text"], "strong-accent", accent) if accent else text
             elif variant == "other-reference":
                 reference = "other"
             elif accent:
