@@ -137,6 +137,10 @@ class Renders(unittest.TestCase):
         # Every take (and the book's, when it has audio) can be marked accented or not; the marks are tallied per variant.
         self.assertEqual(page.count("class='marks'"), 2 * 3 * 2 * 2)  # these lines have no book audio
         self.assertIn("data-key='accent-only|second-mac|2|2'", page)
+        # A take is marked clear, faint, another accent or none; an older page's plain "accent" waits to be sorted.
+        self.assertEqual(page.count("data-value='other'"), page.count("class='marks'"))
+        self.assertEqual(page.count("data-value='faint'"), page.count("class='marks'"))
+        self.assertIn('mark === "yes" ? "marked accent before: which?"', page)
         self.assertIn('"accent-marks:voice-milla:"', page)
 
         # The book's takes a line heard as history can be heard and marked too; a take redone since says so.

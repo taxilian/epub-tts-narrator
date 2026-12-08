@@ -36,7 +36,9 @@ names). Nothing is verified or kept by the book: this writes only under
 ``index.html`` that puts each line's book take beside every variant.
 ``--run NAME`` makes a follow-up its own experiment: its own folder
 (``<voice>-<NAME>``) and its own marks in the browser, so marks of one run
-never land on another run's lines.
+never land on another run's lines. Each take is marked clear (the voice's own
+accent), faint, another accent, or none; a take an earlier page marked only
+"accent" is shown as waiting to be sorted.
 
 Rerun the same command to resume; finished renders are reused. ``--dry-run``
 lists the chosen lines and the exact text each variant sends, without loading
@@ -335,16 +337,23 @@ def write_index(root, plan, plan_requests, workers, seeds):
              "table{border-collapse:collapse;margin:8px 0 28px}"
              "td,th{border:1px solid #ccc;padding:6px;vertical-align:top;text-align:left}"
              "audio{width:200px;display:block}code{font-size:12px;white-space:pre-wrap}.wire{max-width:360px}"
-             ".failed{color:#a00}.marks button{margin:2px 4px 8px 0}.marks button.on.yes{background:#2a7;color:#fff}"
-             ".marks button.on.no{background:#c44;color:#fff}body.blind .label{color:transparent;user-select:none}"
+             ".failed{color:#a00}.marks button{margin:2px 4px 8px 0}.marks button.on[data-value=clear]{background:#2a7;color:#fff}"
+             ".marks button.on[data-value=faint]{background:#9c6;color:#000}"
+             ".marks button.on[data-value=other]{background:#e90;color:#000}"
+             ".marks button.on[data-value=no]{background:#c44;color:#fff}"
+             ".marks.unsorted button[data-value=clear],.marks.unsorted button[data-value=faint],"
+             ".marks.unsorted button[data-value=other]{outline:2px dashed #e90}.marks .which{color:#b60;font-size:13px}body.blind .label{color:transparent;user-select:none}"
              "#tally td,#tally th{text-align:right}#tally td:first-child{text-align:left}</style></head><body>",
              f"<h1>Accent experiment: {escape(plan['name'])}</h1>",
              "<p>Each line is rendered again under every variant with the same seeds on every worker, so only "
              "the variant differs. Seed N is the same seed in each column. The first row is the take the book "
              "accepted.</p>"
-             "<p>Mark each take <b>accent</b> or <b>none</b> as you listen; marks are kept in this browser and "
-             "counted below. <label><input type='checkbox' id='blind'> Blind: hide what each row is and shuffle "
-             "the rows</label></p><h2>Tally (accented / marked)</h2><table id='tally'></table>"
+             "<p>Mark each take as you listen: the voice's own accent <b>clear</b>, only <b>faint</b> (barely "
+             "there), <b>another accent</b> (British, say), or <b>none</b>. Marks are kept in this browser and "
+             "counted below. A take marked only <i>accent</i> on an earlier version of this page shows dashed "
+             "outlines until you say which. <label><input type='checkbox' id='blind'> Blind: hide what each row is "
+             "and shuffle the rows</label></p><h2>Tally (clear · faint · another accent · none, of marked)</h2>"
+             "<table id='tally'></table><p id='unsorted'></p>"
              "<p><button id='copy'>Copy the tally</button> <button id='clear'>Clear all marks</button></p>"]
     by_line = {}
     for request in plan_requests:
@@ -407,48 +416,67 @@ def store_key(plan):
     return f"{key}:{plan['run']}" if plan.get("run") else key
 
 
+# What a take can be marked. "yes" is the one mark earlier versions of the page had (any accent at all):
+# such takes are shown as waiting to be sorted into clear, faint or another accent.
+MARKS = (("clear", "clear"), ("faint", "faint"), ("other", "another accent"), ("no", "none"))
+
+
 def marks(variant, worker, number, seed):
     key = html.escape(f"{variant}|{worker}|{number}|{seed}")
-    return (f"<div class='marks' data-key='{key}'><button class='yes'>accent</button>"
-            f"<button class='no'>none</button></div>")
+    return (f"<div class='marks' data-key='{key}'>"
+            + "".join(f"<button data-value='{value}'>{label}</button>" for value, label in MARKS)
+            + "<span class='which'></span></div>")
 
 
 TALLY_SCRIPT = r"""
 const ORDER = __ORDER__, LABELS = __LABELS__, WORKERS = __WORKERS__, STORE = __STORE__;
 let marks = JSON.parse(localStorage.getItem(STORE) || "{}");
 function save() { localStorage.setItem(STORE, JSON.stringify(marks)); draw(); }
+const KINDS = ["clear", "faint", "other", "no"];
 function draw() {
   document.querySelectorAll(".marks").forEach(box => {
     const mark = marks[box.dataset.key];
-    box.querySelector(".yes").classList.toggle("on", mark === "yes");
-    box.querySelector(".no").classList.toggle("on", mark === "no");
+    box.querySelectorAll("button").forEach(button => button.classList.toggle("on", button.dataset.value === mark));
+    box.classList.toggle("unsorted", mark === "yes");
+    box.querySelector(".which").textContent = mark === "yes" ? "marked accent before: which?" : "";
   });
   const count = {};
+  let unsorted = 0;
   for (const [key, mark] of Object.entries(marks)) {
     const [variant, worker] = key.split("|");
-    const cell = count[variant + "|" + worker] ??= {yes: 0, all: 0};
-    cell.all++; if (mark === "yes") cell.yes++;
+    const cell = count[variant + "|" + worker] ??= {clear: 0, faint: 0, other: 0, no: 0, yes: 0, all: 0};
+    cell.all++; cell[mark] = (cell[mark] || 0) + 1;
+    if (mark === "yes") unsorted++;
   }
+  const show = cell => cell && cell.all ? KINDS.map(kind => cell[kind]).join(" · ") + " of " + cell.all
+                                          + (cell.yes ? " (" + cell.yes + " unsorted)" : "") : "";
   const rows = ["<tr><th>Variant</th>" + WORKERS.map(w => "<th>" + w + "</th>").join("") + "<th>all</th></tr>"];
   for (const variant of ORDER) {
     // The book's own takes (the line's, and the ones it heard) have one column, not one per worker.
     const own = variant === "book" || variant === "heard";
-    let yes = 0, all = 0;
+    const total = {clear: 0, faint: 0, other: 0, no: 0, yes: 0, all: 0};
     const tds = WORKERS.map(worker => {
       const cell = count[variant + "|" + worker];
-      if (cell) { yes += cell.yes; all += cell.all; }
-      return "<td>" + (cell ? cell.yes + " / " + cell.all : "") + "</td>";
+      if (cell) for (const kind in total) total[kind] += cell[kind] || 0;
+      return "<td>" + show(cell) + "</td>";
     });
-    if (own) { const cell = count[variant + "|book"]; yes = cell ? cell.yes : 0; all = cell ? cell.all : 0; }
+    const all = own ? count[variant + "|book"] : total;
     rows.push("<tr><td>" + LABELS[variant] + "</td>" + (own ? "<td colspan=" + WORKERS.length + "></td>" : tds.join(""))
-              + "<td>" + (all ? yes + " / " + all : "") + "</td></tr>");
+              + "<td>" + show(all) + "</td></tr>");
   }
   document.getElementById("tally").innerHTML = rows.join("");
+  document.getElementById("unsorted").innerHTML = unsorted
+    ? unsorted + " takes were marked only <i>accent</i> before. <button id='next'>Go to the next one</button>" : "";
 }
 document.addEventListener("click", event => {
+  if (event.target.id === "next") {
+    const box = document.querySelector(".marks.unsorted");
+    if (box) { box.scrollIntoView({block: "center"}); box.previousElementSibling?.focus(); }
+    return;
+  }
   const box = event.target.closest(".marks");
   if (!box || event.target.tagName !== "BUTTON") return;
-  const value = event.target.classList.contains("yes") ? "yes" : "no";
+  const value = event.target.dataset.value;
   if (marks[box.dataset.key] === value) delete marks[box.dataset.key]; else marks[box.dataset.key] = value;
   save();
 });
