@@ -52,8 +52,9 @@ class Requests(unittest.TestCase):
     def test_only_the_book_prompt_and_batched_keep_history_and_sampling_variants_set_their_own(self):
         built = experiment.requests([line(1)], ["as-rendered", "batched", "no-history", "accent-last",
                                                 "engine-sampling", "card-sampling", "strong-card", "accented-history",
-                                                "other-reference"],
+                                                "plain-history", "other-reference"],
                                     accented_history=[("<|speaker:0|> [Scandinavian accent] Yes.", [[5], [6]])],
+                                    plain_history=[("<|speaker:0|> [Scandinavian accent] No.", [[7], [8]])],
                                     engine_sampling={"temperature": 0.7, "top_p": 0.7, "top_k": 30})
         by_variant = {request["variant"]: request for request in built}
         self.assertEqual(len(by_variant["as-rendered"]["history"]), 1)
@@ -67,8 +68,22 @@ class Requests(unittest.TestCase):
         self.assertEqual(by_variant["strong-card"]["text"], experiment.variant_text(TEXT, "strong-accent", ACCENT))
         self.assertEqual(by_variant["strong-card"]["history"], [])
         self.assertEqual(by_variant["accented-history"]["history"][0][0], "<|speaker:0|> [Scandinavian accent] Yes.")
+        self.assertEqual(by_variant["plain-history"]["history"][0][0], "<|speaker:0|> [Scandinavian accent] No.")
+        self.assertEqual(by_variant["plain-history"]["text"], TEXT)
         self.assertEqual(by_variant["other-reference"]["reference"], "other")
         self.assertEqual(by_variant["accent-last"]["sampling"], {"temperature": 0.95, "top_p": 0.8})
+
+
+class HeardTakes(unittest.TestCase):
+    def test_a_heard_take_is_the_one_heard_only_while_its_codes_are_still_the_accepted_ones(self):
+        from epub_tts_narrator.renderer.common import write_json
+        clip = Path(tempfile.mkdtemp())
+        (clip / "take.wav").write_bytes(b"audio")
+        write_json(clip / "accepted.json", {"audio_file": "take.wav",
+                                            "engine_metadata": {"continuity_codes": {"file": "abc.codes.json"}}})
+        turn = {"where": "b0:0:4", "clip": str(clip), "codes_file": "abc.codes.json"}
+        self.assertEqual(experiment.heard_take(turn), {"segment": "b0:0:4", "audio": str(clip / "take.wav"), "same": True})
+        self.assertFalse(experiment.heard_take({**turn, "codes_file": "older.codes.json"})["same"])
 
 
 class FakeEngine:
@@ -123,6 +138,17 @@ class Renders(unittest.TestCase):
         self.assertEqual(page.count("class='marks'"), 2 * 3 * 2 * 2)  # these lines have no book audio
         self.assertIn("data-key='accent-only|second-mac|2|2'", page)
         self.assertIn('"accent-marks:voice-milla:"', page)
+
+        # The book's takes a line heard as history can be heard and marked too; a take redone since says so.
+        heard_audio = self.root / "heard-take.flac"
+        heard_audio.write_bytes(b"audio")
+        heard = {**plan, "lines": [{**plan["lines"][0], "heard": [
+            {"segment": "b0:0:4", "audio": str(heard_audio), "same": True},
+            {"segment": "b0:9:12", "audio": str(heard_audio), "same": False}]}, plan["lines"][1]]}
+        page = experiment.write_index(self.root, heard, self.requests, ["local", "second-mac"], 2).read_text()
+        self.assertIn("data-key='heard|book|1|2'", page)
+        self.assertIn("Heard as history, turn 2", page)
+        self.assertEqual(page.count("the line heard the earlier one"), 1)
 
         # A named follow-up run keeps its marks apart from the first run's, which used the same line numbers.
         follow_up = experiment.write_index(self.root, {**plan, "run": "follow-up"}, self.requests,

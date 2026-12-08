@@ -120,6 +120,9 @@ class DescribeTakes(unittest.TestCase):
             "text": "<|speaker:0|> [Scandinavian accent][quiet] Where do we go?",
             "history": [(first["text"], first["codes"]), (latest["text"], latest["codes"])],
             "sampling": {"temperature": 0.7, "top_p": 0.7, "top_k": 30}})
+        self.assertEqual([(turn["where"], Path(turn["clip"]).name, turn["codes_file"]) for turn in described["heard"]],
+                         [("b0:0:4", "first", "first-codes.codes.json"),
+                          ("b2:0:11", "latest", "latest-codes.codes.json")])
         text = "\n".join(sent_prompt.lines(described))
         self.assertIn("seed 7; temperature 0.7, top_p 0.7, top_k 30", text)
         self.assertIn("history turns heard: 2 of 2", text)

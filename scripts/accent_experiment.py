@@ -23,6 +23,7 @@ every variant and on every worker, so only the variant differs:
                      of the line's own (``[dialogue_sampling]`` for character speech)
 ``card-sampling``    no history; the Drama 3 model card's production benchmark
                      sampling, 1.0 / 0.9 / 30 (see DRAMA3_SAMPLING.md)
+``plain-history``    the same with ``--plain-take`` segments (takes without the accent)
 ``accented-history`` the book's line with ``--accented-take`` segments as its only
                      history (only when given): does a heard accent carry over?
 ``other-reference``  no history; ``--reference-voice``'s recording instead of the
@@ -66,8 +67,8 @@ from epub_tts_narrator.renderer.common import digest, file_hash, read_json, writ
 
 VERSION = 1
 VARIANTS = ("as-rendered", "batched", "no-history", "accent-last", "accent-only", "one-bracket", "strong-accent",
-            "strong-only", "strong-card", "engine-sampling", "card-sampling", "accented-history", "other-reference")
-OPTIONAL = {"accented-history": "accented_take", "other-reference": "reference_voice"}
+            "strong-only", "strong-card", "engine-sampling", "card-sampling", "accented-history", "plain-history", "other-reference")
+OPTIONAL = {"accented-history": "accented_take", "plain-history": "plain_take", "other-reference": "reference_voice"}
 LABELS = {
     "as-rendered": "As the book sent it (history included)",
     "batched": "As sent, decoded together",
@@ -80,7 +81,8 @@ LABELS = {
     "strong-card": "No history, strong accent last, model-card sampling",
     "engine-sampling": "No history, [engine] sampling",
     "card-sampling": "No history, model-card sampling",
-    "accented-history": "Accented take as history",
+    "accented-history": "Accented takes as history",
+    "plain-history": "Unaccented takes as history",
     "other-reference": "No history, other reference",
 }
 SPEAKER = re.compile(r"^(\s*<\|speaker:[0-9]+\|>\s*)")
@@ -187,7 +189,16 @@ def line(segment, clip, describe, voice_id):
     return {"segment": segment, "clip": str(clip), "chapter": (chunk.get("segment") or {}).get("chapter_id"),
             "words": chunk.get("spoken_text", ""), "accent": accent_of(clip, voice_id), "text": wire["text"],
             "history": wire["history"], "sampling": wire["sampling"], "confirmed": described["confirmed"],
-            "book_audio": book_audio(clip, record)}
+            "book_audio": book_audio(clip, record), "heard": [heard_take(turn) for turn in described.get("heard", [])]}
+
+
+def heard_take(turn):
+    """A take the line heard as history: its segment, its audio, and whether that audio is the one heard."""
+    accepted = Path(turn["clip"]) / "accepted.json"
+    record = read_json(accepted) if accepted.is_file() else {}
+    marker = (record.get("engine_metadata") or {}).get("continuity_codes") or {}
+    return {"segment": turn["where"], "audio": book_audio(turn["clip"], record) if record else None,
+            "same": marker.get("file") == turn["codes_file"]}
 
 
 def book_audio(clip, record):
@@ -200,7 +211,7 @@ def book_audio(clip, record):
 
 # ---------------------------------------------------------------- the requests
 
-def requests(lines, variants, *, accented_history=None, engine_sampling=None):
+def requests(lines, variants, *, accented_history=None, plain_history=None, engine_sampling=None):
     """Every ``(variant, line number, text, history, sampling, reference key)`` to render."""
     result = []
     for number, item in enumerate(lines, 1):
@@ -211,6 +222,8 @@ def requests(lines, variants, *, accented_history=None, engine_sampling=None):
                 history = item["history"]
             elif variant == "accented-history":
                 history = accented_history or []
+            elif variant == "plain-history":
+                history = plain_history or []
             elif variant == "engine-sampling":
                 sampling = engine_sampling or {}
             elif variant == "card-sampling":
@@ -345,6 +358,13 @@ def write_index(root, plan, plan_requests, workers, seeds):
         parts.append(f"<tr class='book'><td><b>Book's take</b></td><td class='wire'><code>{escape(item['text'])}</code><br>"
                      f"{item.get('history_turns', len(item.get('history', [])))} history turns</td>"
                      f"<td colspan='{len(workers)}'>{book}</td></tr>")
+        for turn_number, turn in enumerate(item.get("heard", []), 1):
+            heard = ("missing" if not turn.get("audio") else
+                     f"<audio controls preload='none' src='{escape(relative(turn['audio'], root))}'></audio>"
+                     + marks("heard", "book", number, turn_number)
+                     + ("" if turn.get("same") else " <i>(this take was redone after; the line heard the earlier one)</i>"))
+            parts.append(f"<tr class='heard'><td><b>Heard as history, turn {turn_number}</b></td>"
+                         f"<td>{escape(turn['segment'])}</td><td colspan='{len(workers)}'>{heard}</td></tr>")
         for request in by_line.get(number, []):
             cells = []
             for worker in workers:
@@ -369,8 +389,9 @@ def write_index(root, plan, plan_requests, workers, seeds):
                          f"<td class='wire label'>{sent}</td>"
                          + "".join(cells) + "</tr>")
         parts.append("</table>")
-    order = ["book", *dict.fromkeys(request["variant"] for request in plan_requests)]
-    labels = {"book": "Book's take", **{variant: LABELS[variant] for variant in order[1:]}}
+    order = ["book", "heard", *dict.fromkeys(request["variant"] for request in plan_requests)]
+    labels = {"book": "Book's take", "heard": "Book's takes it heard as history",
+              **{variant: LABELS[variant] for variant in order[2:]}}
     parts.append("<script>" + TALLY_SCRIPT.replace("__ORDER__", json.dumps(order))
                  .replace("__LABELS__", json.dumps(labels)).replace("__WORKERS__", json.dumps(list(workers)))
                  .replace("__STORE__", json.dumps(store_key(plan)))
@@ -410,16 +431,16 @@ function draw() {
   }
   const rows = ["<tr><th>Variant</th>" + WORKERS.map(w => "<th>" + w + "</th>").join("") + "<th>all</th></tr>"];
   for (const variant of ORDER) {
-    const cells = variant === "book" ? ["book"] : WORKERS;
+    // The book's own takes (the line's, and the ones it heard) have one column, not one per worker.
+    const own = variant === "book" || variant === "heard";
     let yes = 0, all = 0;
     const tds = WORKERS.map(worker => {
-      const cell = count[variant + "|" + (variant === "book" ? "book" : worker)];
-      if (variant === "book") return "";
+      const cell = count[variant + "|" + worker];
       if (cell) { yes += cell.yes; all += cell.all; }
       return "<td>" + (cell ? cell.yes + " / " + cell.all : "") + "</td>";
     });
-    if (variant === "book") { const cell = count["book|book"]; if (cell) { yes = cell.yes; all = cell.all; } }
-    rows.push("<tr><td>" + LABELS[variant] + "</td>" + (variant === "book" ? "<td colspan=" + WORKERS.length + "></td>" : tds.join(""))
+    if (own) { const cell = count[variant + "|book"]; yes = cell ? cell.yes : 0; all = cell ? cell.all : 0; }
+    rows.push("<tr><td>" + LABELS[variant] + "</td>" + (own ? "<td colspan=" + WORKERS.length + "></td>" : tds.join(""))
               + "<td>" + (all ? yes + " / " + all : "") + "</td></tr>");
   }
   document.getElementById("tally").innerHTML = rows.join("");
@@ -509,22 +530,27 @@ def run(args):
     references = {"own": reference_of(own)}
     variants = [variant for variant in (args.variants or VARIANTS)
                 if variant not in OPTIONAL or getattr(args, OPTIONAL[variant])]
-    accented = None
-    if "accented-history" in variants:
-        by_segment = {segment: clip for _sequence, segment, clip in takes}
-        accented = []
-        for segment in args.accented_take:
+    by_segment = {segment: clip for _sequence, segment, clip in takes}
+
+    def history_of(segments):
+        turns = []
+        for segment in segments:
             if segment not in by_segment:
                 raise ValueError(f"No accepted single take of {name} for segment {segment}")
-            accented.append((describe(by_segment[segment])["wire"]["text"],
-                             read_json(_own_codes(by_segment[segment]))["codes"]))
+            turns.append((describe(by_segment[segment])["wire"]["text"],
+                          read_json(_own_codes(by_segment[segment]))["codes"]))
+        return turns
+
+    accented = history_of(args.accented_take) if "accented-history" in variants else None
+    plain = history_of(args.plain_take) if "plain-history" in variants else None
     if "other-reference" in variants:
         other = store.load(args.reference_voice)
         if other is None:
             raise ValueError(f"{args.reference_voice!r} has no selected voice recording in this book's series")
         references["other"] = reference_of(other)
     engine_sampling = {key: config["engine"].get(key, SAMPLING_DEFAULTS[key]) for key in ("temperature", "top_p", "top_k")}
-    plan_requests = requests(lines, variants, accented_history=accented, engine_sampling=engine_sampling)
+    plan_requests = requests(lines, variants, accented_history=accented, plain_history=plain,
+                             engine_sampling=engine_sampling)
     differing = [item["segment"] for item in lines
                  if (read_json(Path(item["clip"]) / "accepted.json").get("request") or {})
                  .get("synthesis_identity", {}).get("voice", {}).get("reference_sha256")
@@ -537,6 +563,10 @@ def run(args):
               "the experiment uses the current one.")
     if args.page_only:
         plan = read_json(root / "plan.json")
+        # Older plans did not keep the takes each line heard: the lines just chosen again have them.
+        heard = {item["segment"]: item["heard"] for item in lines}
+        plan["lines"] = [{**item, "heard": item.get("heard") or heard.get(item["segment"], [])} for item in plan["lines"]]
+        write_json(root / "plan.json", plan)
         print(f"Open {write_index(root, plan, plan_requests, list(args.workers), args.seeds)}")
         return 0
     if args.dry_run:
@@ -589,6 +619,8 @@ def main(argv=None):
     run_parser.add_argument("--variants", nargs="+", choices=VARIANTS, help="only these variants")
     run_parser.add_argument("--accented-take", nargs="+", default=[], metavar="SEGMENT",
                             help="segments whose takes clearly have the accent, used as history")
+    run_parser.add_argument("--plain-take", nargs="+", default=[], metavar="SEGMENT",
+                            help="segments whose takes clearly lack the accent, used as history")
     run_parser.add_argument("--reference-voice", help="another voice ID whose recording to try")
     run_parser.add_argument("--output", help="output directory")
     run_parser.add_argument("--run", help="name of a follow-up run: its own folder and its own marks in the browser")

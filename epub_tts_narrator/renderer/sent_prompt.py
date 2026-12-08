@@ -166,7 +166,8 @@ def describe(clip_directory, *, voice_names=None):
         duration = (turn_accepted.get("engine_metadata") or {}).get("duration_seconds")
         available.append({"codes": codes, "speakers": codes["speakers"],
                           "where": segment.get("id") or take.get("request_hash", "")[:12],
-                          "words": spoken, "duration": duration})
+                          "words": spoken, "duration": duration, "clip": str(turn_clip),
+                          "codes_file": f"{take.get('codes_sha256')}.codes.json"})
 
     recovery = (metadata.get("history_recovery") or {}).get("applied")
     layout = metadata.get("history_layout") or "directing"
@@ -232,6 +233,9 @@ def describe(clip_directory, *, voice_names=None):
             "seed": metadata.get("seed"), "layout": layout, "recovery": recovery, "confirmed": confirmed,
             "note": note, "history_heard": len(history), "history_available": len(available),
             "segments": segments, "prompt": prompt,
+            # The takes the line heard, in prompt order: their clip directories hold their audio.
+            "heard": [{"where": turn["where"], "clip": turn["clip"], "codes_file": turn["codes_file"]}
+                      for _words, turn in history],
             # What a worker is sent to repeat this prompt: the line's wire text and each kept turn's
             # wire text with its generated codes.
             "wire": {"text": text, "history": [(words, turn["codes"]["codes"]) for words, turn in history],
