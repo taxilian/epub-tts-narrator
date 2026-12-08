@@ -378,12 +378,13 @@ def _prepare_book(book, args, *, notify=print):
         check_publication_source(bundle, config)
     from ..chapter_ignores import freeze as freeze_chapter_ignores
     ignored = freeze_chapter_ignores(bundle, config)
+    from ..line_ignores import freeze as freeze_line_ignores, included_bundle
+    lines = freeze_line_ignores(bundle, config)
     from .name_pronunciation_tags import prepare_name_pronunciations
-    prepare_name_pronunciations(bundle, args.config, notify=notify, ignored=ignored)
+    prepare_name_pronunciations(bundle, args.config, notify=notify, ignored=ignored, lines=lines)
     from . import accent_readiness
     from .accent_assignment import prepare_accents
-    included = (dict(bundle, chapters=[chapter for index, chapter in enumerate(bundle["chapters"])
-                                       if index not in ignored]) if ignored else bundle)
+    included = included_bundle(bundle, ignored, lines)
     accent_readiness.require_before_render(included, config, error=QueueError)
     prepare_accents(included, config, args.config, notify=notify)
     # Chosen voices whose clips differ in level are joined again; noisy ones are set aside to recast.

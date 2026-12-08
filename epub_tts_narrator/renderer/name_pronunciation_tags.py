@@ -12,10 +12,12 @@ import re
 from ..pronunciations import WORD_PATTERN
 
 
-def prepare_name_pronunciations(bundle, config_path, *, notify=print, ignored=frozenset()):
+def prepare_name_pronunciations(bundle, config_path, *, notify=print, ignored=frozenset(), lines=frozenset()):
     from ..chapter_ignores import included_source
+    from ..line_ignores import skipped_ranges
     from ..name_pronunciations import pending_tagging
-    pending = pending_tagging(bundle["directory"], included_source(bundle, ignored))
+    pending = pending_tagging(bundle["directory"], included_source(bundle, ignored),
+                              skip=skipped_ranges(bundle, lines))
     if not any(state["pending"] for _, state in pending):
         return
     from ..config import load_config
@@ -23,10 +25,12 @@ def prepare_name_pronunciations(bundle, config_path, *, notify=print, ignored=fr
     tag_defined_names(bundle["directory"], load_config(config_path), progress=notify, document=bundle)
 
 
-def named_pronunciation_snapshot(bundle, *, ignored=frozenset()):
+def named_pronunciation_snapshot(bundle, *, ignored=frozenset(), lines=frozenset()):
+    """``lines``: ignored segment IDs (``line_ignores``), whose name uses need no tags."""
     from ..chapter_ignores import included_source
+    from ..line_ignores import skipped_ranges
     from ..name_pronunciations import render_snapshot
-    return render_snapshot(bundle["directory"], included_source(bundle, ignored))
+    return render_snapshot(bundle["directory"], included_source(bundle, ignored), skip=skipped_ranges(bundle, lines))
 
 
 def with_tagged_names(row, legacy, matches, snapshot):

@@ -34,7 +34,7 @@ from .tui_widgets import (
 PASSAGE_CHARACTERS = 300
 CHAPTER_TITLE_CHARACTERS = 28
 _FIELD_KEYS = {"speaker": "e", "direction": "d", "voices": "v", "murmur": "m", "review": "r", "takes": "t",
-               "text": "x"}
+               "text": "x", "ignored": "i"}
 MATCH_STYLE = "bold black on yellow"  # A search match in the passage list and detail.
 _TROUBLE = ("Save failed", "Ignore save failed", "Could not", "Playback failed", "Checkpoint archive failed")
 
@@ -79,8 +79,12 @@ class ReviewTuiApp(VimKeysMixin, CapturePrintMixin, App):
         Binding("t", "takes", "Takes", tooltip="Listen to every take of the passage and change which one is used"),
         Binding("o", "sent", "Sent", tooltip="Show exactly what Drama 3 was given for the passage's accepted take"),
         Binding("f,F", "failed", "Failed", tooltip="Go to the chapter's first failed passage"),
-        Binding("i,I", "ignore", "Ignore", tooltip="Ignore the chapter in the next render and assemble, or restore it"),
-        Binding("h,H", "show_ignored", "Ignored", show=False, tooltip="Show or hide ignored chapters"),
+        Binding("i", "ignore", "Ignore",
+                tooltip="Leave the highlighted line (in the passage list) or chapter (in the chapter list) out of the "
+                        "next render and assemble, or restore it"),
+        Binding("I", "ignore_chapter", "Ignore chapter", show=False,
+                tooltip="Ignore the highlighted chapter in the next render and assemble, or restore it"),
+        Binding("h,H", "show_ignored", "Ignored", show=False, tooltip="Show or hide ignored chapters and lines"),
         Binding("w", "whose", "Voice's lines", tooltip="List only one voice's lines, in every chapter (w again: all)"),
         Binding("slash", "search", "Search",
                 tooltip="Search this chapter's passages, speakers and directions (a capital makes it case-sensitive; "
@@ -135,6 +139,21 @@ class ReviewTuiApp(VimKeysMixin, CapturePrintMixin, App):
         self.render_chapters()
         chapters.focus()
         self.set_interval(0.3, self._poll_playback)
+        if self.controller.stale_lines:
+            self.controller.view = "toc"  # The curses view's own question; asked here as a dialog.
+            self._ask_drop_stale_lines()
+
+    def _ask_drop_stale_lines(self):
+        count = len(self.controller.stale_lines)
+
+        def chosen(yes):
+            if yes:
+                self.refresh_all(self.controller.drop_stale_lines())
+        self.push_screen(ConfirmScreen(
+            f"{count} ignored line(s) no longer match this book's words: their paragraphs changed since they were "
+            "ignored. The next render refuses until they are dropped. Drop them? Their passages are then read "
+            "again; ignore them again if you still want them left out.",
+            title="Ignored lines that changed", yes="Drop", no="Keep"), chosen)
 
     def on_captured_line(self, text, stderr):
         from .run_events import classify
@@ -161,7 +180,7 @@ class ReviewTuiApp(VimKeysMixin, CapturePrintMixin, App):
         pending = len(self.controller.pending)
         parts = [f"{pending} unsaved edit(s) · S saves" if pending else "no unsaved edits"]
         if self.controller.show_ignored:
-            parts.append("showing ignored chapters")
+            parts.append("showing ignored chapters and lines")
         if self.controller.voice_filter is not None:
             parts.append(f"only {_flat(self.controller.voice_name(self.controller.voice_filter))}'s lines · w shows all")
         if self.controller.search_query:
@@ -183,6 +202,8 @@ class ReviewTuiApp(VimKeysMixin, CapturePrintMixin, App):
                 needs.append(("FAILED", "bold red"))  # Its type and message: the passages title and detail.
             if row.get("ignored"):
                 needs.append(("IGNORED", "yellow"))
+            if row.get("ignored_lines"):
+                needs.append((f"{row['ignored_lines']} ignored", "dim"))
             if row["unassigned_count"]:
                 needs.append((f"{row['unassigned_count']} unassigned", "red"))
             if row["review_count"]:
@@ -242,10 +263,13 @@ class ReviewTuiApp(VimKeysMixin, CapturePrintMixin, App):
                 badge.append("✎", style="dim")  # its words were corrected by a person
             if row.get("failed"):
                 badge.append(" FAILED", style="bold red")
+            if row.get("ignored"):
+                badge.append(" IGNORED", style="yellow")
             passage = _flat(row["text"])
             if len(passage) > PASSAGE_CHARACTERS:
                 passage = passage[:PASSAGE_CHARACTERS - 1] + "…"
-            cells.append((row["segment_id"], (badge, self._speakers(row), self._marked(passage))))
+            cells.append((row["segment_id"], (badge, self._speakers(row),
+                                               self._marked(passage, "dim strike" if row.get("ignored") else ""))))
         self._passage_keys = sync_table(table, cells)
         chapter = next((row for row in controller.chapter_rows() if row["id"] == controller.chapter_index), None)
         if chapter is not None:
@@ -254,6 +278,8 @@ class ReviewTuiApp(VimKeysMixin, CapturePrintMixin, App):
                 title += f" read by {_flat(controller.voice_name(controller.voice_filter))}"
             if chapter.get("failure"):
                 title += " — FAILED: " + _flat(chapter["failure"]["error"])
+            if chapter.get("ignored_lines") and not controller.show_ignored:
+                title += f" — {chapter['ignored_lines']} ignored (H shows them)"
             table.border_title = title
         segment = highlighted_key(table)
         controller.focus(segment_id=segment)
@@ -319,7 +345,10 @@ class ReviewTuiApp(VimKeysMixin, CapturePrintMixin, App):
         options = [("speaker", "Change the speaker (existing cast only)"), ("direction", "Edit the delivery direction"),
                    ("text", "Correct the text read aloud (a typo)"),
                    *([("voices", "How this line's several voices speak")] if self.controller.voices_kind() else []),
-                   ("review", "Turn the review flag on or off"), ("play", "Play the accepted take"),
+                   ("review", "Turn the review flag on or off"),
+                ("ignore_line", "Restore this line" if self.controller.line_ignored()
+                 else "Leave this line out of the audiobook (ignore it)"),
+                ("play", "Play the accepted take"),
                    ("takes", "Listen to every take; change which one is used"),
                    ("sent", "Show exactly what Drama 3 was given")]
 
@@ -591,6 +620,24 @@ class ReviewTuiApp(VimKeysMixin, CapturePrintMixin, App):
         table.move_cursor(row=target)
 
     def action_ignore(self):
+        """``i``: the highlighted line when the passage list has the focus, else the highlighted chapter."""
+        if self.focused is self.query_one("#passages", DataTable):
+            self.action_ignore_line()
+        else:
+            self.action_ignore_chapter()
+
+    def action_ignore_line(self):
+        if self._passage() is None:
+            return
+        table = self.query_one("#passages", DataTable)
+        position = table.cursor_row
+        ok = self.controller.set_line_ignored()
+        self.refresh_all(ok)
+        if ok and self._passage_keys:
+            # A line hidden by the ignore: the cursor stays where it was, on the next passage.
+            table.move_cursor(row=min(position, len(self._passage_keys) - 1))
+
+    def action_ignore_chapter(self):
         if not self._chapter_keys:
             return
         index = self.controller.chapter_index
@@ -680,9 +727,12 @@ class ReviewTuiApp(VimKeysMixin, CapturePrintMixin, App):
                          chosen)
 
     def action_show_ignored(self):
+        segment = self.controller.info_segment_id
         self.controller.show_ignored = not self.controller.show_ignored
         self.controller._sync_toc_selection()
         self.refresh_all()
+        if segment in self._passage_keys:
+            self.query_one("#passages", DataTable).move_cursor(row=self._passage_keys.index(segment))
 
     # Listening -----------------------------------------------------------------
 

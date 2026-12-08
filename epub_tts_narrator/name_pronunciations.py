@@ -638,8 +638,15 @@ def parts_for(directory, name):
     return definition["parts_of_speech"] if definition is not None else default_parts(name)
 
 
-def tagging_state(directory, source, name, parts=None):
+def _inside(item, skip):
+    """Whether a use lies in a skipped range (``{block_id: [(start, end)]}``: ignored lines)."""
+    return any(start <= item["start"] and item["end"] <= end for start, end in skip.get(item["block_id"], ()))
+
+
+def tagging_state(directory, source, name, parts=None, *, skip=None):
     """Current uses split into decided, unlabelled (pending) and unsure.
+
+    ``skip`` leaves out uses inside lines the render leaves out (``line_ignores``).
 
     A decided use carries ``use`` (whether it gets the special reading),
     ``basis`` (``user``, ``model`` or ``rule``) and its ``label`` when known.
@@ -650,6 +657,8 @@ def tagging_state(directory, source, name, parts=None):
     labels_needed = needs_labels(name, parts)
     saved = {mention_key(item): item for item in load_local(directory)["mentions"].get(name_key(name), [])}
     current = book_occurrences(source, name)
+    if skip:
+        current = [item for item in current if not _inside(item, skip)]
     decided, pending, unsure, counts = [], [], [], {}
     for item in current:
         mention = saved.get(mention_key(item))
@@ -699,17 +708,17 @@ def save_decisions(directory, source, name, decisions):
     _mutate(directory, update)
 
 
-def pending_tagging(directory, source):
+def pending_tagging(directory, source, *, skip=None):
     """Effective names whose current uses are not all decided in this book."""
     result = []
     for _, definition in sorted(effective_definitions(directory).items()):
-        state = tagging_state(directory, source, definition["name"], definition["parts_of_speech"])
+        state = tagging_state(directory, source, definition["name"], definition["parts_of_speech"], skip=skip)
         if not state["ready"]:
             result.append((definition, state))
     return result
 
 
-def render_snapshot(directory, source):
+def render_snapshot(directory, source, *, skip=None):
     """Tagged spans per block for rendering, or None when nothing is defined.
 
     Fails closed: an effective name with any undecided or unsure current use
@@ -721,7 +730,7 @@ def render_snapshot(directory, source):
         return None
     spans, blocked = {}, []
     for key, definition in sorted(definitions.items()):
-        state = tagging_state(directory, source, definition["name"], definition["parts_of_speech"])
+        state = tagging_state(directory, source, definition["name"], definition["parts_of_speech"], skip=skip)
         if not state["ready"]:
             origin = " (inherited)" if definition["inherited"] else ""
             blocked.append(f"{definition['name']}{origin}: {len(state['pending'])} untagged, {len(state['unsure'])} unsure")

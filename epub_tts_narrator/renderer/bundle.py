@@ -382,6 +382,12 @@ def make_plan(bundle, config):
     ignored = config.get(SNAPSHOT_KEY)
     if ignored is None:
         ignored = ignored_indices(bundle["directory"], bundle_document(bundle))
+    # Ignored lines (line_ignores): planned as if the book did not hold them.
+    from ..line_ignores import anchor_murmurs, kept_rows, planned as planned_line_ignores, whole_blocks
+    ignored_lines = planned_line_ignores(bundle, config)
+    # A chapter whose every passage is ignored is planned like an ignored chapter.
+    ignored = frozenset(ignored) | {index for index, item in enumerate(bundle["chapters"])
+                                    if item["rows"] and not kept_rows(item["rows"], ignored_lines)}
     from .performance_runtime import (load_render_performance, row_performance,
                                       protected_spans, bind_chunk_performance)
     # Ignored chapters make no synthesis demand: only the chapters the plan
@@ -398,10 +404,11 @@ def make_plan(bundle, config):
     from .name_pronunciation_runtime import name_pronunciation_snapshot, row_matches
     scoped = (config["_name_pronunciation_snapshot"] if "_name_pronunciation_snapshot" in config else
               name_pronunciation_snapshot(bundle, pronunciations,
-                                          ignored_blocks=ignored_block_ids(bundle, ignored)))
+                                          ignored_blocks=ignored_block_ids(bundle, ignored)
+                                          | whole_blocks(bundle, ignored_lines)))
     from .name_pronunciation_tags import named_pronunciation_snapshot, with_tagged_names
     named = (config["_tagged_name_snapshot"] if "_tagged_name_snapshot" in config else
-             named_pronunciation_snapshot(bundle, ignored=ignored))
+             named_pronunciation_snapshot(bundle, ignored=ignored, lines=ignored_lines))
     from ..character_merge import revoiced_segment_ids
     # A character merge moved these lines to another voice: their speakers are
     # part of their chunk identity, so they render again under new chunk IDs.
@@ -428,8 +435,9 @@ def make_plan(bundle, config):
         chunks = []
         split_last = {}  # group voice -> the voice of its last split piece in this chapter
         from .ensemble_plan import resolve_chapter
-        ensembles = resolve_chapter(item["rows"], cast_voices, f"chapter-{number:04d}")
-        for row in item["rows"]:
+        rows = kept_rows(item["rows"], ignored_lines)
+        ensembles = resolve_chapter(rows, cast_voices, f"chapter-{number:04d}")
+        for row in rows:
             spoken, _ = build_spoken(row)
             resolution = ensembles.get(row["id"])
             from .ensemble_plan import split_line
@@ -490,6 +498,7 @@ def make_plan(bundle, config):
                 chunks.append(chunk)
         from .murmur import plan_spans
         murmur_spans, murmur_skipped = plan_spans(item["rows"], bundle["cast"])
+        murmur_spans = anchor_murmurs(murmur_spans, item["rows"], ignored_lines)
         chapters.append({"number": number, "id": f"chapter-{number:04d}", "title": item["entry"]["title"],
                          "script_path": item["entry"]["path"], "chunks": chunks,
                          **({"murmur_spans": murmur_spans} if murmur_spans else {}),

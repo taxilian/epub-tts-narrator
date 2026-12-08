@@ -845,14 +845,15 @@ def _main(argv=None, *, in_shell=False):
             return 0
         from ..chapter_ignores import freeze as freeze_chapter_ignores
         ignored = freeze_chapter_ignores(bundle, config)
+        from ..line_ignores import freeze as freeze_line_ignores, included_bundle
+        lines = freeze_line_ignores(bundle, config)
         if args.command == "render":
             from .name_pronunciation_tags import prepare_name_pronunciations
-            prepare_name_pronunciations(bundle, config_path, ignored=ignored)
+            prepare_name_pronunciations(bundle, config_path, ignored=ignored, lines=lines)
         if args.command == "render":
             from . import accent_readiness
             from .accent_assignment import prepare_accents
-            included = (dict(bundle, chapters=[chapter for index, chapter in enumerate(bundle["chapters"])
-                                               if index not in ignored]) if ignored else bundle)
+            included = included_bundle(bundle, ignored, lines)
             accent_readiness.require_before_render(included, config)
             prepare_accents(included, config, config_path)
             from .reference_levels import review_book

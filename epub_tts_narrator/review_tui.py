@@ -22,7 +22,7 @@ from typing import Any
 
 from .analysis_directory import _completed_directory
 from .analysis_revision import related_directories, revise_directories
-from . import chapter_ignores
+from . import chapter_ignores, line_ignores
 from .renderer import playback_speed
 from .renderer.terminal import play_sample
 from .review_tui_model import (
@@ -112,6 +112,11 @@ class ReviewApp:
         # A voice whose lines alone are listed (``set_voice_filter``), else None.
         self.voice_filter: str | None = None
         self.ignored_chapters = self._load_ignored_chapters()
+        # Single passages left out of the audiobook (``line_ignores``); ``show_ignored`` lists them too.
+        self.ignored_lines, self.stale_lines = self._load_ignored_lines()
+        if self.stale_lines:
+            # Choices whose words changed: the render refuses until a person drops them (asked first).
+            self.view = "confirm_stale_lines"
         self.confirm_ignore_index: int | None = None
         self.confirm_ignore_ignored = False
         self.book_cursor = 0
@@ -182,6 +187,68 @@ class ReviewApp:
             self.notice = "Could not load ignored chapters: " + _flat(exc)
             return frozenset()
 
+    def _load_ignored_lines(self):
+        try:
+            found, stale = line_ignores.state(self.directory, self.document)
+        except (ValueError, OSError) as exc:
+            self.notice = "Could not load ignored lines: " + _flat(exc)
+            return frozenset(), []
+        if stale:
+            self.notice = (f"{len(stale)} ignored line(s) no longer match this book's words; "
+                           "the next render refuses until they are dropped.")
+        return found, stale
+
+    def line_ignored(self, segment_id=None):
+        """Whether a passage (default: the focused one) is left out of the audiobook."""
+        return (self.info_segment_id if segment_id is None else segment_id) in self.ignored_lines
+
+    def set_line_ignored(self, ignored=None):
+        """Ignore (or restore) the focused passage now (default: toggle); return whether it was saved.
+
+        Saved at once, like a chapter ignore, and kept apart from unsaved attribution edits.
+        """
+        segment_id = self.info_segment_id
+        if segment_id is None:
+            self.notice = "Choose a passage first."
+            return False
+        if ignored is None:
+            ignored = segment_id not in self.ignored_lines
+        try:
+            found, stale = line_ignores.save(
+                self.directory, self.document, ignore=[segment_id] if ignored else [],
+                restore=[] if ignored else [segment_id], expected_manifest_hash=self.canonical_manifest_hash)
+        except (ValueError, OSError) as exc:
+            self.notice = "Ignore save failed: " + _flat(exc)
+            return False
+        self.ignored_lines, self.stale_lines = found, stale
+        if ignored:
+            again = " (H shows ignored lines; i on it restores it)" if not self.show_ignored else " (i again restores it)"
+            self.notice = ("Line ignored. The next render leaves it out of the audiobook and composes its chapter "
+                           "again" + again + "; unsaved attribution edits are unchanged.")
+        else:
+            self.notice = ("Line restored. The next render reads it again and composes its chapter again; "
+                           "unsaved attribution edits are unchanged.")
+        self._keep_passage_in_range()
+        return True
+
+    def drop_stale_lines(self):
+        """Forget ignored lines whose words changed (a person agreed); return whether it was saved."""
+        count = len(self.stale_lines)
+        try:
+            found, stale = line_ignores.save(self.directory, self.document, drop_stale=True,
+                                             expected_manifest_hash=self.canonical_manifest_hash)
+        except (ValueError, OSError) as exc:
+            self.notice = "Ignore save failed: " + _flat(exc)
+            return False
+        self.ignored_lines, self.stale_lines = found, stale
+        self.notice = (f"Dropped {count} ignored line(s) whose words changed; those passages are read again. "
+                       "Ignore them again if you still want them left out.")
+        return True
+
+    def _keep_passage_in_range(self):
+        count = len(self._passage_rows())
+        self.passage_index = max(0, min(self.passage_index, count - 1))
+
     def _filtered_toc_rows(self):
         """Apply the ignore filter without touching the cached render failures."""
         document = self._effective_document()
@@ -197,6 +264,13 @@ class ReviewApp:
             rows = [row for row in rows if row["id"] not in self.ignored_chapters]
         for row in rows:
             row["ignored"] = row["id"] in self.ignored_chapters
+        if self.ignored_lines:
+            from .review_tui_model import _chapter_spans
+            lines = {index: sum(segment["id"] in self.ignored_lines for segment in segments)
+                     for index, (_, _, segments) in enumerate(_chapter_spans(document))}
+            for row in rows:
+                if lines.get(row["id"]):
+                    row["ignored_lines"] = lines[row["id"]]
         if self.voice_filter is not None:
             counts = self._voice_chapter_counts(document)
             rows = [dict(row, voice_count=counts[row["id"]]) for row in rows if counts.get(row["id"])]
@@ -277,6 +351,9 @@ class ReviewApp:
         failed_ids = set(failure["segment_ids"]) & known_ids if failure else set()
         for row in rows:
             row["failed"] = row["segment_id"] in failed_ids
+            row["ignored"] = row["segment_id"] in self.ignored_lines
+        if not self.show_ignored:
+            rows = [row for row in rows if not row["ignored"]]
         if self.voice_filter is not None:
             from .review_tui_model import segment_voices
             document = self._effective_document()
@@ -1004,6 +1081,8 @@ class ReviewApp:
             self.view = "text"
         elif field == "review":
             self._toggle_review()
+        elif field == "ignored":
+            self.set_line_ignored()
         elif field == "takes":
             self._open_takes()
         elif field in {"voices", "murmur"}:
@@ -1172,6 +1251,24 @@ class ReviewApp:
         elif key in {"n", "ESC", "q", "Q"}:
             self.view = "takes"
 
+    def _handle_confirm_stale_lines(self, key):
+        if key in {"y", "Y"}:
+            self.drop_stale_lines()
+            self.view = "toc"
+        elif key in {"n", "N", "ESC", "q", "Q"}:
+            self.view = "toc"
+
+    def toggle_show_ignored(self):
+        """Show or hide ignored chapters and lines, keeping the cursor on the same passage."""
+        current = self._current_passage_id() if self.view == "passages" else None
+        self.show_ignored = not self.show_ignored
+        self._sync_toc_selection()
+        rows = self._passage_rows()
+        ids = [row["segment_id"] for row in rows]
+        if current in ids:
+            self.passage_index = ids.index(current)
+        self._keep_passage_in_range()
+
     def _handle_confirm_ignore(self, key):
         if key in {"y", "Y"}:
             self._apply_ignore_toggle()
@@ -1328,6 +1425,9 @@ class ReviewApp:
         if self.view == "confirm_ignore":
             self._handle_confirm_ignore(key)
             return self.running
+        if self.view == "confirm_stale_lines":
+            self._handle_confirm_stale_lines(key)
+            return self.running
         if self.view == "direction":
             self._handle_direction(key)
             return self.running
@@ -1383,8 +1483,7 @@ class ReviewApp:
             elif key in {"i", "I"}:
                 self._request_ignore_toggle()
             elif key in {"h", "H"}:
-                self.show_ignored = not self.show_ignored
-                self._sync_toc_selection()
+                self.toggle_show_ignored()
             elif key in {"b", "B"}:
                 self._open_book()
             elif key in {"/", "?"}:
@@ -1410,6 +1509,15 @@ class ReviewApp:
                     self._open_sent()
             elif key in {"f", "F"}:
                 self._jump_to_failure()
+            elif key == "i":
+                segment_id = self._current_passage_id()
+                if segment_id is not None:
+                    self.info_segment_id = segment_id
+                    self.set_line_ignored()
+            elif key == "I":
+                self._request_ignore_toggle()
+            elif key in {"h", "H"}:
+                self.toggle_show_ignored()
             elif key in {"/", "?"}:
                 self._open_search(backward=key == "?")
             elif key == "n":
@@ -1438,6 +1546,8 @@ class ReviewApp:
                 self._activate_info_field("text")
             elif key in {"F4", "r"}:
                 self._toggle_review()
+            elif key == "i":
+                self.set_line_ignored()
             elif key in {"t", "T"}:
                 self._open_takes()
             elif key in {"o", "O"}:
@@ -1468,6 +1578,7 @@ class ReviewApp:
             *([("voices", self.voices_text())] if self.voices_text() else []),
             *([("murmur", self.murmur_text())] if self.murmur_text() else []),
             ("review", "Review required: " + ("yes" if attribution["review_required"] else "no")),
+            ("ignored", "Ignored: " + ("yes, left out of the audiobook" if self.line_ignored(data["id"]) else "no")),
             ("takes", "Takes: view and play rendered attempts"),
             (None, ""),
             *self._text_rows(data),
@@ -1553,6 +1664,8 @@ class ReviewApp:
             index = start + line - 3
             marker = "> " if index == self.toc_index else "  "
             prefix = "IGNORED  " if row.get("ignored") else ""
+            if row.get("ignored_lines"):
+                prefix += f"{row['ignored_lines']} line(s) ignored  "
             if row.get("failure"):
                 prefix += f"FAILED {row['failure']['error_type']}  "
             text = (f"{marker}{prefix}{row['title']}  {row['passage_count']} passages; "
@@ -1580,6 +1693,9 @@ class ReviewApp:
             badge = f"{_KIND_BADGES.get(row['kind'], '?')}{'!' if row['review_required'] else ' '}"
             screen.write(line, 0, ("> " if selected else "  ") + badge + " ", _selected(selected))
             x = 5
+            if row.get("ignored"):
+                screen.write(line, x, "[ignored] ", _selected(selected))
+                x += len("[ignored] ")
             if row.get("failed"):
                 screen.write(line, x, "[failed] ", _selected(selected))
                 x += len("[failed] ")
@@ -1595,7 +1711,9 @@ class ReviewApp:
             # A small mark on a passage whose words a person corrected (it lists the corrected words).
             self._write_marked(screen, line, x, "  " + ("✎ " if row.get("corrected") else "") + _flat(row["text"]),
                                selected)
-        self._footer(screen, "Enter info  X text  O sent  /? search  n/N  F failed  Esc back  S save  Q quit")
+        if not rows and self.ignored_lines and not self.show_ignored:
+            screen.write(3, 0, "Every passage here is ignored. Press H to show them and restore any.", 0)
+        self._footer(screen, "Enter info  X text  i ignore  H ignored  /? search  F failed  Esc back  Q quit")
 
     def _draw_info(self, screen):
         height, _ = screen.size()
@@ -1610,7 +1728,7 @@ class ReviewApp:
             index = self.info_scroll + line - 3
             marker = "> " if index == self.info_cursor and field else "  "
             self._write_marked(screen, line, 0, marker + _flat(text), index == self.info_cursor and field is not None)
-        self._footer(screen, "Enter edit/action  P play  T takes  O sent  F2 speaker  F3 direction  X text  F4/R review  "
+        self._footer(screen, "Enter edit/action  P play  T takes  O sent  F2 speaker  F3 direction  X text  F4/R review  i ignore  "
                      + self._speed_help() + "  Esc back  S save")
 
     def _draw_takes(self, screen):
@@ -1657,6 +1775,14 @@ class ReviewApp:
         screen.write(3, 0, f"{action} chapter {number}?", None)
         screen.write(4, 0, "Saves now. Applies to the next render and assemble.", None)
         self._footer(screen, "Y confirm  N/Esc cancel")
+
+    def _draw_confirm_stale_lines(self, screen):
+        count = len(self.stale_lines)
+        self._header(screen, "Ignored lines that changed")
+        screen.write(3, 0, f"{count} ignored line(s) no longer match this book's words (their paragraphs changed).", None)
+        screen.write(4, 0, "The next render refuses until they are dropped. Drop them now?", None)
+        screen.write(5, 0, "Dropped lines are read again; ignore them again if you still want them left out.", None)
+        self._footer(screen, "Y drop  N/Esc keep (render stays blocked)")
 
     def _draw_speaker(self, screen):
         height, _ = screen.size()
@@ -1757,6 +1883,8 @@ class ReviewApp:
             self._draw_confirm_take(screen)
         elif self.view == "confirm_ignore":
             self._draw_confirm_ignore(screen)
+        elif self.view == "confirm_stale_lines":
+            self._draw_confirm_stale_lines(screen)
         elif self.view == "speaker":
             self._draw_speaker(screen)
         elif self.view == "direction":

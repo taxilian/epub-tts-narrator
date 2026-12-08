@@ -2014,6 +2014,13 @@ def _preflight(bundle, config, *, chapters_only=False, multi_speaker=True,
             freeze_chapter_ignores(bundle, config)
         except ValueError as exc:
             raise RenderBlocked(str(exc)) from exc
+    from ..line_ignores import SNAPSHOT_KEY as LINES_KEY, freeze as freeze_line_ignores, whole_blocks
+    if LINES_KEY not in config:
+        # Ignored lines are frozen the same way (line_ignores); a stale choice refuses the render.
+        try:
+            freeze_line_ignores(bundle, config)
+        except ValueError as exc:
+            raise RenderBlocked(str(exc)) from exc
     from .pronunciation_runtime import confirmed_pronunciations
     # Every explicit invocation reloads current choices. Recovery within this
     # invocation uses this private snapshot, including remote resubmissions.
@@ -2023,10 +2030,11 @@ def _preflight(bundle, config, *, chapters_only=False, multi_speaker=True,
     from .bundle import ignored_block_ids
     config["_name_pronunciation_snapshot"] = name_pronunciation_snapshot(
         bundle, config["_pronunciation_snapshot"],
-        ignored_blocks=ignored_block_ids(bundle, config[SNAPSHOT_KEY]))
+        ignored_blocks=ignored_block_ids(bundle, config[SNAPSHOT_KEY]) | whole_blocks(bundle, config[LINES_KEY]))
     from .name_pronunciation_tags import named_pronunciation_snapshot
     try:
-        config["_tagged_name_snapshot"] = named_pronunciation_snapshot(bundle, ignored=config[SNAPSHOT_KEY])
+        config["_tagged_name_snapshot"] = named_pronunciation_snapshot(bundle, ignored=config[SNAPSHOT_KEY],
+                                                                       lines=config[LINES_KEY])
     except ValueError as exc:
         raise RenderBlocked(str(exc)) from exc
     from .speech_traits import accent_cues, speech_trait_overrides
