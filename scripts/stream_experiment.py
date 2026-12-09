@@ -52,6 +52,7 @@ import os
 from pathlib import Path
 import re
 import sys
+from urllib.parse import quote
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -303,7 +304,7 @@ def write_index(root, plan):
     root = Path(root)
 
     def rel(path):
-        return html.escape(os.path.relpath(Path(path).resolve(), root.resolve()))
+        return html.escape(quote(os.path.relpath(Path(path).resolve(), root.resolve())))
 
     def player(path):
         return f'<audio controls preload="none" src="{rel(path)}"></audio>'
@@ -315,6 +316,13 @@ def write_index(root, plan):
     accent = (("clear", "clear"), ("faint", "faint"), ("other", "another accent"), ("no", "none"))
     seam = (("heard", "join heard"), ("maybe", "maybe"), ("none", "no join"))
     parts = [f"<h1>{html.escape(plan['name'])}: {html.escape(plan['chapter'])}, {len(plan['lines'])} lines</h1>"]
+    if plan.get("restarts"):
+        parts.append("<h2>Restart points: can you hear a join about 12 seconds in? (two versions of each, order hidden)</h2><ol>")
+        for restart in plan["restarts"]:
+            for label, path in (("X", restart["first"]), ("Y", restart["second"])):
+                marks = buttons(f"seam|{restart['key']}|{label}", seam)
+                parts.append(f"<li>{label} {player(path)} {marks}</li>")
+        parts.append("</ol>")
     for arm in plan["arms"]:
         result = plan["results"][arm]
         parts.append(f"<h2>{html.escape(LABELS[arm])}</h2><p>The whole run: {player(result['joined'])}</p><ol>")
@@ -322,13 +330,6 @@ def write_index(root, plan):
             start = " <b>(new stream)</b>" if line["new_stream"] else ""
             marks = buttons(f"{arm}|{line['key']}", accent)
             parts.append(f"<li>{player(line['audio'])}{start} {marks}</li>")
-        parts.append("</ol>")
-    if plan.get("restarts"):
-        parts.append("<h2>Restart points: is there a join just before the second half?</h2><ol>")
-        for restart in plan["restarts"]:
-            for label, path in (("X", restart["first"]), ("Y", restart["second"])):
-                marks = buttons(f"seam|{restart['key']}|{label}", seam)
-                parts.append(f"<li>{label} {player(path)} {marks}</li>")
         parts.append("</ol>")
     store = f"stream-marks:{plan['run_id']}"
     script = """
