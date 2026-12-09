@@ -26,6 +26,13 @@ every variant and on every worker, so only the variant differs:
 ``plain-history``    the same with ``--plain-take`` segments (takes without the accent)
 ``accented-history`` the book's line with ``--accented-take`` segments as its only
                      history (only when given): does a heard accent carry over?
+``first-take-only``  the book's history without its latest turn: only the chapter's
+                     first take of the voice (the pinned one)
+``sample-history``   one of the voice's own reference clips (``--sample-clip``, the
+                     first by default) as the only history turn, its text opened by
+                     the accent tag: does a long known-good example hold the accent?
+``sample-then-latest`` that clip in place of the pinned first turn, the book's
+                     latest turn kept
 ``other-reference``  no history; ``--reference-voice``'s recording instead of the
                      voice's own (only when given)
 
@@ -69,7 +76,8 @@ from epub_tts_narrator.renderer.common import digest, file_hash, read_json, writ
 
 VERSION = 1
 VARIANTS = ("as-rendered", "batched", "no-history", "accent-last", "accent-only", "one-bracket", "strong-accent",
-            "strong-only", "strong-card", "engine-sampling", "card-sampling", "accented-history", "plain-history", "other-reference")
+            "strong-only", "strong-card", "engine-sampling", "card-sampling", "accented-history", "plain-history", "other-reference",
+            "first-take-only", "sample-history", "sample-then-latest")
 OPTIONAL = {"accented-history": "accented_take", "plain-history": "plain_take", "other-reference": "reference_voice"}
 LABELS = {
     "as-rendered": "As the book sent it (history included)",
@@ -86,6 +94,9 @@ LABELS = {
     "accented-history": "Accented takes as history",
     "plain-history": "Unaccented takes as history",
     "other-reference": "No history, other reference",
+    "first-take-only": "Only the chapter's first take as history",
+    "sample-history": "A reference clip as history",
+    "sample-then-latest": "A reference clip, then the latest take, as history",
 }
 SPEAKER = re.compile(r"^(\s*<\|speaker:[0-9]+\|>\s*)")
 LEADING_TAGS = re.compile(r"^((?:\[[^\[\]]*\])+)\s*")
@@ -211,9 +222,110 @@ def book_audio(clip, record):
     return str(stored) if stored.is_file() else None
 
 
+# ---------------------------------------------------------------- a reference clip as history
+
+def reference_clips(record):
+    """``(text, first sample, end sample)`` of each clip in a voice's reference recording.
+
+    A joined reference (``reference_clips`` in its creation record) is its
+    clips with ``reference_clip_pause_seconds`` of exact digital silence
+    between them (``renderer/reference_clips.join_wavs``): it is cut at those
+    runs of zero samples. A single-clip reference is one clip."""
+    import wave
+    import numpy as np
+    creation = record.get("creation") or {}
+    clips = creation.get("reference_clips") or []
+    with wave.open(str(record["reference_audio"]), "rb") as source:
+        if source.getsampwidth() != 2 or source.getnchannels() != 1:
+            raise ValueError("Only 16-bit mono reference recordings can be cut into clips")
+        rate, samples = source.getframerate(), np.frombuffer(source.readframes(source.getnframes()), dtype="<i2")
+    if len(clips) < 2:
+        return [(record["reference_text"], 0, len(samples))], rate
+    minimum = round(rate * float(creation.get("reference_clip_pause_seconds", 0.5)))
+    zero = np.concatenate(([False], samples == 0, [False])).astype(np.int8)
+    edges = np.flatnonzero(np.diff(zero))
+    gaps = [(int(start), int(end)) for start, end in zip(edges[0::2], edges[1::2])
+            if end - start >= minimum and start > 0 and end < len(samples)]
+    if len(gaps) != len(clips) - 1:
+        raise ValueError(f"The reference recording should join {len(clips)} clips with silence, "
+                         f"but {len(gaps)} joining pauses were found")
+    bounds = [0, *[edge for gap in gaps for edge in gap], len(samples)]
+    return [(clip["reference_text"], bounds[2 * index], bounds[2 * index + 1])
+            for index, clip in enumerate(clips)], rate
+
+
+def sample_clip(record, number, root, name, checkpoint, *, may_encode, encode=True):
+    """Reference clip ``number`` (from 1) as a history turn: ``{"text", "codes", "audio", "seconds"}``.
+
+    Its codes come from the Drama 3 codec, as the engine encodes every
+    reference; they are kept under ``root/sample-clips``. ``may_encode()``
+    says whether the codec may be loaded now (no Drama 3 model running).
+    With ``encode=False`` (a dry run, a page rewrite) a clip not encoded yet
+    has ``codes`` None and nothing is written."""
+    import wave
+    clips, rate = reference_clips(record)
+    if not 1 <= number <= len(clips):
+        raise ValueError(f"The reference recording has {len(clips)} clip(s); --sample-clip {number} is not one")
+    text, start, end = clips[number - 1]
+    folder = Path(root) / "sample-clips"
+    audio = folder / descriptive_audio_filename(f"reference-clip-{number}-as-history", name, suffix=".wav")
+    saved = folder / f"reference-clip-{number}.codes.json"
+    identity = {"reference_sha256": record["reference_sha256"], "clip": number, "start": start, "end": end}
+    if saved.is_file() and audio.is_file():
+        record_codes = read_json(saved)
+        if {key: record_codes.get(key) for key in identity} == identity and record_codes.get("audio_sha256") == file_hash(audio):
+            return {"text": text, "codes": record_codes["codes"], "audio": str(audio), "seconds": (end - start) / rate}
+    if not encode:
+        return {"text": text, "codes": None, "audio": None, "seconds": (end - start) / rate}
+    if not may_encode():
+        raise ValueError("Encoding a reference clip loads the Drama 3 codec, and a Drama 3 model is running: "
+                         "stop it first (audiobook-render local-server stop), one model at a time")
+    with wave.open(str(record["reference_audio"]), "rb") as source:
+        width = source.getsampwidth()
+        source.setpos(start)
+        frames = source.readframes(end - start)
+    folder.mkdir(parents=True, exist_ok=True)
+    with wave.open(str(audio), "wb") as target:
+        target.setnchannels(1)
+        target.setsampwidth(width)
+        target.setframerate(rate)
+        target.writeframes(frames)
+    codes = encode_audio(audio, checkpoint)
+    write_json(saved, {**identity, "audio_sha256": file_hash(audio), "codes": codes})
+    return {"text": text, "codes": codes, "audio": str(audio), "seconds": (end - start) / rate}
+
+
+def encode_audio(path, checkpoint):
+    """Drama 3 codec codes ``[codebook][frame]`` of a recording, as the engine encodes a reference."""
+    import gc
+    import mlx.core as mx
+    import soundfile
+    from drama3_mlx.codec import FishCodec
+    checkpoint = Path(checkpoint)
+    codec_path = next((path for path in (checkpoint / "codec.safetensors", checkpoint / "codec.pth") if path.is_file()), None)
+    if codec_path is None:
+        raise ValueError(f"No Drama 3 codec in {checkpoint}")
+    audio, rate = soundfile.read(str(path), dtype="float32")
+    codec = FishCodec(codec_path)
+    try:
+        return [[int(value) for value in row] for row in codec.encode(audio, rate).tolist()]
+    finally:
+        del codec
+        gc.collect()
+        mx.clear_cache()
+
+
+def sample_turns(clip):
+    """``turn(line)``: the clip as one history turn, spoken by the line's speaker, opened by its accent tag."""
+    def turn(item):
+        prefix, _tags, _rest = split_text(item["text"])
+        return join_text(prefix, [item["accent"]] if item["accent"] else [], clip["text"]), clip["codes"]
+    return turn
+
+
 # ---------------------------------------------------------------- the requests
 
-def requests(lines, variants, *, accented_history=None, plain_history=None, engine_sampling=None):
+def requests(lines, variants, *, accented_history=None, plain_history=None, engine_sampling=None, sample_turn=None):
     """Every ``(variant, line number, text, history, sampling, reference key)`` to render."""
     result = []
     for number, item in enumerate(lines, 1):
@@ -226,6 +338,15 @@ def requests(lines, variants, *, accented_history=None, plain_history=None, engi
                 history = accented_history or []
             elif variant == "plain-history":
                 history = plain_history or []
+            elif variant == "first-take-only":
+                history = item["history"][:1]
+            elif variant in ("sample-history", "sample-then-latest"):
+                turn = sample_turn(item) if sample_turn else None
+                history = [turn] if turn else []
+                if variant == "sample-then-latest" and len(item["history"]) > 1:
+                    history = [*history, item["history"][-1]]
+                elif variant == "sample-then-latest":
+                    history = [*history, *item["history"]]
             elif variant == "engine-sampling":
                 sampling = engine_sampling or {}
             elif variant == "card-sampling":
@@ -355,6 +476,11 @@ def write_index(root, plan, plan_requests, workers, seeds):
              "and shuffle the rows</label></p><h2>Tally (clear · faint · another accent · none, of marked)</h2>"
              "<table id='tally'></table><p id='unsorted'></p>"
              "<p><button id='copy'>Copy the tally</button> <button id='clear'>Clear all marks</button></p>"]
+    if plan.get("sample_clip"):
+        clip = plan["sample_clip"]
+        parts.append(f"<p>Reference clip {clip['number']} ({clip['seconds']} s), heard as history by the "
+                     f"reference-clip variants: <audio controls preload='none' "
+                     f"src='{escape(relative(clip['audio'], root))}'></audio></p>")
     by_line = {}
     for request in plan_requests:
         by_line.setdefault(request["number"], []).append(request)
@@ -569,6 +695,11 @@ def run(args):
                           read_json(_own_codes(by_segment[segment]))["codes"]))
         return turns
 
+    clip = None
+    if {"sample-history", "sample-then-latest"} & set(variants):
+        from epub_tts_narrator.renderer.auto_serve import server_absent
+        clip = sample_clip(own, args.sample_clip, root, name, config["engine"]["checkpoint"],
+                           may_encode=lambda: server_absent(config), encode=not (args.dry_run or args.page_only))
     accented = history_of(args.accented_take) if "accented-history" in variants else None
     plain = history_of(args.plain_take) if "plain-history" in variants else None
     if "other-reference" in variants:
@@ -578,7 +709,9 @@ def run(args):
         references["other"] = reference_of(other)
     engine_sampling = {key: config["engine"].get(key, SAMPLING_DEFAULTS[key]) for key in ("temperature", "top_p", "top_k")}
     plan_requests = requests(lines, variants, accented_history=accented, plain_history=plain,
-                             engine_sampling=engine_sampling)
+                             engine_sampling=engine_sampling, sample_turn=sample_turns(clip) if clip else None)
+    clip_note = ({"number": args.sample_clip, "audio": clip["audio"], "seconds": round(clip["seconds"], 2)}
+                 if clip else None)
     differing = [item["segment"] for item in lines
                  if (read_json(Path(item["clip"]) / "accepted.json").get("request") or {})
                  .get("synthesis_identity", {}).get("voice", {}).get("reference_sha256")
@@ -594,6 +727,8 @@ def run(args):
         # Older plans did not keep the takes each line heard: the lines just chosen again have them.
         heard = {item["segment"]: item["heard"] for item in lines}
         plan["lines"] = [{**item, "heard": item.get("heard") or heard.get(item["segment"], [])} for item in plan["lines"]]
+        if clip_note and clip_note["audio"]:
+            plan["sample_clip"] = clip_note
         write_json(root / "plan.json", plan)
         print(f"Open {write_index(root, plan, plan_requests, list(args.workers), args.seeds)}")
         return 0
@@ -608,7 +743,7 @@ def run(args):
     root.mkdir(parents=True, exist_ok=True)
     plan = {"format": "accent-experiment", "version": VERSION, "book": str(Path(args.book).resolve()),
             "voice_id": voice_id, "name": name, "run": args.run, "variants": variants, "workers": list(args.workers),
-            "seeds": args.seeds,
+            "seeds": args.seeds, **({"sample_clip": clip_note} if clip_note else {}),
             "lines": [{key: value for key, value in item.items() if key != "history"} | {"history_turns": len(item["history"])}
                       for item in lines]}
     write_json(root / "plan.json", plan)
@@ -650,6 +785,8 @@ def main(argv=None):
     run_parser.add_argument("--plain-take", nargs="+", default=[], metavar="SEGMENT",
                             help="segments whose takes clearly lack the accent, used as history")
     run_parser.add_argument("--reference-voice", help="another voice ID whose recording to try")
+    run_parser.add_argument("--sample-clip", type=int, default=1, metavar="N",
+                            help="which of the voice's reference clips the sample-history variants hear (default: 1)")
     run_parser.add_argument("--output", help="output directory")
     run_parser.add_argument("--run", help="name of a follow-up run: its own folder and its own marks in the browser")
     run_parser.add_argument("--dry-run", action="store_true", help="list lines and variant texts; load no model")

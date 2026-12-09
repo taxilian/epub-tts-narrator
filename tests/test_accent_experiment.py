@@ -74,6 +74,60 @@ class Requests(unittest.TestCase):
         self.assertEqual(by_variant["accent-last"]["sampling"], {"temperature": 0.95, "top_p": 0.8})
 
 
+    def test_history_variants_drop_the_latest_turn_or_hear_a_reference_clip(self):
+        first = ("<|speaker:0|> [Scandinavian accent] First.", [[1], [2]])
+        latest = ("<|speaker:0|> [Scandinavian accent][quiet] Latest.", [[3], [4]])
+        two = dict(line(1), history=[first, latest])
+        one = dict(line(2), history=[first])
+        none = dict(line(3), history=[])
+        turn = experiment.sample_turns({"text": "A clip of the voice.", "codes": [[9], [9]]})
+        built = experiment.requests([two, one, none], ["first-take-only", "sample-history", "sample-then-latest"],
+                                    sample_turn=turn)
+        got = {(request["variant"], request["number"]): [text for text, _codes in request["history"]]
+               for request in built}
+        clip = "<|speaker:0|> [Scandinavian accent] A clip of the voice."
+        self.assertEqual(got[("first-take-only", 1)], [first[0]])
+        self.assertEqual(got[("first-take-only", 3)], [])
+        self.assertEqual(got[("sample-history", 1)], [clip])
+        self.assertEqual(got[("sample-then-latest", 1)], [clip, latest[0]])
+        self.assertEqual(got[("sample-then-latest", 2)], [clip, first[0]])
+        self.assertEqual(got[("sample-then-latest", 3)], [clip])
+        self.assertTrue(all(request["text"] == TEXT for request in built))
+
+
+class ReferenceClips(unittest.TestCase):
+    def test_a_joined_reference_is_cut_at_its_runs_of_exact_silence(self):
+        import wave
+        from array import array
+        from epub_tts_narrator.renderer.reference_clips import join_wavs
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            paths = []
+            for index, length in enumerate((300, 500, 200)):
+                # Short quiet stretches (exact zeros shorter than the pause) stay inside a clip.
+                samples = array("h", [((n % 7) + 1) * (index + 1) if n % 50 else 0 for n in range(length)])
+                path = folder / f"fixture-clip-{index}.wav"
+                with wave.open(str(path), "wb") as target:
+                    target.setnchannels(1); target.setsampwidth(2); target.setframerate(1000)
+                    target.writeframes(samples.tobytes())
+                paths.append(path)
+            joined = join_wavs(paths, folder / "fixture-joined-reference.wav", pause_seconds=0.05)
+            record = {"reference_audio": str(joined), "reference_text": "One. Two. Three.",
+                      "creation": {"reference_clip_pause_seconds": 0.05,
+                                   "reference_clips": [{"reference_text": "One."}, {"reference_text": "Two."},
+                                                       {"reference_text": "Three."}]}}
+            clips, rate = experiment.reference_clips(record)
+            self.assertEqual(rate, 1000)
+            self.assertEqual([text for text, _start, _end in clips], ["One.", "Two.", "Three."])
+            # The later clips open with a zero sample, which joins the pause before them.
+            self.assertEqual([end - start for _text, start, end in clips], [300, 500 - 1, 200 - 1])
+            single = dict(record, creation={})
+            self.assertEqual(experiment.reference_clips(single)[0], [("One. Two. Three.", 0, 1100)])
+            with self.assertRaisesRegex(ValueError, "4 clips"):
+                experiment.reference_clips(dict(record, creation=dict(
+                    record["creation"], reference_clips=record["creation"]["reference_clips"] + [{"reference_text": "Four."}])))
+
+
 class HeardTakes(unittest.TestCase):
     def test_a_heard_take_is_the_one_heard_only_while_its_codes_are_still_the_accepted_ones(self):
         from epub_tts_narrator.renderer.common import write_json
