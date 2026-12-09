@@ -75,7 +75,7 @@ LABELS = {
 }
 CHECKED = {"best", "best-split", "best-restart"}
 RESTARTING = {"split-at", "best-restart"}
-ATTEMPTS = 5
+ATTEMPTS = 3
 # Pauses between takes in the joined run: after a paragraph, and inside one.
 PARAGRAPH_PAUSE, LINE_PAUSE = 0.6, 0.25
 # A restart excerpt: this long before the restarted line and into it.
@@ -141,6 +141,7 @@ def run_arm(arm, lines, *, render, score, candidates, gate, split_at=frozenset()
             stream = []
         stream.append(take)
         chosen.append({"key": item["key"], "audio": take["audio"], "new_stream": new_stream,
+                       **({"history_dropped": True} if take.get("history_dropped") else {}),
                        "history_turns": len(heard) if not take["fresh"] else 0, **entry})
     return chosen
 
@@ -428,7 +429,15 @@ def run(args):
         seed = (seed_base + index * 1000 + candidate * 100 + (50 if fresh else 0)) % 2**32
         print(f"  {item['key']} candidate {candidate + 1}{' fresh' if fresh else ''}, {len(heard)} history turns",
               flush=True)
-        return {**render_take(engine, root, name, item, heard, seed=seed, reference=reference), "fresh": fresh}
+        try:
+            return {**render_take(engine, root, name, item, heard, seed=seed, reference=reference), "fresh": fresh}
+        except RuntimeError:
+            if not heard:
+                raise
+            # As a render's history-echo ladder ends: the line taken without history.
+            print(f"  {item['key']} candidate {candidate + 1}: no take with history; taken without it", flush=True)
+            return {**render_take(engine, root, name, item, [], seed=seed, reference=reference), "fresh": fresh,
+                    "history_dropped": True}
 
     gate = {"match": args.gate_match, "foreign": args.gate_foreign}
     results = {}
