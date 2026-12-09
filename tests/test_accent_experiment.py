@@ -94,6 +94,15 @@ class Requests(unittest.TestCase):
         self.assertEqual(got[("sample-then-latest", 3)], [clip])
         self.assertTrue(all(request["text"] == TEXT for request in built))
 
+    def test_a_trusted_take_replaces_the_latest_turn_and_keeps_the_pinned_one(self):
+        first = ("<|speaker:0|> [Scandinavian accent] First.", [[1], [2]])
+        latest = ("<|speaker:0|> [Scandinavian accent][quiet] Latest.", [[3], [4]])
+        trusted = ("<|speaker:0|> [Scandinavian accent] Trusted.", [[5], [6]])
+        lines = [dict(line(1), history=[first, latest]), dict(line(2), history=[first]), dict(line(3), history=[])]
+        built = experiment.requests(lines, ["trusted-latest"], accented_history=[trusted])
+        got = {request["number"]: [text for text, _codes in request["history"]] for request in built}
+        self.assertEqual(got, {1: [first[0], trusted[0]], 2: [trusted[0]], 3: [trusted[0]]})
+
 
 class ReferenceClips(unittest.TestCase):
     def test_a_joined_reference_is_cut_at_its_runs_of_exact_silence(self):

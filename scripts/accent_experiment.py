@@ -33,6 +33,9 @@ every variant and on every worker, so only the variant differs:
                      the accent tag: does a long known-good example hold the accent?
 ``sample-then-latest`` that clip in place of the pinned first turn, the book's
                      latest turn kept
+``trusted-latest``   the book's history with ``--accented-take`` segments in place of its
+                     latest turn (the pinned first turn kept when there were two): what a
+                     retry that restarts from a trusted take would hear
 ``other-reference``  no history; ``--reference-voice``'s recording instead of the
                      voice's own (only when given)
 
@@ -77,8 +80,9 @@ from epub_tts_narrator.renderer.common import digest, file_hash, read_json, writ
 VERSION = 1
 VARIANTS = ("as-rendered", "batched", "no-history", "accent-last", "accent-only", "one-bracket", "strong-accent",
             "strong-only", "strong-card", "engine-sampling", "card-sampling", "accented-history", "plain-history", "other-reference",
-            "first-take-only", "sample-history", "sample-then-latest")
-OPTIONAL = {"accented-history": "accented_take", "plain-history": "plain_take", "other-reference": "reference_voice"}
+            "first-take-only", "sample-history", "sample-then-latest", "trusted-latest")
+OPTIONAL = {"accented-history": "accented_take", "plain-history": "plain_take", "other-reference": "reference_voice",
+            "trusted-latest": "accented_take"}
 LABELS = {
     "as-rendered": "As the book sent it (history included)",
     "batched": "As sent, decoded together",
@@ -97,6 +101,7 @@ LABELS = {
     "first-take-only": "Only the chapter's first take as history",
     "sample-history": "A reference clip as history",
     "sample-then-latest": "A reference clip, then the latest take, as history",
+    "trusted-latest": "The chapter's first take, then a trusted take in place of the latest",
 }
 SPEAKER = re.compile(r"^(\s*<\|speaker:[0-9]+\|>\s*)")
 LEADING_TAGS = re.compile(r"^((?:\[[^\[\]]*\])+)\s*")
@@ -338,6 +343,9 @@ def requests(lines, variants, *, accented_history=None, plain_history=None, engi
                 history = accented_history or []
             elif variant == "plain-history":
                 history = plain_history or []
+            elif variant == "trusted-latest":
+                pinned = item["history"][:1] if len(item["history"]) > 1 else []
+                history = [*pinned, *(accented_history or [])]
             elif variant == "first-take-only":
                 history = item["history"][:1]
             elif variant in ("sample-history", "sample-then-latest"):
@@ -700,7 +708,7 @@ def run(args):
         from epub_tts_narrator.renderer.auto_serve import server_absent
         clip = sample_clip(own, args.sample_clip, root, name, config["engine"]["checkpoint"],
                            may_encode=lambda: server_absent(config), encode=not (args.dry_run or args.page_only))
-    accented = history_of(args.accented_take) if "accented-history" in variants else None
+    accented = history_of(args.accented_take) if {"accented-history", "trusted-latest"} & set(variants) else None
     plain = history_of(args.plain_take) if "plain-history" in variants else None
     if "other-reference" in variants:
         other = store.load(args.reference_voice)
