@@ -75,7 +75,7 @@ LABELS = {
 }
 CHECKED = {"best", "best-split", "best-restart"}
 RESTARTING = {"split-at", "best-restart"}
-ATTEMPTS = 2
+ATTEMPTS = 5
 # Pauses between takes in the joined run: after a paragraph, and inside one.
 PARAGRAPH_PAUSE, LINE_PAUSE = 0.6, 0.25
 # A restart excerpt: this long before the restarted line and into it.
@@ -263,7 +263,7 @@ def render_take(engine, root, name, item, heard, *, seed, reference):
     else:
         raise RuntimeError(f"{item['key']} seed {seed}: no take after {ATTEMPTS} attempts: {'; '.join(failures)}")
     write_json(codes_path, {"codes": metadata["codes"], "codebook_size": metadata.get("codebook_size")})
-    record = {"binding_sha256": key, "audio_sha256": file_hash(output), "seed": (seed + attempt) % 2**32,
+    record = {"binding_sha256": key, "audio_sha256": file_hash(output), "seed": (seed + attempt) % 2**32, "failed_attempts": attempt,
               "text": metadata.get("synthesis_text") or item["text"], "history_turns": len(heard),
               "duration_seconds": metadata.get("duration_seconds"), "finish_reason": metadata.get("finish_reason")}
     write_json(record_path, record)
