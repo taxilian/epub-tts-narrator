@@ -273,7 +273,12 @@ def render_take(engine, root, name, item, heard, *, seed, reference):
 class Checker:
     """The local accent check against the voice's own reference, features cached in the output folder."""
 
-    def __init__(self, root, record):
+    def __init__(self, root, record, *, device="cpu"):
+        if device == "cpu":
+            # Whisper's language detection on the GPU waited forever beside a
+            # running Drama 3 server (2026-12-09); on the CPU it takes seconds.
+            import mlx.core as mx
+            mx.set_default_device(mx.cpu)
         from accent_check import FeatureCache, Models, load_audio, reference_windows
         from accent_experiment import reference_clips
         self.models, self.load_audio = Models(), load_audio
@@ -414,7 +419,7 @@ def run(args):
     if record is None:
         raise ValueError(f"{name} has no selected voice recording")
     reference = reference_of(record)
-    checker = Checker(root, record) if CHECKED & set(arms) else None
+    checker = Checker(root, record, device=args.check_on) if CHECKED & set(arms) else None
     engines = worker_engines(config, [args.worker])
     engine = engines[args.worker]
     seed_base = config["render"]["seed"]
@@ -478,6 +483,8 @@ def main(argv=None):
     parser.add_argument("--split-at", nargs="+", metavar="SEGMENT", help="lines where the split-at arm restarts")
     parser.add_argument("--gate-match", type=float, default=0.5)
     parser.add_argument("--gate-foreign", type=float, default=0.5)
+    parser.add_argument("--check-on", choices=("cpu", "gpu"), default="cpu",
+                        help="where the accent check's Whisper runs (default cpu: on the GPU it can wait forever beside Drama 3)")
     parser.add_argument("--worker", default="local", help="'local' or a [[render_pool.workers]] name")
     parser.add_argument("--run", default="streams", help="name of this run: its own folder and marks")
     parser.add_argument("--config", default=None)
