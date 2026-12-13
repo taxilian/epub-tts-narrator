@@ -341,8 +341,70 @@ def designed_description(store, profile):
     return requested if isinstance(requested, str) and requested else profile.get("description", "")
 
 
-def accent_cues(bundle, config, *, store=None):
-    """Every voice's accent cue for a render.
+def accent_decisions(bundle, config, *, current=True, earlier_only=False, origins=False):
+    """Every decided accent, in the one precedence every reader uses: {voice_id: {"accent", "source", "origin"}}.
+
+    ``source``: ``"chosen"`` (a person's cue, ``voice-accents.json`` nearest
+    book first; ``""`` = no cue), else ``"traits"`` (an accent named in vocal
+    traits a person set, ``trait_accent``), else ``"assigned"`` (this book's
+    accent assignment) or ``"inherited"`` (an earlier book's); ``""`` = the
+    model gave none. ``current`` leaves out assignments made with other
+    character notes than the voice has now (``assigned_accents``);
+    ``earlier_only`` leaves out this book's own assignments (being redone).
+    With ``origins`` an assignment carries the origin group it was made in
+    (``accent_assignment.read_groups``, that book's, nearest first for an
+    inherited one); else ``"origin"`` is ``""``. A voice nobody decided is
+    absent (``accent_sources`` then follows its base voice or its
+    description). Readiness (``accent_readiness.undecided``), the request's
+    fixed accents (``accent_assignment._fixed``), the accent review's kept
+    rows (``AccentPlanner._locked``) and the cues all read this.
+    """
+    from .accent_assignment import assigned_accents, parent_bundles, read_groups
+    decisions = {voice_id: {"accent": cue, "source": "chosen", "origin": ""}
+                 for voice_id, cue in accent_overrides(bundle, config, include_cleared=True).items()}
+    for voice_id, traits in speech_trait_overrides(bundle, config).items():
+        accent = trait_accent(traits, _book_terms(bundle)) if traits else ""
+        if accent and voice_id not in decisions:
+            decisions[voice_id] = {"accent": accent, "source": "traits", "origin": ""}
+    own = assigned_accents(bundle, config, own=True, current=False)
+    groups = {}
+
+    def origin(voice_id, books):
+        for directory, book_id in books:
+            if directory not in groups:
+                groups[directory] = {}
+                for group in read_groups(directory, book_id):
+                    for member in group["voice_ids"]:
+                        groups[directory].setdefault(member, group["origin"])
+            if voice_id in groups[directory]:
+                return groups[directory][voice_id]
+        return ""
+    earlier = None
+    for voice_id, cue in assigned_accents(bundle, config, current=current).items():
+        mine = voice_id in own
+        if voice_id in decisions or (mine and earlier_only):
+            continue
+        where = ""
+        if origins:
+            if mine:
+                where = origin(voice_id, [(bundle["directory"], bundle["source"]["book"]["id"])])
+            else:
+                if earlier is None:
+                    from .book_context import resolve_book_config
+                    earlier = [(book["directory"], book["source"]["book"]["id"])
+                               for book in parent_bundles(resolve_book_config(bundle, config))]
+                where = origin(voice_id, earlier)
+        decisions[voice_id] = {"accent": cue, "source": "assigned" if mine else "inherited", "origin": where}
+    return decisions
+
+
+def accent_sources(bundle, config, *, store=None):
+    """Every voice's accent cue for a render and where it came from: {voice_id: {"accent", "source", "origin"}}.
+
+    Voices without a cue are absent; ``accent_cues`` gives the cues alone.
+    ``source`` is a decision's (``accent_decisions``) or ``"description"``; a
+    voice taking another voice's cue (derived, linked or pool) has that
+    voice's entry plus ``"follows"``: the voice it follows.
 
     A person's choice (``voice-accents.json``, nearest book first; an empty
     choice means no cue) wins, then an accent named in vocal traits a person
@@ -359,33 +421,29 @@ def accent_cues(bundle, config, *, store=None):
     (``voice_bindings.linked_voices``, such as a point-of-view narrator's)
     without its own choice keeps its character's cue.
     """
-    from .accent_assignment import assigned_accents
-    chosen = accent_overrides(bundle, config, include_cleared=True)
-    chosen_traits = speech_trait_overrides(bundle, config)
-    assigned = assigned_accents(bundle, config, current=False)
+    decisions = accent_decisions(bundle, config, current=False)
     if store is None and (config.get("voices") or {}).get("directory"):
         from .book_context import voice_store
         store = voice_store(bundle, config)
     # Without a voice directory there are no saved recordings: descriptions are the profiles'.
     from .voice_bindings import linked_voices
     linked = linked_voices(bundle["cast"])
-    cues = {}
+    sources = {}
     derived = {}
     from .voice_clones import cast_voices
     for profile in cast_voices(bundle, config):
         voice_id = profile["id"]
-        if voice_id in chosen:
-            cue = chosen[voice_id]
+        decision = decisions.get(voice_id)
+        if decision is not None and decision["source"] == "chosen":
+            found = decision
         elif isinstance(profile.get("derived_from"), dict):
             derived[voice_id] = profile["derived_from"].get("voice_id")
             continue
         elif voice_id in linked:
             derived[voice_id] = linked[voice_id]
             continue
-        elif trait_accent(chosen_traits.get(voice_id), _book_terms(bundle) if chosen_traits.get(voice_id) else ()):
-            cue = trait_accent(chosen_traits[voice_id], _book_terms(bundle))
-        elif assigned.get(voice_id):
-            cue = assigned[voice_id]
+        elif decision is not None and decision["accent"]:
+            found = decision
         elif profile.get("member_of"):
             # A pool voice speaks with its group's accent unless a person chose its own.
             derived[voice_id] = profile["member_of"]
@@ -394,13 +452,19 @@ def accent_cues(bundle, config, *, store=None):
             cue = suggest_accent(designed_description(store, profile))
             if cue:
                 cue = suggest_accent(designed_description(store, profile), _book_terms(bundle))
-        if cue:
-            cues[voice_id] = cue
+            found = {"accent": cue, "source": "description", "origin": ""}
+        if found["accent"]:
+            sources[voice_id] = dict(found)
     for voice_id, base in derived.items():
-        if cues.get(base):
-            cues[voice_id] = cues[base]
+        if base in sources:
+            sources[voice_id] = dict(sources[base], follows=base)
     # Saved before plain wording was required (e.g. "Received Pronunciation"): said plainly.
-    return {voice_id: plain_accent(cue) for voice_id, cue in cues.items()}
+    return {voice_id: dict(source, accent=plain_accent(source["accent"])) for voice_id, source in sources.items()}
+
+
+def accent_cues(bundle, config, *, store=None):
+    """Every voice's accent cue for a render (``accent_sources`` without where each came from)."""
+    return {voice_id: source["accent"] for voice_id, source in accent_sources(bundle, config, store=store).items()}
 
 
 def performance_direction(chunk, voice_id, *, scene_direction=None):

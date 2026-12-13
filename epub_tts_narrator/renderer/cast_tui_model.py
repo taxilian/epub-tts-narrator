@@ -297,7 +297,9 @@ def detail_sections(row, rows, status, note):
         (FIELDS["speech_traits"], row.get("speech_traits") or "(none)", "t"),
         (FIELDS["accent"] + " (said before every line)", (row.get("accent") or "(none)")
          + {"assigned": " (the book's accent for this character's origin)",
-                  "description": " (from the voice description)"}.get(row.get("accent_source"), "")
+                  "description": " (from the voice description)",
+                  "traits": " (from the vocal traits you set)",
+                  "follows": " (the accent chosen for the voice it follows)"}.get(row.get("accent_source"), "")
          + ("; your notes changed since it was assigned, so accents BOOK (or the next render) reassigns it"
             if row.get("accent_notes_changed") else "")
          + (f"; suggested: {row['accent_suggestion']}" if row.get("accent_suggestion")

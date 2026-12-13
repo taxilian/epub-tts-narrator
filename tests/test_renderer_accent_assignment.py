@@ -385,6 +385,23 @@ class SeriesJoinTests(unittest.TestCase):
         self.assertEqual(planner.groups[-1]["origin"], "the harbor")
 
 
+    def test_traits_naming_no_accent_leave_an_earlier_books_assignment_its_own_source_and_origin(self):
+        # Given Mara's accent assigned in book 1 (the harbor), and vocal traits a person set in book 2
+        # that name no accent; she speaks in book 2 too.
+        self.second["chapters"][0]["rows"].append(
+            {"voice_id": self.mara, "kind": "dialogue", "text": "Then we row before it turns."})
+        from epub_tts_narrator.renderer.accent_review import AccentPlanner
+        from epub_tts_narrator.renderer.speech_traits import accent_decisions, save_speech_traits
+        save_speech_traits(self.second, self.configs[1], self.mara, "Unhurried; clipped consonants")
+        # Then the accent is the earlier book's, shown as from it with its origin, not from the traits.
+        decision = accent_decisions(self.second, self.configs[1], origins=True)[self.mara]
+        self.assertEqual(decision, {"accent": "Irish accent", "source": "inherited", "origin": "the harbor"})
+        planner = AccentPlanner(self.second, self.configs[1], None, requests=None, progress=lambda _: None)
+        self.assertEqual(planner.locked[self.mara], decision)
+        # And traits that do name an accent decide it.
+        save_speech_traits(self.second, self.configs[1], self.mara, "Soft Scottish accent; unhurried")
+        self.assertEqual(accent_decisions(self.second, self.configs[1])[self.mara]["source"], "traits")
+
 class ConfigTests(unittest.TestCase):
     def test_assign_accents_must_be_boolean(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -232,12 +232,9 @@ def series_origins(bundle, config, *, own=True):
     ``own=False`` leaves out this book's own groups (when it is being redone).
     """
     from .book_context import resolve_book_config
-    from .common import read_json, regular_file
     config = resolve_book_config(bundle, config)
     books = [(bundle["directory"], bundle["source"]["book"]["id"])] if own else []
-    for directory in config.get("_voice_parents", []):
-        manifest = read_json(regular_file(Path(directory) / "manifest.json"))
-        books.append((directory, manifest["book"]["id"]))
+    books += [(earlier["directory"], earlier["source"]["book"]["id"]) for earlier in parent_bundles(config)]
     origins, seen = [], set()
     for directory, book_id in books:
         for group in read_groups(directory, book_id):
@@ -629,22 +626,19 @@ def _book_cache(bundle, config_path):
 
 
 def _fixed(bundle, config, entries, *, own_only=False):
-    """Decided accents the request must keep: a person's cues (or an accent in traits they set), and existing assignments."""
-    from .speech_traits import _book_terms, accent_overrides, speech_trait_overrides, trait_accent
-    chosen = accent_overrides(bundle, config, include_cleared=True)
-    for voice_id, traits in speech_trait_overrides(bundle, config).items():
-        accent = trait_accent(traits, _book_terms(bundle)) if traits else ""
-        if accent and voice_id not in chosen:
-            chosen[voice_id] = accent
-    assigned = assigned_accents(bundle, config)
-    if own_only:
-        # Reassigning this book keeps only what earlier books decided.
-        own = assigned_accents(bundle, config, own=True, current=False)
-        assigned = {voice_id: value for voice_id, value in assigned.items() if voice_id not in own}
-    fixed = {voice_id: chosen[voice_id] or "" for voice_id in entries if voice_id in chosen}
-    fixed.update({voice_id: value for voice_id, value in assigned.items()
+    """Decided accents the request must keep (``speech_traits.accent_decisions``): {voice_id: cue}.
+
+    A person's cues (or an accent in traits they set) first, then existing
+    assignments; ``own_only`` (reassigning this book) keeps only what earlier
+    books assigned.
+    """
+    from .speech_traits import accent_decisions
+    decisions = accent_decisions(bundle, config, earlier_only=own_only)
+    fixed = {voice_id: decisions[voice_id]["accent"] for voice_id in entries
+             if decisions.get(voice_id, {}).get("source") in ("chosen", "traits")}
+    fixed.update({voice_id: decision["accent"] for voice_id, decision in decisions.items()
                   if voice_id in entries and voice_id not in fixed})
-    return chosen, fixed
+    return fixed
 
 
 def prepare_accents(bundle, config, config_path, *, notify=print):
@@ -658,7 +652,7 @@ def prepare_accents(bundle, config, config_path, *, notify=print):
     known = character_notes(bundle, config)
     from .voice_clones import with_clones
     entries = voice_entries(with_clones(bundle, config), parent_bundles(config), known)
-    chosen, fixed = _fixed(bundle, config, entries)
+    fixed = _fixed(bundle, config, entries)
     pending = [voice_id for voice_id in entries if voice_id not in fixed]
     if not pending:
         return None

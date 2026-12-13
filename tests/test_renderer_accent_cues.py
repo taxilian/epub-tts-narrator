@@ -97,6 +97,12 @@ class AccentCueTests(unittest.TestCase):
         row = next(row for row in self.session.rows() if row["voice_id"] == self.voice_id)
         self.assertEqual(row["speech_traits"], "")
 
+    def test_the_cast_says_an_accent_named_in_vocal_traits_comes_from_them(self):
+        from epub_tts_narrator.renderer.speech_traits import save_speech_traits
+        save_speech_traits(self.bundle, self.config, self.voice_id, "Soft Scottish accent; unhurried")
+        row = next(row for row in self.session.rows() if row["voice_id"] == self.voice_id)
+        self.assertEqual((row["accent"], row["accent_source"]), ("Soft Scottish accent", "traits"))
+
     def test_invalid_cues_are_refused_before_anything_is_saved(self):
         for value in (" ", "a\nb", "[shouting] accent", "x" * 81, 7):
             with self.subTest(value=value), self.assertRaises(ValueError):

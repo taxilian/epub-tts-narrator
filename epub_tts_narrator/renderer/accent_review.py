@@ -71,7 +71,7 @@ class AccentPlanner:
         from .voice_clones import with_clones  # a voice a person cloned takes its base voice's accent
         self.entries = assignment.voice_entries(with_clones(bundle, self.config),
                                                 assignment.parent_bundles(self.config), self.known)
-        _, self.fixed = assignment._fixed(bundle, self.config, self.entries, own_only=True)
+        self.fixed = assignment._fixed(bundle, self.config, self.entries, own_only=True)
         self.pending = [voice_id for voice_id in self.entries if voice_id not in self.fixed]
         # Characters whose notes changed since their accent was assigned: undecided until this plan is saved.
         stale = stale_assignments(bundle, self.config)
@@ -101,23 +101,11 @@ class AccentPlanner:
         self._resume = resume
 
     def _locked(self):
-        from .speech_traits import accent_overrides, speech_trait_overrides
-        chosen = accent_overrides(self.bundle, self.config, include_cleared=True)
-        traits = speech_trait_overrides(self.bundle, self.config)
-        origins = {}
-        for directory in self.config.get("_voice_parents", []):
-            from .common import read_json, regular_file
-            from pathlib import Path
-            book_id = read_json(regular_file(Path(directory) / "manifest.json"))["book"]["id"]
-            for group in assignment.read_groups(directory, book_id):
-                for voice_id in group["voice_ids"]:
-                    origins.setdefault(voice_id, group["origin"])
-        locked = {}
-        for voice_id, accent in self.fixed.items():
-            source = "chosen" if voice_id in chosen else "traits" if traits.get(voice_id) else "inherited"
-            locked[voice_id] = {"accent": accent or "", "source": source,
-                                "origin": origins.get(voice_id, "") if source == "inherited" else ""}
-        return locked
+        from .speech_traits import accent_decisions
+        decisions = accent_decisions(self.bundle, self.config, earlier_only=True, origins=True)
+        return {voice_id: {"accent": accent or "", "source": decisions[voice_id]["source"],
+                           "origin": decisions[voice_id]["origin"]}
+                for voice_id, accent in self.fixed.items()}
 
     # The saved plan ---------------------------------------------------------
 

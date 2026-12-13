@@ -414,7 +414,9 @@ def run_casting(session, player, *, input_fn=None, output=print, playback_fn=Non
             traits = field("New vocal traits (Enter keeps current; - clears; B cancels): ")
             say("Accent cue (said before every line in this voice): " + (row.get("accent") or "(none)")
                 + {"assigned": " (the book's accent for this character's origin)",
-                  "description": " (from the voice description)"}.get(row.get("accent_source"), ""))
+                  "description": " (from the voice description)",
+                  "traits": " (from the vocal traits you set)",
+                  "follows": " (the accent chosen for the voice it follows)"}.get(row.get("accent_source"), ""))
             suggestion = row.get("accent_suggestion") or ""
             if suggestion and suggestion != row.get("accent"):
                 say("From the description: " + suggestion)

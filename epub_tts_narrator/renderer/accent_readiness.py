@@ -34,12 +34,9 @@ def undecided(bundle, config, voice_ids=None):
     config = resolve_book_config(bundle, config)
     if not applies(config):
         return []
-    from .accent_assignment import assigned_accents
-    from .speech_traits import _book_terms, accent_overrides, speech_trait_overrides, trait_accent
+    from .speech_traits import accent_decisions
     speaking = {row.get("voice_id") for chapter in bundle.get("chapters", []) for row in chapter.get("rows", [])}
-    decided = set(accent_overrides(bundle, config, include_cleared=True)) | set(assigned_accents(bundle, config))
-    decided |= {voice_id for voice_id, traits in speech_trait_overrides(bundle, config).items()
-                if traits and trait_accent(traits, _book_terms(bundle))}
+    decided = set(accent_decisions(bundle, config))
     from ..ensembles import unheard_lead
     from .voice_bindings import linked_voices
     linked = linked_voices(bundle["cast"])

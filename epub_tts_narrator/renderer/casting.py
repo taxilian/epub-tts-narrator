@@ -249,6 +249,12 @@ def _about_voice(method):
     return wrapper
 
 
+# Cast rows say where a voice's cue came from (``speech_traits.accent_sources``); a voice
+# following another's chosen cue is "follows", since "chosen" means this voice's own choice.
+_ACCENT_SOURCE_LABELS = {"chosen": "follows", "traits": "traits", "assigned": "assigned", "inherited": "assigned",
+                         "description": "description"}
+
+
 class CastingSession:
     """Series-scoped casting operations shared by CLI and terminal UI."""
 
@@ -769,15 +775,14 @@ class CastingSession:
         cast = self.bundle["cast"]
         character_names = {character["id"]: character["name"] for character in cast["characters"]}
         traits = effective_speech_traits(self.bundle, self.config)
-        from .speech_traits import accent_cues, accent_overrides, suggest_accent
-        # The cue a render uses: a person's choice, else the accent the voice's description names.
-        accents = accent_cues(self.bundle, self.config, store=self.store)
+        from .speech_traits import accent_overrides, accent_sources, suggest_accent
+        # The cue a render uses and who decided it (an assignment made with other notes is still the
+        # voice's accent until reassigned).
+        sources = accent_sources(self.bundle, self.config, store=self.store)
+        accents = {voice_id: source["accent"] for voice_id, source in sources.items()}
         chosen_accents = accent_overrides(self.bundle, self.config, include_cleared=True)
         from .speech_traits import earlier_books
         accent_books = earlier_books(self.bundle, self.config, store=self.store)
-        from .accent_assignment import assigned_accents
-        # An assignment made with other notes is still the voice's accent until reassigned (``accent_cues``).
-        assigned = assigned_accents(self.bundle, self.config, current=False)
         from .character_notes import character_notes, own_character_notes, stale_assignments
         notes_changed = stale_assignments(self.bundle, self.config)
         notes = character_notes(self.bundle, self.config)
@@ -850,12 +855,13 @@ class CastingSession:
                 # A voice from an earlier book: its accent is that book's (A changes it there).
                 "accent_book": (accent_books.get(voice_id) or {}).get("title"),
                 "accent_automatic": voice_id not in chosen_accents and bool(accents.get(voice_id)),
-                "accent_source": ("chosen" if voice_id in chosen_accents else "" if not accents.get(voice_id)
-                                  else "assigned" if accents[voice_id] in {assigned.get(voice_id), assigned.get((derived or {}).get("voice_id"))}
-                                  else "description"),
+                # chosen | assigned | traits | description | follows (another voice's chosen cue) | "" (none).
+                "accent_source": ("chosen" if voice_id in chosen_accents else "" if voice_id not in sources
+                                  else _ACCENT_SOURCE_LABELS[sources[voice_id]["source"]]),
                 # Assigned with other notes than the character has now: reassigned by accents BOOK or the next render.
                 "accent_notes_changed": voice_id not in chosen_accents and voice_id in notes_changed
-                                        and accents.get(voice_id) == assigned.get(voice_id),
+                                        and sources.get(voice_id, {}).get("source") in ("assigned", "inherited")
+                                        and "follows" not in sources[voice_id],
                 "reference_clips": dict(zip(("count", "source"), clip_choice(
                     self.bundle, self.config, voice_id, canonical_id=self.store.canonical_id,
                     overrides=clip_counts)), designer_records_several=several_clips),
