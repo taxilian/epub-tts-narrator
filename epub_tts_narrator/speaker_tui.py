@@ -79,6 +79,55 @@ def paragraph_text(paragraph, view, styles):
     return text
 
 
+class StoryPane(VerticalScroll):
+    """The story around a passage: its paragraphs with speakers coloured, the passage marked and centred.
+
+    Shared by the speaker screen and verify-attribution's findings: ``show``
+    draws another passage's view (updating the paragraphs in place when their
+    number is unchanged), ``center`` brings the passage back after scrolling,
+    ``page`` scrolls a page either way.
+    """
+
+    DEFAULT_CSS = """
+    StoryPane { border: round $primary-background; padding: 0 1; }
+    StoryPane Static { margin-bottom: 1; }
+    """
+
+    def __init__(self, view=None, styles=None, **kwargs):
+        super().__init__(**kwargs)
+        self.view, self.voice_styles = view, styles
+
+    def compose(self) -> ComposeResult:
+        if self.view is not None:
+            yield from (Static(text) for text in self._texts())
+
+    def _texts(self):
+        view = self.view
+        return [paragraph_text(paragraph, view, self.voice_styles) for paragraph in view["paragraphs"]]
+
+    def on_mount(self):
+        self.call_after_refresh(self.center)
+
+    def show(self, view, styles):
+        self.view, self.voice_styles = view, styles
+        texts, shown = self._texts(), list(self.query(Static))
+        if len(shown) == len(texts):
+            for widget, text in zip(shown, texts):
+                widget.update(text)
+        else:
+            self.remove_children()
+            self.mount_all([Static(text) for text in texts])
+        self.call_after_refresh(self.center)
+
+    def center(self):
+        shown = list(self.query(Static))
+        if self.view is not None and 0 <= self.view["target"] < len(shown):
+            self.scroll_to_center(shown[self.view["target"]], animate=False)
+
+    def page(self, direction):
+        self.scroll_page_down(animate=False) if direction > 0 else self.scroll_page_up(animate=False)
+
+
 class NewVoiceScreen(Dialog):
     """Name and voice description for a character the cast lacks; Escape goes back."""
 
@@ -151,8 +200,7 @@ class SpeakerScreen(Dialog):
     SpeakerScreen #speaker-frame { width: 100%; height: 100%; background: $surface; padding: 0 1; }
     SpeakerScreen #speaker-heading { text-style: bold; height: auto; }
     SpeakerScreen #speaker-body { height: 1fr; }
-    SpeakerScreen #speaker-story { width: 3fr; border: round $primary-background; padding: 0 1; }
-    SpeakerScreen #speaker-story Static { margin-bottom: 1; }
+    SpeakerScreen #speaker-story { width: 3fr; }
     SpeakerScreen #speaker-side { width: 2fr; min-width: 36; padding-left: 1; }
     SpeakerScreen #speaker-filter { margin-bottom: 1; }
     SpeakerScreen #speaker-menu { height: 1fr; }
@@ -184,10 +232,7 @@ class SpeakerScreen(Dialog):
             yield Static(Text(self.title_text or f"Passage {view['number']} of {view['total']} · {view['book']} · "
                               f"{view['chapter']} · {view['characters']} characters"), id="speaker-heading")
             with Horizontal(id="speaker-body"):
-                with VerticalScroll(id="speaker-story"):
-                    for index, paragraph in enumerate(view["paragraphs"]):
-                        yield Static(paragraph_text(paragraph, view, self.voice_styles),
-                                     id="speaker-target" if index == view["target"] else None)
+                yield StoryPane(view, self.voice_styles, id="speaker-story")
                 with Vertical(id="speaker-side"):
                     yield FilterBox(placeholder="/ to filter voices", id="speaker-filter", target="#speaker-menu")
                     yield OptionList(*self._options(""), id="speaker-menu")
@@ -277,7 +322,6 @@ class SpeakerScreen(Dialog):
         return text
 
     def on_mount(self):
-        self.call_after_refresh(self.action_center)
         menu = self.query_one("#speaker-menu", OptionList)
         menu.focus()
         first = first_enabled(menu)
@@ -285,14 +329,10 @@ class SpeakerScreen(Dialog):
             menu.highlighted = first
 
     def action_center(self):
-        story = self.query_one("#speaker-story", VerticalScroll)
-        target = self.query("#speaker-target")
-        if target:
-            story.scroll_to_center(target.first(), animate=False)
+        self.query_one(StoryPane).center()
 
     def action_scroll_story(self, direction):
-        story = self.query_one("#speaker-story", VerticalScroll)
-        story.scroll_page_down(animate=False) if direction > 0 else story.scroll_page_up(animate=False)
+        self.query_one(StoryPane).page(direction)
 
     def action_filter(self):
         self.query_one("#speaker-filter", Input).focus()

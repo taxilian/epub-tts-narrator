@@ -130,8 +130,17 @@ class FindingsScreenTests(AttributionCLIHarness, unittest.IsolatedAsyncioTestCas
 
         async with Host().run_test(size=(150, 42)) as pilot:
             await pilot.pause()
+            from textual.widgets import Static
+            from epub_tts_narrator.speaker_tui import StoryPane
+            story = pilot.app.screen.query_one(StoryPane)  # the speaker screen's story pane
+            shown = list(story.query(Static))
+            self.assertTrue(shown)
             await pilot.press("enter")
             self.assertEqual(review.status(0), "accept")
+            await pilot.pause()
+            # The next finding's story is drawn into the same paragraphs, not mounted again; c centres the passage.
+            self.assertEqual(list(story.query(Static))[:len(shown)], shown[:len(list(story.query(Static)))])
+            await pilot.press("pagedown", "c")
             await pilot.press("n", *"Orrin", "enter", *"Gravel", "enter")
             await pilot.pause()
             self.assertEqual(review.status(1), "new")

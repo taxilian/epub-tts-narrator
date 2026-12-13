@@ -16,12 +16,12 @@ from __future__ import annotations
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.containers import Horizontal, Vertical
 from textual.widgets import OptionList, Static
 from textual.widgets.option_list import Option
 
 from .review_tui_model import role_styles
-from .speaker_tui import NewVoiceScreen, SpeakerScreen, paragraph_text, speaker_names, speaker_styles
+from .speaker_tui import NewVoiceScreen, SpeakerScreen, StoryPane, speaker_names, speaker_styles
 from .tui_widgets import BASE_CSS, ConfirmScreen, Dialog, ask_unsaved, direction_editor
 
 
@@ -48,8 +48,7 @@ class FindingsScreen(Dialog):
     FindingsScreen #review-body { height: 1fr; }
     FindingsScreen #review-list { width: 2fr; min-width: 34; }
     FindingsScreen #review-right { width: 3fr; padding-left: 1; }
-    FindingsScreen #review-story { height: 1fr; border: round $primary-background; padding: 0 1; }
-    FindingsScreen #review-story Static { margin-bottom: 1; }
+    FindingsScreen #review-story { height: 1fr; }
     FindingsScreen #review-detail { height: auto; max-height: 14; border: round $primary-background; padding: 0 1; }
     FindingsScreen #review-help { color: $text-muted; height: auto; }
     """
@@ -60,6 +59,7 @@ class FindingsScreen(Dialog):
         Binding("u", "undo", "Undo"), Binding("y", "accept_rest", "Accept the rest"),
         Binding("w", "save", "Save"), Binding("q,escape", "quit", "Quit"),
         Binding("pageup", "scroll_story(-1)", show=False), Binding("pagedown", "scroll_story(1)", show=False),
+        Binding("c", "center", "Back to the passage", show=False),
     ]
 
     def __init__(self, review, *, book=""):
@@ -73,11 +73,11 @@ class FindingsScreen(Dialog):
             with Horizontal(id="review-body"):
                 yield OptionList(*self._options(), id="review-list")
                 with Vertical(id="review-right"):
-                    yield VerticalScroll(id="review-story")
+                    yield StoryPane(id="review-story")
                     yield Static(id="review-detail")
             yield Static(Text("↑↓ finding · Enter/A accept · L leave as saved · S another speaker · N new character · "
                               "D direction · V review flag · U undo · Y accept the rest · W save · Q quit · "
-                              "PgUp/PgDn scroll"), id="review-help")
+                              "PgUp/PgDn scroll · C back to the passage"), id="review-help")
 
     def _options(self):
         review, options = self.review, []
@@ -139,14 +139,7 @@ class FindingsScreen(Dialog):
         index = self.index
         view = self.view(index)
         styles = speaker_styles(view)
-        story = self.query_one("#review-story", VerticalScroll)
-        story.remove_children()
-        widgets = [Static(paragraph_text(paragraph, view, styles), classes="review-target" if number == view["target"]
-                          else None) for number, paragraph in enumerate(view["paragraphs"])]
-        story.mount_all(widgets)
-        target = widgets[view["target"]] if widgets else None
-        if target is not None:
-            self.call_after_refresh(lambda: story.scroll_to_center(target, animate=False))
+        self.query_one(StoryPane).show(view, styles)
         finding = review.found[index]
         saved = review.originals[review.segment_id(index)]
         staged = review.staged(index)
@@ -252,8 +245,10 @@ class FindingsScreen(Dialog):
                                               where=f"Finding {index + 1}", note="saved with the review (W)"), chosen)
 
     def action_scroll_story(self, direction):
-        story = self.query_one("#review-story", VerticalScroll)
-        story.scroll_page_down(animate=False) if direction > 0 else story.scroll_page_up(animate=False)
+        self.query_one(StoryPane).page(direction)
+
+    def action_center(self):
+        self.query_one(StoryPane).center()
 
     def action_save(self):
         counts = self.review.counts()
