@@ -18,7 +18,7 @@ from textual.widgets import DataTable, Footer, Header, Input, Label, SelectionLi
 
 from epub_tts_narrator.tui_jobs import described as _described
 from epub_tts_narrator.tui_widgets import (
-    BASE_CSS, CapturePrintMixin, ChoiceScreen, MultiChoiceScreen, VimKeysMixin, ConfirmScreen, DetailScreen, Dialog, JobsTable, BusyBanner, InlineFilter, KeysScreen, from_any_thread, MessageLog, Playback, TextEditScreen, ask_unsaved, highlighted_key, sync_table,
+    BASE_CSS, CapturePrintMixin, ChoiceScreen, MultiChoiceScreen, VimKeysMixin, DetailScreen, Dialog, JobsTable, BusyBanner, InlineFilter, KeysScreen, attempt, confirm, from_any_thread, MessageLog, Playback, TextEditScreen, ask_unsaved, highlighted_key, sync_table,
 )
 
 from .cast_tui_model import (DESIGNERS, FIELDS, SHARED_MARK, STATUS_FILTERS, CastController, candidate_rows, label,
@@ -458,15 +458,7 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
         self._schedule_reload()
 
     def _attempt(self, action):
-        try:
-            return action()
-        except (ValueError, RuntimeError, OSError) as error:
-            self.controller.log(str(error), "error")
-            self.notify(str(error), severity="error")
-            return None
-
-    def _confirm(self, message, then, *, title="Confirm"):
-        self.push_screen(ConfirmScreen(message, title=title), lambda yes: yes and then())
+        return attempt(self, action, log=self.controller.log)
 
     # Actions -------------------------------------------------------------------
 
@@ -572,7 +564,7 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
             warning = self.controller.regenerate_warning(row)
             submit = lambda: self._attempt(lambda: self.controller.regenerate(row, designer, pitch=pitch))  # noqa: E731
             if warning:
-                self._confirm(warning, submit, title=f"Generate {label(row)} {DESIGNERS[designer]}?")
+                confirm(self, warning, submit, title=f"Generate {label(row)} {DESIGNERS[designer]}?")
             else:
                 submit()
         self.push_screen(ChoiceScreen(f"Generate a new voice for {label(row)}", options, filterable=False), chosen)
@@ -587,13 +579,13 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
         rejected = self.controller.rejected_take(row, take)
         if rejected is not None:
             why = rejected["detail"] or ", ".join(rejected["reasons"])
-            self._confirm(f"Take {take} failed verification ({why}).\n\nUse it as the voice of {label(row)} anyway? "
+            confirm(self, f"Take {take} failed verification ({why}).\n\nUse it as the voice of {label(row)} anyway? "
                           "It is checked again under the current rules first; if it still fails, it is kept as your "
                           "choice and never rechecked.",
                           lambda: self._attempt(lambda: self.controller.accept(row, take)),
                           title="Accept a failed take?")
             return
-        self._confirm(f"Accept take {take} as the voice of {label(row)}?",
+        confirm(self, f"Accept take {take} as the voice of {label(row)}?",
                       lambda: self._attempt(lambda: self.controller.accept(row, take)))
 
     def action_edit(self, field):
@@ -673,7 +665,7 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
                 self.controller.log(f"{label(row)}'s accent is reassigned with your notes: by accents BOOK, or "
                                     "before a render when the voice is already recorded.")
             if record and not row.get("derived_from"):
-                self._confirm("Ask the analysis model to revise this voice's description so it agrees with your "
+                confirm(self, "Ask the analysis model to revise this voice's description so it agrees with your "
                               "notes? You review the proposal before anything is saved; recordings are unchanged.",
                               lambda: self._attempt(lambda: self.controller.follow_notes(
                                   row, record, self._revised("follow your notes"))),
@@ -697,7 +689,7 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
                     return
                 taken = (f" {label(target)} joins this book's cast first (with no lines of its own)."
                          if target["earlier"] else "")
-                self._confirm(f"{label(row)} will use {label(target)}'s recorded voice and, unless you chose "
+                confirm(self, f"{label(row)} will use {label(target)}'s recorded voice and, unless you chose "
                               f"{label(row)}'s accent yourself, its accent cue too (A changes it for {label(row)} "
                               f"alone). No new sample is generated; D undoes the sharing.{taken}",
                               lambda: self._attempt(lambda: self.controller.share(row, target)))
@@ -721,7 +713,7 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
                     plan = self._attempt(lambda: self.controller.join_plan(row, options[index]))
                     if plan is None or (plan.merge is not None and self._refused("merge", plan.paths)):
                         return
-                    self._confirm(plan.text + "\n\nSave this?",
+                    confirm(self, plan.text + "\n\nSave this?",
                                   lambda: self._attempt(lambda: self.controller.join(row, plan)),
                                   title=("Make them one character?" if plan.merge is not None
                                          else "Use a voice from another book?"))
@@ -754,7 +746,7 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
             if base_id is None:
                 return
             if base_id == "":
-                self._confirm(f"{label(row)} will be designed from its own description again; "
+                confirm(self, f"{label(row)} will be designed from its own description again; "
                               "its current recording stays in use until a new one is accepted.",
                               lambda: self._attempt(lambda: self.controller.stop_cloning(row)))
                 return
@@ -801,7 +793,7 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
                 return
             if plan.fixed or getattr(plan, "into", ""):
                 # A character from an earlier book, or the owner of the chosen changed voice, is always kept.
-                self._confirm(plan.text + "\n\nSave this merge?",
+                confirm(self, plan.text + "\n\nSave this merge?",
                               lambda: self._attempt(lambda: self.controller.merge(plan)), title="Merge characters?")
                 return
             kept = self.controller.row(plan.kept["voice_id"])
@@ -817,7 +809,7 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
                 final = (plan if voice_id == kept["voice_id"] else
                          self._attempt(lambda: self.controller.merge_plan(row, other, keep=absorbed)))
                 if final is not None:
-                    self._confirm(final.text + "\n\nSave this merge?",
+                    confirm(self, final.text + "\n\nSave this merge?",
                                   lambda: self._attempt(lambda: self.controller.merge(final)),
                                   title="Merge characters?")
             self.push_screen(ChoiceScreen("Which entry is kept, with its voice, description and accent?",
@@ -838,7 +830,7 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
                 return
             plan = self._attempt(lambda: self.controller.rename_plan(row, name))
             if plan is not None:
-                self._confirm(plan.text + "\n\nSave this name?",
+                confirm(self, plan.text + "\n\nSave this name?",
                               lambda: self._attempt(lambda: self.controller.rename(plan)),
                               title="Name the changed voice?" if changed else "Rename character?")
         self.push_screen(TextEditScreen(f"New name — {label(row)}", current, single_line=True,
@@ -893,18 +885,18 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
             if choice is None or self._refused("ensemble"):
                 return
             if choice == "own":
-                return confirm(shown["voices"], shown["mode"], shown["mix"], [])
+                return set_up(shown["voices"], shown["mode"], shown["mix"], [])
             if choice == "earlier":
                 plan = self._attempt(lambda: self.controller.ensemble_earlier(row))
                 if plan is not None:
-                    self._confirm(plan.summary + "\n\nSave?",
+                    confirm(self, plan.summary + "\n\nSave?",
                                   lambda: self._attempt(lambda: self.controller.save_ensemble(plan)),
                                   title="As in an earlier book")
                 return
             if choice == "single":
                 plan = self._attempt(lambda: self.controller.ensemble_decline(row))
                 if plan is not None:
-                    self._confirm(plan.summary + "\n\nSave?",
+                    confirm(self, plan.summary + "\n\nSave?",
                                   lambda: self._attempt(lambda: self.controller.save_ensemble(plan)),
                                   title="One voice")
             elif choice == "set":
@@ -936,7 +928,7 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
 
         def named(voices, mode, mix):
             if not shown["choosable"]:
-                return confirm(voices, mode, mix, [])
+                return set_up(voices, mode, mix, [])
 
             def pick():
                 options = [(None, "None of them: new voices for the group")] + [
@@ -947,7 +939,7 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
                     f"Which characters in the cast are among the {voices} voices? Space marks several; choosing "
                     f"{voices} makes them the whole group, without {shown['name']}'s own voice", options,
                     selected=shown["named_members"]),
-                    lambda chosen: chosen is not None and confirm(voices, mode, mix, chosen))
+                    lambda chosen: chosen is not None and set_up(voices, mode, mix, chosen))
             if shown["named_members"]:
                 return pick()
             # Its own voices unless a person says some are characters the cast already has (the twins).
@@ -956,16 +948,16 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
 
             def answered(answer):
                 if answer == "own":
-                    confirm(voices, mode, mix, [])
+                    set_up(voices, mode, mix, [])
                 elif answer == "named":
                     pick()
             self.push_screen(ChoiceScreen(f"Whose voices are {shown['name']}'s?", whose, filterable=False), answered)
 
-        def confirm(voices, mode, mix, members):
+        def set_up(voices, mode, mix, members):
             plan = self._attempt(lambda: self.controller.ensemble_plan(row, voices=voices, mode=mode, mix=mix,
                                                                        named=members))
             if plan is not None:
-                self._confirm(plan.summary + ". New voices are added to the cast to design and accept before "
+                confirm(self, plan.summary + ". New voices are added to the cast to design and accept before "
                               "rendering.\n\nSave?",
                               lambda: self._attempt(lambda: self.controller.save_ensemble(plan)),
                               title="Several voices")
@@ -996,7 +988,7 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
     def action_refresh_prompt(self):
         row = self._require_row()
         if row is not None:
-            self._confirm("Ask the analysis model to rewrite this voice's description and audition script? "
+            confirm(self, "Ask the analysis model to rewrite this voice's description and audition script? "
                           "Book text about this character is sent to the configured endpoint. "
                           "Recordings are unchanged.",
                           lambda: self._attempt(lambda: self.controller.refresh_prompt(row)))
@@ -1104,7 +1096,7 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
                            "no accent yet. Press v to review the accent plan, then generate.", "warning")
             return
         if scope == "untaken":
-            self._confirm(f"Prepare {len(rows)} voice(s) without an accepted take? Saved verified takes are used "
+            confirm(self, f"Prepare {len(rows)} voice(s) without an accepted take? Saved verified takes are used "
                           "first; the rest are generated with the default designer.",
                           lambda: self._attempt(lambda: controller.bulk_generate(scope)),
                           title="Generate many voices?")
@@ -1117,7 +1109,7 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
             warning = (f" The accepted take of {len(replaced)} of them ({', '.join(replaced[:4])}"
                        f"{'…' if len(replaced) > 4 else ''}) is replaced by the new one; old takes stay."
                        if replaced else "")
-            self._confirm(f"Generate {len(rows)} voice(s) {DESIGNERS[designer]}?{warning}",
+            confirm(self, f"Generate {len(rows)} voice(s) {DESIGNERS[designer]}?{warning}",
                           lambda: self._attempt(lambda: controller.bulk_generate(scope, voice_ids, designer)),
                           title="Generate many voices?")
         self.push_screen(ChoiceScreen(f"Generate {len(rows)} voice(s) with", self._designers(), filterable=False),
@@ -1193,13 +1185,13 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
         jobs = self.query_one("#jobs", JobsTable)
         key = highlighted_key(jobs) if self.focused is jobs else None
         if key is not None:
-            attempt = lambda: self.controller.cancel(job_id=int(key))  # noqa: E731
+            cancel = lambda: self.controller.cancel(job_id=int(key))  # noqa: E731
         else:
             row = self._require_row()
             if row is None:
                 return
-            attempt = lambda: self.controller.cancel(row=row)  # noqa: E731
-        cancelled = self._attempt(attempt)
+            cancel = lambda: self.controller.cancel(row=row)  # noqa: E731
+        cancelled = self._attempt(cancel)
         if cancelled:
             self.notify(f"Cancelled {len(cancelled)} queued job(s)")
             self.render_all()

@@ -16,6 +16,7 @@ from pathlib import Path
 import threading
 import time
 
+from epub_tts_narrator.ensembles import MODE_WORDS  # noqa: F401 - shown in the cast and review-ui alike
 from epub_tts_narrator.tui_jobs import RUNNING, LoggedJobs
 
 from .audition import _label, display
@@ -313,17 +314,6 @@ def detail_sections(row, rows, status, note):
         sections.insert(3, ("Derived from", base + ("; your choice (K changes or stops it)" if chosen_clone else ""),
                             "K" if chosen_clone else ""))
     return sections
-
-
-MODE_WORDS = {
-    "single": "one voice (the group's own)",
-    "unison": "all together, the same words at once",
-    "alternate": "taking turns, one voice per line",
-    "pool": "each unnamed member keeps their own voice through a chapter",
-    "staggered": "the same words, voices entering one after another",
-    "layered": "one clear voice with the others under it",
-    "split": "a crowd talking: each says part of the line, starting before the last one finishes",
-}
 
 
 def _count(row, chosen):

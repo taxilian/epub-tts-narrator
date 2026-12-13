@@ -20,8 +20,8 @@ from textual.widgets import DataTable, Footer, Header, OptionList, Static
 from textual.widgets.option_list import Option
 
 from epub_tts_narrator.tui_widgets import (
-    BASE_CSS, CapturePrintMixin, ChoiceScreen, VimKeysMixin, ConfirmScreen, JobsTable, KeysScreen, MessageLog, TextEditScreen,
-    BusyBanner, ask_unsaved, first_enabled, from_any_thread, highlighted_key, sync_table,
+    BASE_CSS, CapturePrintMixin, ChoiceScreen, VimKeysMixin, JobsTable, KeysScreen, MessageLog, TextEditScreen,
+    BusyBanner, ask_unsaved, confirm, first_enabled, from_any_thread, highlighted_key, sync_table,
 )
 
 from . import accent_catalog as catalog
@@ -431,7 +431,7 @@ class AccentScreen(Screen):
     def action_propose(self):
         if not self._idle():
             return
-        self._confirm("Ask the model for a fresh plan? The current plan and your edits are replaced.",
+        confirm(self.app, "Ask the model for a fresh plan? The current plan and your edits are replaced.",
                       self._ask_then_propose)
 
     def _ask_then_propose(self):
@@ -552,7 +552,7 @@ class AccentScreen(Screen):
         if not planner.groups:
             self.notify("There is no plan to save yet", severity="warning")
             return
-        self._confirm(f"Save accents for {len(planner.pending)} voice(s)? {planner.changed()} voice(s) change "
+        confirm(self.app, f"Save accents for {len(planner.pending)} voice(s)? {planner.changed()} voice(s) change "
                       "accent, and their lines render again on the next render of this book.",
                       self._save, title="Save accents")
 
@@ -592,8 +592,6 @@ class AccentScreen(Screen):
         else:
             self.dismiss(self.controller.planner.saved)
 
-    def _confirm(self, message, then, *, title="Confirm"):
-        self.app.push_screen(ConfirmScreen(message, title=title), lambda yes: yes and then())
 
 
 class CastAccentScreen(AccentScreen):

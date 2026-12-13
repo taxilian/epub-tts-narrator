@@ -35,7 +35,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, DataTable, Input, Label, OptionList, RichLog, Static, TextArea
 from textual.widgets.option_list import Option
 
-from .tui_jobs import CANCELLED, DONE, FAILED, QUEUED, RUNNING
+from .tui_jobs import CANCELLED, DONE, FAILED, QUEUED, RUNNING, described
 from .tui_support import matches
 
 
@@ -790,6 +790,26 @@ def prompt_choices(question):
     text = question.rstrip().rstrip(":").rstrip()
     choices = [(key, label.strip(" :")) for key, label in _CHOICE.findall(text)]
     return choices if len(choices) >= 2 else []
+
+
+def confirm(app, message, then, *, title="Confirm", **options):
+    """Ask ``message`` in a ``ConfirmScreen`` and run ``then()`` on yes (``options``: ``yes``, ``danger``)."""
+    app.push_screen(ConfirmScreen(message, title=title, **options), lambda yes: yes and then())
+
+
+def attempt(app, action, *, log=None, errors=(ValueError, RuntimeError, OSError), failed=None):
+    """Run ``action()``; one of ``errors`` is shown as an error notification (and ``log(text, "error")``).
+
+    Returns the action's result, or ``failed`` after an error.
+    """
+    try:
+        return action()
+    except errors as error:
+        text = described(error)
+        if log is not None:
+            log(text, "error")
+        app.notify(text, severity="error", timeout=10)
+        return failed
 
 
 def from_any_thread(app, function, *args, ui_thread=None):

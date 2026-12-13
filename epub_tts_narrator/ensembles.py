@@ -39,6 +39,16 @@ MAX_VOICES = 8
 # The renderer's closed recipe set (``renderer.lane_mix.RECIPES``).
 RECIPES = ("tight", "loose", "crowd", "swell", "babble", "echo", "lead")
 DEFAULT_RECIPES = {"unison": "loose", "staggered": "babble", "layered": "lead"}
+# Each mode as a person reads it, in every screen that offers or describes one (cast C, review-ui v).
+MODE_WORDS = {
+    "single": "one voice (the group's own)",
+    "unison": "all together, the same words at once",
+    "alternate": "taking turns, one voice per line",
+    "pool": "each unnamed member keeps their own voice through a chapter",
+    "staggered": "the same words, voices entering one after another",
+    "layered": "one clear voice (the first) with the others under it",
+    "split": "a crowd talking: each says part of the line, starting before the last one finishes",
+}
 # ``simultaneous_speakers`` of named characters: a small fixed choice.
 SIMULTANEOUS_MODES = {"unison": "tight", "staggered": "babble", "layered": "lead"}
 GROUP_BASES = ("analysis", "user")

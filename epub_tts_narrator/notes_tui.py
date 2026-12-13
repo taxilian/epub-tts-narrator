@@ -14,7 +14,7 @@ from textual.widgets import DataTable, Footer, Header, Static
 
 from . import series_notes
 from .tui_widgets import (BASE_CSS, ChoiceScreen, ConfirmScreen, KeysScreen, MultiChoiceScreen, TextEditScreen,
-                          VimKeysMixin, from_any_thread, sync_table)
+                          VimKeysMixin, attempt, from_any_thread, sync_table)
 
 _TOPIC_OPTIONS = [(topic, f"{topic}: {about}") for topic, about in series_notes.TOPICS.items()]
 _SCOPE_OPTIONS = [("series", "This book and later books"), ("book", "This book only")]
@@ -124,10 +124,9 @@ class NotesApp(VimKeysMixin, App):
 
     def _apply(self, change, keep=None):
         """Run one saving change; show its error instead of raising."""
-        try:
-            result = change()
-        except ValueError as error:
-            self.notify(str(error), severity="error", timeout=10)
+        failed = object()
+        result = attempt(self, change, errors=(ValueError,), failed=failed)
+        if result is failed:
             return None
         self.reload(keep=result if isinstance(result, str) else keep)
         if not self.declined:

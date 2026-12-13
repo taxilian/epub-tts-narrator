@@ -414,9 +414,8 @@ class ReviewTuiApp(VimKeysMixin, CapturePrintMixin, App):
                       "Speaker (e) marks named characters saying it together.", "warning")
             return
         if kind == "simultaneous":
-            modes = [("unison", "unison: the same words at once"),
-                     ("staggered", "staggered: voices entering one after another"),
-                     ("layered", "layered: the first speaker clear, the others under")]
+            from .ensembles import MODE_WORDS, SIMULTANEOUS_MODES
+            modes = [(mode, f"{mode}: {MODE_WORDS[mode]}") for mode in SIMULTANEOUS_MODES]
 
             def mixed(mode):
                 if mode is not None:
