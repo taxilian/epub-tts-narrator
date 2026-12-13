@@ -263,6 +263,47 @@ class EpubNavigationTests(unittest.TestCase):
                          ["CHAPTER ONE", "CHAPTER TWO", "CHAPTER THREE", "CHAPTER FOUR"])
         self.assertEqual(self.chapters(result)[1][1], ["CHAPTER TWO", "Milla ran.", "She kept running."])
 
+    def test_a_heading_run_into_a_paragraph_starts_its_chapter(self):
+        """A conversion that lost the break around a heading: at a paragraph's start, or its end after a page number."""
+        self.one_file_book(
+            "<p>CHAPTER ONE</p><p>Tal fell.</p><p>CHAPTER TWO</p><p>Milla ran.</p>"
+            "<p>CHAPTER THREE Milla drew her <i>sword</i> and waited.</p><p>Crow hid.</p>"
+            "<p>CHAPTER FOUR</p><p>Tal gave him a <i>push</i>. 121 CHAPTER FIVE</p><p>Done.</p>"
+            "<p>CHAPTER SIX</p><p>The end.</p>")
+
+        result = extract_epub(self.path)
+
+        self.assertEqual(self.chapters(result), [
+            ("CHAPTER ONE", ["CHAPTER ONE", "Tal fell."]),
+            ("CHAPTER TWO", ["CHAPTER TWO", "Milla ran."]),
+            ("CHAPTER THREE", ["CHAPTER THREE", "Milla drew her sword and waited.", "Crow hid."]),
+            ("CHAPTER FOUR", ["CHAPTER FOUR", "Tal gave him a push."]),
+            ("CHAPTER FIVE", ["CHAPTER FIVE", "Done."]),
+            ("CHAPTER SIX", ["CHAPTER SIX", "The end."]),
+        ])
+        spans = {block["text"]: [(block["text"][span["start"]:span["end"]], span["kind"])
+                                 for span in block.get("inline_spans", [])] for block in result["blocks"]}
+        self.assertEqual(spans["Milla drew her sword and waited."], [("sword", "emphasis")])
+        self.assertEqual(spans["Tal gave him a push."], [("push", "emphasis")])
+        self.assertEqual(spans["CHAPTER THREE"], [])
+        self.assertTrue(result["extraction_policy"].endswith(
+            "; heading-paragraph-chapters=split; run-in-heading-paragraphs=split"))
+
+    def test_a_run_in_heading_is_split_only_when_it_fills_a_gap_written_like_its_neighbours(self):
+        self.one_file_book(
+            "<p>CHAPTER ONE</p><p>Chapter two of the manual said nothing.</p>"
+            "<p>CHAPTER TWO</p><p>CHAPTER ONE was a lie, he said.</p><p>Chapter three began badly.</p>"
+            "<p>CHAPTER FOUR</p><p>Then 12 Chapter 3</p><p>CHAPTER FIVE</p><p>Done.</p>")
+
+        result = extract_epub(self.path)
+
+        # "Chapter two" names a chapter that has its own heading, "CHAPTER ONE" one before its
+        # neighbours, "Chapter three" and "Chapter 3" are not written as the headings around them are.
+        self.assertEqual([title for title, _ in self.chapters(result)],
+                         ["CHAPTER ONE", "CHAPTER TWO", "CHAPTER FOUR", "CHAPTER FIVE"])
+        self.assertIn("Chapter three began badly.", self.chapters(result)[1][1])
+        self.assertNotIn("run-in-heading-paragraphs", result["extraction_policy"])
+
     def test_one_heading_paragraph_or_none_leaves_the_file_one_chapter(self):
         self.one_file_book("<p>Chapter 1</p><p>Tal climbed.</p><p>The chapter ended.</p>")
 

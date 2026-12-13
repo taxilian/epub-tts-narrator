@@ -599,6 +599,162 @@ def chapter_heading(text: str) -> bool:
     return len(text) <= 80 and _CHAPTER_HEADING.fullmatch(text) is not None
 
 
+_UNITS = ("zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen "
+          "seventeen eighteen nineteen").split()
+_TENS = {"twenty": 20, "thirty": 30, "forty": 40, "fifty": 50, "sixty": 60, "seventy": 70, "eighty": 80, "ninety": 90}
+_ROMAN = {"i": 1, "v": 5, "x": 10, "l": 50, "c": 100}
+# A numbered heading with nothing after its number: "CHAPTER THIRTEEN", "Chapter 12", "PART TWENTY-ONE".
+_NUMBERED_HEADING = (r"(?P<word>chapter|part|book)\s+(?P<number>\d{1,3}|[ivxlc]{1,8}|(?:" + _NUMBER_WORDS
+                     + r")(?:[- ](?:" + _NUMBER_WORDS + r"))*)")
+_STANDALONE_NUMBERED = re.compile(_NUMBERED_HEADING, re.IGNORECASE)
+# A heading run into the start of a paragraph ("CHAPTER THIRTEEN Milla drew her sword."), or its end
+# after the last sentence, optionally after a stray page number ("…a push. 121 CHAPTER SEVENTEEN").
+_RUN_IN_START = re.compile(_NUMBERED_HEADING + r" (?=\S)", re.IGNORECASE)
+_RUN_IN_END = re.compile(r"(?<=[.!?\"'”’]) (?:(?P<page>\d{1,4}) )?(?P<heading>" + _NUMBERED_HEADING + r")$",
+                         re.IGNORECASE)
+
+
+def heading_number(text: str) -> int | None:
+    """The number of a numbered heading's number part ("13", "XIII", "thirteen", "TWENTY-ONE"), or None."""
+    text = text.lower()
+    if text.isdigit():
+        return int(text)
+    if re.fullmatch(r"[ivxlc]+", text):
+        values = [_ROMAN[letter] for letter in text]
+        return sum(-value if index + 1 < len(values) and value < values[index + 1] else value
+                   for index, value in enumerate(values))
+    total, current = 0, 0
+    for word in re.split(r"[- ]", text):
+        if word in _UNITS:
+            current += _UNITS.index(word)
+        elif word in _TENS:
+            current += _TENS[word]
+        elif word == "hundred":
+            current = max(current, 1) * 100
+        else:
+            return None
+    return total + current
+
+
+def _heading_shape(match: re.Match) -> tuple[str, int | None, tuple[bool, bool]]:
+    """(heading word, number, (word all capitals, number all capitals)) of a numbered heading match."""
+    word, number = match.group("word"), match.group("number")
+    return word.lower(), heading_number(number), (word.isupper(), number.isupper())
+
+
+def _slice_chunks(chunks: list[tuple[str, frozenset]], low: int, high: int) -> list[tuple[str, frozenset]]:
+    """The raw pieces covering raw characters ``[low, high)``, each keeping its cues."""
+    result, position = [], 0
+    for text, cues in chunks:
+        start, end = max(low, position), min(high, position + len(text))
+        if start < end:
+            result.append((text[start - position:end - position], cues))
+        position += len(text)
+    return result
+
+
+def _split_row(row: dict, *pieces: tuple[int, int]) -> list[dict]:
+    """``row`` divided into one row per ``(start, end)`` range of its text, each starting and ending at a word.
+
+    Each new row is built from its own slice of the paragraph's raw pieces, so its
+    inline spans and the book-wide boundary-space repair work as for any paragraph.
+    Text between the ranges is left out. The first row keeps a blank-paragraph break.
+    """
+    chunks = row["_chunks"]
+    raw_words = list(re.finditer(r"\S+", "".join(text for text, _ in chunks)))
+    starts, offset = {}, 0
+    for word in raw_words:
+        starts[offset] = word
+        offset += len(word[0]) + 1
+    result = []
+    for number, (start, end) in enumerate(pieces):
+        first = starts[start]
+        last = next(word for at, word in starts.items() if at < end <= at + len(word[0]))
+        piece = _slice_chunks(chunks, first.start(), last.end())
+        text, spans = _normalized_spans(piece)
+        if text != row["text"][start:end]:
+            raise AssertionError("a divided paragraph must keep its words")
+        part = {"text": text, **{key: value for key, value in row.items()
+                                 if key not in {"text", "inline_spans", "_chunks"}
+                                 and (number == 0 or key != "break_before")}, "_chunks": piece}
+        if spans:
+            part["inline_spans"] = spans
+        result.append(part)
+    return result
+
+
+def _split_run_in_headings(rows: list[dict]) -> tuple[list[dict], bool]:
+    """``rows`` with a chapter heading run into a paragraph made a paragraph of its own.
+
+    Some conversions lose the paragraph break around a heading, so "CHAPTER THIRTEEN"
+    starts the chapter's first paragraph or ends the last paragraph of the chapter
+    before, sometimes after a stray printed page number, which is dropped. Only in a
+    file whose chapters are already marked by two or more heading paragraphs, and
+    only for a heading written like the heading paragraphs around it whose number
+    is missing from them and falls between the numbers before and after it, so a
+    sentence that happens to start "Chapter one of the manual…" is left alone.
+    Returns the rows and whether any changed.
+    """
+    standalone = []
+    for index, row in enumerate(rows):
+        match = _STANDALONE_NUMBERED.fullmatch(_normalize(row["text"]))
+        if match:
+            standalone.append((index, *_heading_shape(match)))
+    if len(standalone) < 2:
+        return rows, False
+    numbers = {(word, number) for _, word, number, _ in standalone}
+
+    def fills_gap(index, match):
+        word, number, shape = _heading_shape(match)
+        if number is None or (word, number) in numbers:
+            return False
+        before = [item for item in standalone if item[0] < index and item[1] == word]
+        after = [item for item in standalone if item[0] > index and item[1] == word]
+        return bool(before and after and before[-1][3] == shape == after[0][3]
+                    and before[-1][2] is not None and after[0][2] is not None
+                    and before[-1][2] < number < after[0][2])
+
+    result, changed = [], False
+    for index, row in enumerate(rows):
+        text = row["text"]
+        start = _RUN_IN_START.match(text)
+        if start and not _STANDALONE_NUMBERED.fullmatch(text) and fills_gap(index, start):
+            result += _split_row(row, (0, start.end() - 1), (start.end(), len(text)))
+            changed = True
+            continue
+        end = _RUN_IN_END.search(text)
+        if end and fills_gap(index, end):
+            result += _split_row(row, (0, end.start()), (end.start("heading"), len(text)))
+            changed = True
+            continue
+        result.append(row)
+    return result, changed
+
+
+def piece_offsets(text: str, pieces: list[str], *, whole: bool = True) -> list[int] | None:
+    """Where each of ``pieces`` starts in ``text`` when they are ``text`` divided into paragraphs, else None.
+
+    The pieces are ``text`` in order, separated by single spaces (how a line break
+    joins), except that a bare page number before a piece that is a chapter
+    heading may be left out between them (``_split_run_in_headings``). With
+    ``whole`` false the pieces need only be how ``text`` begins, up to a space.
+    """
+    offsets, position = [], 0
+    for number, piece in enumerate(pieces):
+        if number:
+            gap = re.match(r" (?:\d{1,4} )?", text[position:])
+            if gap is None:
+                return None
+            if gap.end() > 1 and not (text.startswith(piece, position + gap.end()) and chapter_heading(piece)):
+                gap = re.match(" ", text[position:])
+            position += gap.end()
+        if not text.startswith(piece, position):
+            return None
+        offsets.append(position)
+        position += len(piece)
+    return offsets if position == len(text) or (not whole and text[position] == " ") else None
+
+
 def _heading_parts(rows: list[dict]) -> list[tuple[int, int, str | None]] | None:
     """(first row, end row, title) per chapter of a resource whose chapters are marked only by heading paragraphs.
 
@@ -798,6 +954,10 @@ def extract_epub(path: str | Path, *, include_auxiliary: bool = False) -> dict:
             document_title = next((_normalize("".join(node.itertext())) for node in root.iter()
                                    if _tag(node) == "title"), "")
             parts = _navigation_parts(rows, entries, found)
+            if len(parts) == 1:
+                rows, run_in = _split_run_in_headings(rows)
+                if run_in:
+                    layout["run_in_headings"] = True
             headed = _heading_parts(rows) if len(parts) == 1 else None
             if headed:
                 # No table of contents divides this file, but its paragraphs name its chapters.
@@ -851,4 +1011,5 @@ def extract_epub(path: str | Path, *, include_auxiliary: bool = False) -> dict:
                 # Named only when they changed this book, so books they leave alone keep their saved policy.
                 + ("; toc-anchor-chapters=split" if layout.get("navigation_chapters") else "")
                 + ("; line-break-paragraphs=indent" if layout.get("line_break_paragraphs") else "")
-                + ("; heading-paragraph-chapters=split" if layout.get("heading_chapters") else "")}
+                + ("; heading-paragraph-chapters=split" if layout.get("heading_chapters") else "")
+                + ("; run-in-heading-paragraphs=split" if layout.get("run_in_headings") else "")}

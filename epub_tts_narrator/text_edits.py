@@ -238,13 +238,14 @@ def _locate(block_id, start, end, original, old_texts, new_texts, block_map, spl
     if new_texts.get(block_id) == old:
         return block_id, start, end
     if block_id in split_blocks:
-        # The pieces joined by single spaces are the old paragraph (``book_update._split_segments``).
-        low = 0
-        for piece in split_blocks[block_id]:
+        # The pieces are the old paragraph divided (``epub.piece_offsets``, as ``book_update._split_segments``).
+        from .epub import piece_offsets
+        pieces = split_blocks[block_id]
+        offsets = piece_offsets(old, [new_texts[piece] for piece in pieces]) or []
+        for piece, low in zip(pieces, offsets):
             high = low + len(new_texts[piece])
             if low <= start and end <= high:
                 return piece, start - low, end - low
-            low = high + 1
         return None
     candidates = block_map.get(block_id, [block_id] if block_id in new_texts else [])
     shape = _boundary(old, start, end)

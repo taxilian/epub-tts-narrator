@@ -45,6 +45,7 @@ import uuid
 from .analysis_directory import _completed_directory, _read_json
 from .analysis_revision import BookBusy, _hash, _install, _render_active, _snapshot, related_directories
 from .contracts import readiness, validate_document
+from .epub import piece_offsets
 from .pipeline import fingerprint, write_json
 from .series import validate_registry
 
@@ -60,7 +61,7 @@ _REFUSAL = ("A saved book can be updated with new chapters (appended or between 
 # Extraction rules that only change how a book divides into chapters and paragraphs: an
 # update may add (or drop) them, because the alignment below keeps the saved IDs anyway.
 LAYOUT_POLICY_PARTS = frozenset({"toc-anchor-chapters=split", "line-break-paragraphs=indent",
-                                 "heading-paragraph-chapters=split"})
+                                 "heading-paragraph-chapters=split", "run-in-heading-paragraphs=split"})
 
 
 def _block_key(block):
@@ -102,20 +103,24 @@ def _splits(old_blocks, new_blocks):
 
     Returns ``{old position: [new positions]}`` within the run: an old
     paragraph whose text is exactly its new paragraphs' texts joined by a
-    space (how the extractor joins a line break) was split, not edited.
+    space (how the extractor joins a line break) was split, not edited; so is
+    one that also had a stray page number before a chapter heading now set
+    apart (``epub.piece_offsets``).
     """
     found, j = {}, 0
     for i, old in enumerate(old_blocks):
-        text, pieces, joined = old["text"], [], ""
+        text, pieces = old["text"], []
         for k in range(j, len(new_blocks)):
-            joined = new_blocks[k]["text"] if not pieces else f"{joined} {new_blocks[k]['text']}"
             pieces.append(k)
-            if joined == text:
+            texts = [new_blocks[piece]["text"] for piece in pieces]
+            if piece_offsets(text, texts) is not None:
                 break
-            if not text.startswith(joined + " "):
+            if piece_offsets(text, texts, whole=False) is None:
                 pieces = []
                 break
-        if len(pieces) > 1 and joined == text:
+        else:
+            pieces = []
+        if len(pieces) > 1:
             found[i] = pieces
             j = pieces[-1] + 1
     return found
@@ -370,21 +375,22 @@ def has_changes(comparison):
 def _split_segments(rows, old_text, pieces):
     """Divide a split paragraph's saved segments among its pieces ``[(block_id, text)]``.
 
-    The pieces joined by single spaces are ``old_text``. A segment inside one
+    The pieces are ``old_text`` divided (``epub.piece_offsets``: joined by single
+    spaces, or with a stray page number left out). A segment inside one
     piece moves there unchanged apart from its offsets and ID; a segment that
     spans pieces (narration running across the new paragraph break) becomes
     one segment per piece with the same speaker, keeping only the scoped
-    performance controls inside each part (``slice_performance``). Returns the new
+    performance controls inside each part (``slice_performance``); a segment
+    holding only text left out goes. Returns the new
     segments, an ``{old segment ID: first new segment ID}`` map, and how many
     controls or spoken-form edits a division dropped.
     """
     from .performance_plan import slice_performance
     result, renamed, dropped = [], {}, 0
-    offset = 0
-    spans = []
-    for block_id, text in pieces:
-        spans.append((block_id, offset, offset + len(text)))
-        offset += len(text) + 1
+    offsets = piece_offsets(old_text, [text for _, text in pieces])
+    if offsets is None:
+        raise ValueError("A split paragraph's pieces must be its text divided")
+    spans = [(block_id, offset, offset + len(text)) for (block_id, text), offset in zip(pieces, offsets)]
     for row in rows:
         parts = [(block_id, max(row["start"], low), min(row["end"], high))
                  for block_id, low, high in spans if row["start"] < high and row["end"] > low]

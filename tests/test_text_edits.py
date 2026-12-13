@@ -203,6 +203,16 @@ class CarryTests(unittest.TestCase):
         result, report = carry(saved, divided, split_blocks={"b1": ["n1", "n2"]})
         self.assertEqual((spoken(result["segments"][0]), report), ("Mara sayd softly,", {"restored": 1, "lost": []}))
 
+    def test_a_correction_finds_its_piece_when_a_page_number_before_a_heading_was_left_out(self):
+        from epub_tts_narrator.text_edits import _locate
+        old = "Tal gave him a pushh. 121 CHAPTER FIVE"
+        new = {"n1": "Tal gave him a pushh.", "n2": "CHAPTER FIVE"}
+        located = _locate("b1", 15, 20, "pushh", {"b1": old}, new, {}, {"b1": ["n1", "n2"]})
+        self.assertEqual(located, ("n1", 15, 20))
+        self.assertEqual(_locate("b1", 26, 33, "CHAPTER", {"b1": old}, new, {}, {"b1": ["n1", "n2"]}), ("n2", 0, 7))
+        # The page number itself is gone, so a correction of it has nowhere to go.
+        self.assertIsNone(_locate("b1", 22, 25, "121", {"b1": old}, new, {}, {"b1": ["n1", "n2"]}))
+
 
 class PublicationKeepsCorrectionsTests(unittest.TestCase):
     """Every rerun publishes through ``revise_directories``: a rebuild never undoes a correction."""

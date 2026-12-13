@@ -440,6 +440,55 @@ class BookUpdateTests(unittest.TestCase):
             "toc-anchor-chapters=split; line-break-paragraphs=indent"))
         self.assertEqual(len(load_bundle(self.book)["chapters"]), 2)
 
+    def test_a_book_imported_before_run_in_headings_were_split_is_divided_without_the_model(self):
+        """One file with plain heading paragraphs, two run into a paragraph (one after a page number)."""
+        paragraphs = ["CHAPTER ONE", "Mara, the lighthouse keeper, said softly, “Hello.”", "They left. 7 CHAPTER TWO",
+                      "Mara said, “The lamp is lit.”", "CHAPTER THREE", "Night fell.",
+                      "CHAPTER FOUR Mara said, “Bring the oil.”", "Morning came.", "CHAPTER FIVE", "The end."]
+        epub = self.root / "run-in.epub"
+        with zipfile.ZipFile(epub, "w") as archive:
+            archive.writestr("mimetype", "application/epub+zip")
+            archive.writestr("META-INF/container.xml", '<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>')
+            archive.writestr("content.opf", '<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>The Serial</dc:title>'
+                             '<dc:identifier id="id">run-in</dc:identifier><dc:language>en</dc:language></metadata><manifest>'
+                             '<item id="book" href="book.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="book"/></spine></package>')
+            archive.writestr("book.xhtml", '<html xmlns="http://www.w3.org/1999/xhtml"><head><title>The Serial</title></head><body>'
+                             + "".join(f"<p>{paragraph}</p>" for paragraph in paragraphs) + "</body></html>")
+        # As the extractor read it before run-in headings were set apart.
+        with patch("epub_tts_narrator.epub._split_run_in_headings", lambda rows: (rows, False)):
+            status, _, stderr = self.analyze(epub, fresh=True)
+        self.assertEqual(status, 0, stderr)
+        original = read_json(self.book / "analysis.json")
+        self.assertEqual([chapter["title"] for chapter in original["source"]["chapters"]],
+                         ["CHAPTER ONE", "CHAPTER THREE", "CHAPTER FIVE"])
+        oil = next(row for row in original["segments"] if row["text"] == "“Bring the oil.”")
+        calls_before = len(self.model_payloads())
+
+        status, stdout, stderr = self.analyze(epub)
+
+        self.assertEqual(status, 0, stderr + stdout)
+        self.assertEqual(self.model_payloads()[calls_before:], [])
+        document = read_json(self.book / "analysis.json")
+        texts = {block["id"]: block["text"] for block in document["source"]["blocks"]}
+        self.assertEqual([(chapter["title"], [texts[i] for i in chapter["block_ids"]])
+                          for chapter in document["source"]["chapters"]], [
+            ("CHAPTER ONE", ["CHAPTER ONE", "Mara, the lighthouse keeper, said softly, “Hello.”", "They left."]),
+            ("CHAPTER TWO", ["CHAPTER TWO", "Mara said, “The lamp is lit.”"]),
+            ("CHAPTER THREE", ["CHAPTER THREE", "Night fell."]),
+            ("CHAPTER FOUR", ["CHAPTER FOUR", "Mara said, “Bring the oil.”", "Morning came."]),
+            ("CHAPTER FIVE", ["CHAPTER FIVE", "The end."]),
+        ])
+        # The page number is not read; every other word keeps its segment and speaker.
+        self.assertFalse(any("7" in row["text"] for row in document["segments"]))
+        self.assertEqual(" ".join(row["text"] for row in document["segments"]).split(),
+                         " ".join(texts[i] for chapter in document["source"]["chapters"]
+                                  for i in chapter["block_ids"]).split())
+        moved = next(row for row in document["segments"] if row["text"] == "“Bring the oil.”")
+        self.assertEqual((moved["role_id"], moved["voice_id"], moved["delivery"]),
+                         (oil["role_id"], oil["voice_id"], oil["delivery"]))
+        self.assertTrue(document["source"]["extraction_policy"].endswith("; run-in-heading-paragraphs=split"))
+        self.assertEqual(len(load_bundle(self.book)["chapters"]), 5)
+
     def test_a_book_later_books_continue_from_can_have_its_paragraphs_split(self):
         earlier = (self.root / "book-one").resolve()
         joined = ("One", ["Mara, the lighthouse keeper, said softly, “Hello.” They left."])
