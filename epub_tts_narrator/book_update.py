@@ -1034,7 +1034,8 @@ def publish_update(directory, document, *, expected_manifest_sha256, progress=pr
             if errors:
                 raise ValueError(f"Book update rollback needs attention; originals and journal retained in {transaction}")
             raise
-        progress(f"Original analysis files and revision journal: {transaction}")
+        from .analysis_revision import BACKUP_LINE
+        progress(BACKUP_LINE + str(transaction))
         return transaction
 
 
@@ -1133,8 +1134,10 @@ def update_book(directory, source, *, config, input_path=None, client_factory, s
     ``config["provider"]`` only after every local check has passed, and only
     when some paragraph needs the model (removing paragraphs needs none).
     """
+    from .analysis_revision import publish, read_for_revision
     directory = Path(directory).resolve()
-    original, registry, _ = _completed_directory(directory)
+    # The receipt is taken before reading: a save in between refuses this update instead of being overwritten.
+    original, registry, receipt = read_for_revision(directory)
     if base_document is not None:
         if base_document["source"] != original["source"]:
             raise ValueError("The analysis to build on does not match the saved book's source")
@@ -1152,17 +1155,13 @@ def update_book(directory, source, *, config, input_path=None, client_factory, s
             and not comparison["split_chapters"]):
         from .chapter_title_update import retitled_document, title_update_sidecars
         related = ensure_updatable(directory, comparison)
-        expected = {str(path): _hash(path / "manifest.json") for path in related}
         document = retitled_document(original, comparison, epub_sha256=digest)
         if document is None:
             raise ValueError("A title-only update requires identical source text, markup, chapter and block "
                              "layout, and extraction metadata; the saved book was not changed")
         sidecars = title_update_sidecars(directory, original, document)
-        from .analysis_revision import revise_directories
-        result = revise_directories(
-            {directory: document}, directories=related, expected_manifest_hashes=expected,
-            scope="source-edit", sidecars={directory: sidecars}, progress=log)
-        log(f"Original analysis files and revision journal: {result['backup_directory']}")
+        publish({directory: document}, "source-edit", receipt, progress=log, directories=related,
+                sidecars={directory: sidecars})
         if epub is not None:
             from .source_epub import remember_source_epub
             remember_source_epub(directory, epub, document["source"]["book"]["id"], epub_sha256=digest)
@@ -1180,7 +1179,7 @@ def update_book(directory, source, *, config, input_path=None, client_factory, s
     from .pipeline import CachedRequests, analyze
     from .speaker_decisions import prompt_speaker_decisions
     related = ensure_updatable(directory, comparison)
-    manifest_hash = _hash(directory / "manifest.json")
+    manifest_hash = receipt[str(directory)]
     settings = config["analysis"]
     merged = comparison["source"]
     delta = delta_source(comparison)
@@ -1287,12 +1286,7 @@ def update_book(directory, source, *, config, input_path=None, client_factory, s
         if related == [directory]:
             publish_update(directory, document, expected_manifest_sha256=manifest_hash, progress=log)
         else:
-            from .analysis_revision import revise_directories
-            result = revise_directories(
-                {directory: document}, directories=related,
-                expected_manifest_hashes={str(path): _hash(path / "manifest.json") for path in related},
-                scope="source-edit", progress=log)
-            log(f"Original analysis files and revision journal: {result['backup_directory']}")
+            publish({directory: document}, "source-edit", receipt, progress=log, directories=related)
         if epub is not None:
             from .source_epub import remember_source_epub
             remember_source_epub(directory, epub, document["source"]["book"]["id"], epub_sha256=digest)

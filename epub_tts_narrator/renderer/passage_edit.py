@@ -37,18 +37,14 @@ def save_direction(book, segment_ids, direction, *, progress=None):
     Every segment must exist; the book's manifest (and related books') must
     be unchanged since they were read, as for any attribution revision.
     """
-    from ..analysis_directory import _completed_directory
-    from ..analysis_revision import related_directories, revise_directories
+    from ..analysis_revision import publish, read_for_revision
     from ..attribution_edits import apply_edits, edit_direction
     book = Path(book).resolve()
     value = check_direction(direction)
     wanted = [segment_id for segment_id in segment_ids if isinstance(segment_id, str)]
     if not wanted:
         raise ValueError("This failure names no passage of the book, so there is nothing to edit")
-    directories = [Path(path).resolve() for path in related_directories([book])]
-    hashes = {str(path): hashlib.sha256((path / "manifest.json").read_bytes()).hexdigest()
-              for path in directories}
-    document = _completed_directory(book)[0]
+    document, _, receipt = read_for_revision(book)
     segments = {segment["id"]: segment for segment in document["segments"]}
     missing = [segment_id for segment_id in wanted if segment_id not in segments]
     if missing:
@@ -56,7 +52,5 @@ def save_direction(book, segment_ids, direction, *, progress=None):
                          + ", ".join(missing))
     edits = {segment_id: edit_direction(segments[segment_id], value) for segment_id in wanted}
     messages = []
-    result = revise_directories({book: apply_edits(document, edits)}, directories=directories,
-                                expected_manifest_hashes=hashes, scope="attribution",
-                                progress=progress or messages.append)
-    return result
+    return publish({book: apply_edits(document, edits)}, "attribution", receipt,
+                   progress=progress or messages.append)
