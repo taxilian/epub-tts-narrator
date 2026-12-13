@@ -115,7 +115,7 @@ class FindingsScreen(Dialog):
         self.refresh_finding()
 
     def view(self, index):
-        from .speaker_decisions import passage_view
+        from .speaker_decisions import review_view
         review = self.review
         segment = review.originals[review.segment_id(index)]
         proposal = review.proposals[review.segment_id(index)]
@@ -124,8 +124,9 @@ class FindingsScreen(Dialog):
             for role_id in _speaker_names(source, review)[0]:
                 if role_id not in {row["role_id"] for row in suggestions}:
                     suggestions.append({"role_id": role_id, "reason": reason})
-        return passage_view(review.document, segment, number=index + 1, total=len(review.found),
-                            labels=review.labels, suggestions=suggestions, roles=review.roles, paragraphs=6)
+        # The same view review-ui's speaker screen shows: these two first, then the likely speakers.
+        return review_view(review.document, segment, labels=review.labels, roles=review.roles, first=suggestions,
+                           number=index + 1, total=len(review.found))
 
     def refresh_finding(self):
         review = self.review

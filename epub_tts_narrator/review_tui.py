@@ -514,20 +514,11 @@ class ReviewApp:
         The likely speakers first, every cast voice, earlier books' characters this book lacks
         (labelled with their book), and new characters staged in this review (``new:NAME``).
         """
-        from .speaker_decisions import NEW, earlier_label, likely_speakers, offer_new_names, passage_view
-        document = self._effective_document()
-        segment = self._segment(self.info_segment_id)
-        cast_ids = {role["id"] for role in document["cast"]["roles"]}
-        earlier = {**self.earlier, **self.taken}
+        from .speaker_decisions import NEW, offer_new_names, review_view
         # The list's own order, so every voice has the colour the passage list gives it.
         roles = [role for role in self.role_order() if not role["id"].startswith(NEW)]
-        labels = {**self.labels, **{role_id: earlier_label(records) for role_id, records in earlier.items()}}
-        suggestions = likely_speakers(document, segment, earlier={key: value for key, value in earlier.items()
-                                                                  if key not in cast_ids},
-                                      roles_by_id={role["id"]: role for role in document["cast"]["roles"]})
-        view = passage_view(document, segment, number=1, total=1, labels=labels, suggestions=suggestions,
-                            roles=roles, paragraphs=paragraphs)
-        view["names"].update({role_id: _display(records["character"]["name"]) for role_id, records in earlier.items()})
+        view = review_view(self._effective_document(), self._segment(self.info_segment_id), labels=self.labels,
+                           roles=roles, earlier={**self.earlier, **self.taken}, paragraphs=paragraphs)
         return offer_new_names(view, self.new_names())
 
     def new_names(self):

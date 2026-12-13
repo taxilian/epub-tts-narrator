@@ -116,6 +116,28 @@ class ChooserDecisionTests(unittest.TestCase):
         self.assertEqual(stopped["segments"][2]["role_id"], "mara")
 
 
+class ReviewViewTests(unittest.TestCase):
+    """review-ui and verify-attribution build the speaker screen's view one way (``review_view``)."""
+
+    def test_the_reviews_own_suggestions_come_first_then_the_likely_speakers_without_repeats(self):
+        from epub_tts_narrator.speaker_decisions import _role_labels, likely_speakers, review_view
+        document = unsettled_lines(2)
+        characters = {row["id"]: row for row in document["cast"]["characters"]}
+        labels = _role_labels(document["cast"]["roles"], characters, document["source"]["book"])
+        segment = document["segments"][-1]
+        roles = {role["id"]: role for role in document["cast"]["roles"]}
+        likely = [row["role_id"] for row in likely_speakers(document, segment, earlier={}, roles_by_id=roles)]
+        self.assertTrue(likely)
+        first = [{"role_id": likely[-1], "reason": "Proposed by verification."}]
+        view = review_view(document, segment, labels=labels, roles=document["cast"]["roles"], first=first,
+                           number=2, total=5)
+        ids = [row["role_id"] for row in view["suggestions"]]
+        self.assertEqual(ids[0], likely[-1])
+        self.assertEqual(view["suggestions"][0]["reason"], "Proposed by verification.")
+        self.assertEqual(sorted(ids), sorted(dict.fromkeys([likely[-1], *likely])), "each speaker once")
+        self.assertEqual((view["number"], view["total"]), (2, 5))
+
+
 class GoingBackTests(unittest.TestCase):
     """Back on a passage clears the previous passage's answer and asks it again."""
 

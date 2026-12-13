@@ -241,6 +241,30 @@ def likely_speakers(document, item, *, earlier, roles_by_id, jev_client=None, li
     return suggestions
 
 
+def review_view(document, segment, *, labels, roles, earlier=None, first=(), number=1, total=1, paragraphs=6):
+    """The speaker screen's view of one passage inside a review (review-ui ``e``, verify-attribution ``s``).
+
+    ``first`` are the review's own suggestions (verify-attribution: what it
+    proposes, then the line as saved), ahead of the likely speakers every
+    chooser offers (``likely_speakers``); ``earlier`` (``earlier_choices``)
+    adds earlier books' characters this cast lacks, labelled with their book.
+    ``roles`` fixes the voices' order and colours. New characters staged in
+    the review are added by the caller (``offer_new_names``).
+    """
+    earlier = dict(earlier or {})
+    cast = {role["id"]: role for role in document["cast"]["roles"]}
+    labels = {**labels, **{role_id: earlier_label(records) for role_id, records in earlier.items()}}
+    suggestions = [dict(row) for row in first]
+    for row in likely_speakers(document, segment, earlier={key: value for key, value in earlier.items()
+                                                           if key not in cast}, roles_by_id=cast):
+        if row["role_id"] not in {existing["role_id"] for existing in suggestions}:
+            suggestions.append(row)
+    view = passage_view(document, segment, number=number, total=total, labels=labels, suggestions=suggestions,
+                        roles=roles, paragraphs=paragraphs)
+    view["names"].update({role_id: _display(records["character"]["name"]) for role_id, records in earlier.items()})
+    return view
+
+
 NEW = "new:"
 
 
