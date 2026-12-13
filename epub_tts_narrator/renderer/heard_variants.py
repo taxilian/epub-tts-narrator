@@ -36,7 +36,6 @@ import json
 from pathlib import Path
 import re
 import threading
-import time
 import unicodedata
 
 FILENAME = "heard-variants.json"
@@ -343,27 +342,15 @@ def trust_basis(variant):
 
 @contextmanager
 def _locked(directory):
-    from .run_locks import acquire_directory_lock
+    from .run_locks import BRIEF_WAITS, holding
     directory = Path(directory).resolve()
     if directory.is_symlink():
         raise ValueError("Heard variant directory must not be a symlink")
     with _LOCKS_GUARD:
         local = _LOCKS.setdefault(str(directory), threading.Lock())
-    with local:
-        lock = None
-        for delay in (0, 0.05, 0.1, 0.2, 0.4, 0.8):
-            time.sleep(delay)
-            try:
-                lock = acquire_directory_lock(directory / ".heard-variants.lock")
-                break
-            except FileExistsError as exc:  # Held by another process (e.g. pronounce-name).
-                failure = exc
-        if lock is None:
-            raise failure
-        try:
-            yield
-        finally:
-            lock.rmdir()
+    # Another process (pronounce-name, say) may hold it for a moment.
+    with local, holding(directory / ".heard-variants.lock", waits=BRIEF_WAITS):
+        yield
 
 
 def record_sightings(directory, recognizer, blocks, *, source, audio_sha256, request_hash, transcript):

@@ -316,5 +316,80 @@ class DirectoryLockTests(unittest.TestCase):
         self.assertFalse((store.directory / ".lock").exists())
 
 
+class SharedLockTests(unittest.TestCase):
+    """Sidecar saves and book-wide commands take the same recoverable locks as a render."""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(self.root, ignore_errors=True))
+        self.book = self.root / "book"
+        self.book.mkdir()
+        self.bundle = {"directory": str(self.book), "cast": {"voices": [{"id": "voice_a"}]},
+                       "source": {"book": {"id": "book-1"}}}
+        self.config = {"voices": {"series_id": "series-1"}}
+
+    def test_a_plain_lock_directory_an_older_version_left_is_never_taken_for_free(self):
+        from epub_tts_narrator.renderer.book_voice_settings import save_book_setting
+        from epub_tts_narrator.renderer.voice_clip_counts import SETTING
+        legacy = self.book / SETTING.lock_name
+        legacy.mkdir()
+        with self.assertRaisesRegex(ValueError, "being edited"):
+            save_book_setting(SETTING, self.bundle, self.config, "voice_a", 2)
+        self.assertTrue(legacy.is_dir())
+        self.assertFalse((self.book / SETTING.filename).exists())
+
+    def test_a_save_holds_a_lease_an_older_version_cannot_slip_past_and_then_releases_it(self):
+        from epub_tts_narrator.renderer.book_voice_settings import save_book_setting
+        from epub_tts_narrator.renderer.voice_clip_counts import SETTING
+        from epub_tts_narrator.renderer import common
+        lock = self.book / SETTING.lock_name
+        seen = []
+        real = common.write_json
+
+        def write(path, value):
+            seen.append(directory_lock_status(lock))
+            with self.assertRaises(FileExistsError):
+                lock.mkdir()
+            return real(path, value)
+        with patch.object(common, "write_json", side_effect=write):
+            save_book_setting(SETTING, self.bundle, self.config, "voice_a", 2)
+        self.assertIn("live process", seen[0])
+        self.assertFalse(lock.exists())
+        self.assertIsNone(directory_lock_status(lock))
+        self.assertEqual(json.loads((self.book / SETTING.filename).read_text())["reference_clips"], {"voice_a": 2})
+
+    def test_a_brief_lock_waits_for_the_holder_to_finish(self):
+        import threading
+        from epub_tts_narrator.renderer.run_locks import BRIEF_WAITS, holding
+        path = self.book / ".take-feedback.lock"
+        held = acquire_directory_lock(path)
+        threading.Timer(0.2, held.rmdir).start()
+        with holding(path, waits=BRIEF_WAITS) as lock:
+            self.assertTrue(lock.still_owns(path))
+        self.assertFalse(path.exists())
+
+    def test_book_locks_refuse_while_any_is_held_and_leave_none_taken(self):
+        from epub_tts_narrator.renderer import workflow
+        work = self.root / "work"
+        work.mkdir()
+        store = type("Store", (), {"directory": self.root / "voices"})()
+        store.directory.mkdir()
+        held = acquire_directory_lock(store.directory / ".lock")
+        self.addCleanup(held.rmdir)
+        with patch.object(workflow, "_lock_book_audio",
+                          side_effect=lambda bundle: acquire_directory_lock(self.book / ".audio-render.lock")):
+            with self.assertRaisesRegex(workflow.RenderBlocked, "is using this book"):
+                with workflow.exclusive_book_locks(work, self.bundle, store=store):
+                    self.fail("entered while the voice store was locked")
+            self.assertIsNone(directory_lock_status(work / ".render.lock"))
+            self.assertIsNone(directory_lock_status(self.book / ".audio-render.lock"))
+            held.rmdir()
+            with workflow.exclusive_book_locks(work, self.bundle, store=store):
+                for path in (work / ".render.lock", self.book / ".audio-render.lock", store.directory / ".lock"):
+                    self.assertIn("live process", directory_lock_status(path))
+            for path in (work / ".render.lock", self.book / ".audio-render.lock", store.directory / ".lock"):
+                self.assertFalse(path.exists())
+
+
 if __name__ == "__main__":
     unittest.main()

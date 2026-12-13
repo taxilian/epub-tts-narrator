@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 import os
 from pathlib import Path
 import re
@@ -2114,6 +2114,42 @@ def _lock_book_audio(bundle):
     return lock
 
 
+BOOK_BUSY = "Another render, assembly, casting session or cleanup is using this book; retry after it finishes: {}"
+
+
+@contextmanager
+def exclusive_book_locks(work, bundle=None, *, store=None):
+    """Hold everything a render holds on a book, for a command that rewrites its audio while none runs.
+
+    In order: the render work's ``.render.lock`` (when the work directory
+    exists), the book's ``.audio-render.lock`` with its analysis checks
+    (``_lock_book_audio``, when ``bundle`` is given) and the voice store's lock
+    (when ``store`` is given and its directory exists, since casting writes
+    under it). A held one raises ``RenderBlocked``; all are released in
+    reverse order. Used by ``prune``, ``convert-flac``, ``cleanup`` and the
+    history-echo retirement.
+    """
+    work = Path(work)
+    locks = []
+
+    def take(path):
+        try:
+            locks.append(acquire_directory_lock(path))
+        except FileExistsError as exc:
+            raise RenderBlocked(BOOK_BUSY.format(path)) from exc
+    try:
+        if work.is_dir():
+            take(work / ".render.lock")
+        if bundle is not None:
+            locks.append(_lock_book_audio(bundle))
+        if store is not None and store.directory.is_dir():
+            take(store.directory / ".lock")
+        yield
+    finally:
+        for lock in reversed(locks):
+            lock.rmdir()
+
+
 def _cache_engine_identity(engine_identity, config):
     """Attach explicit reuse policy without changing actual model provenance."""
     identity = deepcopy(engine_identity)
@@ -2767,20 +2803,8 @@ def cleanup_render_work(bundle, config, *, dry_run=False, discard_render_cache=F
         return cleanup_work(work, dry_run=dry_run, discard_render_cache=discard_render_cache)
     if not work.is_dir():
         raise RenderBlocked("Cleanup work directory must be a directory")
-    lock = work / ".render.lock"
-    try:
-        lock = acquire_directory_lock(lock)
-    except FileExistsError as exc:
-        raise RenderBlocked("Another render, assembly, or cleanup may be running; "
-                            f"retry after it finishes: {lock}") from exc
-    book_lock = None
-    try:
-        book_lock = _lock_book_audio(bundle)
+    with exclusive_book_locks(work, bundle):
         return cleanup_work(work, dry_run=dry_run, discard_render_cache=discard_render_cache)
-    finally:
-        if book_lock is not None:
-            book_lock.rmdir()
-        lock.rmdir()
 
 
 def _failed_run(work, exc, notify):

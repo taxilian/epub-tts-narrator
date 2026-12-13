@@ -120,6 +120,7 @@ def save_book_settings(setting, bundle, config, changes, *, replace=False):
     With ``replace`` this book's own values become exactly ``changes``.
     """
     from .common import write_json
+    from .run_locks import holding
 
     allowed = {voice["id"] for voice in bundle["cast"]["voices"]}
     if set(changes) - allowed:
@@ -128,12 +129,7 @@ def save_book_settings(setting, bundle, config, changes, *, replace=False):
         if value is not None:
             setting.validate(value)
     directory = Path(bundle["directory"])
-    lock = directory / setting.lock_name
-    try:
-        lock.mkdir()
-    except FileExistsError:
-        raise ValueError(setting.busy_message) from None
-    try:
+    with holding(directory / setting.lock_name, busy=setting.busy_message):
         series_id = config["voices"]["series_id"]
         values = {} if replace else read_book_setting(setting, bundle, series_id)
         for voice_id, value in changes.items():
@@ -146,5 +142,3 @@ def save_book_settings(setting, bundle, config, changes, *, replace=False):
             "series_id": series_id, "book_id": bundle["source"]["book"]["id"],
             setting.field: values,
         })
-    finally:
-        lock.rmdir()

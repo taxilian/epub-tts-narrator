@@ -93,37 +93,24 @@ def scan(work, chapter_numbers):
     return {"best_effort_choices": choices, "echo_choices": findings, "history_unavailable": unavailable}
 
 
-def retire(work, chapter_numbers, *, book_lock=None):
-    """Retire every echo choice in ``work`` while holding its render lock."""
-    from .run_locks import acquire_directory_lock
-    from .workflow import RenderBlocked
+def retire(work, chapter_numbers, *, bundle=None):
+    """Retire every echo choice in ``work`` while holding its render lock (and, given ``bundle``, the book's)."""
+    from .workflow import exclusive_book_locks
     work = Path(work)
     if not work.is_dir():
         return {**scan(work, chapter_numbers), "retired": True}
-    lock = work / ".render.lock"
-    try:
-        lock = acquire_directory_lock(lock)
-    except FileExistsError as exc:
-        raise RenderBlocked("Another render, assembly, or cleanup may be running; "
-                            f"retry after it finishes: {lock}") from exc
-    held = None
-    try:
-        held = book_lock() if book_lock is not None else None
+    with exclusive_book_locks(work, bundle):
         result = scan(work, chapter_numbers)
         for finding in result["echo_choices"]:
             finding["retired_files"] = archive(work / "clips" / finding["take_directory"],
                                                ECHO_CHOICE_FILES, finding["evidence"])
         return {**result, "retired": True}
-    finally:
-        if held is not None:
-            held.rmdir()
-        lock.rmdir()
 
 
 def history_echo_report(bundle, config, *, retire_choices=False):
     """Scan this book's render work; with ``retire_choices``, retire every echo choice found."""
     from .book_context import resolve_book_config
-    from .workflow import RenderBlocked, _lock_book_audio
+    from .workflow import RenderBlocked
     config = resolve_book_config(bundle, config)
     work = Path(config["render"]["work_dir"])
     if any(path.is_symlink() for path in (work, *work.parents)):
@@ -132,4 +119,4 @@ def history_echo_report(bundle, config, *, retire_choices=False):
                for index, chapter in enumerate(bundle["chapters"], 1)}
     if not retire_choices:
         return {**scan(work, numbers), "retired": False}
-    return retire(work, numbers, book_lock=lambda: _lock_book_audio(bundle))
+    return retire(work, numbers, bundle=bundle)

@@ -24,7 +24,6 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 import threading
-import time
 
 
 FILENAME = "take-feedback.json"
@@ -65,23 +64,10 @@ def load(work):
 
 @contextmanager
 def _locked(work):
-    from .run_locks import acquire_directory_lock
-    work = Path(work)
-    with _LOCK:
-        lock = None
-        for delay in (0, 0.05, 0.1, 0.2, 0.4, 0.8):
-            time.sleep(delay)
-            try:
-                lock = acquire_directory_lock(work / ".take-feedback.lock")
-                break
-            except FileExistsError as exc:  # Held by another process reviewing the same book.
-                failure = exc
-        if lock is None:
-            raise failure
-        try:
-            yield
-        finally:
-            lock.rmdir()
+    from .run_locks import BRIEF_WAITS, holding
+    # Another process reviewing the same book may hold it for a moment.
+    with _LOCK, holding(Path(work) / ".take-feedback.lock", waits=BRIEF_WAITS):
+        yield
 
 
 def record_verdict(work, request_hash, row, verdict):

@@ -94,8 +94,7 @@ def convert_book(bundle, config, *, groups=GROUPS, dry_run=False, confirm=None, 
     called after each file.
     """
     from .book_context import resolve_book_config, voice_store
-    from .run_locks import acquire_directory_lock
-    from .workflow import RenderBlocked, _lock_book_audio
+    from .workflow import RenderBlocked, exclusive_book_locks
     groups = tuple(group for group in GROUPS if group in groups)
     config = resolve_book_config(bundle, config)
     store = voice_store(bundle, config) if {"casting", "voices"} & set(groups) else None
@@ -103,22 +102,8 @@ def convert_book(bundle, config, *, groups=GROUPS, dry_run=False, confirm=None, 
     work = Path(config["render"]["work_dir"])
     if any(path.is_symlink() for path in (work, *work.parents)):
         raise RenderBlocked("Conversion work directory must not use symlinks")
-    locks = []
-    busy = ("Another render, assembly, casting session or cleanup is using this book; "
-            "retry after it finishes: {}")
-    try:
-        if work.is_dir():
-            try:
-                locks.append(acquire_directory_lock(work / ".render.lock"))
-            except FileExistsError as exc:
-                raise RenderBlocked(busy.format(work / ".render.lock")) from exc
-        locks.append(_lock_book_audio(bundle))
-        if store is not None and store.directory.is_dir():
-            # Casting writes its takes under the voice store's lock.
-            try:
-                locks.append(acquire_directory_lock(store.directory / ".lock"))
-            except FileExistsError as exc:
-                raise RenderBlocked(busy.format(store.directory / ".lock")) from exc
+    # Casting writes its takes under the voice store's lock.
+    with exclusive_book_locks(work, bundle, store=store):
         files = list(_candidates(work, groups, store))
         report = _report(book, groups, files, dry_run=True)
         convert = (not dry_run and bool(files)
@@ -126,9 +111,6 @@ def convert_book(bundle, config, *, groups=GROUPS, dry_run=False, confirm=None, 
         if not convert:
             return dict(report, converted=False)
         return dict(_convert(book, groups, files, progress), converted=True)
-    finally:
-        for lock in reversed(locks):
-            lock.rmdir()
 
 
 def _label(book, path):

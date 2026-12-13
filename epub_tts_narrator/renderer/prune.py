@@ -578,8 +578,7 @@ def prune_book(bundle, config, *, groups=GROUPS, dry_run=False, confirm=None, ne
     report and returns True to delete; without it, deletion follows ``dry_run``.
     """
     from .book_context import resolve_book_config, voice_store
-    from .run_locks import acquire_directory_lock
-    from .workflow import RenderBlocked, _lock_book_audio
+    from .workflow import RenderBlocked, exclusive_book_locks
     groups = tuple(group for group in GROUPS if group in groups)
     config = resolve_book_config(bundle, config)
     book = Path(bundle["directory"]).resolve()
@@ -587,21 +586,7 @@ def prune_book(bundle, config, *, groups=GROUPS, dry_run=False, confirm=None, ne
     if any(path.is_symlink() for path in (work, *work.parents)):
         raise RenderBlocked("Cleanup work directory must not use symlinks")
     store = voice_store(bundle, config)
-    locks = []
-    busy = ("Another render, assembly, casting session or cleanup is using this book; "
-            "retry after it finishes: {}")
-    try:
-        if work.is_dir():
-            try:
-                locks.append(acquire_directory_lock(work / ".render.lock"))
-            except FileExistsError as exc:
-                raise RenderBlocked(busy.format(work / ".render.lock")) from exc
-        locks.append(_lock_book_audio(bundle))
-        if store.directory.is_dir():
-            try:
-                locks.append(acquire_directory_lock(store.directory / ".lock"))
-            except FileExistsError as exc:
-                raise RenderBlocked(busy.format(store.directory / ".lock")) from exc
+    with exclusive_book_locks(work, bundle, store=store):
         plan, skipped = _Removal(book), {}
         if work.is_dir():
             plan.group = "chapters"
@@ -634,9 +619,6 @@ def prune_book(bundle, config, *, groups=GROUPS, dry_run=False, confirm=None, ne
         if delete:
             report = dict(plan.report(dry_run=False, groups=groups), skipped=skipped)
         return dict(report, book=str(book), dry_run=dry_run, deleted=delete)
-    finally:
-        for lock in reversed(locks):
-            lock.rmdir()
 
 
 def _size(count):

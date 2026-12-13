@@ -577,7 +577,7 @@ class ReportTests(unittest.TestCase):
         echo = self.choice("e" * 64, " I know it works.")
         kept = self.choice("f" * 64, " Sal muttered quietly, mostly.")
         (self.work / ".render.lock").mkdir()
-        with self.assertRaisesRegex(RenderBlocked, "may be running"):
+        with self.assertRaisesRegex(RenderBlocked, "is using this book"):
             retire(self.work, {"ch0059": 58})
         self.assertTrue((echo / "accepted.json").exists())
         (self.work / ".render.lock").rmdir()

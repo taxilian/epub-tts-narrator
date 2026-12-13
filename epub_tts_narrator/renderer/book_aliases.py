@@ -34,17 +34,20 @@ def alias_record(bundle, config, aliases):
 def edit_book_aliases(bundle, config, *, assignments=(), removals=()):
     """Validate a proposed local policy against the chain before publishing it."""
     from .book_context import voice_store
-    from .common import write_json
+    from .run_locks import holding
     path = Path(bundle["directory"]) / "voice-aliases.json"
     store = voice_store(bundle, config)
     if not assignments and not removals:
         return {"path": str(path), "local": store.alias_loader(), "effective": store._alias_mapping()}
     # Serialize policy commands in this book; no ancestor file is changed.
-    lock = path.with_name(".voice-aliases.lock")
-    try:
-        lock.mkdir()
-    except FileExistsError:
-        raise ValueError("Book voice aliases are being edited; retry after the current edit") from None
+    with holding(path.with_name(".voice-aliases.lock"),
+                 busy="Book voice aliases are being edited; retry after the current edit"):
+        return _edit_aliases(bundle, config, store, path, assignments, removals)
+
+
+def _edit_aliases(bundle, config, store, path, assignments, removals):
+    from .book_context import voice_store
+    from .common import write_json
     voice_lock = None
     try:
         voice_lock = store.lock()
@@ -68,4 +71,3 @@ def edit_book_aliases(bundle, config, *, assignments=(), removals=()):
     finally:
         if voice_lock is not None:
             voice_lock.rmdir()
-        lock.rmdir()

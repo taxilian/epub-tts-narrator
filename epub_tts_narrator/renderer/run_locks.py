@@ -8,12 +8,14 @@ Legacy locks and unexpected files always require the operator's attention.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import errno
 import fcntl
 import json
 import os
 from pathlib import Path
 import stat
+import time
 import uuid
 
 from .common import write_json
@@ -227,3 +229,37 @@ def acquire_directory_lock(path: Path) -> DirectoryLock:
     finally:
         if descriptor is not None:
             os.close(descriptor)
+
+
+# A short wait for a lock another person's command holds only while it saves one small file.
+BRIEF_WAITS = (0, 0.05, 0.1, 0.2, 0.4, 0.8)
+
+
+@contextmanager
+def holding(path, *, busy=None, waits=(0,)):
+    """Hold the recoverable lock at ``path`` for the block, then release it.
+
+    Tries once after each delay in ``waits`` (``BRIEF_WAITS`` for a lock held
+    only across a small save). A lock still held, or a sentinel that cannot be
+    proved abandoned (an older plain lock directory included), raises
+    ``ValueError(busy)`` with ``busy``, else the ``FileExistsError``. Every
+    sidecar save that excludes concurrent writers takes its lock here, never
+    with a bare ``mkdir``.
+    """
+    lock = failure = None
+    for delay in waits:
+        if delay:
+            time.sleep(delay)
+        try:
+            lock = acquire_directory_lock(path)
+            break
+        except FileExistsError as exc:
+            failure = exc
+    if lock is None:
+        if busy is not None:
+            raise ValueError(busy) from None
+        raise failure
+    try:
+        yield lock
+    finally:
+        lock.rmdir()
