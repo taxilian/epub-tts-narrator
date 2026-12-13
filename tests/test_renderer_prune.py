@@ -179,6 +179,33 @@ class VoicesGroupTests(PruneFixture):
         self.assertIn("its hosted voice is not released yet", {item["reason"] for item in report["retained"]})
         self.assertTrue(self.audiobook.is_file())
 
+    def test_a_kept_casting_take_loses_only_raw_output_its_recorded_takes_replace(self):
+        voice = self.voice_ids[0]
+        chosen, take = self.recording(voice, b"chosen revision", candidate=True)
+        self.store.select_candidate(voice, chosen["candidate_id"])
+
+        def attempt(folder, *, hosted=False):
+            folder.mkdir(exist_ok=True)
+            normalized = folder / "attempt-001-casting_candidate-0123456789abcdef-take.wav"
+            raw = folder / "attempt-001-casting_candidate-0123456789abcdef-raw.wav"
+            normalized.write_bytes(b"normalized sample " + folder.name.encode())
+            raw.write_bytes(b"float engine output")
+            write_json(folder / "attempt-001.json", {"attempt": 1, "audio_file": normalized.name,
+                                                     "audio_sha256": file_hash(normalized),
+                                                     "raw_file": raw.name})
+            if hosted:
+                write_json(folder / "attempt-001-generation.json", {"raw_sha256": file_hash(raw)})
+            return normalized, raw
+        first, first_raw = attempt(take)
+        clip, clip_raw = attempt(take / "clip-2")
+        hosted, hosted_raw = attempt(take / "clip-3", hosted=True)
+        report = self.prune(groups=("voices",), dry_run=False)
+        self.assertFalse(first_raw.exists())
+        self.assertFalse(clip_raw.exists())
+        for kept in (first, clip, hosted, hosted_raw, Path(chosen["reference_audio"])):
+            self.assertTrue(kept.is_file(), kept)
+        self.assertEqual(report["groups"]["voices"]["categories"]["casting_intermediates"]["files"], 2)
+
     def test_unsettled_voice_keeps_every_recording(self):
         # Given one voice whose recast is pending, and one never chosen here.
         pending, other = self.voice_ids[:2]

@@ -57,6 +57,21 @@ _ATTEMPTS = {}
 _ATTEMPTS_LOCK = threading.Lock()
 
 
+def store_casting_workspace(directory):
+    """Keep a casting take directory's WAVs as exact FLAC once its take was accepted; returns the files stored.
+
+    Only a directory with ``accepted.json`` is touched: an unfinished or pending
+    generation still reads its WAVs by path. Raw float output stays WAV (FLAC
+    cannot hold it); it is removed once its take is recorded.
+    """
+    from .flac_migration import wavs
+    from .stored_audio import store_quietly
+    directory = Path(directory)
+    if directory.is_symlink() or not (directory / "accepted.json").is_file():
+        return []
+    return [stored for stored in (store_quietly(path) for path in wavs(directory)) if stored is not None]
+
+
 def _casting_attempts(root):
     """Every saved casting attempt record under ``root``: [(path, record)], each file read again only when it changes."""
     found = []
@@ -1947,9 +1962,13 @@ class CastingSession:
                 "validation_key": validation_key(reference_text, verifier, self.config["quality"],
                                                  purpose="reference"),
             }
-            return self.store.publish_candidate(
+            candidate = self.store.publish_candidate(
                 voice_id, deepcopy(profile), wav, reference_text, binding_identity,
                 accepted["report"], metadata, candidate_id=nonce)
+            # The voice store has its own WAV now; this workspace's takes, clips and joined
+            # source are kept as exact FLAC for listening and recovery.
+            store_casting_workspace(directory)
+            return candidate
         finally:
             if self.config.get("voice_design", {}).get("type") == "gemini":
                 self._release_gemini_voice(designer, directory, request,
@@ -2166,11 +2185,13 @@ class CastingSession:
                 or "\\" in name or not name.endswith(".wav")):
             raise ValueError("Invalid casting attempt audio path")
         wav = path.parent / name
-        if wav.is_symlink() or not wav.is_file():
+        from .stored_audio import audio_hash as stored_hash, audio_present
+        # A take whose voice was saved is kept as its exact FLAC (``stored_audio``).
+        if not audio_present(wav):
             raise ValueError("Casting attempt audio must be a regular, nonsymlink file")
         audio_hash = record.get("audio_sha256")
         if (not isinstance(audio_hash, str) or not re.fullmatch(r"[0-9a-f]{64}", audio_hash)
-                or file_hash(wav) != audio_hash):
+                or stored_hash(wav) != audio_hash):
             raise ValueError("Casting attempt audio checksum changed")
         generated = record.get("engine_metadata", {})
         if (not isinstance(generated, dict) or generated.get("description_applied") is not True
@@ -2185,7 +2206,8 @@ class CastingSession:
         """Save a checked attempt as a candidate (once: the same attempt and decision give the same candidate)."""
         voice_id, record, request = saved["voice_id"], saved["record"], saved["request"]
         reference_text = report.get("reference_text", saved["text"])
-        if file_hash(saved["path"]) != saved["original_hash"] or file_hash(saved["wav"]) != saved["audio_hash"]:
+        from .stored_audio import audio_hash
+        if file_hash(saved["path"]) != saved["original_hash"] or audio_hash(saved["wav"]) != saved["audio_hash"]:
             raise RenderBlocked("Casting attempt changed while it was being verified")
         identity = ({"recovered_casting_attempt": record, "reference_text": reference_text}
                     if method == "recovered_casting_candidate" else
@@ -2296,7 +2318,8 @@ class CastingSession:
                     or (record.get("engine_metadata") or {}).get("description_applied") is not True):
                 continue
             audio = path.parent / Path(record["audio_file"]).name
-            if audio.is_symlink() or not audio.is_file():
+            from .stored_audio import audio_present
+            if not audio_present(audio):
                 continue
             from .workflow import _verification_failure_detail
             found.append({"take_id": "r" + digest(str(path))[:11], "attempt_file": str(path), "audio": str(audio),

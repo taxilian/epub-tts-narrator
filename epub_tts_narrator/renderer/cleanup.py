@@ -244,6 +244,39 @@ def _take(directory, plan, *, require_directory_identity=False):
     _repair_parts(directory, plan)
 
 
+def finished_raws(directory):
+    """Raw engine files in one take directory (voice samples included) whose normalized take is recorded.
+
+    A raw counts only when its own ``attempt-NNN.json`` names it and a present
+    normalized take matching the recorded checksum, and no hosted generation
+    record (``attempt-NNN-generation.json``) binds it. Never raises for a record
+    it cannot read: that raw simply stays.
+    """
+    directory = Path(directory)
+    found = []
+    for metadata in sorted(directory.glob("attempt-*.json")):
+        match = _ATTEMPT.fullmatch(metadata.name)
+        if (match is None or metadata.is_symlink()
+                or _exists(directory / f"attempt-{int(match[1]):03d}-generation.json")):
+            continue
+        try:
+            record = _json(metadata)
+            if not isinstance(record.get("raw_file"), str) or not _hash(record.get("audio_sha256")):
+                continue
+            raw_name = validate_audio_filename(record["raw_file"], suffix=".wav")
+            take = directory / validate_audio_filename(record.get("audio_file"), suffix=".wav")
+            if (_RAW.fullmatch(raw_name) is None or int(_RAW.fullmatch(raw_name)[1]) != int(match[1])
+                    or not audio_present(take) or audio_hash(take) != record["audio_sha256"]):
+                continue
+        except (ValueError, OSError, KeyError, TypeError):
+            continue
+        for name in (raw_name, raw_name[:-len(".wav")] + ".flac"):
+            path = directory / name
+            if path.is_file() and not path.is_symlink():
+                found.append(path)
+    return found
+
+
 def finished_part_raws(folder, part):
     """A clip-repair part's raw outputs (every start) once its normalized take is recorded, else none."""
     raw_file, take = part.get("raw_file"), part.get("audio_file")

@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import patch
 import wave
 
+from epub_tts_narrator.renderer import stored_audio
 from epub_tts_narrator.renderer.bundle import load_bundle
 from epub_tts_narrator.renderer.casting import CastingSession
 from epub_tts_narrator.renderer.common import digest, read_json, write_json
@@ -115,7 +116,8 @@ class JevCastingRecoveryTests(unittest.TestCase):
                 self.assertEqual(len(fixture.engine.calls), 1)
                 self.assertEqual(selected["candidate_id"], record["request"]["nonce"])
                 self.assertEqual(selected["creation"]["request_hash"], record["request_hash"])
-                self.assertEqual(wav.read_bytes(), original)
+                # Once its voice is saved, the workspace keeps the take as exact FLAC.
+                self.assertEqual(stored_audio.read_bytes(wav), original)
                 self.assertEqual(Path(selected["reference_audio"]).read_bytes(), original)
                 self.assertEqual(fixture.checked[-1], wav)
                 self.assertIn("Retrying verification", "\n".join(fixture.notices))

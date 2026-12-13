@@ -263,6 +263,38 @@ class ConvertCommandTests(unittest.TestCase):
         self.assertNotEqual(status, 0)
         self.assertIn("--only takes one or more of clips, chapters, mixes, previews", err)
 
+    def casting_take(self, *, saved):
+        """A voice-design take directory with an acceptance, saved as a voice in this book's store or not."""
+        from epub_tts_narrator.renderer.book_context import voice_store
+        from epub_tts_narrator.renderer.common import digest, write_json
+        nonce = ("1" if saved else "2") * 32
+        request = {"kind": "casting_candidate", "voice_id": "hero", "nonce": nonce}
+        folder = self.work / "casting-candidates" / digest(request)
+        (folder / "clip-2").mkdir(parents=True)
+        take = tone(folder / "attempt-001-casting-take.wav")
+        clip = tone(folder / "clip-2" / "attempt-001-casting-clip-take.wav")
+        raw = float_wav(folder / "attempt-001-casting-raw.wav")
+        write_json(folder / "accepted.json", {"request": request, "request_hash": digest(request)})
+        if saved:
+            store = voice_store(self.bundle, self.config).directory
+            write_json(store / "candidates" / ("k" * 24) / nonce / "voice.json",
+                       {"creation": {"request_hash": "joined clips have another hash"}})
+        return take, clip, raw
+
+    def test_casting_takes_convert_only_once_their_voice_is_saved(self):
+        saved = self.casting_take(saved=True)
+        unsaved = self.casting_take(saved=False)
+        checksums = {path: file_hash(path) for path in (*saved, *unsaved)}
+        status, out, _ = self.run_command("--yes", "--only", "casting")
+        self.assertEqual(status, 0, out)
+        for path in saved[:2]:
+            self.assertTrue(stored_audio.is_stored(path), path)
+            self.assertEqual(stored_audio.audio_hash(path), checksums[path])
+        self.assertTrue(saved[2].is_file(), "float raw output stays WAV")
+        for path in (*unsaved, self.casting):
+            self.assertTrue(path.is_file(), "an unfinished or unsaved generation keeps its WAVs")
+            self.assertFalse(stored_audio.is_stored(path))
+
     def test_a_book_in_use_is_refused_without_converting(self):
         lock = acquire_directory_lock(self.work / ".render.lock")
         self.addCleanup(lock.rmdir)

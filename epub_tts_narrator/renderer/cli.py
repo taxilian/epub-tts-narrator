@@ -101,7 +101,7 @@ def parser():
             command.add_argument("--json", action="store_true", help="Print the full report, every file listed, as JSON")
         if name == "convert-flac":
             command.add_argument("--only", metavar="GROUPS",
-                                 help="Comma-separated groups to convert: clips, chapters, mixes, previews (default: all)")
+                                 help="Comma-separated groups to convert: clips, chapters, mixes, previews, casting (default: all)")
             command.add_argument("--dry-run", action="store_true", help="Count the WAV files; convert nothing")
             command.add_argument("--yes", action="store_true", help="Convert without asking for confirmation")
             command.add_argument("--json", action="store_true", help="Print the full report as JSON")

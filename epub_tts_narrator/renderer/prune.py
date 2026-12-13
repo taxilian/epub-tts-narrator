@@ -9,7 +9,8 @@ Three groups, all on by default; ``--only`` picks a subset:
   are no longer current are removed. A voice whose regeneration is pending or
   failed, or that has no local choice, keeps everything. Earlier books' voice
   stores are never touched, so a continued book keeps every inherited voice,
-  and a casting take whose hosted voice is not yet released is kept.
+  and a casting take whose hosted voice is not yet released is kept. Kept
+  casting takes lose only the raw engine output their recorded takes replace.
 - ``chapters``: for each chapter, the newest complete version stays, even when
   it is out of date, together with the version its checkpoint names; older
   versions and abandoned assembly staging are removed.
@@ -50,6 +51,7 @@ _HOSTED = ("gemini-voice-cleanup-request.json", "gemini-voice.json", "gemini-voi
 _LABELS = {
     "voices.superseded_recordings": "older recordings",
     "voices.casting_takes": "casting takes",
+    "voices.casting_intermediates": "casting raw audio",
     "voices.previews": "previews",
     "chapters.superseded": "older versions",
     "chapters.interrupted_chapters": "interrupted assembly",
@@ -508,6 +510,13 @@ def _prune_voices(bundle, store, work, plan):
             key, candidate_id = owner
             if key in current and candidate_id != current[key]["candidate_id"]:
                 plan.remove_tree(directory, "casting_takes")
+                continue
+            # A kept casting take's raw engine output is read no more once its take is recorded.
+            from .cleanup import finished_raws
+            for folder in (directory, *sorted(path for path in directory.glob("clip-*")
+                                              if path.is_dir() and not path.is_symlink())):
+                for raw in finished_raws(folder):
+                    plan.remove_file(raw, "casting_intermediates")
     previews = work / "voice-previews"
     if _present(previews):
         _directory(previews)

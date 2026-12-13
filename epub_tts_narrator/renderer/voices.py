@@ -522,7 +522,9 @@ class VoiceStore:
         if (not isinstance(report, dict) or report.get("passed") is not True or
                 not isinstance(reference_text, str) or not reference_text.strip()):
             raise ValueError("Only a verified reference with an exact transcript can be saved")
-        self._regular_file(Path(wav_path))
+        from .stored_audio import locate, materialize
+        # A take kept as its exact FLAC (``stored_audio``) is saved as its WAV: engines read it by path.
+        self._regular_file(locate(Path(wav_path)))
         destination = self._candidate_folder(voice_id, candidate_id)
         self._check_directory(destination)
         if destination.exists():
@@ -538,7 +540,8 @@ class VoiceStore:
                         break
             context = (voice_id, display_name) if display_name else (voice_id,)
             filename = descriptive_audio_filename("reference", *context, suffix=".wav")
-            shutil.copyfile(wav_path, stage / filename)
+            with materialize(wav_path, directory=stage) as source:
+                shutil.copyfile(source, stage / filename)
             record = {
                 "format": "audiobook-voice", "version": 1, "kind": "reference",
                 "series_id": self.series_id, "voice_id": voice_id, "profile": profile,

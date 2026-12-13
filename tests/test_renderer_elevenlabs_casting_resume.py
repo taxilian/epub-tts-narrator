@@ -11,6 +11,7 @@ import unittest
 from unittest.mock import patch
 
 from audition_fixtures import prepare_bundle
+from epub_tts_narrator.renderer import stored_audio
 from epub_tts_narrator.renderer.bundle import load_bundle
 from epub_tts_narrator.renderer.casting import CastingSession
 from epub_tts_narrator.renderer.common import digest, read_json, write_json
@@ -175,7 +176,12 @@ class ElevenLabsCastingResumeTests(unittest.TestCase):
         self.assertEqual(len(self.posts), 1)
         self.assertEqual(selected["creation"]["generated_voice_id"], "fixture_preview_1")
         self.assertTrue(selected["creation"]["description_applied"])
-        self.assertEqual(wav.read_bytes(), before)
+        # Once the voice is saved the workspace keeps the take as exact FLAC; the
+        # generation record's 16-bit raw download, which it is bound to, stays (as FLAC too).
+        self.assertEqual(stored_audio.read_bytes(wav), before)
+        raw = record.parent / read_json(record)["raw_file"]
+        self.assertTrue(stored_audio.audio_present(raw))
+        self.assertEqual(stored_audio.audio_hash(raw), read_json(record)["raw_sha256"])
 
     def test_interruption_before_normalized_checksum_revalidates_raw_binding(self):
         first = self.session()

@@ -150,6 +150,21 @@ class CastingRecoveryTests(unittest.TestCase):
         self.engine.create_voice.assert_not_called()
         self.designer_factory.assert_not_called()
 
+    def test_a_take_kept_as_flac_is_listed_and_recovered_into_a_wav_voice(self):
+        from epub_tts_narrator.renderer import stored_audio
+        path = self.attempt()
+        record = read_json(path)
+        wav = path.parent / record["audio_file"]
+        self.assertIsNotNone(stored_audio.store(wav))
+        self.assertFalse(wav.exists())
+        listed = self.session.rejected_takes(self.voice_id)
+        self.assertEqual([take["attempt_file"] for take in listed], [str(path)])
+        recovered = self.session.recover_attempt(self.voice_id, path)
+        reference = Path(recovered["reference_audio"])
+        self.assertEqual(reference.suffix, ".wav", "engines read a voice's recording as a WAV by its path")
+        self.assertEqual(file_hash(reference), record["audio_sha256"])
+        self.assertTrue(stored_audio.is_stored(wav), "the workspace copy stays FLAC")
+
     def test_legacy_attempt_recovers_with_contextualized_draft_without_rewriting_provenance(self):
         path = self.attempt()
         original = path.read_bytes()
