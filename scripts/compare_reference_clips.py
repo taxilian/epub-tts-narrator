@@ -32,7 +32,6 @@ It needs ``engine.type = "drama3_mlx"`` and never uses Runpod or remote workers.
 from __future__ import annotations
 
 import argparse
-from contextlib import nullcontext
 from copy import deepcopy
 import html
 import json
@@ -289,27 +288,20 @@ def join_clips(clips, folder, name, *, pause_seconds=JOIN_PAUSE_SECONDS):
     separate reference blocks (technical report, Appendix A, Figure 8). One
     joined reference works with a running ``serve`` worker as it is.
     """
-    import numpy as np
-    import soundfile
+    from epub_tts_narrator.renderer.reference_clips import join_wavs
+    from epub_tts_narrator.renderer.reference_levels import clip_gains
     output = Path(folder) / descriptive_audio_filename("joined-reference", name, f"{len(clips)}-clips", suffix=".wav")
     text = " ".join(clip["reference_text"].strip() for clip in clips)
     record_path = output.with_suffix(".json")
-    binding = digest([clip["reference_sha256"] for clip in clips] + [pause_seconds])
+    paths = [clip["reference_audio"] for clip in clips]
+    # Joined as a render joins a voice's clips (clips read in either kept form): level-matched to the
+    # quietest one. Gains join the binding only when they change the audio, so earlier unchanged joins are kept.
+    gains = clip_gains(paths)
+    binding = digest([clip["reference_sha256"] for clip in clips] + [pause_seconds]
+                     + ([{"gains_db": gains}] if any(gains) else []))
     if audio_present(output) and record_path.is_file() and read_json(record_path).get("binding_sha256") == binding:
         return {"reference_audio": str(output.resolve()), "reference_text": text, "reference_sha256": audio_hash(output)}
-    parts, rate, subtype = [], None, None
-    for clip in clips:
-        info = soundfile.info(str(tool_path(clip["reference_audio"])))  # a clip may be kept as FLAC
-        if rate is not None and (info.samplerate, info.channels) != (rate, 1):
-            raise ValueError("Experiment clips must share one sample rate and be mono to be joined")
-        rate, subtype = info.samplerate, info.subtype
-        audio, _ = soundfile.read(str(tool_path(clip["reference_audio"])), dtype="float32", always_2d=True)
-        if parts:
-            parts.append(np.zeros(round(rate * pause_seconds), dtype=np.float32))
-        parts.append(audio.mean(axis=1))
-    staged = output.with_name("." + output.name + ".partial")
-    soundfile.write(staged, np.concatenate(parts), rate, subtype=subtype, format="WAV")
-    os.replace(staged, output)
+    join_wavs(paths, output, pause_seconds=pause_seconds, gains_db=gains)
     checksum = keep_audio(output)
     write_json(record_path, {"binding_sha256": binding, "audio_sha256": checksum})
     return {"reference_audio": str(output.resolve()), "reference_text": text, "reference_sha256": checksum}
@@ -330,8 +322,8 @@ def render_line(engine, voice, text, output, seed):
 
 
 def render_voice(engine, plan, folder, references, *, seed_base, sampling, notify=print):
+    from accent_experiment import NoTake, take_with_retries
     from epub_tts_narrator.renderer.engines import EngineError
-    from epub_tts_narrator.renderer.request_sampling import request_sampling
     results = {}
     for condition in CONDITIONS:
         out = folder / "renders" / condition
@@ -348,20 +340,16 @@ def render_voice(engine, plan, folder, references, *, seed_base, sampling, notif
                     continue
                 raise ValueError(f"Saved render {wav} was made from other inputs; remove it to render again")
             notify(f"  {plan['name']}: {condition} line {number} of {len(plan['lines'])}")
-            failures = []
-            with request_sampling(sampling) if sampling else nullcontext():
-                for attempt in range(RENDER_ATTEMPTS):
-                    # The same seed per line in every condition; a retry moves all conditions' later attempts alike.
-                    seed = (seed_base + number * 1000 + attempt) % 2**32
-                    try:
-                        metadata = render_line(engine, references[condition], line["text"], wav, seed)
-                        break
-                    except EngineError as exc:
-                        wav.unlink(missing_ok=True)
-                        failures.append(str(exc))
-                else:
-                    raise EngineError(f"{plan['name']} {condition} line {number} failed {RENDER_ATTEMPTS} times: "
-                                      + "; ".join(failures))
+            # The same seed per line in every condition; a retry moves all conditions' later attempts alike.
+            first = seed_base + number * 1000
+            try:
+                metadata, attempt = take_with_retries(
+                    lambda seed: render_line(engine, references[condition], line["text"], wav, seed),
+                    wav, seed=first, attempts=RENDER_ATTEMPTS, sampling=sampling)
+            except NoTake as exc:
+                raise EngineError(f"{plan['name']} {condition} line {number} failed {RENDER_ATTEMPTS} times: "
+                                  + "; ".join(exc.failures)) from None
+            seed = (first + attempt) % 2**32
             record = {"binding_sha256": digest(binding), "audio_sha256": keep_audio(wav), "seed": seed,
                       "attempt": attempt + 1, **metadata}
             write_json(record_path, record)

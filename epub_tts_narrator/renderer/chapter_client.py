@@ -112,6 +112,18 @@ def _run_audio(arguments):
     run_tool(arguments, timeout=3600, error=lambda _: ChapterClientError("Local lossless audio conversion failed"))
 
 
+def decode_master(folder, metadata, frames, wav, render):
+    """Decode a downloaded chapter's lossless master to ``wav``, proven to be the server's PCM; an empty WAV for an empty chapter."""
+    if frames:
+        _run_audio([render["ffmpeg"], "-hide_banner", "-loglevel", "error", "-nostdin", "-n",
+                    "-i", str(Path(folder) / metadata["lossless_file"]), "-map", "0:a:0", "-c:a", "pcm_s16le", str(wav)])
+        if pcm_sha256(wav) != metadata.get("pcm_data_sha256"):
+            raise ChapterClientError("Decoded chapter master differs from the server's lossless PCM")
+    else:
+        with wave.open(str(wav), "wb") as stream:
+            stream.setparams((1, 2, render["sample_rate"], 0, "NONE", "not compressed"))
+
+
 def _reference_pcm_hash(path):
     return pcm_sha256(path, format_error=ChapterClientError("Reference WAV must use the saved mono 16-bit cloning format"))
 
@@ -1318,14 +1330,7 @@ def _assemble_downloads(bundle, config, plan, cached, local, *, notify, voices):
                            != [chunk["chunk_id"] for chunk in chapter["chunks"]]):
                     raise ChapterClientError("Downloaded chapter metadata does not match its submitted source and timeline")
                 wav = scratch / f"{chapter['id']}.wav"
-                if composed["frames"]:
-                    _run_audio([config["render"]["ffmpeg"], "-hide_banner", "-loglevel", "error", "-nostdin", "-n",
-                                "-i", str(folder / metadata["lossless_file"]), "-map", "0:a:0", "-c:a", "pcm_s16le", str(wav)])
-                    if pcm_sha256(wav) != metadata.get("pcm_data_sha256"):
-                        raise ChapterClientError("Decoded chapter master differs from the server's lossless PCM")
-                else:
-                    with wave.open(str(wav), "wb") as stream:
-                        stream.setparams((1, 2, config["render"]["sample_rate"], 0, "NONE", "not compressed"))
+                decode_master(folder, metadata, composed["frames"], wav, config["render"])
                 composed["wav_path"] = str(wav)
                 # WAV container hashes need not equal the server's transient WAV.
                 composed.pop("pcm_sha256", None)

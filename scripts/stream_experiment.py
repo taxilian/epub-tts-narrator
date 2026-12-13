@@ -44,7 +44,6 @@ segment, never by their words.
 from __future__ import annotations
 
 import argparse
-from contextlib import nullcontext
 import hashlib
 import html
 import json
@@ -153,18 +152,14 @@ def run_arm(arm, lines, *, render, score, candidates, gate, split_at=frozenset()
 
 def chapter_takes(work_dir, chapter_id):
     """Every accepted take of the chapter in reading order: ``{key, voice_id, clip, break_after, sequence}``."""
+    from accent_experiment import accepted_takes, is_single
     found = []
-    for accepted in Path(work_dir, "clips").glob("*/accepted.json"):
-        record = read_json(accepted)
-        chunk = (record.get("request") or {}).get("chunk") or {}
-        segment = chunk.get("segment") or {}
+    for clip, record, chunk, segment in accepted_takes(work_dir):
         if segment.get("chapter_id") != chapter_id:
             continue
         start = chunk.get("spoken_start", 0)
         found.append({"key": f"{segment.get('id')}@{start}", "segment": segment.get("id"),
-                      "voice_id": segment.get("voice_id"), "clip": str(accepted.parent),
-                      "single": not chunk.get("ensemble") and isinstance(
-                          (record.get("engine_metadata") or {}).get("continuity_codes"), dict),
+                      "voice_id": segment.get("voice_id"), "clip": str(clip), "single": is_single(record, chunk),
                       "break_after": segment.get("break_after"), "sequence": segment.get("sequence", 0),
                       "start": start})
     found.sort(key=lambda item: (item["sequence"], item["start"]))
@@ -240,8 +235,6 @@ def blind_order(root, key):
 
 def render_take(engine, root, name, item, heard, *, seed, reference):
     """One take of ``item`` hearing ``heard``; a saved take of the same request is reused."""
-    from epub_tts_narrator.renderer.engines import EngineError
-    from epub_tts_narrator.renderer.request_sampling import request_sampling
     key = digest({"text": item["text"], "history": digest([[text, codes] for text, codes in heard]),
                   "sampling": item["sampling"], "reference": reference["reference_sha256"], "seed": seed,
                   "version": VERSION})
@@ -254,18 +247,14 @@ def render_take(engine, root, name, item, heard, *, seed, reference):
             return {**record, "audio": str(output), "text": record["text"], "codes": read_json(codes_path)["codes"]}
     remove_audio(output)
     folder.mkdir(parents=True, exist_ok=True)
-    failures = []
-    for attempt in range(ATTEMPTS):
-        try:
-            with request_sampling(item["sampling"]) if item["sampling"] else nullcontext():
-                metadata = engine.synthesize_fish(item["text"], [{**reference, "speaker": 0}], output,
-                                                  seed=(seed + attempt) % 2**32, history=heard)
-            break
-        except EngineError as exc:
-            output.unlink(missing_ok=True)
-            failures.append(str(exc))
-    else:
-        raise RuntimeError(f"{item['key']} seed {seed}: no take after {ATTEMPTS} attempts: {'; '.join(failures)}")
+    from accent_experiment import NoTake, take_with_retries
+    try:
+        metadata, attempt = take_with_retries(
+            lambda attempt_seed: engine.synthesize_fish(item["text"], [{**reference, "speaker": 0}], output,
+                                                        seed=attempt_seed, history=heard),
+            output, seed=seed, attempts=ATTEMPTS, sampling=item["sampling"])
+    except NoTake as exc:
+        raise RuntimeError(f"{item['key']} seed {seed}: no take after {ATTEMPTS} attempts: {exc}") from None
     write_json(codes_path, {"codes": metadata["codes"], "codebook_size": metadata.get("codebook_size")})
     record = {"binding_sha256": key, "audio_sha256": keep_audio(output), "seed": (seed + attempt) % 2**32, "failed_attempts": attempt,
               "text": metadata.get("synthesis_text") or item["text"], "history_turns": len(heard),

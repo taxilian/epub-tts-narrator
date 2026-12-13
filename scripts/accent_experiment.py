@@ -154,18 +154,33 @@ def variant_text(text, variant, accent):
 
 # ---------------------------------------------------------------- choosing lines
 
-def voice_takes(work_dir, voice_id):
-    """``(sequence, segment ID, clip directory)`` of every accepted single take spoken in ``voice_id``."""
-    found = []
+def accepted_takes(work_dir, published=None):
+    """Every accepted take in a book's render work: ``(clip directory, record, chunk, segment)``.
+
+    The one listing the experiment scripts share. With ``published`` (a
+    chapter checkpoint's ``acceptance``) only the takes that chapter uses,
+    never an older acceptance left beside them.
+    """
+    used = None if published is None else {entry["chunk_id"]: entry["audio_sha256"] for entry in published}
     for accepted in sorted(Path(work_dir, "clips").glob("*/accepted.json")):
         record = read_json(accepted)
-        request = record.get("request") or {}
-        chunk = request.get("chunk") or {}
-        segment = chunk.get("segment") or {}
-        metadata = record.get("engine_metadata") or {}
-        if segment.get("voice_id") != voice_id or not isinstance(metadata.get("continuity_codes"), dict):
+        chunk = (record.get("request") or {}).get("chunk") or {}
+        if used is not None and used.get(chunk.get("chunk_id")) != record.get("audio_sha256"):
             continue
-        found.append((segment.get("sequence", 0), segment.get("id"), accepted.parent))
+        yield accepted.parent, record, chunk, chunk.get("segment") or {}
+
+
+def is_single(record, chunk):
+    """A take one voice spoke with chapter history (not an ensemble lane mix)."""
+    return not chunk.get("ensemble") and isinstance((record.get("engine_metadata") or {}).get("continuity_codes"), dict)
+
+
+def voice_takes(work_dir, voice_id):
+    """``(sequence, segment ID, clip directory)`` of every accepted single take spoken in ``voice_id``."""
+    found = [(segment.get("sequence", 0), segment.get("id"), clip)
+             for clip, record, chunk, segment in accepted_takes(work_dir)
+             if segment.get("voice_id") == voice_id
+             and isinstance((record.get("engine_metadata") or {}).get("continuity_codes"), dict)]
     return sorted(found, key=lambda item: (item[0], str(item[1])))
 
 
@@ -384,10 +399,36 @@ def binding(request, reference, worker, seed):
                    "worker": worker, "seed": seed, "version": VERSION})
 
 
-def render_one(engine, worker, request, reference, output, seed):
-    """One take; a saved one made from the same inputs is reused. Returns its record."""
+class NoTake(Exception):
+    """Every attempt of a take failed; ``failures`` holds each engine error."""
+
+    def __init__(self, failures):
+        super().__init__("; ".join(failures))
+        self.failures = failures
+
+
+def take_with_retries(make, output, *, seed, attempts, sampling=None):
+    """``(make(seed of this attempt), attempt index)`` for the first attempt the engine finishes.
+
+    Attempt N uses ``seed + N``; a failed attempt's partial ``output`` is
+    removed; after ``attempts`` failures raises ``NoTake``. Every experiment
+    script renders its takes through this, under ``sampling`` when given.
+    """
     from epub_tts_narrator.renderer.engines import EngineError
     from epub_tts_narrator.renderer.request_sampling import request_sampling
+    failures = []
+    with request_sampling(sampling) if sampling else nullcontext():
+        for attempt in range(attempts):
+            try:
+                return make((seed + attempt) % 2**32), attempt
+            except EngineError as exc:
+                Path(output).unlink(missing_ok=True)
+                failures.append(str(exc))
+    raise NoTake(failures)
+
+
+def render_one(engine, worker, request, reference, output, seed):
+    """One take; a saved one made from the same inputs is reused. Returns its record."""
     record_path = output.with_suffix(".json")
     key = binding(request, reference, worker, seed)
     if record_path.is_file() and audio_present(output):
@@ -397,18 +438,13 @@ def render_one(engine, worker, request, reference, output, seed):
         raise ValueError(f"Saved render {output} was made from other inputs; remove it to render again")
     output.parent.mkdir(parents=True, exist_ok=True)
     voice = {**reference, "speaker": 0}
-    failures = []
-    for attempt in range(ATTEMPTS):
-        try:
-            with request_sampling(request["sampling"]) if request["sampling"] else nullcontext():
-                metadata = engine.synthesize_fish(request["text"], [voice], output, seed=(seed + attempt) % 2**32,
-                                                  history=request["history"])
-            break
-        except EngineError as exc:
-            output.unlink(missing_ok=True)
-            failures.append(str(exc))
-    else:
-        record = {"binding_sha256": key, "failed": "; ".join(failures)}
+    try:
+        metadata, attempt = take_with_retries(
+            lambda attempt_seed: engine.synthesize_fish(request["text"], [voice], output, seed=attempt_seed,
+                                                        history=request["history"]),
+            output, seed=seed, attempts=ATTEMPTS, sampling=request["sampling"])
+    except NoTake as exc:
+        record = {"binding_sha256": key, "failed": str(exc)}
         write_json(record_path, record)
         return record
     record = {"binding_sha256": key, "audio_sha256": keep_audio(output), "seed": (seed + attempt) % 2**32,

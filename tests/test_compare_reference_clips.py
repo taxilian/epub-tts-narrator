@@ -217,7 +217,7 @@ class JoinTests(unittest.TestCase):
     def test_clips_of_different_sample_rates_are_refused_instead_of_joined(self):
         with tempfile.TemporaryDirectory() as temp:
             clips = [write_tone(Path(temp) / "clip-1.wav", 1), write_tone(Path(temp) / "clip-2.wav", 1, rate=44100)]
-            with self.assertRaisesRegex(ValueError, "one sample rate"):
+            with self.assertRaisesRegex(ValueError, "one sample format and rate"):
                 experiment.join_clips(clips, temp, "Mara")
 
 

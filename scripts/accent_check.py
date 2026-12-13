@@ -53,7 +53,7 @@ for path in (PROJECT_ROOT, SCRIPTS):
         sys.path.insert(0, str(path))
 
 from epub_tts_narrator.renderer.common import digest, file_hash, read_json, write_json
-from epub_tts_narrator.renderer.stored_audio import audio_hash, audio_present, tool_path
+from epub_tts_narrator.renderer.stored_audio import audio_hash, audio_present
 
 
 VERSION = 1
@@ -166,18 +166,12 @@ class Models:
 
 
 def load_audio(path, start=None, end=None):
-    """Mono float32 audio at 16 kHz, optionally only frames ``start:end`` of the file."""
-    from math import gcd
-    import numpy as np
-    import soundfile
-    from scipy.signal import resample_poly
-    audio, rate = soundfile.read(str(tool_path(path)), dtype="float32")  # a take may be kept as its exact FLAC
-    if audio.ndim > 1:
-        audio = audio.mean(axis=1)
+    """Mono float32 audio at 16 kHz, optionally only frames ``start:end`` of the file (a WAV or its stored FLAC)."""
+    from epub_tts_narrator.renderer.name_phonemes import mono_audio, resampled
+    audio, rate = mono_audio(path)
     if start is not None:
         audio = audio[start:end]
-    factor = gcd(rate, RATE)
-    return resample_poly(audio, RATE // factor, rate // factor).astype(np.float32)
+    return resampled(audio, rate, RATE)
 
 
 def reference_windows(clips, features):

@@ -401,22 +401,32 @@ def _model():
         return _MODEL
 
 
+def mono_audio(path):
+    """``(mono float32 samples, sample rate)`` of a WAV or its stored FLAC."""
+    import soundfile
+    from .stored_audio import materialize
+    with materialize(Path(path)) as wav:
+        data, rate = soundfile.read(str(wav), dtype="float32")
+    return (data.mean(axis=1) if data.ndim > 1 else data), rate
+
+
+def resampled(data, rate, target=16000):
+    """``data`` at ``target`` Hz (polyphase), float32: what speech models here listen to."""
+    from math import gcd
+    import numpy as np
+    from scipy.signal import resample_poly
+    factor = gcd(target, rate)
+    return resample_poly(data, target // factor, rate // factor).astype(np.float32)
+
+
 def phones(path, start=None, end=None, *, timed=False):
     """eSpeak phonemes heard in ``path`` (a WAV or its stored FLAC), optionally between two times.
 
     With ``timed`` each is ``(phone, seconds into the take)``: when the
     recognizer emitted it.
     """
-    from math import gcd
-    import numpy as np
-    import soundfile
     import torch
-    from scipy.signal import resample_poly
-    from .stored_audio import materialize
-    with materialize(Path(path)) as wav:
-        data, rate = soundfile.read(str(wav), dtype="float32")
-    if data.ndim > 1:
-        data = data.mean(axis=1)
+    data, rate = mono_audio(path)
     offset = 0.0
     if start is not None:
         first = max(0, int((start - PAD_SECONDS) * rate))
@@ -425,8 +435,7 @@ def phones(path, start=None, end=None, *, timed=False):
     if not len(data):
         return []
     seconds = len(data) / rate
-    factor = gcd(16000, rate)
-    clip = resample_poly(data, 16000 // factor, rate // factor).astype(np.float32)
+    clip = resampled(data, rate)
     extractor, model, vocab, device = _model()
     with _LOCK:
         inputs = extractor(clip, sampling_rate=16000, return_tensors="pt").to(device)

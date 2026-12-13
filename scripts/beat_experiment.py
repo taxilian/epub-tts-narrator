@@ -61,6 +61,7 @@ for path in (PROJECT_ROOT, SCRIPTS):
         sys.path.insert(0, str(path))
 
 from epub_tts_narrator.renderer.audio_naming import descriptive_audio_filename
+from epub_tts_narrator.renderer.chapter_records import checkpoint_path
 from epub_tts_narrator.renderer.common import read_json, write_json
 from epub_tts_narrator.renderer.stored_audio import locate
 import accent_experiment
@@ -179,22 +180,16 @@ def run_chapter(arm, takes, beat_of, *, render):
 def current_takes(work_dir, chapter_id, checkpoint):
     """The chapter's published takes, in reading order, from its checkpoint: ``{key, segment, block, voice_id, ...}``."""
     book_audio = accent_experiment.book_audio
-    accepted = {entry["chunk_id"]: entry["audio_sha256"] for entry in checkpoint["acceptance"]}
+    accepted = {entry["chunk_id"] for entry in checkpoint["acceptance"]}
     found = {}
-    for path in Path(work_dir, "clips").glob("*/accepted.json"):
-        record = read_json(path)
-        chunk = (record.get("request") or {}).get("chunk") or {}
-        if accepted.get(chunk.get("chunk_id")) != record.get("audio_sha256"):
-            continue
-        segment = chunk.get("segment") or {}
+    for clip, record, chunk, segment in accent_experiment.accepted_takes(work_dir, checkpoint["acceptance"]):
         if segment.get("chapter_id") != chapter_id:
             continue
         start = chunk.get("spoken_start", 0)
         found[chunk["chunk_id"]] = {
             "key": f"{segment.get('id')}@{start}", "segment": segment.get("id"), "block": segment.get("block_id"),
-            "voice_id": segment.get("voice_id"), "clip": str(path.parent), "audio": book_audio(path.parent, record),
-            "single": not chunk.get("ensemble") and isinstance(
-                (record.get("engine_metadata") or {}).get("continuity_codes"), dict),
+            "voice_id": segment.get("voice_id"), "clip": str(clip), "audio": book_audio(clip, record),
+            "single": accent_experiment.is_single(record, chunk),
             "reference_sha256": _reference_sha(record), "break_after": segment.get("break_after"),
             "sequence": segment.get("sequence", 0), "start": start, "seconds": len(chunk.get("spoken_text", "")) / CHARS_PER_SECOND}
     takes = sorted(found.values(), key=lambda item: (item["sequence"], item["start"]))
@@ -219,7 +214,7 @@ def checkpoint_of(work_dir, manifest, chapter_id):
                if script["chapter_id"] == chapter_id]
     if not numbers:
         raise ValueError(f"{chapter_id} is not one of the book's chapters")
-    path = Path(work_dir) / "completed-chapters" / f"chapter-{numbers[0]:04d}.json"
+    path = checkpoint_path(work_dir, numbers[0])
     if not path.is_file():
         raise ValueError(f"{chapter_id} has no completed render ({path.name})")
     return numbers[0], read_json(path)
