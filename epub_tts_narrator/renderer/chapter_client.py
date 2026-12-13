@@ -1018,7 +1018,7 @@ def _recover_failed_paragraph(bundle, config, plan, voices, capabilities, failur
         record_paragraph_fallback(config["render"]["work_dir"], request)
     except (ValueError, OSError) as exc:
         raise ChapterClientError(f"Could not save remote paragraph recovery: {exc}") from exc
-    new_plan = make_render_plan(bundle, config, multi_speaker=True, ending=False)
+    new_plan = make_render_plan(bundle, config, ending=False)
     if new_plan["errors"]:
         raise ChapterClientError("Paragraph recovery produced an invalid plan: "
                                  + "; ".join(new_plan["errors"]))
@@ -1045,8 +1045,7 @@ def render_remote(bundle, config, *, notify=print, chapters_only=False):
     from .workflow import _preflight, _lock_book_audio
     validated = config.pop("_validated_remote_plan", None)
     if validated is None:
-        config, plan, store = _preflight(bundle, config, chapters_only=chapters_only, multi_speaker=True,
-                                         ending=False)
+        config, plan, store = _preflight(bundle, config, chapters_only=chapters_only, ending=False)
     else:
         plan, store = validated
     if not chapters_only:
@@ -1223,7 +1222,7 @@ def has_remote_chapters(config):
 def assemble_remote(bundle, config, *, notify=print):
     """Package accepted chapters, fetching compressed masters only when needed."""
     from .workflow import _preflight, _lock_book_audio
-    config, plan, store = _preflight(bundle, config, chapters_only=False, multi_speaker=True, ending=False)
+    config, plan, store = _preflight(bundle, config, chapters_only=False, ending=False)
     _note_no_ending(config, notify)
     lock = _lock_book_audio(bundle)
     try:

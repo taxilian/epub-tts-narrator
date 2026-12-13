@@ -124,9 +124,9 @@ class PronunciationPlanTests(unittest.TestCase):
                 self.assertEqual(make_plan(self.bundle, self.config), before)
 
     def test_confirmed_correction_is_sparse_and_dynamically_rereads_registry(self):
-        before = make_render_plan(self.bundle, self.config, multi_speaker=False)
+        before = make_render_plan(self.bundle, self.config, capabilities={})
         self.entries = [entry()]
-        after = make_render_plan(self.bundle, self.config, multi_speaker=False)
+        after = make_render_plan(self.bundle, self.config, capabilities={})
         old, new = before["chapters"][0]["chunks"], after["chapters"][0]["chunks"]
         self.assertNotIn("expressive_performance", old[0])
         self.assertEqual(new[1:], old[1:])
@@ -158,7 +158,7 @@ class PronunciationPlanTests(unittest.TestCase):
 
     def test_corrected_plan_crosses_remote_contract_and_rejects_unsupported_engine(self):
         self.entries = [entry()]
-        plan = make_render_plan(self.bundle, self.config, multi_speaker=False)
+        plan = make_render_plan(self.bundle, self.config, capabilities={})
         bindings = {key: "a" * 64 for key in plan["voice_ids"]}
         for chunk in plan["chapters"][0]["chunks"]:
             _chunk_shape(chunk, set())
@@ -170,7 +170,7 @@ class PronunciationPlanTests(unittest.TestCase):
     def test_existing_empty_expressive_plan_keeps_same_untouched_generation_identity(self):
         source = self.bundle["chapters"][0]["rows"][0]
         text = build_spoken(source)[0]
-        legacy = make_render_plan(self.bundle, self.config, multi_speaker=False)["chapters"][0]["chunks"][0]
+        legacy = make_render_plan(self.bundle, self.config, capabilities={})["chapters"][0]["chunks"][0]
         existing = record(text)
         merged = merge_row_pronunciations(source, existing, {})
         self.assertEqual(merged, existing)
@@ -366,9 +366,9 @@ class PronunciationCapitalizationPlanTests(unittest.TestCase):
         from epub_tts_narrator.pronunciations import set_pronunciation
         exact = entry(value=self.choice["value"], alphabet="cmu_arpabet")
         old_config = dict(self.config, _pronunciation_snapshot={"Mara": exact})
-        old = make_render_plan(self.bundle, old_config, multi_speaker=False)
+        old = make_render_plan(self.bundle, old_config, capabilities={})
         set_pronunciation(self.directory, self.document, "Mara", self.choice)
-        new = make_render_plan(self.bundle, self.config, multi_speaker=False)
+        new = make_render_plan(self.bundle, self.config, capabilities={})
         old_chunks, new_chunks = old["chapters"][0]["chunks"], new["chapters"][0]["chunks"]
         self.assertEqual(old_chunks[:2], new_chunks[:2])
         self.assertNotEqual(old_chunks[2], new_chunks[2])

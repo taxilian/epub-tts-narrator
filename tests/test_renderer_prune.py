@@ -374,8 +374,8 @@ class ClipsGroupTests(PruneFixture):
                   "concurrency": 1, "multi_speaker": False}
         seen = {}
 
-        def report(bundle, config, identity, *, multi_speaker, needed, resumed, **options):
-            seen.update(identity=identity, multi_speaker=multi_speaker)
+        def report(bundle, config, identity, *, capabilities, needed, resumed, **options):
+            seen.update(identity=identity, capabilities=capabilities)
 
         for workers in ([], [{"name": "local", "type": "local", "concurrency": 1}, remote]):
             with self.subTest(workers=[worker["name"] for worker in workers]):
@@ -394,8 +394,48 @@ class ClipsGroupTests(PruneFixture):
                     **config["render_pool"],
                     "workers": workers or [{"name": "local", "type": "local", "concurrency": 1}]}})
                 self.assertEqual(seen["identity"], pool.identity)
-                self.assertEqual(seen["multi_speaker"], pool.capabilities["multi_speaker"])
-                self.assertIs(seen["multi_speaker"], not workers)
+                self.assertEqual(seen["capabilities"], {key: pool.capabilities[key] for key in seen["capabilities"]})
+                self.assertIs(seen["capabilities"]["multi_speaker"], not workers)
+
+
+    def test_plan_cache_report_prune_and_render_group_the_same_paragraphs(self):
+        # Given an SGLang worker that does not say whether it speaks several voices: it speaks one
+        # voice per request, so a render groups only one-voice paragraphs.
+        from epub_tts_narrator.renderer import workflow
+        from epub_tts_narrator.renderer.pool import RenderPool
+        self.config_path.write_text(
+            self.config_path.read_text() + '[[render_pool.workers]]\nname="sglang"\ntype="fish_http"\n'
+            'url="https://render.example/v1/tts"\nprotocol="fish_sglang_drama3"\n')
+        config = {**resolve_book_config(self.bundle, load_config(self.config_path)),
+                  "_config_path": str(self.config_path)}
+        rendered = RenderPool(config).capabilities
+        expected = {"multi_speaker": False, "single_speaker_paragraph": True}
+        self.assertEqual({key: rendered[key] for key in expected}, expected)
+        seen = {}
+
+        def report(bundle, config, identity, *, capabilities, **options):
+            seen["prune"] = capabilities
+        with patch("epub_tts_narrator.renderer.cache_report.cache_report", report):
+            prune.plan_takes(self.bundle, config)
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                seen["cache-report"] = None
+                report_cli = lambda bundle, config, identity, *, capabilities, **options: (
+                    seen.__setitem__("cache-report", capabilities) or {})
+                with patch("epub_tts_narrator.renderer.cache_report.cache_report", report_cli):
+                    main(["cache-report", str(self.book), "--config", str(self.config_path)])
+        planned = workflow.make_render_plan
+
+        def plan(bundle, config, *, capabilities=None, **options):
+            seen["plan"] = capabilities
+            return planned(bundle, config, capabilities=capabilities, **options)
+        with (patch.object(workflow, "make_render_plan", plan),
+              contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO())):
+            main(["plan", str(self.book), "--config", str(self.config_path)])
+        # Then plan, cache-report and prune plan with the render's own paragraph grouping, so prune
+        # never judges a grouped paragraph's takes unused.
+        for command in ("prune", "cache-report", "plan"):
+            with self.subTest(command=command):
+                self.assertEqual({key: seen[command][key] for key in expected}, expected)
 
 
 class PruneSafetyTests(PruneFixture):

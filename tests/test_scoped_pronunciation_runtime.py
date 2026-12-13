@@ -132,7 +132,7 @@ class ScopedPronunciationRuntimeTests(unittest.TestCase):
         from epub_tts_narrator.renderer.chapter_protocol import _chunk_shape, _leaf
         from epub_tts_narrator.renderer.workflow import make_render_plan
         set_choice(self.directory, self.bundle, "Ally", PHONES, scope=scope_for(self.bundle, "N1"))
-        plan = make_render_plan(self.bundle, self.config, multi_speaker=False)
+        plan = make_render_plan(self.bundle, self.config, capabilities={})
         bindings = {key: "a" * 64 for key in plan["voice_ids"]}
         for chunk in plan["chapters"][0]["chunks"]:
             _chunk_shape(chunk, set())

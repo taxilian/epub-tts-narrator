@@ -237,7 +237,7 @@ class PipelineLifecycleTests(unittest.TestCase):
         self.assertEqual(status["failed_chapters"][0]["error_type"], "SpeechVerificationFailed")
         self.assertIn("after 2 attempts", status["failed_chapters"][0]["error"])
         failed_chunk = next(
-            chunk for chunk in make_render_plan(self.bundle, self.config, multi_speaker=False)["chapters"][0]["chunks"]
+            chunk for chunk in make_render_plan(self.bundle, self.config, capabilities={})["chapters"][0]["chunks"]
             if chunk["spoken_text"] == "The first harbor remained silent.")
         linkage = status["failed_chapters"][0]
         self.assertEqual(linkage["segment_ids"], [failed_chunk["segment"]["id"]])
@@ -303,7 +303,7 @@ class PipelineLifecycleTests(unittest.TestCase):
         self.assertEqual([item["number"] for item in status["failed_chapters"]], [2])
         self.assertEqual(status["failed_chapters"][0]["error_type"], "RenderBlocked")
         failed_chunk = next(
-            chunk for chunk in make_render_plan(self.bundle, self.config, multi_speaker=False)["chapters"][1]["chunks"]
+            chunk for chunk in make_render_plan(self.bundle, self.config, capabilities={})["chapters"][1]["chunks"]
             if chunk["spoken_text"] == "The second boat crossed the harbor.")
         linkage = status["failed_chapters"][0]
         self.assertEqual(linkage["segment_ids"], [failed_chunk["segment"]["id"]])
@@ -661,7 +661,7 @@ class PipelineLifecycleTests(unittest.TestCase):
         failure = raised.exception.failed_chapters[0]
         self.assertEqual(failure["error_type"], "RenderBlocked")
         self.assertIn("audio changed", failure["error"])
-        plan = make_render_plan(self.bundle, self.config, multi_speaker=False)
+        plan = make_render_plan(self.bundle, self.config, capabilities={})
         known_chunks = {chunk["chunk_id"]: chunk for chapter in plan["chapters"]
                         for chunk in chapter["chunks"]}
         failed_chunk = known_chunks[failure["chunk_id"]]

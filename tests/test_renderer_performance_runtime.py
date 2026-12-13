@@ -51,7 +51,7 @@ class PerformanceRuntimeTests(unittest.TestCase):
         self.prepare()
         old = make_plan(self.bundle, self.settings)
         self.settings["render"].update(performance_mode="expressive", performance_plan=str(self.sidecar))
-        new = make_render_plan(self.bundle, self.settings, multi_speaker=False)
+        new = make_render_plan(self.bundle, self.settings, capabilities={})
         for before, after in zip(old["chapters"][0]["chunks"], new["chapters"][0]["chunks"]):
             for key in ("chunk_id", "segment", "spoken_text", "source_ranges"):
                 self.assertEqual(before[key], after[key])
@@ -119,7 +119,7 @@ class PerformanceRuntimeTests(unittest.TestCase):
     def test_remote_boundary_validates_the_same_bound_plan_and_traits(self):
         self.prepare()
         self.settings["render"].update(performance_mode="expressive", performance_plan=str(self.sidecar))
-        plan = make_render_plan(self.bundle, self.settings, multi_speaker=False)
+        plan = make_render_plan(self.bundle, self.settings, capabilities={})
         bindings = {key: "a" * 64 for key in plan["voice_ids"]}
         for chunk in plan["chapters"][0]["chunks"]:
             _chunk_shape(chunk, set())

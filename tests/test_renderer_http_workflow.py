@@ -88,7 +88,7 @@ class HTTPWorkflowTests(unittest.TestCase):
                 pool = RenderPool(config)
                 planned_ids = {chunk["chunk_id"]
                                for chapter in make_render_plan(bundle, config,
-                                   multi_speaker=pool.capabilities["multi_speaker"])["chapters"]
+                                   capabilities=pool.capabilities)["chapters"]
                                for chunk in chapter["chunks"] if not chunk["silent_control"]}
                 verifier = FixtureVerifier(fixtures)
                 with patch("epub_tts_narrator.renderer.pool.create_engine",

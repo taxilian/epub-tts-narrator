@@ -73,18 +73,18 @@ class CastingTraitTests(unittest.TestCase):
     def test_trait_edits_reach_the_render_plan_only_as_the_accent_they_name(self):
         # Rendered lines never carry the traits text. An accent leading traits a
         # person set is their accent choice, so it opens that voice's lines.
-        original = make_render_plan(self.bundle, self.config, multi_speaker=False)
+        original = make_render_plan(self.bundle, self.config, capabilities={})
         self.session.update_prompt(self.voice_id, speech_traits="relaxed conversational cadence, warm")
-        self.assertEqual(make_render_plan(self.bundle, self.config, multi_speaker=False), original)
+        self.assertEqual(make_render_plan(self.bundle, self.config, capabilities={}), original)
         self.session.update_prompt(self.voice_id, speech_traits=TRAITS)
-        _, preflight, _ = _preflight(self.bundle, self.config, chapters_only=True, multi_speaker=False)
+        _, preflight, _ = _preflight(self.bundle, self.config, chapters_only=True, capabilities={})
         bound = [turn["speech_traits"] for chapter in preflight["chapters"] for chunk in chapter["chunks"]
                  for turn in chunk.get("paragraph_turns", [chunk]) if "speech_traits" in turn]
         self.assertTrue(bound)
         self.assertTrue(all(value == {self.voice_id: "Light Mexican Spanish-influenced English accent"}
                             for value in bound))
         self.session.update_prompt(self.voice_id, speech_traits="")
-        self.assertEqual(make_render_plan(self.bundle, self.config, multi_speaker=False), original)
+        self.assertEqual(make_render_plan(self.bundle, self.config, capabilities={}), original)
 
     def test_symlink_foreign_identity_unknown_voice_and_lock_fail_without_overwriting(self):
         target = self.directory / "voice-traits.json"

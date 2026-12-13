@@ -832,13 +832,13 @@ def _main(argv=None, *, in_shell=False):
             if config["engine"]["type"] != "drama3_mlx":
                 raise ValueError("cache-report currently supports the built-in Drama/Fish engines")
             from .cache_report import cache_report
-            from .pool import planned_identity
+            from .pool import planned_capabilities, planned_identity
             # From the configuration alone: do not start the local server, set up/download models,
             # initialize inference, or create ASR.
-            identity, multi_speaker = planned_identity(config)
+            identity = planned_identity(config)
             print("Inspecting saved audio and model fingerprints; no audio will be generated.",
                   file=sys.stderr)
-            report = cache_report(bundle, config, identity, multi_speaker=multi_speaker,
+            report = cache_report(bundle, config, identity, capabilities=planned_capabilities(config),
                 max_examples=args.max_examples)
             report["renderer_source"] = str(Path(__file__).resolve())
             print(json.dumps(report, ensure_ascii=False, indent=2))
@@ -862,10 +862,9 @@ def _main(argv=None, *, in_shell=False):
         collective = plan.get("collective_voices", {"cast": [], "proposed": [], "lane_takes": 0})
         if args.command == "plan":
             from .workflow import make_render_plan
+            from .pool import planned_capabilities
             workers = config.get("render_pool", {}).get("workers", [])
-            multi_speaker = (all(worker.get("multi_speaker", True) for worker in workers)
-                             if workers else config["engine"]["type"] == "drama3_mlx")
-            plan = make_render_plan(bundle, config, multi_speaker=multi_speaker, read_only=True)
+            plan = make_render_plan(bundle, config, capabilities=planned_capabilities(config), read_only=True)
             # Chapters with no planned speech work render nothing and never join
             # the M4B, so the estimate lists only chapters that actually speak.
             spoken = [c for c in plan["chapters"] if c["chunks"]]

@@ -407,22 +407,45 @@ def _take_identity(pool_settings, selected, sampling):
     }
 
 
-def _all_multi_speaker(workers):
-    return all(worker["type"] == "local" or worker.get(
-        "multi_speaker", default_multi_speaker(worker.get("protocol"))) for worker in workers)
+def _planned_tts_workers(config):
+    """The speech workers ``create_render_engine`` would build a drama3_mlx pool from (one local without any)."""
+    workers = config.get("render_pool", {}).get("workers") or [{"name": "local", "type": "local", "concurrency": 1}]
+    return [worker for worker in workers if "tts" in worker.get("roles", ["tts"])]
+
+
+def planned_capabilities(config):
+    """How a render may group a paragraph's lines into one request, from the configuration alone.
+
+    ``{"multi_speaker", "single_speaker_paragraph"}``: every caller that plans
+    takes (``render`` through ``RenderPool.capabilities``, ``plan``,
+    ``cache-report``, ``prune``) uses this one answer, so they plan the same
+    paragraph groups and agree on which saved takes the next render reuses.
+    A worker without ``multi_speaker`` uses its protocol's default
+    (``config.default_multi_speaker``: SGLang serves one reference voice, but
+    still speaks a one-voice paragraph). A plugin engine without a pool
+    reports its own capabilities only once loaded; planned without it, it
+    groups nothing.
+    """
+    if not config.get("render_pool", {}).get("workers") and config.get("engine", {}).get("type") != "drama3_mlx":
+        return {"multi_speaker": False, "single_speaker_paragraph": False}
+    workers = _planned_tts_workers(config)
+    return {
+        "multi_speaker": all(worker["type"] == "local" or worker.get(
+            "multi_speaker", default_multi_speaker(worker.get("protocol"))) for worker in workers),
+        "single_speaker_paragraph": all(
+            worker["type"] == "local" or worker.get("multi_speaker", True)
+            or worker.get("protocol") == "fish_sglang_drama3" for worker in workers),
+    }
 
 
 def planned_identity(config):
-    """(identity, multi_speaker) of the pool ``create_render_engine`` would build for a drama3_mlx render.
+    """The saved-take identity of the pool ``create_render_engine`` would build for a drama3_mlx render.
 
     From the configuration alone: no engine, model, server or worker is created or contacted, so
     reading which saved takes a render would reuse (``cache-report``, ``prune``) never loads weights.
     """
-    settings = config.get("render_pool", {})
-    workers = settings.get("workers") or [{"name": "local", "type": "local", "concurrency": 1}]
     selected = get_drama3_model(config["engine"].get("model", DEFAULT_DRAMA3_MODEL))
-    tts = [worker for worker in workers if "tts" in worker.get("roles", ["tts"])]
-    return _take_identity(settings, selected, pool_sampling(config)), _all_multi_speaker(tts)
+    return _take_identity(config.get("render_pool", {}), selected, pool_sampling(config))
 
 
 class RenderPool:
@@ -511,10 +534,7 @@ class RenderPool:
             "reference_voice": True,
             "voice_design": selected.runtime == "sogni" and any(w.local for w in self._workers),
             "preset_voice": False, "delivery_control": True,
-            "multi_speaker": _all_multi_speaker(worker.settings for worker in self._workers),
-            "single_speaker_paragraph": all(
-                w.local or w.settings.get("multi_speaker", True)
-                or w.settings.get("protocol") == "fish_sglang_drama3" for w in self._workers),
+            **planned_capabilities(config),
             "unconditioned_voice_creation": False,
             "structured_performance": True,
             "chapter_continuity": True,

@@ -93,7 +93,7 @@ class GracefulRenderTests(unittest.TestCase):
         self.assertFalse(list((self.root / "work" / "completed-chapters").glob("*.json")))
 
         expected = sum(not chunk["silent_control"] for chapter in make_render_plan(
-            self.bundle, self.config, multi_speaker=False)["chapters"] for chunk in chapter["chunks"])
+            self.bundle, self.config, capabilities={})["chapters"] for chunk in chapter["chunks"])
         result = self.run_render()
         self.assertEqual(result["status"], "chapters_complete")
         self.assertEqual(len(self.engine.speech_calls), expected)
@@ -129,7 +129,7 @@ class GracefulRenderTests(unittest.TestCase):
 
     def test_failed_active_take_retains_rejection_without_acceptance_or_retry(self):
         self.publish_voices()
-        first_text = make_render_plan(self.bundle, self.config, multi_speaker=False)["chapters"][0]["chunks"][0]["spoken_text"]
+        first_text = make_render_plan(self.bundle, self.config, capabilities={})["chapters"][0]["chunks"][0]["spoken_text"]
         self.verifier.wrong_texts.add(first_text)
         original = self.engine.synthesize
         with RenderInterrupts() as control:

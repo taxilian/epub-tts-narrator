@@ -45,14 +45,14 @@ class AccentCueTests(unittest.TestCase):
         self.config = resolve_book_config(self.bundle, deepcopy(DEFAULTS))
         self.session = CastingSession(self.bundle, self.config, notify=lambda _: None)
         self.addCleanup(self.session.close)
-        plan = make_render_plan(self.bundle, self.config, multi_speaker=False)
+        plan = make_render_plan(self.bundle, self.config, capabilities={})
         spoken = {speaker["voice_id"] for turn in turns(plan) for speaker in chunk_speakers(turn)}
         self.voice_id, self.other_id = sorted(spoken)[:2]
 
     def test_a_cue_opens_every_line_of_its_voice_ahead_of_the_line_direction(self):
-        before = make_render_plan(self.bundle, self.config, multi_speaker=False)
+        before = make_render_plan(self.bundle, self.config, capabilities={})
         self.session.update_prompt(self.voice_id, accent=ACCENT)
-        after = make_render_plan(self.bundle, self.config, multi_speaker=False)
+        after = make_render_plan(self.bundle, self.config, capabilities={})
         for old, new in zip(turns(before), turns(after)):
             voices = {speaker["voice_id"] for speaker in chunk_speakers(new)}
             if self.voice_id in voices:
@@ -64,13 +64,13 @@ class AccentCueTests(unittest.TestCase):
                 self.assertEqual(new, old)
 
     def test_the_render_preflight_freezes_the_cue_and_clearing_it_restores_the_plan(self):
-        original = make_render_plan(self.bundle, self.config, multi_speaker=False)
+        original = make_render_plan(self.bundle, self.config, capabilities={})
         self.session.update_prompt(self.voice_id, accent=ACCENT)
-        config, preflight, _ = _preflight(self.bundle, self.config, chapters_only=True, multi_speaker=False)
+        config, preflight, _ = _preflight(self.bundle, self.config, chapters_only=True, capabilities={})
         self.assertEqual(config["_accent_snapshot"], {self.voice_id: ACCENT})
         self.assertTrue(any(turn.get("speech_traits") == {self.voice_id: ACCENT} for turn in turns(preflight)))
         self.session.update_prompt(self.voice_id, accent="")
-        self.assertEqual(make_render_plan(self.bundle, self.config, multi_speaker=False), original)
+        self.assertEqual(make_render_plan(self.bundle, self.config, capabilities={}), original)
 
     def test_a_cue_is_saved_beside_the_book_without_a_sample_model_or_draft(self):
         with patch.object(self.session, "_draft", side_effect=AssertionError("no sample needed")):
@@ -99,7 +99,7 @@ class AccentCueTests(unittest.TestCase):
     def test_a_voice_whose_description_names_an_accent_gets_that_cue_unless_a_person_chose_otherwise(self):
         profile = next(voice for voice in self.bundle["cast"]["voices"] if voice["id"] == self.voice_id)
         profile["description"] = "A gruff baritone, close-miked, with a thick Welsh accent."
-        plan = make_render_plan(self.bundle, self.config, multi_speaker=False)
+        plan = make_render_plan(self.bundle, self.config, capabilities={})
         lines = [turn for turn in turns(plan) if self.voice_id in {s["voice_id"] for s in chunk_speakers(turn)}]
         self.assertTrue(lines)
         for turn in lines:
@@ -115,7 +115,7 @@ class AccentCueTests(unittest.TestCase):
         self.assertEqual((row["accent"], row["accent_automatic"]), (ACCENT, False))
         self.session.update_prompt(self.voice_id, accent="")
         self.assertNotIn(self.voice_id, accent_cues(self.bundle, self.config))
-        cleared = make_render_plan(self.bundle, self.config, multi_speaker=False)
+        cleared = make_render_plan(self.bundle, self.config, capabilities={})
         self.assertFalse(any(self.voice_id in turn.get("speech_traits", {}) for turn in turns(cleared)))
 
     def test_a_saved_voice_uses_the_description_that_designed_its_recording(self):

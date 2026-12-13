@@ -81,8 +81,7 @@ class ParagraphWorkflowTests(unittest.TestCase):
         original_plan = make_render_plan(self.bundle, self.config)
         self.engine.capabilities = {**self.engine.capabilities, "multi_speaker": False,
                                     "single_speaker_paragraph": True}
-        restricted_plan = make_render_plan(self.bundle, self.config, multi_speaker=False,
-                                          single_speaker_paragraph=True)
+        restricted_plan = make_render_plan(self.bundle, self.config, capabilities={"single_speaker_paragraph": True})
         self.assertEqual(original_plan, restricted_plan)
         first = self.chapters()
         self.assertTrue(self.grouped_clips())

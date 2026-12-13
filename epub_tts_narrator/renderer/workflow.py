@@ -1909,9 +1909,13 @@ def _reuse_digest(chunk):
         return None
 
 
-def make_render_plan(bundle, config, *, multi_speaker=True, single_speaker_paragraph=False, ending=True,
-                     read_only=False):
+def make_render_plan(bundle, config, *, capabilities=None, ending=True, read_only=False):
     """Group new paragraphs while preserving legacy accepted chunk boundaries.
+
+    ``capabilities`` is the engine's (``RenderPool.capabilities``) or, without
+    one, ``pool.planned_capabilities(config)``: its ``multi_speaker`` and
+    ``single_speaker_paragraph`` decide which paragraphs may be grouped.
+    ``None`` groups every paragraph (``multi_speaker``), as legacy plans did.
 
     ``read_only=True`` (``plan``, ``cache-report``, ``prune``) leaves the
     book's render work untouched: the saved-takes snapshot is read, never saved.
@@ -1967,7 +1971,10 @@ def make_render_plan(bundle, config, *, multi_speaker=True, single_speaker_parag
         plan = bind_plan_speech_traits(plan, bundle["cast"], overrides=accents, profile_traits=False)
     from .performance_runtime import bind_traits
     plan = bind_traits(plan)
-    if (not (multi_speaker or single_speaker_paragraph)
+    if capabilities is None:
+        capabilities = {"multi_speaker": True}
+    multi_speaker = capabilities.get("multi_speaker") is True
+    if (not (multi_speaker or capabilities.get("single_speaker_paragraph") is True)
             or not config["render"].get("paragraph_synthesis", True)):
         return plan
     from .paragraphs import group_paragraphs
@@ -2006,8 +2013,7 @@ def make_render_plan(bundle, config, *, multi_speaker=True, single_speaker_parag
                            preserved_chunk_ids=preserved, preserved_groups=preserved_groups)
 
 
-def _preflight(bundle, config, *, chapters_only=False, multi_speaker=True,
-               single_speaker_paragraph=False, voice_store_override=None, ending=True):
+def _preflight(bundle, config, *, chapters_only=False, capabilities=None, voice_store_override=None, ending=True):
     from .book_context import resolve_book_config, voice_store
     _check_analysis_update(bundle)
     try:
@@ -2055,8 +2061,7 @@ def _preflight(bundle, config, *, chapters_only=False, multi_speaker=True,
     # Only the path is carried, so copies of this config stay plain data.
     config["_heard_variants_directory"] = (
         str(bundle["directory"]) if config.get("verification", {}).get("heard_variants", "learn") == "learn" else None)
-    plan = make_render_plan(bundle, config, multi_speaker=multi_speaker,
-                            single_speaker_paragraph=single_speaker_paragraph, ending=ending)
+    plan = make_render_plan(bundle, config, capabilities=capabilities, ending=ending)
     if plan["errors"]:
         raise RenderBlocked("\n".join(plan["errors"]))
     output = Path(config["render"]["output_dir"])
@@ -3350,7 +3355,7 @@ def _render_chapter_with_recovery(bundle, chapter, voices, engine, engine_identi
                 record_paragraph_fallback(work, request)
             except (ValueError, OSError) as error:
                 raise RenderBlocked(f"Could not save paragraph recovery: {error}") from error
-            new_plan = make_render_plan(bundle, config, multi_speaker=True)
+            new_plan = make_render_plan(bundle, config)
             replacement = next(item for item in new_plan["chapters"] if item["id"] == chapter["id"])
             if (new_plan["errors"] or any(item["chunk_id"] == chunk["chunk_id"]
                                          for item in replacement["chunks"])
@@ -3480,8 +3485,7 @@ def _render(bundle, config, engine, verifier, *, notify, chapters_only, voice_st
     verifier = bind_engine_verifier(engine, verifier)
     config, plan, store = _preflight(
         bundle, config, chapters_only=chapters_only,
-        multi_speaker=getattr(engine, "capabilities", {}).get("multi_speaker", False),
-        single_speaker_paragraph=getattr(engine, "capabilities", {}).get("single_speaker_paragraph", False),
+        capabilities=getattr(engine, "capabilities", None) or {},
         voice_store_override=voice_store_override)
     from .performance_runtime import require_engine_support
     require_engine_support(plan, engine)
