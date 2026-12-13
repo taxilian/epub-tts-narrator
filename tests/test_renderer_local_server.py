@@ -18,6 +18,7 @@ from epub_tts_narrator.renderer.code_freshness import PACKAGE_ROOT, changed_sinc
 from epub_tts_narrator.renderer.local_server_command import describe
 from test_renderer_auto_serve import ResolverTests
 from test_renderer_server_idle import FakeServeEngine, wav_bytes
+import local_server_guard
 
 AUTO_SERVE = "epub_tts_narrator.renderer.auto_serve"
 
@@ -42,6 +43,7 @@ class CodeFreshnessTests(unittest.TestCase):
 
 @unittest.skipUnless(importlib.util.find_spec("msgpack") and importlib.util.find_spec("soundfile"),
                      "requires renderer HTTP dependencies")
+@local_server_guard.allow("each test runs its own serve, with a stand-in engine on a free port, and stops it")
 class ServerHealthAndStopTests(unittest.TestCase):
     def start(self, engine):
         from epub_tts_narrator.renderer.server import make_server

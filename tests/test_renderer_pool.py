@@ -30,6 +30,7 @@ from audition_fixtures import prepare_bundle
 from test_renderer_workflow import EXAMPLE, FFMPEG, FFPROBE, FixtureEngine, FixtureVerifier
 from test_renderer_paragraph_workflow import ParagraphFixtureEngine
 from shared_fixtures import HISTORY_CAPABILITY
+import local_server_guard
 from epub_tts_narrator.renderer.stored_audio import audio_hash
 from epub_tts_narrator.renderer import stored_audio
 
@@ -664,6 +665,8 @@ class NodeSwitchTests(unittest.TestCase):
             self.assertTrue(any("local is on" in line for line in said))
             self.assertEqual(self.take(pool, [])["render_worker"], "local")
 
+    @local_server_guard.allow("checks how --no-local routes the local worker to the shared server; "
+                              "the resolver that would contact it is a stand-in")
     def test_a_local_server_started_off_is_not_started_until_its_worker_is_turned_on(self):
         from epub_tts_narrator.renderer.auto_serve import shared_worker_config
         config = pool_config(worker("local", local=True, concurrency=4), worker("far"))

@@ -21,6 +21,7 @@ from epub_tts_narrator.renderer.auto_serve import (
 )
 from epub_tts_narrator.renderer.config import DEFAULTS, validate_distributed_settings
 from epub_tts_narrator.renderer.fish_http import PROTOCOL, FishHTTPEngine
+import local_server_guard
 
 AUTO_SERVE = "epub_tts_narrator.renderer.auto_serve"
 
@@ -64,6 +65,7 @@ class ServerAutoServeConfigTests(unittest.TestCase):
                     self.assertIn("auto_start", str(raised.exception))
 
 
+@local_server_guard.allow("the resolver's own tests: they stand in for the probe and the spawn and check the clients it builds")
 class ResolverTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()

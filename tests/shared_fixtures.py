@@ -12,6 +12,7 @@ import zipfile
 from epub_tts_narrator.renderer.common import file_hash, read_json, write_json
 from epub_tts_narrator.renderer.config import DEFAULTS
 from epub_tts_narrator.renderer.quality import validate_policy
+import local_server_guard  # noqa: F401  (tests never reach the shared Drama 3 server by surprise)
 
 
 FFMPEG = shutil.which("ffmpeg")

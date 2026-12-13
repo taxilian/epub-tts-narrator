@@ -2,6 +2,8 @@
 
 from copy import deepcopy
 
+import local_server_guard  # noqa: F401  (tests never reach the shared Drama 3 server by surprise)
+
 
 SCRIPT = (
     "The last boat reached the harbor before sunrise. I watched the lanterns move across the water "

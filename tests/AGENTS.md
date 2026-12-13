@@ -6,7 +6,7 @@ Keep this file current: when suite conventions, helpers, or the run environment 
 
 # LAYOUT
 Flat directory: `test_*.py` files plus shared helper modules.
-`audition_fixtures.py` holds bundle/script helpers; `shared_fixtures.py` holds cross-cutting helpers (Terminal, snapshot, pcm_hash, make_epub, make_serial_epub, timed_transcript, FakeEntryPoints, PARENTHESIS_TRIM_CASES, renderer_config, route_mlx_takes_to_fake_generate). Neither starts with `test_`, so discovery ignores them; add new shared helpers there, not inline copies.
+`audition_fixtures.py` holds bundle/script helpers; `local_server_guard.py` keeps tests off the shared local server (CONVENTIONS); `shared_fixtures.py` holds cross-cutting helpers (Terminal, snapshot, pcm_hash, make_epub, make_serial_epub, timed_transcript, FakeEntryPoints, PARENTHESIS_TRIM_CASES, renderer_config, route_mlx_takes_to_fake_generate). Neither starts with `test_`, so discovery ignores them; add new shared helpers there, not inline copies.
 `shared_fixtures.renderer_config` sets `render.require_cover=False`, `render.ending=False` and `render.opening=False` (synthetic chapter/take counts exclude the spoken opening and ending); hand-built `deepcopy(DEFAULTS)` render configs whose tests count chapters or takes set `ending=False, opening=False` too. `test_renderer_spoken_ending.py` covers both (opening: text, plan numbers, first M4B chapter, assemble adding both with one engine load) and the ending: text rules, settings, plan identity, real render/assemble with FFmpeg, ending added to an already-rendered book without re-rendering chapters, rewording, and failure.
 `fixtures/` contains five JSON contracts: attribution semantics and speech rewrite policies v1 through v4.
 `test_<module>.py` usually maps to `epub_tts_narrator/<module>.py`.
@@ -42,6 +42,7 @@ Name methods as sentence length behavior descriptions, including the relevant co
 Use `subTest` for malformed input matrices and related case tables.
 Use `tempfile.TemporaryDirectory` with cleanup for filesystem tests. A CLI test with a relative output path runs in its own temporary working directory (`self.enterContext(contextlib.chdir(...))`): analysis caches live inside the output, so a relative path would otherwise write under `tests/`.
 The suite must finish the same with or without a controlling terminal (it runs in the `ordered-render` tmux pane). A CLI test that can reach an interactive speaker prompt patches `epub_tts_narrator.speaker_decisions.open` to raise `OSError`, unless it deliberately supplies a fake terminal; otherwise `/dev/tty` waits for a person and the suite hangs.
+No test reaches the shared local Drama 3 server (`audiobook-render serve`, found or started by `renderer/auto_serve.py`) without permission. `local_server_guard.py` (imported by `shared_fixtures`/`audition_fixtures`, and installed by `run_detached.py` before discovery) refuses auto_serve's health/stop opener, building a client for the shared server and starting `serve`, and fails the test by name even if the program caught the refusal. Stand in for it (`[server] auto_start = false` in a CLI test's config, or patch `auto_serve.resolve_small_job_engine`/`_probe`/`_PROBE_OPENER`), or opt in with `@local_server_guard.allow("why")` (class or method) or `with local_server_guard.allowed("why"):` when a test really talks to a server (its own `serve` on a free port, the resolver's own tests). Starting `serve` is refused even then: patch `auto_serve.subprocess.Popen`. No test may start a real Drama 3 model. A direct `python -m unittest` run of a file importing neither fixture module is unguarded, so run single files through `run_detached.py -p`.
 For started patches, register cleanup: `self.addCleanup(patch.stopall)` or per-patch `self.addCleanup(patcher.stop)` — both are house style.
 Keep tests deterministic, offline, and independent of execution order.
 Never depend on prior analysis/render output under `runs/`, `dist-runs/`, or another developer-local directory. Construct temporary bundles from tracked fixtures or test-owned data and exercise the real exporter/loader.
@@ -81,7 +82,7 @@ uv venv --python 3.12 .venv-renderer  # first setup only
 uv pip install --python .venv-renderer/bin/python -r test.requirements.txt
 ```
 Full suite: `.venv-renderer/bin/python tests/run_detached.py` (same discovery with no controlling terminal and stdin from `/dev/null`, so a test that reaches a tty prompt cannot hang an interactive shell; accepts the same discover options, e.g. `-p "test_epub.py"`; `just test` uses it; zero skips expected on the supported environment).
-Single file: `.venv-renderer/bin/python -m unittest discover -s tests -p "test_epub.py" -q`
-Renderer subset: `.venv-renderer/bin/python -m unittest discover -s tests -p "test_renderer_*.py" -q`
+Single file: `.venv-renderer/bin/python tests/run_detached.py -p "test_epub.py"`
+Renderer subset: `.venv-renderer/bin/python tests/run_detached.py -p "test_renderer_*.py"`
 
 Always run through discover with `-s tests`: bare helper imports (`from test_contracts import ...`) only resolve that way; `python -m unittest tests.test_epub` fails on files with cross-imports.
