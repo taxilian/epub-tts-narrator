@@ -32,6 +32,7 @@ import uuid
 
 from .accent_catalog import canonical, listed, relation, split as split_accent
 from .accent_prompts import MORE, ASSIGN, KNOWN, NOTES, REVISE
+from ..contracts import SPOKEN_KINDS
 
 
 ASSIGNMENTS_FILENAME = "voice-accent-assignments.json"
@@ -55,7 +56,6 @@ MAX_ALIASES = 8
 MAX_NAMES = 240
 MAX_QUOTE = 160
 MAX_ABOUT = 500
-SPOKEN_KINDS = {"dialogue", "thought", "letter"}
 
 
 def _validate_assigned(value):

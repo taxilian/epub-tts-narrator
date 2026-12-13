@@ -30,9 +30,10 @@ from copy import deepcopy
 
 from ..ensembles import LANE_MODES, MAX_VOICES, ensemble, lanes_of, recipe_for
 from .common import digest
+from ..contracts import SPOKEN_KINDS
 
 VERSION = 1
-SPOKEN = frozenset({"dialogue", "thought", "letter"})
+SPOKEN = SPOKEN_KINDS
 
 
 def _score(*parts):

@@ -15,6 +15,7 @@ import re
 import unicodedata
 
 from epub_tts_narrator.spoken_text import build_spoken, effective_delivery, spoken_source_ranges
+from ..contracts import SPOKEN_KINDS
 
 
 SELECTION_VERSION = 4
@@ -322,7 +323,7 @@ def _find_candidates(bundle, voice_id, canonical, index):
             continue
         found = False
         speech_start, speech_end = (
-            _speech_bounds(spoken) if row["kind"] in {"dialogue", "thought", "letter"}
+            _speech_bounds(spoken) if row["kind"] in SPOKEN_KINDS
             else (0, len(spoken))
         )
         for start, end in _spans(spoken[speech_start:speech_end]):

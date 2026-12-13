@@ -19,8 +19,9 @@ from copy import deepcopy
 import math
 
 from .config import SAMPLING_DEFAULTS
+from ..contracts import SPOKEN_KINDS
 
-CHARACTER_KINDS = frozenset({"dialogue", "thought", "letter"})
+CHARACTER_KINDS = SPOKEN_KINDS
 KEYS = ("temperature", "top_p")
 LIMITS = {"temperature": 2, "top_p": 1}
 

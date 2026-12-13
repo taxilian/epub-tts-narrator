@@ -27,6 +27,7 @@ from .voice_prompts import (MAX_PROMPT_CHARACTERS, audiobook_voice_prompt,
                            default_voice_prompt as _default_voice_prompt,
                            designer_prompt, voice_prompt_description)
 from .workflow import RenderBlocked, SpeechVerificationFailed, VerificationUnavailable, _seed, verified_take
+from ..contracts import SPOKEN_KINDS
 
 
 MAX_REFERENCE_CHARACTERS = 1000
@@ -1292,7 +1293,7 @@ class CastingSession:
         if missing:
             raise ValueError(f"Accept a take for every voice of the group first ({len(missing)} still without one)")
         rows = [row for chapter in self.bundle.get("chapters", []) for row in chapter.get("rows", [])
-                if row.get("voice_id") == voice_id and row.get("kind") in {"dialogue", "thought", "letter"}]
+                if row.get("voice_id") == voice_id and row.get("kind") in SPOKEN_KINDS]
         line = build_spoken(rows[0])[0].strip().strip("\"“”‘’'") if rows else ""
         line = line or self._draft(voice_id, self.store.load(voice_id))["reference_text"]
         from .bundle import split_pieces
