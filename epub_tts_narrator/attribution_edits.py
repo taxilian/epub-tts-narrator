@@ -4,9 +4,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 
-
-_SIMULTANEOUS_KINDS = {"dialogue", "thought", "letter"}
-SPOKEN_KINDS = frozenset(_SIMULTANEOUS_KINDS)
+from .contracts import SPOKEN_KINDS
 
 
 def speaker_kind(kind, role_kinds):
@@ -60,7 +58,7 @@ def edit_speaker(segment, role_ids, roles_by_id, labels, candidates=None):
         result.pop("simultaneous_speakers", None)
         result["kind"] = speaker_kind(result["kind"], [role["kind"]])
     else:
-        if result["kind"] not in _SIMULTANEOUS_KINDS:
+        if result["kind"] not in SPOKEN_KINDS:
             raise ValueError("Simultaneous speech requires dialogue, thought, or letter text")
         if len({role["id"] for role in roles}) != len(roles):
             raise ValueError("Simultaneous speaker roles must be distinct")
