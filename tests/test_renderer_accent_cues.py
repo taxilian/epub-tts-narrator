@@ -83,6 +83,20 @@ class AccentCueTests(unittest.TestCase):
         self.assertEqual(speech_trait_overrides(self.bundle, self.config), {})
         self.assertIsNone(self.session._engine)
 
+    def test_cleared_speech_traits_stay_cleared_for_the_cast_and_the_accent_request(self):
+        # Given a voice whose analysis gave it speech traits, which a person then cleared.
+        from epub_tts_narrator.renderer.accent_assignment import voice_clues
+        from epub_tts_narrator.renderer.speech_traits import effective_speech_traits, save_speech_traits
+        profile = next(voice for voice in self.bundle["cast"]["voices"] if voice["id"] == self.voice_id)
+        profile["speechTraits"] = "Soft Irish lilt; unhurried"
+        self.assertEqual(effective_speech_traits(self.bundle, self.config)[self.voice_id], "Soft Irish lilt; unhurried")
+        save_speech_traits(self.bundle, self.config, self.voice_id, "")
+        # Then the cast row and the accent request both send none, not the analysis's traits.
+        self.assertEqual(effective_speech_traits(self.bundle, self.config)[self.voice_id], "")
+        self.assertEqual(voice_clues(self.bundle, self.config)[self.voice_id][1], "")
+        row = next(row for row in self.session.rows() if row["voice_id"] == self.voice_id)
+        self.assertEqual(row["speech_traits"], "")
+
     def test_invalid_cues_are_refused_before_anything_is_saved(self):
         for value in (" ", "a\nb", "[shouting] accent", "x" * 81, 7):
             with self.subTest(value=value), self.assertRaises(ValueError):

@@ -763,13 +763,12 @@ class CastingSession:
 
     def _rows(self, voice_ids=None):
         from epub_tts_narrator.narration_identity import author_narrator_name
-        from ..speech_traits import speech_traits
-        from .speech_traits import speech_trait_overrides
+        from .speech_traits import effective_speech_traits
         from .samples import MissingSampleScript
         self._validate_paths()
         cast = self.bundle["cast"]
         character_names = {character["id"]: character["name"] for character in cast["characters"]}
-        trait_overrides = speech_trait_overrides(self.bundle, self.config)
+        traits = effective_speech_traits(self.bundle, self.config)
         from .speech_traits import accent_cues, accent_overrides, suggest_accent
         # The cue a render uses: a person's choice, else the accent the voice's description names.
         accents = accent_cues(self.bundle, self.config, store=self.store)
@@ -846,8 +845,7 @@ class CastingSession:
                 "characters": characters,
                 "roles": [role["id"] for role in roles],
                 "description": profile["description"],
-                "speech_traits": (trait_overrides[voice_id] if voice_id in trait_overrides
-                                  else speech_traits(profile)),
+                "speech_traits": traits[voice_id],
                 "accent": accents.get(voice_id, ""),
                 # A voice from an earlier book: its accent is that book's (A changes it there).
                 "accent_book": (accent_books.get(voice_id) or {}).get("title"),

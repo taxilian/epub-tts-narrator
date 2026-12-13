@@ -432,18 +432,13 @@ def voice_clues(bundle, config=None, *, store=None):
     description), and the vocal traits a person set, else the analysis's
     speech traits. Either often already names the accent.
     """
-    from ..speech_traits import speech_traits
-    from .speech_traits import designed_description, speech_trait_overrides
-    chosen = speech_trait_overrides(bundle, config) if config is not None else {}
+    from .speech_traits import designed_description, effective_speech_traits
+    # A person's cleared traits stay cleared: the analysis's are not sent instead.
+    traits = effective_speech_traits(bundle, config)
     clues = {}
     for profile in bundle["cast"]["voices"]:
-        try:
-            analysed = speech_traits(profile)
-        except ValueError:
-            analysed = ""
-        traits = chosen.get(profile["id"]) or analysed
         clues[profile["id"]] = (" ".join(designed_description(store, profile).split())[:MAX_VOICE],
-                                " ".join(traits.split())[:MAX_TRAITS])
+                                " ".join(traits[profile["id"]].split())[:MAX_TRAITS])
     return clues
 
 

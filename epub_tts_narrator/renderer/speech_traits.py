@@ -63,6 +63,18 @@ def speech_trait_overrides(bundle, config):
     return nearest_book_settings(_setting("speech_traits"), bundle, config)
 
 
+def effective_speech_traits(bundle, config):
+    """Each cast voice's speech traits: a person's choice (nearest book first), else the analysis's.
+
+    An empty choice is kept: a person cleared the traits, so the analysed ones
+    are not used either. ``config=None`` (no book settings) gives the analysis's.
+    """
+    from ..speech_traits import speech_traits
+    chosen = speech_trait_overrides(bundle, config) if config is not None else {}
+    return {profile["id"]: chosen[profile["id"]] if profile["id"] in chosen else speech_traits(profile)
+            for profile in bundle["cast"]["voices"]}
+
+
 def accent_overrides(bundle, config, *, include_cleared=False):
     """Each voice's accent cue, nearest book first; an empty value clears an inherited cue."""
     from .book_voice_settings import nearest_book_settings

@@ -133,10 +133,9 @@ def source_voice(config, directory, voice_id):
     binding must be that book's own choice (an inherited one is copied from
     the book that chose it).
     """
-    from ..speech_traits import speech_traits
     from .book_context import config_for_book, voice_store
     from .bundle import load_bundle
-    from .speech_traits import accent_cues, speech_trait_overrides
+    from .speech_traits import accent_cues, effective_speech_traits
     other = load_bundle(directory)
     other_config = config_for_book(config, other)
     store = voice_store(other, other_config)
@@ -151,11 +150,10 @@ def source_voice(config, directory, voice_id):
     if binding.get("inherited"):
         raise ValueError(f"{_title(other, directory)} inherits {_label(other, voice_id)}'s recording; "
                          "copy it from the book that chose it")
-    traits = speech_trait_overrides(other, other_config)
     return {
         "book": _title(other, directory), "label": _label(other, voice_id), "binding": binding,
         "accent": accent_cues(other, other_config, store=store).get(voice_id) or "",
-        "speech_traits": traits[voice_id] if voice_id in traits else speech_traits(profile),
+        "speech_traits": effective_speech_traits(other, other_config)[voice_id],
         "prompt": (binding.get("creation") or {}).get("requested_description") or profile["description"],
     }
 
