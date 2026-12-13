@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from epub_tts_narrator.voice_origins import without_origin
 from epub_tts_narrator.contracts import validate_document
 from epub_tts_narrator.pipeline import analyze
 from test_contracts import valid_document
@@ -85,7 +86,9 @@ class ReconciliationNotesTests(unittest.TestCase):
                                         cast_reconciliation_rounds=3, cast_reconciliation_notes=notes)
         self.assertEqual(audit.call_count, 2)
         self.assertEqual([row[2] for row in seen], [1, 5])
-        self.assertEqual(seen[-1][0], document["cast"])
+        # Origins are filled after the last model request (voice_origins.fill).
+        published = {**document["cast"], "voices": [without_origin(voice) for voice in document["cast"]["voices"]]}
+        self.assertEqual(seen[-1][0], published)
         expected = "First source lead.\nThird source lead."
         self.assertTrue(all(row[1]["review_notes"] == expected for row in seen))
         self.assertNotIn("review_notes", client.calls[0][1])

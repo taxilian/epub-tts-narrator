@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from epub_tts_narrator.voice_origins import without_origin
 from epub_tts_narrator.contracts import validate_document
 from epub_tts_narrator.pipeline import analyze
 from epub_tts_narrator.provider import ProviderError
@@ -117,7 +118,9 @@ class ReconciliationRoundsTests(unittest.TestCase):
         self.assertTrue(seen[1][1])
         self.assertEqual(seen[0][2], 1)
         self.assertEqual(seen[1][2], 5)
-        self.assertEqual(seen[1][0], document["cast"])
+        # Origins are filled after the last model request (voice_origins.fill).
+        published = {**document["cast"], "voices": [without_origin(voice) for voice in document["cast"]["voices"]]}
+        self.assertEqual(seen[1][0], published)
         self.assertEqual(len(document["cast"]["characters"]), 5, "Deferred merge was not applied prematurely")
         self.assertEqual(validate_document(document), [])
 

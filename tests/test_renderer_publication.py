@@ -329,7 +329,6 @@ class VerifierProvenanceReuseTests(unittest.TestCase):
             bundle, config, engine = self.completed_book(root, verifier_version=1)
             output = root / "output"
             audiobook = next(output.glob("*.m4b"))
-            saved_mtime = audiobook.stat().st_mtime_ns
             # A real source change: export the renamed book and render it
             # against the same work and output directories.
             document = prepare_document(chapter_document([
@@ -347,7 +346,9 @@ class VerifierProvenanceReuseTests(unittest.TestCase):
                 render(bundle, config, engine, verifier, notify=lambda _: None)
 
             self.assertEqual(package.call_count, 1)
-            self.assertNotEqual(audiobook.stat().st_mtime_ns, saved_mtime)
+            # The file was named from the old title, so it follows the new one.
+            self.assertFalse(audiobook.exists())
+            self.assertEqual([path.name for path in output.glob("*.m4b")], ["Renamed Title.m4b"])
 
 
 @unittest.skipUnless(FFMPEG and FFPROBE, "FFmpeg and ffprobe are required")

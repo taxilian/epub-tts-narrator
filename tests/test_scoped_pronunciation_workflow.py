@@ -52,7 +52,9 @@ class ScopedPronunciationWorkflowTests(unittest.TestCase):
 
     def test_render_and_resume_regenerate_only_the_entity_with_changed_pronunciation(self):
         canonical = {path: file_hash(path) for path in Path(self.bundle["directory"]).rglob("*") if path.is_file()}
-        references = {path: file_hash(path) for path in Path(self.config["voices"]["directory"]).rglob("*.wav")}
+        # Voice recordings are kept as FLAC holding the WAV byte for byte (stored_audio).
+        references = {path: file_hash(path) for path in Path(self.config["voices"]["directory"]).rglob("*")
+                      if path.suffix in {".wav", ".flac"}}
         self.run_render()
         baseline = len(self.engine.speech_calls)
         prepare_name_script(self.bundle["directory"], {}, requests=requests(self.root, NameClient()))

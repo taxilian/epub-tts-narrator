@@ -3,7 +3,9 @@ from pathlib import Path
 import shutil
 from unittest.mock import Mock, patch
 
+from epub_tts_narrator.renderer import stored_audio
 from epub_tts_narrator.renderer.phonetic_review import PronunciationReviewer
+from epub_tts_narrator.renderer.stored_audio import logical_name
 from epub_tts_narrator.renderer.quality import validation_key
 from epub_tts_narrator.renderer.verification import ReferenceTextJudgingVerifier, assemble_verifier
 from epub_tts_narrator.renderer.workflow import RenderBlocked, verified_take
@@ -181,7 +183,9 @@ class ReferenceTranscriptionReviewTests(unittest.TestCase):
                 verified_take(expected, generate, directory, request, legacy, config,
                               purpose="reference", notify=lambda _: None)
         self.assertEqual(client.calls, [])
-        waveforms = {path.name: path.read_bytes() for path in directory.glob("*.wav")}
+        # Kept takes may be stored as FLAC holding the WAV byte for byte (stored_audio).
+        waveforms = {logical_name(path.name): stored_audio.read_bytes(path.with_name(logical_name(path.name)))
+                     for path in [*directory.glob("*.wav"), *directory.glob("*.flac")]}
         current = ReferenceTextJudgingVerifier(PrimaryVerifier(heard), Judge(), reviewer)
         no_generation = Mock(side_effect=AssertionError("Retained audio must be reviewed before new TTS"))
 
@@ -189,7 +193,7 @@ class ReferenceTranscriptionReviewTests(unittest.TestCase):
                                      purpose="reference", notify=lambda _: None)
 
         no_generation.assert_not_called()
-        self.assertEqual(wav.read_bytes(), waveforms[wav.name])
+        self.assertEqual(stored_audio.read_bytes(wav), waveforms[wav.name])
         self.assertTrue(accepted["report"]["passed"])
         self.assertEqual(accepted["report"]["reference_text"], heard)
         self.assertEqual(len(client.calls), 3)

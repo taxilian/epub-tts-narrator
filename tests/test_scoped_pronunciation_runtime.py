@@ -110,7 +110,7 @@ class ScopedPronunciationRuntimeTests(unittest.TestCase):
         from epub_tts_narrator.renderer.workflow import _preflight
         scope = scope_for(self.bundle, "N1")
         set_choice(self.directory, self.bundle, "Ally", PHONES, scope=scope)
-        config, _, _ = _preflight(self.bundle, self.config, chapters_only=True, voice_store_override=object())
+        config, _, _ = _preflight(self.bundle, self.config, chapters_only=True)
         before = self.chunks(config)
         set_choice(self.directory, self.bundle, "Ally", status="ignored", scope=scope)
         self.assertEqual(self.chunks(config), before)

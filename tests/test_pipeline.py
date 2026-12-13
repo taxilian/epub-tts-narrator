@@ -65,7 +65,11 @@ class FakeClient:
                       "candidates", "review_required", "delivery")
             unit = payload["target_units"][0]
             evidence = [{"block_id": unit["block_id"], "quote": unit["text"]}]
-            pieces = [{key: deepcopy(item[key]) for key in fields}
+            # A retry sends a still-unassigned line neutrally (no kind or role); it stays unresolved.
+            neutral = {"kind": "dialogue", "role_id": None, "basis": "unresolved", "reason": "Speaker needs review.",
+                       "evidence": [], "candidates": [], "review_required": True}
+            pieces = [{key: deepcopy(item[key] if item.get("state") != "unassigned" or key in item else neutral[key])
+                       for key in fields}
                       for item in payload["original_segments"]]
             for item in pieces:
                 if item["basis"] != "unresolved" and not item["evidence"]:

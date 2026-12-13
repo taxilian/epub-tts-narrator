@@ -113,7 +113,7 @@ class ElevenLabsSelectionTests(unittest.TestCase):
         self.write_provider()
         original = self.path.read_bytes()
         config = load_config(self.path)
-        with patch("epub_tts_narrator.renderer.cli.load_bundle", return_value={}), \
+        with patch("epub_tts_narrator.renderer.cli.load_bundle", return_value={"directory": str(self.path.parent)}), \
                 patch("epub_tts_narrator.renderer.cli.resolve_book_config", return_value=config), \
                 patch("epub_tts_narrator.renderer.audition.casting_command", return_value=0) as casting:
             status = main(["cast", "fixture-book", "--config", str(self.path),
@@ -125,7 +125,7 @@ class ElevenLabsSelectionTests(unittest.TestCase):
     def test_cli_missing_key_stops_before_any_casting_action(self):
         config = load_config(self.path)
         stderr = io.StringIO()
-        with patch("epub_tts_narrator.renderer.cli.load_bundle", return_value={}), \
+        with patch("epub_tts_narrator.renderer.cli.load_bundle", return_value={"directory": str(self.path.parent)}), \
                 patch("epub_tts_narrator.renderer.cli.resolve_book_config", return_value=config), \
                 patch("epub_tts_narrator.renderer.audition.casting_command") as casting, \
                 contextlib.redirect_stderr(stderr):

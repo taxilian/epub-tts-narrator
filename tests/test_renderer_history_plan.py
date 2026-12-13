@@ -88,7 +88,7 @@ class KeptStartTests(unittest.TestCase):
 
     def test_compose_keeps_the_names_turn_and_the_kept_start(self):
         voice = {"asset_hash": "n"}
-        chapter = type("Chapter", (), {"voices_by_asset": {"n": voice}})()
+        chapter = continuity.ChapterContinuity({}, {"v": voice})
         takes = [{"marker": {"speakers": ["n"], "text": "<|speaker:0|> first"}, "path": "a", "readings": frozenset()},
                  {"marker": {"speakers": ["n"], "text": "<|speaker:0|> Marendra"}, "path": "b",
                   "readings": frozenset({"m"})}]

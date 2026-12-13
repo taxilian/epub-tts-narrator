@@ -187,8 +187,7 @@ class PronunciationPlanTests(unittest.TestCase):
         rows = self.bundle["chapters"][0]["rows"]
         rows[1].update(voice_id=rows[0]["voice_id"], role_id=rows[0]["role_id"])
         self.entries = [entry()]
-        config, plan, _ = _preflight(self.bundle, self.config, chapters_only=True,
-                                     voice_store_override=object())
+        config, plan, _ = _preflight(self.bundle, self.config, chapters_only=True)
         chapter = plan["chapters"][0]
         self.assertIn("paragraph_turns", chapter["chunks"][0])
         voices = {identity: reference(identity) for identity in plan["voice_ids"]}
@@ -206,8 +205,7 @@ class PronunciationPlanTests(unittest.TestCase):
         self.assertNotIn("_pronunciation_snapshot", self.config)
         self.entries = [entry(value="MAR-ah")]
         self.assertEqual(self._replacements(make_render_plan(self.bundle, config)["chapters"][0]), ["MAH-rah"])
-        refreshed, next_plan, _ = _preflight(self.bundle, config, chapters_only=True,
-                                            voice_store_override=object())
+        refreshed, next_plan, _ = _preflight(self.bundle, config, chapters_only=True)
         self.assertEqual(self._replacements(next_plan["chapters"][0]), ["MAR-ah"])
         self.assertEqual(self._replacements(plan["chapters"][0]), ["MAH-rah"])
         self.assertEqual(config["_pronunciation_snapshot"]["Mara"]["pronunciation"]["value"], "MAH-rah")
