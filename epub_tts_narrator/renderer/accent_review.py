@@ -21,7 +21,6 @@ from __future__ import annotations
 
 from collections import deque
 from copy import deepcopy
-import re
 import sys
 import time
 import uuid
@@ -161,12 +160,13 @@ class AccentPlanner:
 
     def requests(self):
         if self._requests is None:
+            from ..command_support import is_run_id
             root = assignment._book_cache(self.bundle, self.config_path) / "accent-assignment"
             if self._resume is None:
                 self.run_id = uuid.uuid4().hex
                 (root / self.run_id).mkdir(parents=True, exist_ok=False)
                 self.progress(f"Fresh accent run: {self.run_id} (finish an interrupted run with --resume {self.run_id})")
-            elif re.fullmatch(r"[0-9a-f]{32}", self._resume) is None or not (root / self._resume).is_dir():
+            elif not is_run_id(self._resume) or not (root / self._resume).is_dir():
                 raise ValueError("--resume must be an accent run ID printed by an earlier invocation for this book")
             self._requests = assignment._requests(self.bundle, self.config_path, root / self.run_id,
                                                   progress=self.progress)
