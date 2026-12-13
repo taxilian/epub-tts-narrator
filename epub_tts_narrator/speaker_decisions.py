@@ -13,6 +13,7 @@ import sys
 import textwrap
 import uuid
 
+from .attribution_edits import speaker_kind
 from .contracts import has_assigned_speakers, readiness, validate_document
 from .pipeline import fingerprint, write_json
 from .speaker_completion import ATTRIBUTION_ISSUE_KINDS, unassigned_segments
@@ -630,15 +631,10 @@ def prompt_speaker_decisions(document, *, book_path=None, input_stream=None, out
             role = choices[0]
             item.update(role_id=role["id"], voice_id=role["voice_id"])
             item.pop("simultaneous_speakers", None)
-            if role["kind"] == "narration" and item["kind"] in {"dialogue", "thought", "letter"}:
-                item["kind"] = "narration"
-            elif role["kind"] == "dialogue" and item["kind"] not in {"dialogue", "thought", "letter"}:
-                item["kind"] = "dialogue"
         else:
             item.update(role_id=None, voice_id=None,
                         simultaneous_speakers=[{"role_id": role["id"], "voice_id": role["voice_id"]} for role in choices])
-            if item["kind"] not in {"dialogue", "thought", "letter"}:
-                item["kind"] = "dialogue"
+        item["kind"] = speaker_kind(item["kind"], [role["kind"] for role in choices])
         selected = "; ".join(labels[role["id"]] for role in choices)
         item["attribution"] = {"basis": "user", "reason": "User selected " + selected + ".",
                                "evidence": deepcopy(before["attribution"]["evidence"]),

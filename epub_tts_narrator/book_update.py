@@ -894,24 +894,30 @@ def _script_rows(directory, manifest):
     return rows
 
 
-_SPEAKER_FIELDS = ("role_id", "voice_id", "simultaneous_speakers", "attribution")
+_SPEAKER_FIELDS = ("role_id", "voice_id", "simultaneous_speakers", "attribution", "kind")
 
 
-def _same_rows(before, after):
+def _same_rows(before, after, roles_by_id):
     """Whether an unchanged chapter's script rows came through the update unchanged.
 
     The one change allowed is a person's speaker choice for a line the saved
     book left unassigned: the update asks for every unassigned line in the
-    book, not only the new ones (``prompt_speaker_decisions``).
+    book, not only the new ones (``prompt_speaker_decisions``). Such a choice
+    changes the line's speakers and, by the one rule every speaker choice
+    follows (``attribution_edits.speaker_kind``), its kind.
     """
+    from .attribution_edits import speaker_kind
     from .speaker_completion import has_assigned_speakers
     if after is None or len(before) != len(after):
         return False
     for old, new in zip(before, after):
         if old == new:
             continue
+        chosen = ([new["role_id"]] if new.get("role_id") else
+                  [speaker["role_id"] for speaker in new.get("simultaneous_speakers") or []])
         if (has_assigned_speakers(old) or new.get("attribution", {}).get("basis") != "user"
-                or not has_assigned_speakers(new)
+                or not has_assigned_speakers(new) or any(role not in roles_by_id for role in chosen)
+                or new.get("kind") != speaker_kind(old.get("kind"), [roles_by_id[role]["kind"] for role in chosen])
                 or {key: value for key, value in old.items() if key not in _SPEAKER_FIELDS}
                 != {key: value for key, value in new.items() if key not in _SPEAKER_FIELDS}):
             return False
@@ -975,7 +981,8 @@ def publish_update(directory, document, *, expected_manifest_sha256, progress=pr
         edited = {chapter["id"] for chapter in [*latest.get("edited_chapters", []), *latest.get("reread_chapters", []),
                                                 *latest.get("split_chapters", [])]}
         before_rows, after_rows = _script_rows(directory, manifest), _script_rows(after, new_manifest)
-        if any(not _same_rows(rows, after_rows.get(chapter)) for chapter, rows in before_rows.items()
+        roles_by_id = {role["id"]: role for role in document["cast"]["roles"]}
+        if any(not _same_rows(rows, after_rows.get(chapter), roles_by_id) for chapter, rows in before_rows.items()
                if chapter not in edited):
             raise ValueError("An update must keep every unchanged chapter's script rows unchanged")
         replaced = [name for name in ["analysis.json", "series-cast.json", *bundle_names, *sidecars]

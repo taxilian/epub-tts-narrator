@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 
+from .attribution_edits import speaker_kind
 from .contracts import readiness
 from .pipeline import fingerprint
 from .speaker_completion import ATTRIBUTION_ISSUE_KINDS, unassigned_segments
@@ -25,16 +26,11 @@ def _assign(segment, roles, labels):
         role = roles[0]
         segment.update(role_id=role["id"], voice_id=role["voice_id"])
         segment.pop("simultaneous_speakers", None)
-        if role["kind"] == "narration" and segment["kind"] in {"dialogue", "thought", "letter"}:
-            segment["kind"] = "narration"
-        elif role["kind"] == "dialogue" and segment["kind"] not in {"dialogue", "thought", "letter"}:
-            segment["kind"] = "dialogue"
     else:
         segment.update(role_id=None, voice_id=None,
                        simultaneous_speakers=[{"role_id": role["id"], "voice_id": role["voice_id"]}
                                               for role in roles])
-        if segment["kind"] not in {"dialogue", "thought", "letter"}:
-            segment["kind"] = "dialogue"
+    segment["kind"] = speaker_kind(segment["kind"], [role["kind"] for role in roles])
     selected = "; ".join(labels[role["id"]] for role in roles)
     segment["attribution"] = {"basis": "user", "reason": "User selected " + selected + ".",
                               "evidence": deepcopy(before["attribution"]["evidence"]),

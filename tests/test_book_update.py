@@ -631,6 +631,37 @@ class BookUpdateTests(unittest.TestCase):
         row = next(row for row in document["segments"] if row["id"] == hello["id"])
         self.assertEqual((row["role_id"], row["voice_id"], row["attribution"]["basis"]), (role, voice, "user"))
 
+    def test_an_unassigned_letter_in_an_unchanged_chapter_given_to_the_narrator_is_published(self):
+        # Choosing the narrator for a written note turns it into narration, as every speaker choice does;
+        # the update's unchanged-chapter check accepts that change instead of refusing the whole update.
+        from epub_tts_narrator.analysis_revision import revise_directories
+        from epub_tts_narrator.speaker_decisions import prompt_speaker_decisions
+        self.seed()
+        saved = read_json(self.book / "analysis.json")
+        hello = next(row for row in saved["segments"] if row["kind"] == "dialogue" and "Hello" in row["text"])
+        narrator = next(role for role in saved["cast"]["roles"] if role["kind"] == "narration")
+        unassigned = deepcopy(saved)
+        row = next(row for row in unassigned["segments"] if row["id"] == hello["id"])
+        row.update(kind="letter", role_id=None, voice_id=None, attribution={
+            "basis": "unresolved", "reason": "A note whose writer the text leaves unknown.", "evidence": [],
+            "candidates": [], "review_required": True})
+        revise_directories({self.book: unassigned}, directories=[self.book], scope="attribution",
+                           progress=lambda message: None)
+
+        def decide(document, **kwargs):
+            return prompt_speaker_decisions(document, **{**kwargs, "chooser": lambda view: {
+                "action": "assign", "roles": [narrator["id"]]}})
+
+        changed_two = ("Two", ["Mara said, “The lamp is lit.”", "Night fell."])
+        with patch("epub_tts_narrator.speaker_decisions.prompt_speaker_decisions", side_effect=decide):
+            status, stdout, stderr = self.analyze(self.epub("serial-v2", [CHAPTER_ONE, changed_two], "download-2"))
+
+        self.assertEqual(status, 0, stderr + stdout)
+        document = read_json(self.book / "analysis.json")
+        row = next(row for row in document["segments"] if row["id"] == hello["id"])
+        self.assertEqual((row["kind"], row["role_id"], row["attribution"]["basis"]),
+                         ("narration", narrator["id"], "user"))
+
     def test_a_check_blocked_by_a_book_in_use_waits_and_the_rerun_goes_on(self):
         from epub_tts_narrator.analysis_revision import BookBusy
         self.seed()

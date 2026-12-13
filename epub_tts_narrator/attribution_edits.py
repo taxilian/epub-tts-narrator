@@ -6,6 +6,25 @@ from copy import deepcopy
 
 
 _SIMULTANEOUS_KINDS = {"dialogue", "thought", "letter"}
+SPOKEN_KINDS = frozenset(_SIMULTANEOUS_KINDS)
+
+
+def speaker_kind(kind, role_kinds):
+    """The passage kind a speaker choice leaves: every speaker choice (review-ui, resolve-speakers,
+    book updates) changes a passage's kind by this one rule, and checks of those choices accept it.
+
+    One narration role reads a spoken passage (dialogue, thought, letter) as narration; one dialogue
+    role makes any other passage dialogue; several speakers together make it dialogue unless it is
+    already spoken. ``role_kinds`` are the chosen roles' kinds, in order.
+    """
+    role_kinds = list(role_kinds)
+    if len(role_kinds) == 1:
+        if role_kinds[0] == "narration" and kind in SPOKEN_KINDS:
+            return "narration"
+        if role_kinds[0] == "dialogue" and kind not in SPOKEN_KINDS:
+            return "dialogue"
+        return kind
+    return kind if kind in SPOKEN_KINDS else "dialogue"
 
 
 def edit_speaker(segment, role_ids, roles_by_id, labels, candidates=None):
@@ -39,10 +58,7 @@ def edit_speaker(segment, role_ids, roles_by_id, labels, candidates=None):
         role = roles[0]
         result.update(role_id=role["id"], voice_id=role["voice_id"])
         result.pop("simultaneous_speakers", None)
-        if role["kind"] == "narration" and result["kind"] in _SIMULTANEOUS_KINDS:
-            result["kind"] = "narration"
-        elif role["kind"] == "dialogue" and result["kind"] not in _SIMULTANEOUS_KINDS:
-            result["kind"] = "dialogue"
+        result["kind"] = speaker_kind(result["kind"], [role["kind"]])
     else:
         if result["kind"] not in _SIMULTANEOUS_KINDS:
             raise ValueError("Simultaneous speech requires dialogue, thought, or letter text")
