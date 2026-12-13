@@ -167,7 +167,7 @@ class PronounceApp(VimKeysMixin, App):
 
     # UI side -------------------------------------------------------------------
     def log_line(self, text):
-        self.query_one("#pron-log", MessageLog).write(Text(text))
+        self.query_one("#pron-log", MessageLog).write_line(text)
         if not self.waiting and text.strip():
             self.set_status(text if len(text) < 160 else text[:157] + "…")
 

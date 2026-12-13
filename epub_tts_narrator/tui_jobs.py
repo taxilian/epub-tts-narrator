@@ -369,6 +369,48 @@ class JobQueue:
         return True
 
 
+class LoggedJobs:
+    """The shared part of a full-screen controller (cast, accents): a bounded log and logged background jobs.
+
+    ``messages`` holds ``(time, severity, text)`` records for
+    ``tui_widgets.MessageLog``; ``jobs`` is a ``JobQueue`` whose jobs are
+    logged as they start, fail, finish or are cancelled. Every change calls
+    ``on_change`` (from any thread; the screen redraws on its own thread).
+    ``_job_finished(job)`` lets a controller count what a finished job changed.
+    """
+
+    def _start_log(self, *, jobs=None, on_change=None, clock=time.monotonic, describe_error=None):
+        self._on_change = on_change or (lambda: None)
+        self._clock = clock
+        self.messages = deque(maxlen=500)
+        self.jobs = jobs or JobQueue(on_change=self._job_changed, describe_error=describe_error, clock=clock)
+
+    def log(self, text, severity="info"):
+        from .speaker_decisions import _display
+        self.messages.append((self._clock(), severity, _display(text)))
+        self._on_change()
+
+    def busy(self):
+        """Whether any job is queued or running."""
+        return any(job.active for job in self.jobs.jobs())
+
+    def _job_finished(self, job):
+        pass
+
+    def _job_changed(self, job):
+        if job.state == RUNNING:
+            self.log("Started: " + job.label)
+        elif job.state == FAILED:
+            self.log(f"Failed: {job.label}: {job.error}", "error")
+        elif job.state == DONE:
+            self._job_finished(job)
+            self.log("Done: " + job.label)
+        elif job.state == CANCELLED:
+            self.log("Cancelled: " + job.label, "warning")
+        else:
+            self._on_change()
+
+
 def described(error):
     """An error as a person reads it, on one safe line: its message, or its kind when the kind tells more."""
     from .speaker_decisions import _display

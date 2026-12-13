@@ -21,7 +21,7 @@ from textual.widgets.option_list import Option
 
 from epub_tts_narrator.tui_widgets import (
     BASE_CSS, CapturePrintMixin, ChoiceScreen, VimKeysMixin, ConfirmScreen, JobsTable, KeysScreen, MessageLog, TextEditScreen,
-    BusyBanner, ask_unsaved, first_enabled, highlighted_key, sync_table,
+    BusyBanner, ask_unsaved, first_enabled, from_any_thread, highlighted_key, sync_table,
 )
 
 from . import accent_catalog as catalog
@@ -229,13 +229,7 @@ class AccentScreen(Screen):
     def _changed(self):
         if not self.is_attached:
             return  # Closed: a job finishing later has nothing to draw.
-        if threading.get_ident() == self._ui_thread:
-            self.render_all()
-        else:
-            try:
-                self.app.call_from_thread(self._render_if_open)
-            except RuntimeError:
-                pass  # The app is closing.
+        from_any_thread(self.app, self._render_if_open, ui_thread=self._ui_thread)
 
     def _render_if_open(self):
         if self.is_attached:
@@ -679,7 +673,8 @@ class AccentApp(VimKeysMixin, CapturePrintMixin, App):
         self.capture_prints()
 
     def on_captured_line(self, text, stderr):
-        self.controller.log(text, "error" if stderr and "rror" in text else "info")
+        from epub_tts_narrator.run_events import classify
+        self.controller.log(text, classify(text))
 
     def action_quit_accents(self):
         self.accent_screen.action_quit_accents()

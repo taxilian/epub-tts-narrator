@@ -11,13 +11,12 @@ or regenerates a voice unless the person asked for exactly that.
 
 from __future__ import annotations
 
-from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
 import threading
 import time
 
-from epub_tts_narrator.tui_jobs import FAILED, RUNNING, JobQueue
+from epub_tts_narrator.tui_jobs import RUNNING, LoggedJobs
 
 from .audition import _label, display
 
@@ -434,7 +433,7 @@ def pronounce_command(session, row, word, config_path=None, *, plain=False):
     return argv + (["--plain"] if plain else [])
 
 
-class CastController:
+class CastController(LoggedJobs):
     """Casting state for a screen: rows, statuses, filtering, and job-backed actions."""
 
     def __init__(self, session, player, *, config_path=None, jobs=None, on_change=None,
@@ -442,14 +441,11 @@ class CastController:
         self.session = session
         self.player = player
         self.config_path = config_path
-        self._on_change = on_change or (lambda: None)
-        self._clock = clock
-        self.messages = deque(maxlen=500)
         if describe_error is None:
             from .diagnostics import configured_secrets, safe_error_text
             secrets = configured_secrets(getattr(session, "config", {}) or {})
             describe_error = lambda error: display(safe_error_text(error, secrets=secrets))  # noqa: E731
-        self.jobs = jobs or JobQueue(on_change=self._job_changed, describe_error=describe_error, clock=clock)
+        self._start_log(jobs=jobs, on_change=on_change, clock=clock, describe_error=describe_error)
         # Saving a field never waits for another voice's generation.
         self.jobs.add_independent_lane(SAVE_LANE)
         # Asking the text model to revise descriptions changes nothing, so it waits for nothing either.
@@ -549,9 +545,6 @@ class CastController:
     def details(self, row):
         return detail_sections(row, self._rows, *self.status(row))
 
-    def log(self, text, severity="info"):
-        self.messages.append((self._clock(), severity, display(text)))
-        self._on_change()
 
     # Playback ----------------------------------------------------------------
 
@@ -1384,16 +1377,6 @@ class CastController:
         self._warming_stopped.set()
         self.jobs.close()
 
-    def _job_changed(self, job):
-        if job.state == RUNNING:
-            self.log("Started: " + job.label)
-        elif job.state == FAILED:
-            self.log(f"Failed: {job.label}: {job.error}", "error")
-        elif job.state == "done":
-            if job.scope.get("voice"):
-                self.voice_changes += 1
-            self.log("Done: " + job.label)
-        elif job.state == "cancelled":
-            self.log("Cancelled: " + job.label, "warning")
-        else:
-            self._on_change()
+    def _job_finished(self, job):
+        if job.scope.get("voice"):
+            self.voice_changes += 1

@@ -31,7 +31,7 @@ from .run_shell_model import CHAPTER_STATES, RunModel, book_paths, next_severity
 from .tui_support import prompt_streams, screen_host
 from .tui_widgets import (
     BASE_CSS, CapturePrintMixin, ChoiceScreen, VimKeysMixin, ConfirmScreen, DetailScreen, KeysScreen, PromptBridge,
-    InlineFilter, QuitWaitScreen, SEVERITY_STYLES, TextEditScreen, format_seconds, highlighted_key, sync_table,
+    InlineFilter, QuitWaitScreen, log_line, SEVERITY_STYLES, TextEditScreen, format_seconds, highlighted_key, sync_table,
 )
 
 
@@ -1648,13 +1648,9 @@ class TaskApp(RunApp, inherit_bindings=False):
 
 
 def _log_line(event, started):
-    line = Text(format_seconds(event.time - started) + " ", style="dim")
-    if event.scope.get("book"):
-        line.append(f"[{event.scope['book']}] ", style="bold")
-    if event.scope.get("chapter") is not None:
-        line.append(f"Ch {event.scope['chapter']}: ", style="bold")
-    line.append(event.text, style=SEVERITY_STYLES.get(event.severity, ""))
-    return line
+    prefix = ([f"[{event.scope['book']}] "] if event.scope.get("book") else []) + (
+        [f"Ch {event.scope['chapter']}: "] if event.scope.get("chapter") is not None else [])
+    return log_line(event.time - started, event.severity, event.text, prefix=prefix)
 
 
 STAGE_NAMES = {"synthesis": "Generating speech", "synthesis_slot": "Waiting for a speech slot",

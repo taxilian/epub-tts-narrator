@@ -792,6 +792,22 @@ def prompt_choices(question):
     return choices if len(choices) >= 2 else []
 
 
+def from_any_thread(app, function, *args, ui_thread=None):
+    """Run ``function`` on ``app``'s own thread, from any thread; nothing once the app has closed.
+
+    On the app's thread (``ui_thread``, recorded when the screen mounted) it
+    runs at once; from a worker it runs there and the worker waits for it.
+    Every controller callback and worker report uses this, so a job finishing
+    as the screen closes never raises.
+    """
+    if ui_thread is not None and threading.get_ident() == ui_thread:
+        return function(*args)
+    try:
+        return app.call_from_thread(function, *args)
+    except RuntimeError:
+        return None  # The app is closing (or already gone): nothing is left to draw.
+
+
 SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 
 
@@ -1124,10 +1140,7 @@ class Playback:
             return token == self._token
 
     def _from_worker(self, function, *args):
-        try:
-            self._application().call_from_thread(function, *args)
-        except RuntimeError:
-            pass  # The screen has closed: nothing is left to tell.
+        from_any_thread(self._application(), function, *args)
 
     def _loop(self, token, source):
         """Start ``source`` (a path, or a function returning one) and wait: True when it played to its end."""
@@ -1241,8 +1254,17 @@ def highlighted_key(table: DataTable):
         return None
 
 
+def log_line(seconds, severity, text, *, prefix=()):
+    """One log line as every screen shows it: time since start (dim), ``prefix`` parts (bold), the text in its severity's style."""
+    line = Text(format_seconds(seconds) + " ", style="dim")
+    for part in prefix:
+        line.append(part, style="bold")
+    line.append(text, style=SEVERITY_STYLES.get(severity, ""))
+    return line
+
+
 class MessageLog(RichLog):
-    """A log fed from ``(time, severity, text)`` records; only new records are written."""
+    """A screen's log: ``sync`` writes new ``(time, severity, text)`` records, ``write_line`` one line now."""
 
     def __init__(self, **kwargs):
         super().__init__(wrap=True, markup=False, highlight=False, **kwargs)
@@ -1255,10 +1277,13 @@ class MessageLog(RichLog):
             self._written = 0
         origin = self._started if started is None else started
         for stamp, severity, text in messages[self._written:]:
-            line = Text(format_seconds(stamp - origin) + " ", style="dim")
-            line.append(text, style=SEVERITY_STYLES.get(severity, ""))
-            self.write(line)
+            self.write(log_line(stamp - origin, severity, text))
         self._written = len(messages)
+
+    def write_line(self, text, severity=None):
+        """Write ``text`` stamped now; its severity read from its own markers (``run_events.classify``) when not given."""
+        from .run_events import classify
+        self.write(log_line(time.monotonic() - self._started, severity or classify(text), str(text)))
 
 
 class JobsTable(DataTable):

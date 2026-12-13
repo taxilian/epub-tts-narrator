@@ -14,7 +14,7 @@ from textual.widgets import DataTable, Footer, Header, Static
 
 from . import series_notes
 from .tui_widgets import (BASE_CSS, ChoiceScreen, ConfirmScreen, KeysScreen, MultiChoiceScreen, TextEditScreen,
-                          VimKeysMixin, sync_table)
+                          VimKeysMixin, from_any_thread, sync_table)
 
 _TOPIC_OPTIONS = [(topic, f"{topic}: {about}") for topic, about in series_notes.TOPICS.items()]
 _SCOPE_OPTIONS = [("series", "This book and later books"), ("book", "This book only")]
@@ -339,10 +339,7 @@ class NotesApp(VimKeysMixin, App):
                 self._from_worker(self._offer_check, after_change=True)
 
     def _from_worker(self, function, *args, **kwargs):
-        try:
-            self.call_from_thread(function, *args, **kwargs)
-        except RuntimeError:
-            pass  # The screen has closed.
+        from_any_thread(self, lambda: function(*args, **kwargs))
 
     def _busy(self):
         return ["Sorting the notes saved before series notes (m)"] if self.moving else []
