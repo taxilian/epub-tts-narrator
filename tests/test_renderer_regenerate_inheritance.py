@@ -29,7 +29,9 @@ class RegenerateInheritanceTests(book_fixtures.BookFixture):
         self.config_path.write_text(
             '[engine]\ncheckpoint="./tts-model"\n'
             '[verification]\nmodel="./asr-model"\n'
-            '[voice_design]\ntype="engine"\n', encoding="utf-8")
+            '[voice_design]\ntype="engine"\n'
+            # The fixture engine stands in for Drama 3 in this process, never the shared local server.
+            '[server]\nauto_start=false\n', encoding="utf-8")
         self.sample = self.root / "seed.wav"
         # Pre-existing selections are checked for immutability, never played.
         self.sample.write_bytes(b"immutable inherited reference fixture")

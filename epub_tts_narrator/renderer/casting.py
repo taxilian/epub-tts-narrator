@@ -631,7 +631,7 @@ class CastingSession:
                     # Include a path before writing in case replacement succeeds
                     # but the writer is interrupted immediately afterward.
                     updated.append(canonical)
-                    self._save_draft(canonical, draft)
+                    self._save_draft(groups[canonical], draft)
                 write_json(history, dict(audit, status="complete"))
             except BaseException:
                 for canonical in reversed(updated):
@@ -2124,11 +2124,13 @@ class CastingSession:
                 draft = self._draft(voice_id, self.store.load(voice_id))
                 _validate_text(draft["prompt"], "Voice prompt", MAX_PROMPT_CHARACTERS)
                 _validate_text(draft["reference_text"], "Sample text", MAX_REFERENCE_CHARACTERS)
-                drafts[canonical] = draft
+                drafts[canonical] = (voice_id, draft)
         # Preflight every target before removing any active selection. A
         # selected reference may be the only source of custom casting edits.
-        for canonical, draft in drafts.items():
-            self._save_draft(canonical, draft)
+        # Saved under this book's voice ID: a shared voice's canonical ID may
+        # be an earlier book's voice, outside this book's cast.
+        for voice_id, draft in drafts.values():
+            self._save_draft(voice_id, draft)
         for canonical in drafts:
             self.store.invalidate(canonical)
 
