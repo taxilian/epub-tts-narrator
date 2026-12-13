@@ -1,5 +1,6 @@
 """Per-character designer overrides must not change the rest of a casting session."""
 
+from epub_tts_narrator.renderer import stored_audio as kept_audio
 from copy import deepcopy
 from pathlib import Path
 import tempfile
@@ -183,7 +184,7 @@ class CastingDesignerSwitchTests(unittest.TestCase):
         self.config["voice_design"]["checkpoint"] = str(self.root / "other-local-model")
         session = self.session()
         original = session.regenerate("voice_mara")
-        original_audio = Path(original["reference_audio"]).read_bytes()
+        original_audio = kept_audio.read_bytes(original["reference_audio"])
         original_config = deepcopy(session.config)
 
         for error in (RuntimeError("Remote generation failed"), KeyboardInterrupt()):
@@ -193,7 +194,7 @@ class CastingDesignerSwitchTests(unittest.TestCase):
                 with self.assertRaises(expected):
                     session.regenerate("voice_mara", voice_designer="gemini")
                 self.assertEqual(session.store.load("voice_mara")["asset_hash"], original["asset_hash"])
-                self.assertEqual(Path(original["reference_audio"]).read_bytes(), original_audio)
+                self.assertEqual(kept_audio.read_bytes(original["reference_audio"]), original_audio)
                 self.assertEqual(session.config, original_config)
                 self.assertIs(session._designer, self.configured_designer)
                 self.assertFalse(self.configured_designer.closed)

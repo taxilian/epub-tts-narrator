@@ -15,14 +15,16 @@ Groups, all on by default; ``--only`` picks a subset:
 - ``mixes``: simultaneous-speaker mixes under ``render-work/mixes``.
 - ``previews``: loudness-levelled listening copies under
   ``render-work/voice-previews``.
-- ``casting``: voice-design takes, reference clips and joined reference
-  sources under ``render-work/casting-candidates``, only in a directory whose
-  take this book's voice store saved (``casting.store_casting_workspace``
-  does the same when a voice is saved). Unfinished or pending generations
-  keep reading their WAVs.
+- ``casting``: voice-design takes, reference clips, joined reference sources
+  and pitch-shifted references under ``render-work/casting-candidates``
+  (new ones are kept as FLAC as soon as they are recorded).
+- ``voices``: the book's voice store: saved voice recordings (engines and
+  remote workers read them through ``stored_audio``) and group auditions.
+- ``other``: crowd-murmur beds (``render-work/murmurs``) and name excerpts
+  (``render-work/name-excerpts``).
 
-Voice reference recordings in the voice store are not converted: engines,
-engine plugins and remote workers read a voice's reference WAV by its path.
+Experiment folders (``scripts/``) are not touched: their listening pages
+name their own files.
 
 Never traverses the published output, never follows symlinks and skips
 hidden staging files. Holds the same locks as ``prune``, so it refuses while
@@ -38,9 +40,10 @@ from pathlib import Path
 from . import stored_audio
 
 
-GROUPS = ("clips", "chapters", "mixes", "previews", "casting")
+GROUPS = ("clips", "chapters", "mixes", "previews", "casting", "voices", "other")
 _WORK_GROUPS = {"clips": ("clips",), "chapters": ("chapters",), "mixes": ("mixes",),
-                "previews": ("voice-previews",)}
+                "previews": ("voice-previews",), "casting": ("casting-candidates",),
+                "other": ("murmurs", "name-excerpts")}
 
 
 def parse_groups(text):
@@ -74,60 +77,13 @@ def wavs(root):
 
 def _candidates(work, groups, store=None):
     for group in groups:
-        if group == "casting":
-            for directory in saved_casting_takes(Path(work) / "casting-candidates", store):
-                for path in wavs(directory):
-                    yield group, path
+        if group == "voices":
+            for path in wavs(store.directory) if store is not None else ():
+                yield group, path
             continue
         for name in _WORK_GROUPS[group]:
             for path in wavs(Path(work) / name):
                 yield group, path
-
-
-def _saved_voices(store):
-    """(candidate IDs, creation request hashes) of every recording saved in this book's own voice store."""
-    ids, hashes = set(), set()
-    root = Path(store.directory) if store is not None else None
-    if root is None or root.is_symlink() or not root.is_dir():
-        return ids, hashes
-    for record in sorted([*root.glob("*/voice.json"), *root.glob("candidates/*/*/voice.json")]):
-        if record.is_symlink():
-            continue
-        ids.add(record.parent.name)
-        try:
-            from .common import read_json
-            creation = read_json(record).get("creation") or {}
-        except (ValueError, OSError, AttributeError):
-            continue
-        for value in (creation.get("request_hash"), (creation.get("recovered_from") or {}).get("request_hash")):
-            if isinstance(value, str):
-                hashes.add(value)
-    return ids, hashes
-
-
-def saved_casting_takes(root, store):
-    """Casting take directories whose take was accepted and saved as a voice in ``store``."""
-    import re
-    from .common import digest, read_json
-    root = Path(root)
-    if root.is_symlink() or not root.is_dir():
-        return []
-    ids, hashes = _saved_voices(store)
-    found = []
-    for directory in sorted(root.iterdir()):
-        accepted = directory / "accepted.json"
-        if (not re.fullmatch(r"[0-9a-f]{64}", directory.name) or directory.is_symlink()
-                or not directory.is_dir() or accepted.is_symlink() or not accepted.is_file()):
-            continue
-        try:
-            request = read_json(accepted).get("request")
-        except (ValueError, OSError, AttributeError):
-            continue
-        nonce = request.get("nonce") if isinstance(request, dict) else None
-        if directory.name in hashes or (isinstance(nonce, str) and nonce in ids
-                                         and digest(request) == directory.name):
-            found.append(directory)
-    return found
 
 
 def convert_book(bundle, config, *, groups=GROUPS, dry_run=False, confirm=None, progress=None):
@@ -142,7 +98,7 @@ def convert_book(bundle, config, *, groups=GROUPS, dry_run=False, confirm=None, 
     from .workflow import RenderBlocked, _lock_book_audio
     groups = tuple(group for group in GROUPS if group in groups)
     config = resolve_book_config(bundle, config)
-    store = voice_store(bundle, config) if "casting" in groups else None
+    store = voice_store(bundle, config) if {"casting", "voices"} & set(groups) else None
     book = Path(bundle["directory"]).resolve()
     work = Path(config["render"]["work_dir"])
     if any(path.is_symlink() for path in (work, *work.parents)):

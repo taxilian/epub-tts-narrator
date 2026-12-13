@@ -212,11 +212,18 @@ class ConvertCommandTests(unittest.TestCase):
         self.mix = tone(mixes / "simultaneous-mix-key-c-take.wav")
         self.preview = tone(previews / "hero-loudness-sample.wav")
         self.casting = tone(self.work / "casting-candidates" / "e" / "attempt-001-casting-take.wav")
+        from epub_tts_narrator.renderer.book_context import voice_store
+        recording = voice_store(self.bundle, self.config).directory / "candidates" / ("k" * 24) / ("n" * 32)
+        recording.mkdir(parents=True)
+        self.voice = tone(recording / "hero-reference.wav")
+        (self.work / "murmurs" / ("f" * 32)).mkdir(parents=True)
+        self.murmur = tone(self.work / "murmurs" / ("f" * 32) / "murmur-bed-crowd-try1.wav")
         self.hidden = tone(clips / ".attempt-001-staging.wav")
         (self.book / "audiobook").mkdir()
         self.published = tone(self.book / "audiobook" / "untouched.wav")
         self.checksums = {path: file_hash(path) for path in
-                          (self.take, self.raw, self.chapter, self.mix, self.preview, self.casting)}
+                          (self.take, self.raw, self.chapter, self.mix, self.preview, self.casting,
+                           self.voice, self.murmur)}
 
     def run_command(self, *args):
         out, err = io.StringIO(), io.StringIO()
@@ -229,7 +236,7 @@ class ConvertCommandTests(unittest.TestCase):
         status, out, _ = self.run_command("--dry-run")
         self.assertEqual(status, 0)
         self.assertIn("Dry run: nothing was converted.", out)
-        self.assertIn("Total 5 WAV file(s)", out)
+        self.assertIn("Total 8 WAV file(s)", out)
         status, out, _ = self.run_command()
         self.assertEqual(status, 0)
         self.assertIn("Rerun with --yes", out)
@@ -240,13 +247,13 @@ class ConvertCommandTests(unittest.TestCase):
     def test_yes_converts_kept_render_wavs_exactly_and_leaves_everything_else(self):
         status, out, _ = self.run_command("--yes")
         self.assertEqual(status, 0, out)
-        self.assertIn("Total 4 file(s)", out)
+        self.assertIn("Total 7 file(s)", out)
         self.assertIn("Kept 1 WAV file(s) FLAC cannot hold exactly", out)
-        for path in (self.take, self.chapter, self.mix, self.preview):
+        for path in (self.take, self.chapter, self.mix, self.preview, self.casting, self.voice, self.murmur):
             self.assertFalse(path.exists())
             self.assertTrue(path.with_suffix(".flac").is_file())
             self.assertEqual(stored_audio.audio_hash(path), self.checksums[path])
-        for path in (self.raw, self.casting, self.hidden, self.published):
+        for path in (self.raw, self.hidden, self.published):
             self.assertTrue(path.is_file(), path)
         self.assertEqual(file_hash(self.raw), self.checksums[self.raw])
         status, out, _ = self.run_command("--yes")
@@ -259,41 +266,28 @@ class ConvertCommandTests(unittest.TestCase):
         self.assertEqual(status, 0)
         self.assertTrue(stored_audio.is_stored(self.chapter))
         self.assertFalse(stored_audio.is_stored(self.take))
-        status, _, err = self.run_command("--only", "voices")
+        status, _, _ = self.run_command("--yes", "--only", "voices")
+        self.assertEqual(status, 0)
+        self.assertTrue(stored_audio.is_stored(self.voice))
+        self.assertFalse(stored_audio.is_stored(self.take))
+        status, _, err = self.run_command("--only", "takes")
         self.assertNotEqual(status, 0)
-        self.assertIn("--only takes one or more of clips, chapters, mixes, previews", err)
+        self.assertIn("--only takes one or more of clips, chapters, mixes, previews, casting, voices, other", err)
 
-    def casting_take(self, *, saved):
-        """A voice-design take directory with an acceptance, saved as a voice in this book's store or not."""
-        from epub_tts_narrator.renderer.book_context import voice_store
-        from epub_tts_narrator.renderer.common import digest, write_json
-        nonce = ("1" if saved else "2") * 32
-        request = {"kind": "casting_candidate", "voice_id": "hero", "nonce": nonce}
-        folder = self.work / "casting-candidates" / digest(request)
+    def test_every_casting_take_converts_and_float_raw_output_stays(self):
+        folder = self.work / "casting-candidates" / ("9" * 64)
         (folder / "clip-2").mkdir(parents=True)
         take = tone(folder / "attempt-001-casting-take.wav")
         clip = tone(folder / "clip-2" / "attempt-001-casting-clip-take.wav")
         raw = float_wav(folder / "attempt-001-casting-raw.wav")
-        write_json(folder / "accepted.json", {"request": request, "request_hash": digest(request)})
-        if saved:
-            store = voice_store(self.bundle, self.config).directory
-            write_json(store / "candidates" / ("k" * 24) / nonce / "voice.json",
-                       {"creation": {"request_hash": "joined clips have another hash"}})
-        return take, clip, raw
-
-    def test_casting_takes_convert_only_once_their_voice_is_saved(self):
-        saved = self.casting_take(saved=True)
-        unsaved = self.casting_take(saved=False)
-        checksums = {path: file_hash(path) for path in (*saved, *unsaved)}
+        checksums = {path: file_hash(path) for path in (take, clip, raw)}
         status, out, _ = self.run_command("--yes", "--only", "casting")
         self.assertEqual(status, 0, out)
-        for path in saved[:2]:
+        for path in (take, clip, self.casting):
             self.assertTrue(stored_audio.is_stored(path), path)
+        for path in (take, clip):
             self.assertEqual(stored_audio.audio_hash(path), checksums[path])
-        self.assertTrue(saved[2].is_file(), "float raw output stays WAV")
-        for path in (*unsaved, self.casting):
-            self.assertTrue(path.is_file(), "an unfinished or unsaved generation keeps its WAVs")
-            self.assertFalse(stored_audio.is_stored(path))
+        self.assertTrue(raw.is_file(), "float raw output stays WAV")
 
     def test_a_book_in_use_is_refused_without_converting(self):
         lock = acquire_directory_lock(self.work / ".render.lock")

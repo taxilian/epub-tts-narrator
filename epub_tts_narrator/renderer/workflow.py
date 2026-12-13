@@ -1236,8 +1236,9 @@ def _verified_take(text, generate, directory, request, verifier, config, *, noti
         if policy_recheck is not None:
             record["policy_recheck"] = policy_recheck
         write_json(result_path, record)
-        if record["audio_file"] is not None and purpose == "speech":
-            # Kept takes live as exact FLAC copies; the record still names the WAV.
+        if record["audio_file"] is not None:
+            # Kept takes (speech, voice designs, murmur lanes) live as exact FLAC copies;
+            # the record still names the WAV.
             store_quietly(wav, expected_sha256=record["audio_sha256"])
         if (record["audio_file"] is not None and record["raw_file"] is not None
                 and not config["render"].get("keep_intermediate_audio", False)

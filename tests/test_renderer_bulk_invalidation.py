@@ -1,5 +1,6 @@
 """Bulk recasting clears active choices and keeps failures visible across restarts."""
 
+from epub_tts_narrator.renderer import stored_audio as kept_audio
 from copy import deepcopy
 from pathlib import Path
 import unittest
@@ -25,7 +26,7 @@ class BulkInvalidationTests(unittest.TestCase):
         script = "The lantern is still burning, and I will wait here until everyone returns."
         self.session.update_prompt(self.voice_id, prompt, script)
         original = self.session.ensure_ready(self.voice_id)
-        recording = Path(original["reference_audio"]).read_bytes()
+        recording = kept_audio.read_bytes(original["reference_audio"])
         self.session._draft_path(self.voice_id).unlink()
         self.session.begin_regeneration([self.voice_id])
         row = self.row()
@@ -34,14 +35,14 @@ class BulkInvalidationTests(unittest.TestCase):
         self.assertEqual(row["reference_text"], script)
         self.assertEqual(row["prompt"], original["creation"]["requested_description"])
         self.assertTrue(self.session._draft_path(self.voice_id).is_file())
-        self.assertEqual(Path(original["reference_audio"]).read_bytes(), recording)
+        self.assertEqual(kept_audio.read_bytes(original["reference_audio"]), recording)
         self.assertEqual(self.session.store.list_candidates(self.voice_id)[0]["candidate_id"],
                          original["candidate_id"])
         self.assertFalse(self.session.store.list_candidates(self.voice_id)[0]["selected"])
 
     def test_failed_replacement_cannot_adopt_original_on_restart_or_render(self):
         original = self.session.ensure_ready(self.voice_id)
-        original_audio = Path(original["reference_audio"]).read_bytes()
+        original_audio = kept_audio.read_bytes(original["reference_audio"])
         self.session.begin_regeneration([self.voice_id])
         with patch.object(self.session, "_generate_locked", side_effect=RuntimeError("Provider refused the voice")):
             with self.assertRaisesRegex(RuntimeError, "Provider refused"):
@@ -62,7 +63,7 @@ class BulkInvalidationTests(unittest.TestCase):
                          self.engine, self.verifier, resumed.config, self.root / "work",
                          notify=lambda _: None, bundle=self.bundle)
         self.assertEqual(len(self.engine.calls), calls)
-        self.assertEqual(Path(original["reference_audio"]).read_bytes(), original_audio)
+        self.assertEqual(kept_audio.read_bytes(original["reference_audio"]), original_audio)
 
     def test_successful_explicit_repair_clears_marker_and_selects_only_new_take(self):
         original = self.session.ensure_ready(self.voice_id)

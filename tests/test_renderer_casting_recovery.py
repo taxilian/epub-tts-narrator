@@ -1,5 +1,6 @@
 """Saved rejected takes are rechecked without resynthesis or lost provenance."""
 
+from epub_tts_narrator.renderer import stored_audio as kept_audio
 from copy import deepcopy
 from contextlib import redirect_stdout
 from io import StringIO
@@ -150,7 +151,7 @@ class CastingRecoveryTests(unittest.TestCase):
         self.engine.create_voice.assert_not_called()
         self.designer_factory.assert_not_called()
 
-    def test_a_take_kept_as_flac_is_listed_and_recovered_into_a_wav_voice(self):
+    def test_a_take_kept_as_flac_is_listed_and_recovered_into_a_voice(self):
         from epub_tts_narrator.renderer import stored_audio
         path = self.attempt()
         record = read_json(path)
@@ -161,8 +162,8 @@ class CastingRecoveryTests(unittest.TestCase):
         self.assertEqual([take["attempt_file"] for take in listed], [str(path)])
         recovered = self.session.recover_attempt(self.voice_id, path)
         reference = Path(recovered["reference_audio"])
-        self.assertEqual(reference.suffix, ".wav", "engines read a voice's recording as a WAV by its path")
-        self.assertEqual(file_hash(reference), record["audio_sha256"])
+        self.assertEqual(reference.suffix, ".wav", "the record names the WAV its FLAC restores")
+        self.assertEqual(kept_audio.audio_hash(reference), record["audio_sha256"])
         self.assertTrue(stored_audio.is_stored(wav), "the workspace copy stays FLAC")
 
     def test_legacy_attempt_recovers_with_contextualized_draft_without_rewriting_provenance(self):
@@ -252,7 +253,7 @@ class CastingRecoveryTests(unittest.TestCase):
 
     def test_accept_cannot_relabel_an_immutable_binding_after_transcript_correction(self):
         original = self.session.recover_attempt(self.voice_id, self.attempt())
-        audio_before = file_hash(original["reference_audio"])
+        audio_before = kept_audio.audio_hash(original["reference_audio"])
         audit_directory = self.session.store.directory / "casting-acceptance"
         audits_before = sorted(path.name for path in audit_directory.glob("*.json"))
         actual_text = self.text.replace("wind in the trees", "wind and the trees")
@@ -265,7 +266,7 @@ class CastingRecoveryTests(unittest.TestCase):
         preserved = self.session.store.load_candidate(self.voice_id, original["candidate_id"])
         self.assertEqual(preserved["asset_hash"], original["asset_hash"])
         self.assertEqual(preserved["reference_text"], self.text)
-        self.assertEqual(file_hash(preserved["reference_audio"]), audio_before)
+        self.assertEqual(kept_audio.audio_hash(preserved["reference_audio"]), audio_before)
         self.assertEqual(self.session.store.load(self.voice_id)["asset_hash"], original["asset_hash"])
         self.assertEqual(sorted(path.name for path in audit_directory.glob("*.json")), audits_before)
         self.assertEqual(len(self.verifier.corroboration_calls), 1)

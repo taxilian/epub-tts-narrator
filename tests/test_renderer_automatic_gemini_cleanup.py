@@ -1,5 +1,6 @@
 """Automatic reference creation releases hosted Gemini voices, retaining local audio."""
 
+from epub_tts_narrator.renderer import stored_audio as kept_audio
 from copy import deepcopy
 from pathlib import Path
 import tempfile
@@ -99,7 +100,7 @@ class AutomaticGeminiCleanupTests(unittest.TestCase):
         self.remote.before_delete = lambda _: self.assertIsNotNone(self.store.load(self.voice_id))
         selected = self.ensure()
         directory, = self.directories()
-        self.assertTrue(Path(selected["reference_audio"]).is_file())
+        self.assertTrue(kept_audio.audio_present(selected["reference_audio"]))
         self.assertTrue((directory / "accepted.json").is_file())
         self.assertTrue(read_json(directory / "gemini-voice-cleanup.json")["remote_deleted"])
         self.assertEqual(self.remote.events, [("create", "voice_fixture_1"),
@@ -158,7 +159,7 @@ class AutomaticGeminiCleanupTests(unittest.TestCase):
     def test_failed_cleanup_returns_valid_reference_and_retries_without_generation(self):
         self.remote.cleanup_error = GeminiVoiceError("Deletion temporarily unavailable")
         selected = self.ensure()
-        self.assertTrue(Path(selected["reference_audio"]).is_file())
+        self.assertTrue(kept_audio.audio_present(selected["reference_audio"]))
         self.assertIn("voice_fixture_1", self.remote.hosted)
         self.remote.cleanup_error = None
         calls = list(self.verifier.calls)
@@ -196,7 +197,7 @@ class AutomaticGeminiCleanupTests(unittest.TestCase):
         self.assertFalse(self.remote.hosted)
         events = list(self.remote.events)
         selected = self.ensure()
-        self.assertTrue(Path(selected["reference_audio"]).is_file())
+        self.assertTrue(kept_audio.audio_present(selected["reference_audio"]))
         self.assertEqual(self.remote.events, events)
 
     def test_interruption_during_asr_creates_new_bound_reference_on_resume(self):
@@ -242,7 +243,7 @@ class AutomaticGeminiCleanupTests(unittest.TestCase):
         with patch("epub_tts_narrator.renderer.samples.select_sample", return_value={
                 "reference_text": self.config["voices"]["reference_text"], "source": None}):
             selected = self.ensure(bundle={"manifest": {"source_fingerprint": "book-one"}})
-        self.assertTrue(Path(selected["reference_audio"]).is_file())
+        self.assertTrue(kept_audio.audio_present(selected["reference_audio"]))
         self.assertEqual(self.remote.events, events)
 
     def make_pending(self):
@@ -258,10 +259,10 @@ class AutomaticGeminiCleanupTests(unittest.TestCase):
     def test_pending_verification_rechecks_local_audio_after_remote_deletion(self):
         directory = self.make_pending()
         pending = read_json(directory / "attempt-001.json")
-        original = (directory / pending["audio_file"]).read_bytes()
+        original = kept_audio.read_bytes(directory / pending["audio_file"])
         events = list(self.remote.events)
         selected = self.ensure()
-        self.assertEqual(Path(selected["reference_audio"]).read_bytes(), original)
+        self.assertEqual(kept_audio.read_bytes(selected["reference_audio"]), original)
         self.assertEqual(self.remote.events, events)
 
     def test_rejected_pending_audio_creates_a_fresh_voice_without_reusing_deleted_id(self):

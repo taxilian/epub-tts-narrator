@@ -292,10 +292,14 @@ class VoiceStore:
                 or record.get("verification", {}).get("passed") is not True):
             raise ValueError("Persisted reference voice has no verified transcript")
         filename = validate_audio_filename(record.get("reference_file", "reference.wav"), suffix=".wav")
-        path = self._regular_file(folder / filename)
-        if file_hash(path) != record.get("reference_sha256"):
+        from .stored_audio import audio_hash, locate
+        # The recording is kept as its exact FLAC (``stored_audio``); older stores hold the WAV.
+        # ``reference_audio`` names the WAV either way: engines read it through ``stored_audio``.
+        path = folder.resolve() / filename
+        self._regular_file(locate(path))
+        if audio_hash(path) != record.get("reference_sha256"):
             raise ValueError("Persisted voice reference changed; refusing to regenerate or replace it")
-        return dict(record, candidate_id=candidate_id, reference_audio=str(path.resolve()),
+        return dict(record, candidate_id=candidate_id, reference_audio=str(path),
                     asset_hash=digest(record), inherited=False,
                     voice_directory=str(self.directory.resolve()))
 
@@ -554,10 +558,15 @@ class VoiceStore:
                 record["candidate_id"] = candidate_id
             write_json(stage / "voice.json", record)
             (stage / "voice.sha256").write_text(file_hash(stage / "voice.json") + "\n")
+            from .stored_audio import locate, store_quietly
+            # Kept as exact FLAC: the record still names the WAV and binds the WAV's checksum
+            # (a WAV FLAC cannot hold exactly stays as it is).
+            store_quietly(stage / filename, expected_sha256=record["reference_sha256"])
+            recording = locate(stage / filename)
             # Reserve first, then publish manifest last, without overwriting.
             destination.mkdir()
             try:
-                os.link(stage / filename, destination / filename)
+                os.link(recording, destination / recording.name)
                 os.link(stage / "voice.sha256", destination / "voice.sha256")
                 os.link(stage / "voice.json", destination / "voice.json")
             except BaseException:

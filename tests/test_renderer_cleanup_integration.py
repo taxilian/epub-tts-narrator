@@ -70,16 +70,14 @@ class AcceptedSpeechCleanupTests(unittest.TestCase):
         self.assertFalse(raw.exists())
         self.assertEqual(stored_audio.audio_hash(audio), accepted["audio_sha256"])
 
-    def test_reference_purpose_keeps_its_take_and_drops_only_raw_output(self):
-        # A voice sample is read from its normalized take (never stored as FLAC
-        # here, since engines read it by path); the float output is redundant.
+    def test_reference_purpose_keeps_its_take_as_flac_and_drops_raw_output(self):
+        # A voice sample is kept as its exact FLAC like any take; the float output is redundant.
         audio, accepted = self.take(purpose="reference")
-        self.assertFalse(list(self.directory.glob("*-raw.wav")))
-        self.assertTrue(audio.is_file())
-        self.assertFalse(stored_audio.is_stored(audio))
-        checksum = file_hash(audio)
+        self.assertFalse(list(self.directory.glob("*.wav")), "no WAV is kept")
+        self.assertTrue(stored_audio.is_stored(audio))
+        self.assertEqual(stored_audio.audio_hash(audio), accepted["audio_sha256"])
         self.assertEqual((audio, accepted), self.take(purpose="reference"))
-        self.assertEqual(file_hash(audio), checksum)
+        self.assertEqual(stored_audio.audio_hash(audio), accepted["audio_sha256"])
 
     def test_hosted_generation_record_keeps_its_raw_download(self):
         # An ElevenLabs generation record binds its raw download by checksum.

@@ -458,9 +458,11 @@ class RendererWorkflowTests(unittest.TestCase):
         binding = store.load(voice_id)
         self.assertEqual(binding["asset_hash"], store.load(voice_id)["asset_hash"])
         path = Path(binding["reference_audio"])
-        data = bytearray(path.read_bytes())
+        from epub_tts_narrator.renderer.stored_audio import is_stored, read_bytes
+        self.assertTrue(is_stored(path), "the recording is kept as its exact FLAC")
+        data = bytearray(read_bytes(path))
         data[-1] ^= 1
-        path.write_bytes(data)
+        path.write_bytes(data)  # a changed WAV beside the FLAC is what is read
         with self.assertRaisesRegex(ValueError, "reference changed"):
             store.load(voice_id)
         with self.assertRaisesRegex(ValueError, "already exists|reference changed"):

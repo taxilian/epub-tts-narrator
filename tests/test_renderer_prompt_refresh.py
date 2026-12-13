@@ -1,5 +1,6 @@
 """Refreshing casting text is explicit and never replaces accepted recordings."""
 
+from epub_tts_narrator.renderer import stored_audio as kept_audio
 from copy import deepcopy
 from contextlib import closing
 from pathlib import Path
@@ -41,7 +42,7 @@ class PromptRefreshTests(unittest.TestCase):
                                    reference_text="My previous personal audition text.")
         before = read_json(self.session._draft_path(self.voice_id))
         original = deepcopy(self.bundle)
-        audio = Path(saved["reference_audio"]).read_bytes()
+        audio = kept_audio.read_bytes(saved["reference_audio"])
         writer, scripts = self.helpers()
         result = self.session.refresh_prompts(voice_ids=[self.voice_id], config_path=self.root / "global.toml")
         self.assertEqual(writer.call_args.kwargs["current_prompts"][self.voice_id], before["prompt"])
@@ -53,7 +54,7 @@ class PromptRefreshTests(unittest.TestCase):
         self.assertEqual(history["status"], "complete")
         self.assertEqual(history["previous_drafts"][self.voice_id], before)
         self.assertEqual(self.session.store.load(self.voice_id), saved)
-        self.assertEqual(Path(saved["reference_audio"]).read_bytes(), audio)
+        self.assertEqual(kept_audio.read_bytes(saved["reference_audio"]), audio)
         self.assertEqual(self.bundle, original)
         self.assertEqual(self.new_session().rows()[0]["prompt"], refreshed["prompt"])
         self.assert_no_models()

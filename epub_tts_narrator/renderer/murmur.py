@@ -229,12 +229,14 @@ def ensure_bed(span, voices, engine, verifier, config, work, *, notify=print):
         else:
             run = heard_run(_transcript_words(verifier, folder / name), flat)
         if run < MAX_HEARD_RUN:
-            from .stored_audio import audio_hash
+            from .stored_audio import audio_hash, store_quietly
             record = {"format": "audiobook-renderer-murmur", "version": RECIPE_VERSION, "key": key,
                       "status": "ok", "audio_file": name, "audio_sha256": audio_hash(folder / name),
                       "cutoff_hz": cutoff, "heard_run": run, "takes": takes_record}
             write_json(record_path, record)
+            store_quietly(folder / name, expected_sha256=record["audio_sha256"])  # kept as its exact FLAC
             return {"key": key, "audio_sha256": record["audio_sha256"]}
+        (folder / name).unlink()  # too intelligible: never used, the next try filters harder
         notify(f"The murmur of {span['name']} was still intelligible ({run} words heard); filtering it harder")
     write_json(record_path, {"format": "audiobook-renderer-murmur", "version": RECIPE_VERSION, "key": key,
                              "status": "refused", "heard_run": run, "takes": takes_record})

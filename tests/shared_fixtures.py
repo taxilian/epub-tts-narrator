@@ -64,7 +64,8 @@ def rebind_audiobook_filename(directory, filename, *, record_path=True):
 
 
 def pcm_hash(path):
-    with wave.open(str(path), "rb") as audio:
+    from epub_tts_narrator.renderer.stored_audio import open_wave
+    with open_wave(path) as audio:  # a kept take may be its exact FLAC
         return hashlib.sha256(audio.readframes(audio.getnframes())).hexdigest()
 
 

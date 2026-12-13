@@ -96,11 +96,13 @@ class ShiftedReferenceTests(unittest.TestCase):
     def measure(path):
         import numpy as np
         import parselmouth
-        sound = parselmouth.Sound(str(path))
+        from epub_tts_narrator.renderer.stored_audio import materialize, open_wave
+        with materialize(path) as recording:  # a shifted reference is kept as its exact FLAC
+            sound = parselmouth.Sound(str(recording))
         frequencies = sound.to_pitch(pitch_floor=60, pitch_ceiling=600).selected_array["frequency"]
         voiced = frequencies[frequencies > 0]
         spread = 12 * math.log2(np.percentile(voiced, 90) / np.percentile(voiced, 10))
-        with wave.open(str(path), "rb") as audio:
+        with open_wave(path) as audio:
             return float(np.median(voiced)), spread, audio.getnframes() / audio.getframerate(), audio.getframerate()
 
     def test_lowering_moves_the_pitch_flattens_the_intonation_and_keeps_length_and_rate(self):
@@ -109,6 +111,8 @@ class ShiftedReferenceTests(unittest.TestCase):
         source = self.voice()
         base = {"voice_id": "voice_mara", "reference_audio": str(source), "reference_sha256": file_hash(source),
                 "reference_text": "Words.", "asset_hash": "a" * 64}
+        from epub_tts_narrator.renderer.stored_audio import store
+        store(source)  # voice recordings are kept as their exact FLAC
         median, spread, seconds, rate = self.measure(source)
         shifted = shifted_reference(base, -12, self.root / "shifted")
         path = Path(shifted["reference_audio"])
@@ -118,15 +122,18 @@ class ShiftedReferenceTests(unittest.TestCase):
         self.assertLess(new_spread, spread * 0.75, "a lowered voice's intonation is flattened")
         self.assertAlmostEqual(new_seconds, seconds, delta=0.05)
         self.assertEqual(new_rate, rate)
-        self.assertEqual(shifted["reference_sha256"], file_hash(path))
+        from epub_tts_narrator.renderer.stored_audio import audio_hash, is_stored
+        self.assertTrue(is_stored(path), "kept as its exact FLAC")
+        self.assertEqual(shifted["reference_sha256"], audio_hash(path))
         self.assertEqual(shifted["pitch_shift"], {"semitones": -12, "method": METHOD,
                                                   "source_sha256": base["reference_sha256"]})
         self.assertEqual(shifted["reference_text"], "Words.")
         self.assertNotEqual(shifted["asset_hash"], base["asset_hash"])
         # Made once: a second clone reuses the same copy.
-        modified = path.stat().st_mtime_ns
+        from epub_tts_narrator.renderer.stored_audio import locate
+        modified = locate(path).stat().st_mtime_ns
         self.assertEqual(shifted_reference(base, -12, self.root / "shifted"), shifted)
-        self.assertEqual(path.stat().st_mtime_ns, modified)
+        self.assertEqual(locate(path).stat().st_mtime_ns, modified)
         # Raising keeps the intonation's range.
         raised = Path(shifted_reference(base, 5, self.root / "shifted")["reference_audio"])
         self.assertEqual(raised.name, "voice_mara-reference-raised-5-semitones.wav")

@@ -1,5 +1,6 @@
 """Temporary Gemini voices are released once casting stops, not between takes."""
 
+from epub_tts_narrator.renderer import stored_audio as kept_audio
 import base64
 from copy import deepcopy
 from pathlib import Path
@@ -67,7 +68,7 @@ class CastingGeminiLifecycleTests(unittest.TestCase):
         self.assertEqual(self.events, [("create", "voice_test_1"),
                                      *[("synthesize", "voice_test_1")] * 3, ("delete", "voice_test_1")])
         self.assertEqual(self.hosted, {})
-        self.assertTrue(Path(selected["reference_audio"]).is_file())
+        self.assertTrue(kept_audio.audio_present(selected["reference_audio"]))
         self.assertEqual(session.ensure_ready("voice_mara"), selected)
         self.assertEqual(len(self.events), 5)
         self.assertEqual(len(list(self.root.rglob("gemini-voice-cleanup.json"))), 1)
@@ -112,7 +113,7 @@ class CastingGeminiLifecycleTests(unittest.TestCase):
         remote = self.remote(cleanup_errors=[GeminiVoiceError("delete temporarily failed")])
         session = self.session(remote)
         selected = session.regenerate("voice_mara")
-        audio = Path(selected["reference_audio"]).read_bytes()
+        audio = kept_audio.read_bytes(selected["reference_audio"])
         markers = list(self.root.rglob("gemini-cleanup-pending.json"))
         self.assertEqual(len(markers), 1)
         self.assertIn("cleanup failed", "\n".join(self.notices))
@@ -124,7 +125,7 @@ class CastingGeminiLifecycleTests(unittest.TestCase):
             self.assertEqual(resumed.ensure_ready("voice_mara"), selected)
 
         self.assertFalse(markers[0].exists())
-        self.assertEqual(Path(selected["reference_audio"]).read_bytes(), audio)
+        self.assertEqual(kept_audio.read_bytes(selected["reference_audio"]), audio)
         self.assertEqual(self.events, [("create", "voice_test_1"), ("synthesize", "voice_test_1"),
                                       ("delete", "voice_test_1"), ("delete", "voice_test_1")])
 
@@ -134,7 +135,7 @@ class CastingGeminiLifecycleTests(unittest.TestCase):
         with patch.object(session, "_release_gemini_voice", return_value=True):
             selected = session.regenerate("voice_mara")
         self.assertFalse(list(self.root.rglob("gemini-voice-cleanup-request.json")))
-        audio = Path(selected["reference_audio"]).read_bytes()
+        audio = kept_audio.read_bytes(selected["reference_audio"])
 
         resumed = self.session(remote)
         with patch.object(resumed, "_get_engine", side_effect=AssertionError("No model needed")):
@@ -142,7 +143,7 @@ class CastingGeminiLifecycleTests(unittest.TestCase):
 
         self.assertEqual(self.events, [("create", "voice_test_1"), ("synthesize", "voice_test_1"),
                                       ("delete", "voice_test_1")])
-        self.assertEqual(Path(selected["reference_audio"]).read_bytes(), audio)
+        self.assertEqual(kept_audio.read_bytes(selected["reference_audio"]), audio)
         self.assertEqual(self.hosted, {})
 
     def test_startup_sweep_does_not_clean_another_books_remote_voice(self):
@@ -165,13 +166,13 @@ class CastingGeminiLifecycleTests(unittest.TestCase):
         from epub_tts_narrator.renderer.casting import CastingSession
         with patch.object(CastingSession, "_release_gemini_voice", return_value=True):
             path, record = self.make_pending(remote)
-        original = (path.parent / record["audio_file"]).read_bytes()
+        original = kept_audio.read_bytes(path.parent / record["audio_file"])
         self.assertFalse(list(self.root.rglob("gemini-voice-cleanup.json")))
 
         selected = self.session(remote).ensure_ready("voice_mara")
 
         self.assertEqual(selected["candidate_id"], record["request"]["nonce"])
-        self.assertEqual(Path(selected["reference_audio"]).read_bytes(), original)
+        self.assertEqual(kept_audio.read_bytes(selected["reference_audio"]), original)
         self.assertEqual(self.events, [("create", "voice_test_1"), ("synthesize", "voice_test_1"),
                                       ("delete", "voice_test_1")])
 
@@ -244,8 +245,8 @@ class CastingGeminiLifecycleTests(unittest.TestCase):
         second = self.session(remote).regenerate("voice_mara")
 
         self.assertNotEqual(first["candidate_id"], second["candidate_id"])
-        self.assertTrue(Path(first["reference_audio"]).exists())
-        self.assertTrue(Path(second["reference_audio"]).exists())
+        self.assertTrue(kept_audio.audio_present(first["reference_audio"]))
+        self.assertTrue(kept_audio.audio_present(second["reference_audio"]))
         self.assertEqual(self.events, [("create", "voice_test_1"), ("synthesize", "voice_test_1"),
                                       ("delete", "voice_test_1"), ("delete", "voice_test_1"),
                                       ("create", "voice_test_2"), ("synthesize", "voice_test_2"),
@@ -282,13 +283,13 @@ class CastingGeminiLifecycleTests(unittest.TestCase):
     def test_deleted_remote_voice_does_not_prevent_saved_sample_verification(self):
         remote = self.remote()
         path, record = self.make_pending(remote)
-        original = (path.parent / record["audio_file"]).read_bytes()
+        original = kept_audio.read_bytes(path.parent / record["audio_file"])
         events = deepcopy(self.events)
 
         selected = self.session(remote).ensure_ready("voice_mara")
 
         self.assertEqual(selected["candidate_id"], record["request"]["nonce"])
-        self.assertEqual(Path(selected["reference_audio"]).read_bytes(), original)
+        self.assertEqual(kept_audio.read_bytes(selected["reference_audio"]), original)
         self.assertEqual(self.events, events)
 
     def test_rejected_saved_sample_starts_fresh_request_after_remote_cleanup(self):

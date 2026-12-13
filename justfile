@@ -41,7 +41,7 @@ assemble *args:
 cleanup *args:
     @"{{ python }}" -m epub_tts_narrator.renderer prune "$@"
 
-# BOOK... [--only clips,chapters,mixes,previews,casting] [--dry-run] [--yes]: keep render WAVs as exact FLAC copies.
+# BOOK... [--only clips,chapters,mixes,previews,casting,voices,other] [--dry-run] [--yes]: keep every kept WAV as an exact FLAC copy.
 convert-flac *args:
     @"{{ python }}" -m epub_tts_narrator.renderer convert-flac "$@"
 

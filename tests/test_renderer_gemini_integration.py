@@ -1,5 +1,6 @@
 """Gemini casting selection leaves local rendering and saved voices intact."""
 
+from epub_tts_narrator.renderer import stored_audio as kept_audio
 import base64
 import contextlib
 from copy import deepcopy
@@ -199,7 +200,7 @@ class GeminiContextUpgradeRecoveryTests(unittest.TestCase):
             path, record = fixture.pending()
         self.assertTrue(record["request"]["prompt"].startswith(LEGACY_CONTEXT))
         remote = path.parent / "gemini-voice.json"
-        original_remote, original_audio = remote.read_bytes(), (path.parent / record["audio_file"]).read_bytes()
+        original_remote, original_audio = remote.read_bytes(), kept_audio.read_bytes(path.parent / record["audio_file"])
         fixture.verdict = "passed"
         resumed = fixture.new_session()
         with patch.object(resumed, "_prepare_gemini_request", side_effect=AssertionError("Must reuse the remote voice")):
@@ -209,19 +210,19 @@ class GeminiContextUpgradeRecoveryTests(unittest.TestCase):
         self.assertEqual(selected["creation"]["requested_description"], record["request"]["prompt"])
         self.assertEqual(read_json(path)["request"], record["request"])
         self.assertEqual(remote.read_bytes(), original_remote)
-        self.assertEqual(Path(selected["reference_audio"]).read_bytes(), original_audio)
+        self.assertEqual(kept_audio.read_bytes(selected["reference_audio"]), original_audio)
 
     def test_old_context_selected_voice_is_reused_without_designing_again(self):
         fixture = self.fixture
         fixture.verdict = "passed"
         with patch("epub_tts_narrator.renderer.casting.audiobook_voice_prompt", side_effect=legacy_voice_prompt):
             selected = fixture.run()
-        original_audio = Path(selected["reference_audio"]).read_bytes()
+        original_audio = kept_audio.read_bytes(selected["reference_audio"])
         resumed = fixture.new_session()
         with patch.object(resumed, "_generate_locked", side_effect=AssertionError("Must retain the accepted voice")):
             reused = fixture.run(resumed)
         self.assertEqual(reused, selected)
-        self.assertEqual(Path(reused["reference_audio"]).read_bytes(), original_audio)
+        self.assertEqual(kept_audio.read_bytes(reused["reference_audio"]), original_audio)
         self.assertEqual(len(fixture.designer.calls), 1)
 
     def test_explicit_regeneration_removes_old_context_and_creates_a_new_candidate(self):
@@ -352,7 +353,7 @@ class GeminiCastingIntegrationTests(unittest.TestCase):
         with patch("epub_tts_narrator.renderer.casting.audiobook_voice_prompt", side_effect=lambda prompt: prompt):
             selected = first.ensure_ready("voice_mara")
         self.assertEqual(selected["creation"]["requested_description"], legacy_prompt)
-        before = Path(selected["reference_audio"]).read_bytes()
+        before = kept_audio.read_bytes(selected["reference_audio"])
         later_bundle = self.make_bundle("book-two")
         local = select_voice_designer(self.config, "local")
         local["gemini"]["api_key"] = None
@@ -366,7 +367,7 @@ class GeminiCastingIntegrationTests(unittest.TestCase):
         self.assertEqual(reused["reference_audio"], selected["reference_audio"])
         self.assertTrue(reused["inherited"])
         self.assertEqual(reused["creation"], selected["creation"])
-        self.assertEqual(Path(reused["reference_audio"]).read_bytes(), before)
+        self.assertEqual(kept_audio.read_bytes(reused["reference_audio"]), before)
         self.assertEqual(len(self.designer.calls), 1)
         self.assertEqual(self.engine.calls, [])
 
@@ -473,7 +474,7 @@ class GeminiCastingIntegrationTests(unittest.TestCase):
         self.assertEqual(len(flat), len(set(flat)))
         # The saved reference is every clip in order with half-second pauses.
         import wave
-        with wave.open(selected["reference_audio"], "rb") as audio:
+        with kept_audio.open_wave(selected["reference_audio"]) as audio:
             rate, frames = audio.getframerate(), audio.getnframes()
         self.assertEqual(frames, len(clips) * rate + (len(clips) - 1) * rate // 2)
         self.assertEqual(selected["creation"]["requested_reference_text"], script)
@@ -634,13 +635,13 @@ class GeminiCastingIntegrationTests(unittest.TestCase):
     def test_failed_gemini_replacement_preserves_selected_voice(self):
         session = self.session()
         selected = session.ensure_ready("voice_mara")
-        before = Path(selected["reference_audio"]).read_bytes()
+        before = kept_audio.read_bytes(selected["reference_audio"])
         self.designer.error = RuntimeError("Gemini request failed")
         with self.assertRaises((ValueError, RuntimeError)):
             session.regenerate("voice_mara")
         current = session.store.load("voice_mara")
         self.assertEqual(current["asset_hash"], selected["asset_hash"])
-        self.assertEqual(Path(current["reference_audio"]).read_bytes(), before)
+        self.assertEqual(kept_audio.read_bytes(current["reference_audio"]), before)
         self.assertEqual(self.engine.calls, [])
 
 

@@ -1,5 +1,6 @@
 """A verification outage must not turn a restart into a new character voice."""
 
+from epub_tts_narrator.renderer import stored_audio as kept_audio
 from copy import deepcopy
 from pathlib import Path
 import shutil
@@ -108,7 +109,7 @@ class JevCastingRecoveryTests(unittest.TestCase):
                 fixture = Fixture(self)
                 path, record = fixture.pending(action=action)
                 wav = path.parent / record["audio_file"]
-                original = wav.read_bytes()
+                original = kept_audio.read_bytes(wav)
                 fixture.session.close()
                 resumed = fixture.new_session()
                 fixture.verdict = "passed"
@@ -118,7 +119,7 @@ class JevCastingRecoveryTests(unittest.TestCase):
                 self.assertEqual(selected["creation"]["request_hash"], record["request_hash"])
                 # Once its voice is saved, the workspace keeps the take as exact FLAC.
                 self.assertEqual(stored_audio.read_bytes(wav), original)
-                self.assertEqual(Path(selected["reference_audio"]).read_bytes(), original)
+                self.assertEqual(kept_audio.read_bytes(selected["reference_audio"]), original)
                 self.assertEqual(fixture.checked[-1], wav)
                 self.assertIn("Retrying verification", "\n".join(fixture.notices))
                 replacement = fixture.run(resumed, "regenerate")
@@ -129,13 +130,13 @@ class JevCastingRecoveryTests(unittest.TestCase):
         fixture = Fixture(self)
         path, record = fixture.pending()
         wav = path.parent / record["audio_file"]
-        original = wav.read_bytes()
+        original = kept_audio.read_bytes(wav)
         fixture.verdict = "passed"
         replacement = fixture.run(fixture.new_session(), "regenerate")
         self.assertEqual(len(fixture.engine.calls), 2)
         self.assertNotEqual(replacement["candidate_id"], record["request"]["nonce"])
         self.assertEqual(read_json(path), record)
-        self.assertEqual(wav.read_bytes(), original)
+        self.assertEqual(kept_audio.read_bytes(wav), original)
         self.assertEqual(fixture.session.store.load(fixture.voice)["candidate_id"],
                          replacement["candidate_id"])
 
@@ -232,7 +233,7 @@ class JevCastingRecoveryTests(unittest.TestCase):
             with self.subTest(change=change):
                 fixture = Fixture(self)
                 path, record = fixture.pending()
-                wav = path.parent / record["audio_file"]
+                wav = kept_audio.locate(path.parent / record["audio_file"])  # the take as it is kept (FLAC)
                 if change == "request":
                     record["request"]["prompt"] += " changed"
                     write_json(path, record)
@@ -272,7 +273,8 @@ class JevCastingRecoveryTests(unittest.TestCase):
         duplicate["seed"] = _seed(duplicate["request"]["base_seed"], duplicate["request"], duplicate["attempt"])
         second = path.parent.parent / duplicate["request_hash"]
         second.mkdir()
-        shutil.copyfile(path.parent / record["audio_file"], second / record["audio_file"])
+        kept = kept_audio.locate(path.parent / record["audio_file"])
+        shutil.copyfile(kept, second / kept.name)
         write_json(second / path.name, duplicate)
         fixture.checked.clear()
         with self.assertRaisesRegex(RenderBlocked, "Multiple matching"):
@@ -284,13 +286,13 @@ class JevCastingRecoveryTests(unittest.TestCase):
         fixture = Fixture(self)
         fixture.verdict = "passed"
         candidate = fixture.run(action="generate")
-        original = Path(candidate["reference_audio"]).read_bytes()
+        original = kept_audio.read_bytes(candidate["reference_audio"])
         fixture.verifier.identity = {"backend": "fixture-asr", "version": 2}
         fixture.verdict = "unavailable"
         with self.assertRaises(VerificationUnavailable):
             fixture.run(fixture.new_session())
         self.assertEqual(len(fixture.engine.calls), 1)
-        self.assertEqual(Path(candidate["reference_audio"]).read_bytes(), original)
+        self.assertEqual(kept_audio.read_bytes(candidate["reference_audio"]), original)
         self.assertIsNone(fixture.session.store.load(fixture.voice))
 
     def test_published_candidate_is_not_resumed_even_if_work_report_looks_pending(self):
@@ -311,11 +313,11 @@ class JevCastingRecoveryTests(unittest.TestCase):
         fixture = Fixture(self)
         path, record = fixture.pending()
         wav = path.parent / record["audio_file"]
-        original = wav.read_bytes()
+        original = kept_audio.read_bytes(wav)
         with patch("epub_tts_narrator.renderer.casting.validate_audio", side_effect=fixture.report):
             with self.assertRaises(VerificationUnavailable):
                 fixture.new_session().recover_attempt(fixture.voice, path)
-        self.assertEqual(wav.read_bytes(), original)
+        self.assertEqual(kept_audio.read_bytes(wav), original)
         self.assertEqual(len(fixture.engine.calls), 1)
         self.assertEqual(read_json(path), record)
 

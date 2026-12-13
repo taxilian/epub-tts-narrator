@@ -25,7 +25,7 @@ from pathlib import Path
 import wave
 
 from .audio_naming import descriptive_audio_filename
-from .common import digest, file_hash
+from .common import digest
 
 PITCH_LIMIT = 12  # semitones either way; past an octave the recording no longer sounds like a voice
 
@@ -66,16 +66,19 @@ def shifted_reference(base, semitones, directory, ffmpeg=None):
     directory.mkdir(parents=True, exist_ok=True)
     target = directory / descriptive_audio_filename(
         f"reference-{direction}-{abs(semitones)}-semitones", base["voice_id"], suffix=".wav")
-    if not target.is_file():
+    from .stored_audio import audio_hash, audio_present, materialize, store_quietly
+    if not audio_present(target):
         partial = target.with_name(f".{target.stem}-in-progress.wav")
         try:
-            _transform(source, partial, semitones)
+            with materialize(source) as recording:  # the base recording may be kept as FLAC
+                _transform(recording, partial, semitones)
             partial.replace(target)
         except Exception as error:
             partial.unlink(missing_ok=True)
             raise ValueError(f"Could not shift {base['voice_id']}'s reference recording {pitch_words(semitones)}: "
                              f"{type(error).__name__}: {error}") from None
-    checksum = file_hash(target)
+        store_quietly(target)  # kept as its exact FLAC; engines read it through ``stored_audio``
+    checksum = audio_hash(target)
     shifted = dict(base, reference_audio=str(target.resolve()), reference_sha256=checksum,
                    reference_file=target.name, pitch_shift={"semitones": semitones, "method": METHOD,
                                                             "source_sha256": base["reference_sha256"]})

@@ -1,5 +1,6 @@
 """Explicit recasting creates new remote identities; retrying one take does not."""
 
+from epub_tts_narrator.renderer import stored_audio as kept_audio
 import base64
 from copy import deepcopy
 import io
@@ -106,12 +107,12 @@ class GeminiFreshRegenerationTests(unittest.TestCase):
         session = self.session(self.designer([{"id": "voice_first"}, {"id": "voice_second"}]))
         session.update_prompt("voice_mara", "A calm narrator with a gentle rasp.")
         first = session.regenerate("voice_mara")
-        original_audio = Path(first["reference_audio"]).read_bytes()
+        original_audio = kept_audio.read_bytes(first["reference_audio"])
         second = session.regenerate("voice_mara")
         self.assertEqual(first["creation"]["remote_voice_id"], "voice_first")
         self.assertEqual(second["creation"]["remote_voice_id"], "voice_second")
         self.assertNotEqual(first["candidate_id"], second["candidate_id"])
-        self.assertEqual(Path(first["reference_audio"]).read_bytes(), original_audio)
+        self.assertEqual(kept_audio.read_bytes(first["reference_audio"]), original_audio)
         self.assertEqual([endpoint for endpoint, _ in self.calls],
                          ["/voices", "/interactions", "/voices", "/interactions"])
         self.assertEqual(self.calls[0][1]["voice"]["prompted"], self.calls[2][1]["voice"]["prompted"])

@@ -1,5 +1,6 @@
 """Several clips of one designed voice become its joined, verified reference."""
 
+from epub_tts_narrator.renderer import stored_audio as kept_audio
 from copy import deepcopy
 from pathlib import Path
 import tempfile
@@ -90,7 +91,7 @@ class JoinTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             paths = [write_tone(Path(temp) / f"clip-{index}.wav", index, value=100 * index) for index in (1, 2)]
             joined = reference_clips.join_wavs(paths, Path(temp) / "out" / "joined.wav")
-            with wave.open(str(joined), "rb") as audio:
+            with kept_audio.open_wave(joined) as audio:
                 frames = audio.readframes(audio.getnframes())
                 rate = audio.getframerate()
         samples = [int.from_bytes(frames[index:index + 2], "little", signed=True) for index in range(0, len(frames), 2)]
@@ -147,8 +148,8 @@ class AddClipsTests(unittest.TestCase):
         self.assertEqual([clip["index"] for clip in clips], [1, 2, 3])
         # Only the two extra clips were generated and verified; the joined recording was not transcribed.
         self.assertEqual([text for text, _attempts in self.calls], ["second words", "third words"])
-        self.assertEqual(accepted["audio_sha256"], file_hash(wav))
-        with wave.open(str(wav), "rb") as audio:
+        self.assertEqual(accepted["audio_sha256"], kept_audio.audio_hash(wav))
+        with kept_audio.open_wave(wav) as audio:
             self.assertEqual(audio.getnframes(), 3 * 44100 + 2 * 22050)
 
     def test_an_extra_clip_that_fails_verification_is_left_out(self):

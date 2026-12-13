@@ -58,11 +58,11 @@ _ATTEMPTS_LOCK = threading.Lock()
 
 
 def store_casting_workspace(directory):
-    """Keep a casting take directory's WAVs as exact FLAC once its take was accepted; returns the files stored.
+    """Keep a casting take directory's remaining WAVs as exact FLAC once its take was accepted; returns them.
 
-    Only a directory with ``accepted.json`` is touched: an unfinished or pending
-    generation still reads its WAVs by path. Raw float output stays WAV (FLAC
-    cannot hold it); it is removed once its take is recorded.
+    Takes and joined references are stored as they are recorded; this catches
+    WAVs an older version left in the directory. Raw float output stays WAV
+    (FLAC cannot hold it); it is removed once its take is recorded.
     """
     from .flac_migration import wavs
     from .stored_audio import store_quietly
@@ -1277,7 +1277,7 @@ class CastingSession:
         from .audio_naming import descriptive_audio_filename
         from .lane_mix import mix_arrays, plan_lanes
         from .murmur import _samples, _write, build_loop, lane_texts
-        from .stored_audio import audio_hash
+        from .stored_audio import audio_hash, locate, store_quietly
         profile = self._profile(voice_id)
         chosen = ensemble(profile)
         if not chosen or not chosen.get("members"):
@@ -1326,6 +1326,7 @@ class CastingSession:
                             normalize_clip(raw, path, sample_rate=rate,
                                            ffmpeg=self.config["render"].get("ffmpeg", "ffmpeg"))
                             raw.unlink(missing_ok=True)
+                        store_quietly(path)  # each lane take is kept as its exact FLAC
                     lane_takes.append(_samples(path))
                 takes.append(lane_takes)
         key = digest([voice_id, lanes, murmur, line, chosen.get("mode"), chosen.get("mix")])[:16]
@@ -1354,9 +1355,9 @@ class CastingSession:
             for lane_takes in takes:
                 mixed.extend(lane_takes[0])
                 mixed.extend(gap)
-        if output.exists():
-            output.unlink()
+        locate(output).unlink(missing_ok=True)
         _write(output, mixed, rate)
+        store_quietly(output)  # kept as its exact FLAC; players restore it (``stored_audio.tool_path``)
         audio_hash(output)
         return output
 
@@ -1697,11 +1698,13 @@ class CastingSession:
                     raise ValueError("attempt identity")
                 name = validate_audio_filename(record.get("audio_file"), suffix=".wav")
                 wav = directory / name
-                if (wav.is_symlink() or not wav.is_file()
-                        or not 0 < wav.stat().st_size <= MAX_PENDING_AUDIO_BYTES
+                from .stored_audio import audio_hash, locate
+                kept = locate(wav)  # the take as recorded, or its exact FLAC
+                if (kept.is_symlink() or not kept.is_file()
+                        or not 0 < kept.stat().st_size <= MAX_PENDING_AUDIO_BYTES
                         or not isinstance(record.get("audio_sha256"), str)
                         or not re.fullmatch(r"[0-9a-f]{64}", record["audio_sha256"])
-                        or file_hash(wav) != record["audio_sha256"]):
+                        or audio_hash(wav) != record["audio_sha256"]):
                     raise ValueError("audio checksum")
                 generated = record.get("engine_metadata")
                 if (not isinstance(generated, dict) or generated.get("description_applied") is not True
@@ -2399,6 +2402,7 @@ class CastingSession:
 
     @_about_voice
     def _accept_locked(self, voice_id, candidate_id):
+        from .stored_audio import audio_hash
         voice_id = self.store.canonical_id(voice_id)
         selected = self.store.load(voice_id)
         candidate = self.store.load_candidate(voice_id, candidate_id)
@@ -2438,7 +2442,7 @@ class CastingSession:
             "format": "audiobook-casting-acceptance", "version": 1,
             "series_id": self.store.series_id, "voice_id": voice_id,
             "candidate_id": candidate_id, "asset_hash": candidate["asset_hash"],
-            "reference_sha256": file_hash(candidate["reference_audio"]),
+            "reference_sha256": audio_hash(candidate["reference_audio"]),
             "previous_asset_hash": selected["asset_hash"] if selected else None,
             "engine": identity, "verifier": verifier.identity if verifier is not None else creation.get("verifier"),
             "quality": self.config["quality"],

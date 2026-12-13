@@ -1,5 +1,6 @@
 """Excerpt defaults must preserve human edits and immutable saved voice references."""
 
+from epub_tts_narrator.renderer import stored_audio as kept_audio
 from copy import deepcopy
 from pathlib import Path
 import tempfile
@@ -272,13 +273,13 @@ class SampleDraftTests(unittest.TestCase):
         short = "Then someone was here."
         source = {"kind": "book_excerpt", "segment_ids": ["old-short-quote"]}
         saved = self.saved_voice(text=short, source=source)
-        before = Path(saved["reference_audio"]).read_bytes()
+        before = kept_audio.read_bytes(saved["reference_audio"])
         row = self.session.rows()[0]
         self.assertEqual(row["reference_text"], EXCERPT)
         self.assertEqual(row["sample_source"]["replaces_reference_text"], short)
         self.session.prepare_samples()
         self.assertEqual(self.session.store.load(self.voice_id)["reference_text"], short)
-        self.assertEqual(Path(saved["reference_audio"]).read_bytes(), before)
+        self.assertEqual(kept_audio.read_bytes(saved["reference_audio"]), before)
         self.assert_no_models()
 
     def test_joined_and_creative_scripts_remain_stable_in_persisted_drafts(self):

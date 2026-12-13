@@ -1,5 +1,6 @@
 """Model selection across factories, saved voices, pools and the HTTP boundary."""
 
+from epub_tts_narrator.renderer import stored_audio as kept_audio
 import base64
 from copy import deepcopy
 import importlib.util
@@ -137,7 +138,7 @@ class ModelRuntimeTests(unittest.TestCase):
                 self.assertEqual(reused["asset_hash"], saved["asset_hash"])
                 self.assertEqual(reused["reference_audio"], saved["reference_audio"])
                 self.assertEqual(reused["reference_text"], "Reference words.")
-                self.assertEqual(Path(reused["reference_audio"]).read_bytes(), wav_bytes())
+                self.assertEqual(kept_audio.read_bytes(reused["reference_audio"]), wav_bytes())
         after = {path.relative_to(store.directory): path.read_bytes()
                  for path in store.directory.rglob("*") if path.is_file()}
         self.assertEqual(after, before)

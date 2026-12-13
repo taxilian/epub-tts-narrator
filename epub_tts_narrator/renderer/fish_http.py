@@ -173,10 +173,18 @@ def read_reference(voice: Mapping[str, Any]) -> tuple[bytes, str]:
     if not isinstance(value, str) or not Path(value).is_absolute():
         raise EngineError("reference_audio must be an absolute local file path")
     transcript = _text(voice.get("reference_text"), "reference_text")
+    from .stored_audio import StoredAudioError, locate, read_bytes
     try:
-        with Path(value).open("rb") as stream:
-            blob = stream.read(MAX_AUDIO_BYTES + 1)
-    except OSError as exc:
+        located = locate(value)
+        if located == Path(value):
+            with located.open("rb") as stream:
+                blob = stream.read(MAX_AUDIO_BYTES + 1)
+        elif located.stat().st_size > MAX_AUDIO_BYTES:
+            raise EngineError("Saved reference audio must contain at most 100 MiB")
+        else:
+            # A voice recording kept as its exact FLAC (``stored_audio``) is sent as its WAV bytes.
+            blob = read_bytes(value)
+    except (OSError, StoredAudioError) as exc:
         raise EngineError(f"Could not read saved reference audio: {exc}") from exc
     if not blob or len(blob) > MAX_AUDIO_BYTES:
         raise EngineError("Saved reference audio must contain at most 100 MiB")

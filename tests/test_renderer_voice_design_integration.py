@@ -1,5 +1,6 @@
 """Casting must honor descriptions and preserve one identity across character roles."""
 
+from epub_tts_narrator.renderer import stored_audio as kept_audio
 from copy import deepcopy
 import math
 from pathlib import Path
@@ -284,12 +285,12 @@ class VoiceDesignIntegrationTests(unittest.TestCase):
     def test_failed_replacement_preserves_selected_voice_and_immutable_audio(self):
         session = self.new_session()
         original = session.regenerate(self.voice_id)
-        original_audio = Path(original["reference_audio"]).read_bytes()
+        original_audio = kept_audio.read_bytes(original["reference_audio"])
         self.verifier.wrong = True
         with self.assertRaises(RenderBlocked):
             session.regenerate(self.voice_id)
         self.assertEqual(session.store.load(self.voice_id)["asset_hash"], original["asset_hash"])
-        self.assertEqual(Path(original["reference_audio"]).read_bytes(), original_audio)
+        self.assertEqual(kept_audio.read_bytes(original["reference_audio"]), original_audio)
         self.assertEqual(len(session.store.list_candidates(self.voice_id)), 1)
         self.assertFalse((session.store.directory / ".lock").exists())
 
@@ -321,7 +322,7 @@ class VoiceDesignIntegrationTests(unittest.TestCase):
             self.assertEqual(session.store.load(voice_id)["asset_hash"], replacement["asset_hash"])
         self.assertEqual(self.designer.calls[-1]["prompt"], audiobook_voice_prompt(prompt))
         self.assertEqual(self.designer.calls[-1]["text"], text)
-        self.assertTrue(Path(original["reference_audio"]).exists())
+        self.assertTrue(kept_audio.audio_present(original["reference_audio"]))
 
     def test_linkage_is_by_character_id_and_does_not_merge_matching_names(self):
         bundle = self.narration_bundle()
@@ -378,7 +379,7 @@ class VoiceDesignIntegrationTests(unittest.TestCase):
         self.assertNotEqual(replacement["asset_hash"], old["asset_hash"])
         self.assertTrue(replacement["description_applied"])
         self.assertEqual(len(self.designer.calls), 1)
-        self.assertTrue(Path(old["reference_audio"]).exists())
+        self.assertTrue(kept_audio.audio_present(old["reference_audio"]))
 
     def test_persisted_alias_cannot_silently_move_to_another_character(self):
         bundle = self.narration_bundle()

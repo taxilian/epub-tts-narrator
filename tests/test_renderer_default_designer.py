@@ -1,5 +1,6 @@
 """Automatic casting chooses Gemini without changing the local book engine."""
 
+from epub_tts_narrator.renderer import stored_audio as kept_audio
 from copy import deepcopy
 from pathlib import Path
 import tempfile
@@ -184,7 +185,7 @@ class DefaultDesignerIntegrationTests(unittest.TestCase):
         self.assertEqual(self.engine.calls, [])
         for call in self.engine.speech_calls:
             self.assertEqual(call["asset_hash"], result["voice_assets"][call["voice_id"]])
-            self.assertTrue(Path(call["reference_audio"]).is_file())
+            self.assertTrue(kept_audio.audio_present(call["reference_audio"]))
 
 
 if __name__ == "__main__":

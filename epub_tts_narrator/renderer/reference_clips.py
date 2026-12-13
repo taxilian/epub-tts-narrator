@@ -40,7 +40,7 @@ from pathlib import Path
 import wave
 
 from .audio_naming import descriptive_audio_filename
-from .common import digest, file_hash, read_json
+from .common import digest, read_json
 from .workflow import RenderBlocked, SpeechVerificationFailed, verified_take
 
 
@@ -134,10 +134,11 @@ def join_wavs(paths, output, *, pause_seconds=PAUSE_SECONDS, gains_db=None):
     """Concatenate mono PCM WAVs of one format with silence between them (stdlib only).
 
     ``gains_db``: one gain per clip (``reference_levels.clip_gains``), applied before joining."""
+    from .stored_audio import open_wave
     params = None
     frames = []
     for path in paths:
-        with wave.open(str(path), "rb") as source:
+        with open_wave(path) as source:  # a clip take may be kept as its exact FLAC
             current = source.getparams()
             if current.nchannels != 1:
                 raise ValueError("Reference clips must be mono to be joined")
@@ -238,11 +239,12 @@ def add_clips(first_wav, first_accepted, scripts, *, designer, prompt, directory
     joined_directory = directory / "joined"
     joined = joined_directory / descriptive_audio_filename(
         "joined-reference-source", label, f"{len(clips)}-clips", suffix=".wav")
-    hashes = [file_hash(clip["wav"]) for clip in clips]
+    from .stored_audio import audio_hash, audio_present, store_quietly
+    hashes = [audio_hash(clip["wav"]) for clip in clips]
     marker = joined.with_suffix(".json")
     from .reference_levels import VERSION as LEVELS_VERSION, clip_gains
     saved = read_json(marker) if marker.is_file() else {}
-    if not (joined.is_file() and saved.get("clips_sha256") == hashes and saved.get("levels_version") == LEVELS_VERSION):
+    if not (audio_present(joined) and saved.get("clips_sha256") == hashes and saved.get("levels_version") == LEVELS_VERSION):
         # Each clip is a separate request (an ElevenLabs voice's first clip is quieter than its others):
         # the clips are brought to the quietest one's speech level, so the reference keeps one level.
         gains = clip_gains([clip["wav"] for clip in clips])
@@ -251,6 +253,7 @@ def add_clips(first_wav, first_accepted, scripts, *, designer, prompt, directory
         saved = {"clips_sha256": hashes, "pause_seconds": PAUSE_SECONDS, "levels_version": LEVELS_VERSION,
                  "gains_db": gains}
         write_json(marker, saved)
+    store_quietly(joined)  # kept as its exact FLAC, like every take
     gains = saved["gains_db"]
     text = " ".join(clip["text"].strip() for clip in clips)
     # Every word was verified clip by clip, and joining only adds silence
@@ -279,7 +282,7 @@ def add_clips(first_wav, first_accepted, scripts, *, designer, prompt, directory
                          "request_hash": clip["request_hash"]} for clip in provenance],
               "pause_seconds": PAUSE_SECONDS, "gains_db": gains}
     accepted = {"report": report, "seed": clips[0]["accepted"].get("seed"),
-                "request_hash": digest(joined_request), "audio_sha256": file_hash(joined),
+                "request_hash": digest(joined_request), "audio_sha256": audio_hash(joined),
                 "engine_metadata": {**clips[0]["accepted"].get("engine_metadata", {}),
                                     "joined_reference_clips": len(clips)}}
     return joined, accepted, provenance

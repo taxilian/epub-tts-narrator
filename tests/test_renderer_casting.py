@@ -183,16 +183,24 @@ class CastingTests(unittest.TestCase):
         self.assertEqual(request["text"], script)
         self.assertEqual(request["prompt"], custom)
 
-    def test_a_saved_voice_keeps_its_workspace_as_flac_and_its_recording_as_wav(self):
+    def test_a_saved_voice_keeps_its_workspace_and_its_recording_as_flac(self):
         from epub_tts_narrator.renderer import stored_audio
+        from epub_tts_narrator.renderer.fish_http import read_reference
         selected = self.session.regenerate(self.voice_id)
         workspace = self.root / "work" / "casting-candidates"
         self.assertEqual(sorted(workspace.rglob("*.wav")), [], "takes stored as FLAC, raw output removed")
         takes = sorted(workspace.rglob("*.flac"))
         self.assertTrue(takes)
         self.assertTrue(all(stored_audio.is_stored(path.with_suffix(".wav")) for path in takes))
-        self.assertTrue(Path(selected["reference_audio"]).is_file())
-        self.assertEqual(Path(selected["reference_audio"]).suffix, ".wav")
+        self.assertEqual(sorted((self.root / "voices").rglob("*.wav")), [], "no WAV kept in the voice store")
+        recording = Path(selected["reference_audio"])
+        self.assertEqual(recording.suffix, ".wav")  # the record names the WAV it restores
+        self.assertTrue(stored_audio.is_stored(recording))
+        # Reopened and read by an engine, it is the exact WAV the voice was bound to.
+        reopened = self.session.store.load(self.voice_id)
+        blob, _ = read_reference(reopened)
+        self.assertEqual(hashlib.sha256(blob).hexdigest(), reopened["reference_sha256"])
+        self.assertTrue(blob.startswith(b"RIFF"))
 
     def test_a_person_can_accept_a_sample_that_failed_verification(self):
         from epub_tts_narrator.renderer.casting import MANUAL_ACCEPTANCE, is_manual_acceptance

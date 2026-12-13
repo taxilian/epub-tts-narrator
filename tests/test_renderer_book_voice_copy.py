@@ -1,5 +1,6 @@
 """Cast F: an entry becomes another book's character in that book's voice, or a voice takes a recording (book_voice_copy.py)."""
 
+from epub_tts_narrator.renderer import stored_audio as kept_audio
 import contextlib
 import json
 from pathlib import Path
@@ -65,7 +66,7 @@ class BookVoiceCopyTests(book_fixtures.BookFixture):
         self.assertFalse(selected["inherited"])
         self.assertTrue(Path(selected["reference_audio"]).is_relative_to(Path(self.first["directory"]) / "voices"))
         # Byte for byte the later book's recording, with its transcript and verification.
-        self.assertEqual(file_hash(selected["reference_audio"]), file_hash(self.later["reference_audio"]))
+        self.assertEqual(kept_audio.audio_hash(selected["reference_audio"]), kept_audio.audio_hash(self.later["reference_audio"]))
         self.assertEqual(selected["reference_text"], self.later["reference_text"])
         self.assertEqual(selected["verification"], self.later["verification"])
         copied = selected["creation"]["copied_from_book"]

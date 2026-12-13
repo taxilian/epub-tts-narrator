@@ -56,7 +56,8 @@ class FloatEngine(ToneEngine):
 
 
 def frames(path):
-    with wave.open(str(path), "rb") as stream:
+    from epub_tts_narrator.renderer.stored_audio import open_wave
+    with open_wave(path) as stream:  # previews are kept as their exact FLAC
         return stream.getnframes()
 
 
@@ -107,7 +108,9 @@ class EnsembleAuditionTests(unittest.TestCase):
                                                       digest(["v1", "We are here,"])[:12], suffix=".wav")
         engine.synthesize("We are here,", {"voice_id": "v1"}, left, seed=1)  # the failed run's float file
         path = CastingSession.hear_ensemble(fake, "v0")
-        with wave.open(str(path), "rb") as stream:
+        from epub_tts_narrator.renderer.stored_audio import is_stored, open_wave
+        self.assertTrue(is_stored(path) and is_stored(left), "kept as exact FLAC")
+        with open_wave(path) as stream:
             self.assertEqual((stream.getsampwidth(), stream.getframerate()), (2, RATE))
         self.assertEqual(len(engine.calls), 3, "the left-over take is converted, not made again")
         self.assertEqual(sorted(item.name for item in directory.iterdir() if "engine-output" in item.name), [])

@@ -561,11 +561,13 @@ class Drama3MLXEngine(HistorySynthesis):
             raise EngineError("reference_audio must be an absolute local file path")
         path = Path(value)
         transcript = _text(voice.get("reference_text"), "reference_text")
+        from .stored_audio import StoredAudioError, locate, read_bytes
         try:
-            if path.stat().st_size > 100 * 1024 * 1024:
+            # A voice recording kept as its exact FLAC (``stored_audio``) gives its WAV bytes.
+            if locate(path).stat().st_size > 100 * 1024 * 1024:
                 raise EngineError("Reference audio is larger than 100 MiB")
-            blob = path.read_bytes()
-        except OSError as exc:
+            blob = read_bytes(path)
+        except (OSError, StoredAudioError) as exc:
             raise EngineError(f"Could not read reference audio: {path}") from exc
         checksum = hashlib.sha256(blob).hexdigest()
         # VoiceStore binds immutable references with reference_sha256. Keep the

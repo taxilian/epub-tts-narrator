@@ -323,6 +323,7 @@ class _StoredHashes:
 
 
 _HASHES: dict = {}
+_PROCESS_HASHES: dict = {}
 _HASHES_LOCK = threading.Lock()
 
 
@@ -330,7 +331,7 @@ def _stored_hashes(stored: Path):
     """The hash memo of the render work holding ``stored`` (beside its ``clips``/``chapters``), or None."""
     stored = Path(os.path.abspath(stored))
     for parent in stored.parents:
-        if parent.name in {"clips", "chapters", "previews", "voice-previews"}:
+        if parent.name in {"clips", "chapters", "previews", "voice-previews", "casting-candidates"}:
             work = parent.parent
             break
     else:
@@ -357,7 +358,18 @@ def _stored_hash(stored: Path) -> str:
     from .file_snapshot import stat_key
     found = _stored_hashes(stored)
     if found is None:
-        return _restore(stored, None)[0]
+        # Voice-store recordings: remembered for this process only, by the FLAC's path and stat.
+        key = stat_key(stored)
+        name = os.path.abspath(stored)
+        with _HASHES_LOCK:
+            saved = _PROCESS_HASHES.get(name)
+        if saved is not None and key is not None and saved[0] == key:
+            return saved[1]
+        digest = _restore(stored, None)[0]
+        if key is not None and stat_key(stored) == key:
+            with _HASHES_LOCK:
+                _PROCESS_HASHES[name] = (key, digest)
+        return digest
     memo, name = found
     key = stat_key(stored)
     digest = memo.get(name, key) if key is not None else None

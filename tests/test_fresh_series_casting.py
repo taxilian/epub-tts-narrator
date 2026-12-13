@@ -4,6 +4,7 @@ The model and audio are fixtures: this tests workflow plumbing and continuity,
 not whether a generative model follows acoustic directions perceptually.
 """
 
+from epub_tts_narrator.renderer import stored_audio as kept_audio
 from contextlib import closing
 from copy import deepcopy
 from pathlib import Path
@@ -162,7 +163,7 @@ class FreshSeriesCastingTests(unittest.TestCase):
                 self.assertEqual(first_bundle["source"]["blocks"][0]["text"], "Mara said softly, " + SCRIPT)
                 self.assertNotEqual(call["text"], config["voices"]["reference_text"])
                 selected = session.store.load(voice_id)
-                selected_bytes = Path(selected["reference_audio"]).read_bytes()
+                selected_bytes = kept_audio.read_bytes(selected["reference_audio"])
                 self.assertEqual(selected["creation"]["sample_source"]["kind"], "book_excerpt")
                 self.assertEqual(selected["creation"]["sample_source"]["book_id"], source["book"]["id"])
                 self.assertEqual(session.store.load(narrator["voice_id"])["asset_hash"], selected["asset_hash"])
@@ -202,7 +203,7 @@ class FreshSeriesCastingTests(unittest.TestCase):
                     self.assertEqual(row["canonical_voice_id"], voice_id)
                     self.assertEqual(row["selected"]["asset_hash"], selected["asset_hash"])
                     self.assertEqual(row["reference_text"], SCRIPT[1:-1])
-                self.assertEqual(Path(session.store.load(voice_id)["reference_audio"]).read_bytes(), selected_bytes)
+                self.assertEqual(kept_audio.read_bytes(session.store.load(voice_id)["reference_audio"]), selected_bytes)
             self.assertEqual(len(engine.calls), 1)
             self.assertEqual(len(verifier.calls), 1)
 
