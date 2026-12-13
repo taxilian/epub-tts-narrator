@@ -24,16 +24,16 @@ exhaustion choice that was an echo is not reused.
 """
 
 from difflib import SequenceMatcher
-from pathlib import Path
 import re
 
-from .common import digest, write_json
+from .common import digest
+from .take_selection import ACCEPTANCE_FILES
 
 
 VERSION = 1
 LADDER = ("role_tag", "streaming", "none")
 # Files of a published best-effort choice and the repair that produced it.
-ECHO_CHOICE_FILES = ("accepted.json", "exhaustion-selection.json", "clip-repair.json", "clip-repair-parts")
+ECHO_CHOICE_FILES = ACCEPTANCE_FILES
 RUNG_DESCRIPTIONS = {
     "role_tag": "the same history with a role tag leading the new line",
     "streaming": "the same history in Drama 3's streaming-continuation layout",
@@ -238,24 +238,6 @@ def apply_recovery(requested, text, history, layouts, *, kind, continuation=Fals
 
 def archive(directory, names, evidence):
     """Retire files of a rejected echo choice under evidence-bound names; nothing is deleted."""
-    directory = Path(directory)
-    suffix = digest(evidence)[:12]
-    moved = []
-    from .stored_audio import stored_path
-    # A WAV kept as its stored FLAC is retired in that form too.
-    names = [item for name in names
-             for item in ((name, stored_path(name).name) if name.endswith(".wav") else (name,))]
-    for name in names:
-        path = directory / name
-        if not path.exists() and not path.is_symlink():
-            continue
-        stem, dot, extension = name.partition(".")
-        target = directory / (f"{stem}.history-echo-{suffix}{dot}{extension}" if dot else f"{stem}.history-echo-{suffix}")
-        if target.exists() or target.is_symlink():
-            raise ValueError(f"A retired history-echo record already exists: {target.name}")
-        path.rename(target)
-        moved.append(target.name)
-    if moved:
-        write_json(directory / f"history-echo-{suffix}.json",
-                   {"version": VERSION, "evidence": evidence, "retired": moved})
-    return moved
+    from .take_selection import retire_files
+    return retire_files(directory, names, "history-echo", digest(evidence)[:12],
+                        {"version": VERSION, "evidence": evidence})

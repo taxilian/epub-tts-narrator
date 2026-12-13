@@ -332,5 +332,37 @@ class AttemptRecordListingTests(unittest.TestCase):
         self.assertEqual(attempt_paths(link), [])
 
 
+class RetireFilesTests(unittest.TestCase):
+    """Every retirement (history echo, judged bad, fresh retry) sets files aside the same way."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.directory = Path(temporary.name)
+
+    def test_a_judged_bad_take_kept_as_flac_is_set_aside_in_that_form_like_an_echo(self):
+        from epub_tts_narrator.renderer.history_echo import archive
+        from epub_tts_narrator.renderer.take_review import retire_files
+        for retire in (lambda names: retire_files(self.directory, names, "judged-bad", {"reason": "judged_bad"}),
+                       lambda names: archive(self.directory, names, {"reason": "echo"})):
+            with self.subTest(retire=retire):
+                write_json(self.directory / "accepted.json", {"audio_file": "take.wav"})
+                (self.directory / "take.flac").write_bytes(b"fLaC stored take")
+                moved = retire(["accepted.json", "take.wav"])
+                self.assertEqual(len(moved), 2)
+                self.assertFalse((self.directory / "take.flac").exists())
+                self.assertFalse((self.directory / "accepted.json").exists())
+                self.assertTrue(any(name.endswith(".flac") for name in moved))
+                records = [path for path in self.directory.glob("*.json") if read_json(path).get("retired")]
+                self.assertTrue(any(read_json(path)["retired"] == moved for path in records))
+                for path in list(self.directory.iterdir()):
+                    path.unlink()
+
+    def test_nothing_to_set_aside_leaves_no_record(self):
+        from epub_tts_narrator.renderer.take_review import retire_files
+        self.assertEqual(retire_files(self.directory, ["accepted.json"], "judged-bad", {"reason": "judged_bad"}), [])
+        self.assertEqual(list(self.directory.iterdir()), [])
+
+
 if __name__ == "__main__":
     unittest.main()

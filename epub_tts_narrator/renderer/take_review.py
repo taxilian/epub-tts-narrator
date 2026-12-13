@@ -27,6 +27,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from .take_selection import ACCEPTANCE_FILES
+
 
 NOTE = "Accepted by a person listening in the run shell"
 
@@ -362,7 +364,7 @@ def use_judged_good(directory, request_hash):
 
 # A retired acceptance's files: the record, and any best-effort choice or
 # repair that would otherwise publish the same take again.
-RETIRED_FILES = ("accepted.json", "exhaustion-selection.json", "clip-repair.json", "clip-repair-parts")
+RETIRED_FILES = ACCEPTANCE_FILES
 
 
 def retire_judged_bad(directory):
@@ -401,25 +403,13 @@ def retire_files(directory, names, label, evidence):
     """Rename the named files of a passage's take folder under ``label``; never deletes. Returns the new names."""
     from datetime import datetime, timezone
     import os
-    from .common import digest, write_json
-    directory = Path(directory)
+    from .common import digest
+    from .take_selection import retire_files as retire
     evidence = {**evidence, "at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
     # The same take can be retired again (restored by hand, say): each
     # retirement keeps its own names.
     suffix = digest({**evidence, "nonce": os.urandom(8).hex()})[:12]
-    moved = []
-    for name in names:
-        source = directory / name
-        if not source.exists() and not source.is_symlink():
-            continue
-        stem, dot, extension = name.partition(".")
-        target = directory / (f"{stem}.{label}-{suffix}{dot}{extension}" if dot else f"{stem}.{label}-{suffix}")
-        if target.exists() or target.is_symlink():
-            raise ValueError(f"A retired {label} record already exists: {target.name}")
-        source.rename(target)
-        moved.append(target.name)
-    write_json(directory / f"{label}-{suffix}.json", {"version": 1, "evidence": evidence, "retired": moved})
-    return moved
+    return retire(directory, names, label, suffix, {"version": 1, "evidence": evidence})
 
 
 def retire_all_judged_bad(work):

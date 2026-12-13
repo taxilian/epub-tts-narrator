@@ -62,6 +62,39 @@ def attempt_records(directory, request_hash=None, *, strict=False):
     return records
 
 
+# A passage's acceptance and what would publish it again: what a retirement renames.
+ACCEPTANCE_FILES = ("accepted.json", "exhaustion-selection.json", "clip-repair.json", "clip-repair-parts")
+
+
+def retire_files(directory, names, label, suffix, record):
+    """Rename each named file of a take folder to ``STEM.LABEL-SUFFIX.EXT``; nothing is deleted.
+
+    A ``.wav`` name kept as its stored FLAC (``stored_audio``) is retired in
+    that form too; absent names are skipped. When anything moved,
+    ``LABEL-SUFFIX.json`` saves ``record`` with the new names (``retired``).
+    Returns the new names. The one way every retirement (history echoes,
+    judged-bad takes, fresh retries) sets files aside.
+    """
+    from .stored_audio import stored_path
+    directory = Path(directory)
+    names = [item for name in names
+             for item in ((name, stored_path(name).name) if name.endswith(".wav") else (name,))]
+    moved = []
+    for name in names:
+        source = directory / name
+        if not source.exists() and not source.is_symlink():
+            continue
+        stem, dot, extension = name.partition(".")
+        target = directory / (f"{stem}.{label}-{suffix}{dot}{extension}" if dot else f"{stem}.{label}-{suffix}")
+        if target.exists() or target.is_symlink():
+            raise ValueError(f"A retired {label} record already exists: {target.name}")
+        source.rename(target)
+        moved.append(target.name)
+    if moved:
+        write_json(directory / f"{label}-{suffix}.json", {**record, "retired": moved})
+    return moved
+
+
 def _clip_directory(clips_directory, request_hash):
     if not isinstance(request_hash, str) or _HEX.fullmatch(request_hash) is None:
         raise ValueError("clip directory missing/invalid")
