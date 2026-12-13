@@ -267,10 +267,29 @@ class AccentPlanner:
     KEPT_SOURCES = {"chosen": "chosen in casting", "traits": "from vocal traits you set",
                     "inherited": "from an earlier book"}
 
+    def _carried_into(self, kept):
+        """The index of this plan's group an earlier book's character belongs to (same origin and accent), or None."""
+        if kept["source"] != "inherited" or not kept["origin"]:
+            return None
+        key = assignment._origin_key(kept["origin"])
+        return next((index for index, group in enumerate(self.groups)
+                     if assignment._origin_key(group["origin"]) == key
+                     and group["accent"].casefold() == kept["accent"].casefold()), None)
+
+    def carried(self, index):
+        """Earlier books' characters shown in this plan's group ``index``: same origin and accent, fixed there."""
+        return [voice_id for voice_id, kept in self.locked.items() if self._carried_into(kept) == index]
+
     def kept_groups(self):
-        """Characters decided elsewhere, grouped by where and what: [{"origin", "accent", "source", "voice_ids"}]."""
+        """Characters decided elsewhere, grouped by where and what: [{"origin", "accent", "source", "voice_ids"}].
+
+        An earlier book's characters whose origin and accent a group of this plan has are
+        shown in that group instead (``carried``), so one origin is one row.
+        """
         groups = {}
         for voice_id, kept in self.locked.items():
+            if self._carried_into(kept) is not None:
+                continue
             origin = kept["origin"] or self.KEPT_SOURCES[kept["source"]]
             key = (kept["source"], kept["accent"].casefold(), origin.casefold())
             groups.setdefault(key, {"origin": origin, "accent": kept["accent"], "source": kept["source"],
@@ -301,8 +320,10 @@ class AccentPlanner:
         """
         shown = dict(self._all_groups())
         accent = shown[key]["accent"] if key in shown else ""
+        origin = assignment._origin_key(shown[key]["origin"]) if key in shown else None
+        # Another row of the same origin is the same people's accent, never a clash.
         found = [(catalog.relation(accent, group["accent"]), group) for other, group in shown.items()
-                 if other != key and accent]
+                 if other != key and accent and assignment._origin_key(group["origin"]) != origin]
         return sorted(((relation, group) for relation, group in found if relation),
                       key=lambda item: item[0] != "same")
 
@@ -486,9 +507,11 @@ class AccentController:
 
 def report(planner, write=print):
     """The plan as text lines: each group's accent, origin, members and reason."""
-    for group in planner.groups:
+    for index, group in enumerate(planner.groups):
         series = " [as earlier in the series]" if planner.continues_series(group) else ""
-        write(f"  {group['accent']} ({group['origin']}){series}: {', '.join(group['names'])}")
+        carried = [planner.label(voice_id) for voice_id in planner.carried(index)]
+        write(f"  {group['accent']} ({group['origin']}){series}: {', '.join(group['names'])}"
+              + (f"; from earlier books: {', '.join(carried)}" if carried else ""))
         if group.get("why"):
             write(f"      why: {group['why']}")
     missing = planner.unassigned()

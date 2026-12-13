@@ -201,6 +201,36 @@ class KeptCharacterTests(PlannerCase):
         self.assertEqual(reopened.unassigned(), [self.other])
 
 
+class CarriedCharacterTests(PlannerCase):
+    """An earlier book's characters of an origin this plan also has share its row, and never clash with it."""
+
+    def test_earlier_characters_of_a_planned_origin_are_shown_in_its_group(self):
+        planner = self.planner(split(("the harbor", "Irish"), ("inland", "Welsh")))
+        planner.propose()
+        planner.locked = {
+            "earlier-1": {"accent": "Irish accent", "source": "inherited", "origin": "The Harbor"},
+            "earlier-2": {"accent": "Scottish accent", "source": "inherited", "origin": "the mountains"},
+            # Same origin words, another accent: not this group's people, so listed apart.
+            "earlier-3": {"accent": "Welsh accent", "source": "inherited", "origin": "the harbor"},
+        }
+        harbor = next(index for index, group in enumerate(planner.groups) if group["origin"] == "the harbor")
+        self.assertEqual(planner.carried(harbor), ["earlier-1"])
+        self.assertEqual(sorted((g["origin"], g["voice_ids"][0]) for g in planner.kept_groups()),
+                         [("the harbor", "earlier-3"), ("the mountains", "earlier-2")])
+        # The group's own carried characters are no "same accent" warning; another origin's would be.
+        self.assertEqual(planner.neighbours(str(harbor)), [])
+        planner.locked["earlier-4"] = {"accent": "Irish accent", "source": "inherited", "origin": "the bogs"}
+        self.assertEqual([(relation, group["origin"]) for relation, group in planner.neighbours(str(harbor))],
+                         [("same", "the bogs")])
+        planner.entries.update({voice_id: {"label": voice_id, "about": ""} for voice_id in planner.locked})
+        lines = []
+        from epub_tts_narrator.renderer.accent_review import report
+        report(planner, lines.append)
+        self.assertTrue(any(line.startswith("  Irish accent (the harbor)") and line.endswith("from earlier books: earlier-1")
+                            for line in lines), lines)
+        self.assertFalse(any("earlier-1" in line for line in lines if line.startswith("  kept:")))
+
+
 class SavedPlanTests(PlannerCase):
     """A saved plan reopens for editing; the model is asked only when a person asks."""
 

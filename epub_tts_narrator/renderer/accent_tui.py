@@ -304,7 +304,8 @@ class AccentScreen(Screen):
             origin = Text(group["origin"])
             if planner.continues_series(group):
                 origin.append("  (series)", style="dim")
-            rows.append((str(index), (self._accent_cell(str(index), group), origin, str(len(group["voice_ids"])))))
+            count = len(group["voice_ids"]) + len(planner.carried(index))
+            rows.append((str(index), (self._accent_cell(str(index), group), origin, str(count))))
         missing = planner.unassigned()
         if missing:
             rows.append((UNASSIGNED, (Text("no accent", style="yellow"), "left out of the plan", str(len(missing)))))
@@ -374,13 +375,20 @@ class AccentScreen(Screen):
             text.append(f" — {group['origin']}\n")
             if planner.continues_series(group):
                 text.append("Continues this origin from an earlier book in the series.\n", style="dim")
+            carried = planner.carried(int(key))
+            if carried:
+                text.append(f"{len(carried)} character(s) from earlier books keep this accent from there "
+                            "(marked below).\n", style="dim")
             text.append("Why (w): ", style="bold")
             text.append(group.get("why") or "(no reason given)")
             self._likeness(key, group, text)
-            members = group["voice_ids"]
+            members = group["voice_ids"] + carried
         detail.update(text)
+        fixed = {voice_id for voice_id, kept in planner.locked.items() if kept["source"] == "inherited"}
         sync_table(self.query_one("#members", DataTable),
-                   [(voice_id, (planner.label(voice_id), planner.about(voice_id)[:160]))
+                   [(voice_id, (Text(planner.label(voice_id) + " (earlier book)", style="dim")
+                                if voice_id in fixed and not (key or "").startswith(KEPT) else planner.label(voice_id),
+                                planner.about(voice_id)[:160]))
                     for voice_id in members])
 
     def on_data_table_row_highlighted(self, event):
