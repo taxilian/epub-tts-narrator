@@ -111,6 +111,28 @@ class ExperimentTakes(unittest.TestCase):
             self.assertEqual(check.summary({key: {"verdict": "kept"} for key in takes} | {"b1:0:3": {"verdict": "lost"}}),
                              {"book": (1, 1), "heard": (1, 1), "no-history": (1, 1), "book takes": (0, 1)})
 
+    def test_a_render_kept_as_flac_is_found_and_read_through_its_logical_wav(self):
+        import wave
+        from epub_tts_narrator.renderer.stored_audio import audio_hash, locate, store
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            write_json(folder / "plan.json", {"name": "Fixture", "voice_id": "voice_1", "variants": ["no-history"],
+                                              "workers": ["local"], "seeds": 1, "lines": [{}]})
+            rendered = experiment.render_path(folder, "Fixture", {"variant": "no-history", "number": 1}, "local", 1)
+            rendered.parent.mkdir(parents=True)
+            with wave.open(str(rendered), "wb") as target:
+                target.setnchannels(1), target.setsampwidth(2), target.setframerate(16000)
+                target.writeframes(b"\x00\x10" * 1600)
+            checksum = audio_hash(rendered)
+            store(rendered)
+            self.assertEqual(locate(rendered).suffix, ".flac")
+            _voice_id, takes = check.experiment_takes(folder)
+            self.assertEqual(takes, {"no-history|local|1|1": str(rendered)})
+            self.assertEqual(audio_hash(takes["no-history|local|1|1"]), checksum)
+            audio = check.load_audio(takes["no-history|local|1|1"])
+            self.assertEqual(len(audio), 1600)
+            self.assertAlmostEqual(float(audio[800]), 4096 / 32768, places=3)
+
 
 if __name__ == "__main__":
     unittest.main()

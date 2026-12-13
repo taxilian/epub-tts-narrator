@@ -45,9 +45,10 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from epub_tts_narrator.renderer.audio_naming import descriptive_audio_filename
-from epub_tts_narrator.renderer.common import digest, file_hash, read_json, write_json
+from epub_tts_narrator.renderer.audio_naming import descriptive_audio_filename, temporary_audio_prefix
+from epub_tts_narrator.renderer.common import digest, read_json, write_json
 from epub_tts_narrator.renderer.samples import _WORDS, _candidate_data, _choose
+from epub_tts_narrator.renderer.stored_audio import audio_hash, audio_present, locate, store_quietly, tool_path
 
 
 VERSION = 1
@@ -187,7 +188,7 @@ def prepare_clips(session, plan, folder, notify=print):
     if record_path.is_file():
         record = read_json(record_path)
         for clip in record["clips"]:
-            if file_hash(clip["reference_audio"]) != clip["reference_sha256"]:
+            if audio_hash(clip["reference_audio"]) != clip["reference_sha256"]:
                 raise ValueError(f"Saved experiment clip changed: {clip['reference_audio']}")
         return record["clips"]
     from epub_tts_narrator.renderer.voice_bindings import designer_identity
@@ -213,7 +214,7 @@ def prepare_clips(session, plan, folder, notify=print):
                 notify=notify, purpose="reference")
             clips.append({"index": index, "reference_audio": str(Path(wav).resolve()),
                           "reference_text": accepted["report"].get("reference_text", script["text"]),
-                          "reference_sha256": file_hash(wav)})
+                          "reference_sha256": audio_hash(wav)})
         write_json(record_path, {"format": "reference-clip-experiment-clips", "version": VERSION,
                                  "plan_sha256": digest(plan), "clips": clips})
         designer.release_voice(hosted)
@@ -226,6 +227,52 @@ def prepare_clips(session, plan, folder, notify=print):
                f"Remove {folder} to try a fresh voice.")
         raise
     return clips
+
+
+# ---------------------------------------------------------------- kept audio
+
+def keep_audio(path):
+    """Keep a finished WAV as its exact FLAC (``renderer/stored_audio``); return the logical WAV's checksum.
+
+    Drama 3 writes 32-bit float WAVs, which FLAC cannot hold exactly, so an
+    engine's float output is first rewritten in place as 16-bit PCM (the form
+    every kept take has): the float WAV is gone once read. Audio that is
+    already kept as FLAC, or is not a WAV, stays as it is."""
+    path = Path(path)
+    if path.is_file():
+        _float_to_pcm16(path)
+    checksum = audio_hash(path)
+    store_quietly(path, expected_sha256=checksum)
+    return checksum
+
+
+def _float_to_pcm16(path):
+    """Rewrite a float WAV at ``path`` as 16-bit PCM (clipped to full scale); leave anything else."""
+    import tempfile
+    import wave
+    try:
+        import numpy as np
+        import soundfile
+        info = soundfile.info(str(path))
+    except (ImportError, RuntimeError, ValueError, OSError):
+        return
+    if info.format != "WAV" or info.subtype not in ("FLOAT", "DOUBLE"):
+        return
+    audio, rate = soundfile.read(str(path), dtype="float32", always_2d=True)
+    samples = np.round(np.clip(audio, -1.0, 1.0) * 32767).astype("<i2")
+    descriptor, name = tempfile.mkstemp(prefix=temporary_audio_prefix(path, "16-bit", suffix=".wav"), suffix=".wav",
+                                        dir=path.parent)
+    os.close(descriptor)
+    staged = Path(name)
+    try:
+        with wave.open(str(staged), "wb") as target:
+            target.setnchannels(samples.shape[1])
+            target.setsampwidth(2)
+            target.setframerate(rate)
+            target.writeframes(samples.tobytes())
+        os.replace(staged, path)
+    finally:
+        staged.unlink(missing_ok=True)
 
 
 # ---------------------------------------------------------------- renders
@@ -248,23 +295,24 @@ def join_clips(clips, folder, name, *, pause_seconds=JOIN_PAUSE_SECONDS):
     text = " ".join(clip["reference_text"].strip() for clip in clips)
     record_path = output.with_suffix(".json")
     binding = digest([clip["reference_sha256"] for clip in clips] + [pause_seconds])
-    if output.is_file() and record_path.is_file() and read_json(record_path).get("binding_sha256") == binding:
-        return {"reference_audio": str(output.resolve()), "reference_text": text, "reference_sha256": file_hash(output)}
+    if audio_present(output) and record_path.is_file() and read_json(record_path).get("binding_sha256") == binding:
+        return {"reference_audio": str(output.resolve()), "reference_text": text, "reference_sha256": audio_hash(output)}
     parts, rate, subtype = [], None, None
     for clip in clips:
-        info = soundfile.info(clip["reference_audio"])
+        info = soundfile.info(str(tool_path(clip["reference_audio"])))  # a clip may be kept as FLAC
         if rate is not None and (info.samplerate, info.channels) != (rate, 1):
             raise ValueError("Experiment clips must share one sample rate and be mono to be joined")
         rate, subtype = info.samplerate, info.subtype
-        audio, _ = soundfile.read(clip["reference_audio"], dtype="float32", always_2d=True)
+        audio, _ = soundfile.read(str(tool_path(clip["reference_audio"])), dtype="float32", always_2d=True)
         if parts:
             parts.append(np.zeros(round(rate * pause_seconds), dtype=np.float32))
         parts.append(audio.mean(axis=1))
     staged = output.with_name("." + output.name + ".partial")
     soundfile.write(staged, np.concatenate(parts), rate, subtype=subtype, format="WAV")
     os.replace(staged, output)
-    write_json(record_path, {"binding_sha256": binding, "audio_sha256": file_hash(output)})
-    return {"reference_audio": str(output.resolve()), "reference_text": text, "reference_sha256": file_hash(output)}
+    checksum = keep_audio(output)
+    write_json(record_path, {"binding_sha256": binding, "audio_sha256": checksum})
+    return {"reference_audio": str(output.resolve()), "reference_text": text, "reference_sha256": checksum}
 
 
 def condition_references(saved, clips, joined):
@@ -293,9 +341,9 @@ def render_voice(engine, plan, folder, references, *, seed_base, sampling, notif
             record_path = wav.with_suffix(".json")
             binding = {"text": line["text"], "reference": references[condition]["reference_sha256"],
                        "sampling": sampling, "engine": engine.identity}
-            if record_path.is_file() and wav.is_file():
+            if record_path.is_file() and audio_present(wav):
                 record = read_json(record_path)
-                if record.get("binding_sha256") == digest(binding) and file_hash(wav) == record.get("audio_sha256"):
+                if record.get("binding_sha256") == digest(binding) and audio_hash(wav) == record.get("audio_sha256"):
                     results[(condition, number)] = record
                     continue
                 raise ValueError(f"Saved render {wav} was made from other inputs; remove it to render again")
@@ -314,7 +362,7 @@ def render_voice(engine, plan, folder, references, *, seed_base, sampling, notif
                 else:
                     raise EngineError(f"{plan['name']} {condition} line {number} failed {RENDER_ATTEMPTS} times: "
                                       + "; ".join(failures))
-            record = {"binding_sha256": digest(binding), "audio_sha256": file_hash(wav), "seed": seed,
+            record = {"binding_sha256": digest(binding), "audio_sha256": keep_audio(wav), "seed": seed,
                       "attempt": attempt + 1, **metadata}
             write_json(record_path, record)
             results[(condition, number)] = record
@@ -324,7 +372,8 @@ def render_voice(engine, plan, folder, references, *, seed_base, sampling, notif
 # ---------------------------------------------------------------- report
 
 def relative(path, root):
-    return os.path.relpath(Path(path).resolve(), Path(root).resolve())
+    """The page's link to ``path``: the file that holds it (a logical WAV may be kept as its FLAC)."""
+    return os.path.relpath(locate(path).resolve(), Path(root).resolve())
 
 
 def write_index(root, voices, scores=None):
@@ -360,7 +409,7 @@ def write_index(root, voices, scores=None):
             for condition in CONDITIONS:
                 wav = folder / "renders" / condition / render_name(plan, condition, number)
                 cells.append(f"<td><audio controls preload='none' src='{escape(relative(wav, root))}'></audio></td>"
-                             if wav.is_file() else "<td>not rendered</td>")
+                             if audio_present(wav) else "<td>not rendered</td>")
             parts.append(f"<tr><td class='text'><b>{escape(label)}</b><br>{escape(line['text'])}</td>{''.join(cells)}</tr>")
         parts.append("</table>")
     parts.append("</body></html>")
@@ -443,7 +492,7 @@ def wavlm_embedder(model_directory):
     def embed(path):
         path = str(Path(path).resolve())
         if path not in cache:
-            audio, source_rate = soundfile.read(path, dtype="float32", always_2d=True)
+            audio, source_rate = soundfile.read(str(tool_path(path)), dtype="float32", always_2d=True)
             audio = audio.mean(axis=1)
             if source_rate != rate:
                 from math import gcd

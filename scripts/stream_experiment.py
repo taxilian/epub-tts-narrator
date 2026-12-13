@@ -62,7 +62,9 @@ for path in (PROJECT_ROOT, SCRIPTS):
         sys.path.insert(0, str(path))
 
 from epub_tts_narrator.renderer.audio_naming import descriptive_audio_filename
-from epub_tts_narrator.renderer.common import digest, file_hash, read_json, write_json
+from epub_tts_narrator.renderer.common import digest, read_json, write_json
+from epub_tts_narrator.renderer.stored_audio import audio_hash, audio_present, locate, remove_audio, tool_path
+from compare_reference_clips import keep_audio
 
 
 VERSION = 1
@@ -206,7 +208,7 @@ def join(parts, output):
     from scipy.signal import resample_poly
     pieces, starts, rate, position = [], {}, None, 0
     for key, audio_path, pause in parts:
-        audio, file_rate = soundfile.read(str(audio_path), dtype="float32")
+        audio, file_rate = soundfile.read(str(tool_path(audio_path)), dtype="float32")  # a take may be kept as FLAC
         if audio.ndim > 1:
             audio = audio.mean(axis=1)
         rate = rate or file_rate
@@ -246,11 +248,11 @@ def render_take(engine, root, name, item, heard, *, seed, reference):
     folder = Path(root) / "renders"
     output = folder / descriptive_audio_filename(f"{item['key']}-seed-{seed}-{key[:10]}", name, suffix=".wav")
     record_path, codes_path = output.with_suffix(".json"), output.with_suffix(".codes.json")
-    if record_path.is_file() and output.is_file() and codes_path.is_file():
+    if record_path.is_file() and audio_present(output) and codes_path.is_file():
         record = read_json(record_path)
-        if record.get("binding_sha256") == key and record.get("audio_sha256") == file_hash(output):
+        if record.get("binding_sha256") == key and record.get("audio_sha256") == audio_hash(output):
             return {**record, "audio": str(output), "text": record["text"], "codes": read_json(codes_path)["codes"]}
-    output.unlink(missing_ok=True)
+    remove_audio(output)
     folder.mkdir(parents=True, exist_ok=True)
     failures = []
     for attempt in range(ATTEMPTS):
@@ -265,7 +267,7 @@ def render_take(engine, root, name, item, heard, *, seed, reference):
     else:
         raise RuntimeError(f"{item['key']} seed {seed}: no take after {ATTEMPTS} attempts: {'; '.join(failures)}")
     write_json(codes_path, {"codes": metadata["codes"], "codebook_size": metadata.get("codebook_size")})
-    record = {"binding_sha256": key, "audio_sha256": file_hash(output), "seed": (seed + attempt) % 2**32, "failed_attempts": attempt,
+    record = {"binding_sha256": key, "audio_sha256": keep_audio(output), "seed": (seed + attempt) % 2**32, "failed_attempts": attempt,
               "text": metadata.get("synthesis_text") or item["text"], "history_turns": len(heard),
               "duration_seconds": metadata.get("duration_seconds"), "finish_reason": metadata.get("finish_reason")}
     write_json(record_path, record)
@@ -293,7 +295,7 @@ class Checker:
     def __call__(self, take):
         from accent_check import score
         path = take["audio"]
-        features = self.cache.get(f"take:{file_hash(path)}", lambda: self.models.features(self.load_audio(path)))
+        features = self.cache.get(f"take:{audio_hash(path)}", lambda: self.models.features(self.load_audio(path)))
         self.cache.save()
         return score(features, self.windows)
 
@@ -304,7 +306,8 @@ def write_index(root, plan):
     root = Path(root)
 
     def rel(path):
-        return html.escape(quote(os.path.relpath(Path(path).resolve(), root.resolve())))
+        # The file that holds it: a logical WAV may be kept as its FLAC.
+        return html.escape(quote(os.path.relpath(locate(path).resolve(), root.resolve())))
 
     def player(path):
         return f'<audio controls preload="none" src="{rel(path)}"></audio>'

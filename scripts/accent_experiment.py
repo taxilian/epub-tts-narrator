@@ -70,11 +70,15 @@ import sys
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-if str(PROJECT_ROOT) not in sys.path:
-    sys.path.insert(0, str(PROJECT_ROOT))
+SCRIPTS = Path(__file__).resolve().parent
+for path in (PROJECT_ROOT, SCRIPTS):
+    if str(path) not in sys.path:
+        sys.path.insert(0, str(path))
 
 from epub_tts_narrator.renderer.audio_naming import descriptive_audio_filename
-from epub_tts_narrator.renderer.common import digest, file_hash, read_json, write_json
+from epub_tts_narrator.renderer.common import digest, read_json, write_json
+from epub_tts_narrator.renderer.stored_audio import audio_hash, audio_present, locate, open_wave, tool_path
+from compare_reference_clips import keep_audio
 
 
 VERSION = 1
@@ -220,11 +224,9 @@ def heard_take(turn):
 
 
 def book_audio(clip, record):
-    path = Path(clip) / str(record.get("audio_file", ""))
-    if path.is_file():
-        return str(path)
-    stored = path.with_suffix(".flac")
-    return str(stored) if stored.is_file() else None
+    """The file holding a take's audio: its WAV, or the exact FLAC it is kept as."""
+    path = locate(Path(clip) / str(record.get("audio_file", "")))
+    return str(path) if path.is_file() else None
 
 
 # ---------------------------------------------------------------- a reference clip as history
@@ -236,11 +238,10 @@ def reference_clips(record):
     clips with ``reference_clip_pause_seconds`` of exact digital silence
     between them (``renderer/reference_clips.join_wavs``): it is cut at those
     runs of zero samples. A single-clip reference is one clip."""
-    import wave
     import numpy as np
     creation = record.get("creation") or {}
     clips = creation.get("reference_clips") or []
-    with wave.open(str(record["reference_audio"]), "rb") as source:
+    with open_wave(record["reference_audio"]) as source:  # a recording may be kept as FLAC
         if source.getsampwidth() != 2 or source.getnchannels() != 1:
             raise ValueError("Only 16-bit mono reference recordings can be cut into clips")
         rate, samples = source.getframerate(), np.frombuffer(source.readframes(source.getnframes()), dtype="<i2")
@@ -276,16 +277,16 @@ def sample_clip(record, number, root, name, checkpoint, *, may_encode, encode=Tr
     audio = folder / descriptive_audio_filename(f"reference-clip-{number}-as-history", name, suffix=".wav")
     saved = folder / f"reference-clip-{number}.codes.json"
     identity = {"reference_sha256": record["reference_sha256"], "clip": number, "start": start, "end": end}
-    if saved.is_file() and audio.is_file():
+    if saved.is_file() and audio_present(audio):
         record_codes = read_json(saved)
-        if {key: record_codes.get(key) for key in identity} == identity and record_codes.get("audio_sha256") == file_hash(audio):
+        if {key: record_codes.get(key) for key in identity} == identity and record_codes.get("audio_sha256") == audio_hash(audio):
             return {"text": text, "codes": record_codes["codes"], "audio": str(audio), "seconds": (end - start) / rate}
     if not encode:
         return {"text": text, "codes": None, "audio": None, "seconds": (end - start) / rate}
     if not may_encode():
         raise ValueError("Encoding a reference clip loads the Drama 3 codec, and a Drama 3 model is running: "
                          "stop it first (audiobook-render local-server stop), one model at a time")
-    with wave.open(str(record["reference_audio"]), "rb") as source:
+    with open_wave(record["reference_audio"]) as source:
         width = source.getsampwidth()
         source.setpos(start)
         frames = source.readframes(end - start)
@@ -296,7 +297,7 @@ def sample_clip(record, number, root, name, checkpoint, *, may_encode, encode=Tr
         target.setframerate(rate)
         target.writeframes(frames)
     codes = encode_audio(audio, checkpoint)
-    write_json(saved, {**identity, "audio_sha256": file_hash(audio), "codes": codes})
+    write_json(saved, {**identity, "audio_sha256": keep_audio(audio), "codes": codes})
     return {"text": text, "codes": codes, "audio": str(audio), "seconds": (end - start) / rate}
 
 
@@ -310,7 +311,7 @@ def encode_audio(path, checkpoint):
     codec_path = next((path for path in (checkpoint / "codec.safetensors", checkpoint / "codec.pth") if path.is_file()), None)
     if codec_path is None:
         raise ValueError(f"No Drama 3 codec in {checkpoint}")
-    audio, rate = soundfile.read(str(path), dtype="float32")
+    audio, rate = soundfile.read(str(tool_path(path)), dtype="float32")
     codec = FishCodec(codec_path)
     try:
         return [[int(value) for value in row] for row in codec.encode(audio, rate).tolist()]
@@ -389,9 +390,9 @@ def render_one(engine, worker, request, reference, output, seed):
     from epub_tts_narrator.renderer.request_sampling import request_sampling
     record_path = output.with_suffix(".json")
     key = binding(request, reference, worker, seed)
-    if record_path.is_file() and output.is_file():
+    if record_path.is_file() and audio_present(output):
         record = read_json(record_path)
-        if record.get("binding_sha256") == key and record.get("audio_sha256") == file_hash(output):
+        if record.get("binding_sha256") == key and record.get("audio_sha256") == audio_hash(output):
             return record
         raise ValueError(f"Saved render {output} was made from other inputs; remove it to render again")
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -410,7 +411,7 @@ def render_one(engine, worker, request, reference, output, seed):
         record = {"binding_sha256": key, "failed": "; ".join(failures)}
         write_json(record_path, record)
         return record
-    record = {"binding_sha256": key, "audio_sha256": file_hash(output), "seed": (seed + attempt) % 2**32,
+    record = {"binding_sha256": key, "audio_sha256": keep_audio(output), "seed": (seed + attempt) % 2**32,
               "history_turns": metadata.get("history_turns"), "finish_reason": metadata.get("finish_reason"),
               "duration_seconds": metadata.get("duration_seconds"), "worker": worker}
     write_json(record_path, record)
@@ -428,7 +429,7 @@ def render_all(engines, root, name, plan_requests, references, *, seeds, seed_ba
         worker, request, index = job
         output = render_path(root, name, request, worker, index + 1)
         record_path = output.with_suffix(".json")
-        if record_path.is_file() and read_json(record_path).get("failed") and not output.is_file():
+        if record_path.is_file() and read_json(record_path).get("failed") and not audio_present(output):
             record_path.unlink()  # a failed render is tried again on a rerun
         seed = (seed_base + request["number"] * 1000 + index * 100) % 2**32
         return render_one(engines[worker], worker, request, references[request["reference"]], output, seed)
@@ -454,7 +455,8 @@ def render_all(engines, root, name, plan_requests, references, *, seeds, seed_ba
 # ---------------------------------------------------------------- the page
 
 def relative(path, root):
-    return os.path.relpath(Path(path).resolve(), Path(root).resolve())
+    """The page's link to ``path``: the file that holds it (a logical WAV may be kept as its FLAC)."""
+    return os.path.relpath(locate(path).resolve(), Path(root).resolve())
 
 
 def write_index(root, plan, plan_requests, workers, seeds):
@@ -516,7 +518,7 @@ def write_index(root, plan, plan_requests, workers, seeds):
                     wav = render_path(root, plan["name"], request, worker, index + 1)
                     record_path = wav.with_suffix(".json")
                     record = read_json(record_path) if record_path.is_file() else {}
-                    if wav.is_file():
+                    if audio_present(wav):
                         players.append(f"seed {index + 1}<audio controls preload='none' "
                                        f"src='{escape(relative(wav, root))}'></audio>"
                                        + marks(request["variant"], worker, number, index + 1))

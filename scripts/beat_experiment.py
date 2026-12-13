@@ -62,6 +62,7 @@ for path in (PROJECT_ROOT, SCRIPTS):
 
 from epub_tts_narrator.renderer.audio_naming import descriptive_audio_filename
 from epub_tts_narrator.renderer.common import read_json, write_json
+from epub_tts_narrator.renderer.stored_audio import locate
 import accent_experiment
 import stream_experiment
 
@@ -235,7 +236,8 @@ def write_index(root, plan):
     root = Path(root)
 
     def rel(path):
-        return html.escape(quote(os.path.relpath(Path(path).resolve(), root.resolve())))
+        # The file that holds it: a logical WAV may be kept as its FLAC.
+        return html.escape(quote(os.path.relpath(locate(path).resolve(), root.resolve())))
 
     def player(path):
         return f'<audio controls preload="none" src="{rel(path)}"></audio>'

@@ -114,6 +114,18 @@ class CurrentTakes(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "1 of the chapter's 3 published takes"):
                 experiment.current_takes(folder, "ch0001", checkpoint)
 
+    def test_a_take_kept_as_flac_is_found_by_its_flac(self):
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder) / "clips" / "only"
+            directory.mkdir(parents=True)
+            (directory / "take.flac").write_bytes(b"fLaC")  # the record names take.wav; the disk keeps its FLAC
+            segment = {"id": "b1:0:9", "block_id": "b1", "voice_id": "N", "chapter_id": "ch0001", "sequence": 1}
+            (directory / "accepted.json").write_text(json.dumps({
+                "audio_file": "take.wav", "audio_sha256": "s1",
+                "request": {"chunk": {"chunk_id": "c1", "segment": segment, "spoken_text": "x"}}}))
+            takes = experiment.current_takes(folder, "ch0001", {"acceptance": [{"chunk_id": "c1", "audio_sha256": "s1"}]})
+            self.assertEqual(takes[0]["audio"], str(directory / "take.flac"))
+
 
 class Blind(unittest.TestCase):
     def test_order_is_fixed_per_folder_and_key(self):

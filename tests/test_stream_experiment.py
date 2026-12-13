@@ -167,6 +167,41 @@ class Rendering(unittest.TestCase):
         self.assertNotEqual(other["audio"], first["audio"])
         self.assertIn("Milla", Path(first["audio"]).name)
 
+    def test_a_float_take_is_kept_as_16_bit_flac_joined_from_it_and_linked_from_the_page(self):
+        import numpy as np
+        import soundfile
+        from epub_tts_narrator.renderer.stored_audio import audio_hash, locate
+
+        class Engine:
+            calls = 0
+
+            def synthesize_fish(self, text, voices, output, *, seed, history):
+                Engine.calls += 1
+                soundfile.write(output, np.full(800, 0.25, dtype=np.float32), 8000, subtype="FLOAT")
+                return {"codes": [[1, 2]], "codebook_size": 4096, "duration_seconds": 0.1}
+
+        item = {"key": "b1@0", "text": "<|speaker:0|> hello there", "sampling": {}}
+        reference = {"reference_sha256": "r" * 64}
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            take = experiment.render_take(Engine(), root, "Milla", item, [], seed=7, reference=reference)
+            audio = Path(take["audio"])
+            self.assertFalse(audio.exists())
+            self.assertEqual(locate(audio).suffix, ".flac")
+            self.assertEqual(soundfile.info(locate(audio)).subtype, "PCM_16")
+            self.assertEqual(take["audio_sha256"], audio_hash(audio))
+            self.assertEqual(list(root.rglob("*.wav")), [])
+            again = experiment.render_take(Engine(), root, "Milla", item, [], seed=7, reference=reference)
+            self.assertEqual((Engine.calls, again["audio"]), (1, take["audio"]))
+            joined = root / "joined" / "fixture-joined-run.flac"
+            self.assertEqual(experiment.join([("b1@0", audio, 0.0)], joined), {"b1@0": 0.0})
+            line = {"key": "b1@0", "audio": take["audio"], "new_stream": True}
+            plan = {"name": "Milla", "chapter": "c1", "lines": ["b1@0"], "arms": ["one-take"], "restarts": [],
+                    "run_id": "fixture", "results": {"one-take": {"joined": str(joined), "lines": [line]}}}
+            page = experiment.write_index(root, plan).read_text()
+            from urllib.parse import quote
+            self.assertIn(f'src="renders/{quote(audio.stem)}.flac"', page)
+
 
 if __name__ == "__main__":
     unittest.main()

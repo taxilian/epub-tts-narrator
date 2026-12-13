@@ -237,6 +237,35 @@ class Renders(unittest.TestCase):
         self.assertIn("audio_sha256", read_json(output.with_suffix(".json")))
         self.assertTrue(output.is_file())
 
+    def test_a_float_engine_take_is_kept_as_16_bit_flac_reused_and_linked_from_the_page(self):
+        import numpy as np
+        import soundfile
+        from epub_tts_narrator.renderer.stored_audio import audio_hash, locate
+
+        class FloatEngine(FakeEngine):
+            def synthesize_fish(self, text, voices, output, *, seed, history=()):
+                with self.lock:
+                    self.calls.append({"text": text, "seed": seed})
+                soundfile.write(output, np.full(2400, 0.25, dtype=np.float32), 24000, subtype="FLOAT")
+                return {"history_turns": len(history), "finish_reason": "eos", "duration_seconds": 0.1}
+
+        experiment.render_all({"local": FloatEngine()}, self.root, "Milla", self.requests[:1], self.references,
+                              seeds=1, seed_base=1, notify=lambda _message: None)
+        output = experiment.render_path(self.root, "Milla", self.requests[0], "local", 1)
+        self.assertFalse(output.exists())
+        self.assertEqual(locate(output).suffix, ".flac")
+        self.assertEqual(soundfile.info(locate(output)).subtype, "PCM_16")
+        self.assertEqual(read_json(output.with_suffix(".json"))["audio_sha256"], audio_hash(output))
+        self.assertEqual(list(self.root.rglob("*.wav")), [])
+        again = FloatEngine()
+        experiment.render_all({"local": again}, self.root, "Milla", self.requests[:1], self.references,
+                              seeds=1, seed_base=1, notify=lambda _message: None)
+        self.assertEqual(again.calls, [])
+        plan = {"name": "Milla", "voice_id": "voice-milla", "lines": [line(1)]}
+        page = experiment.write_index(self.root, plan, self.requests[:1], ["local"], 1).read_text()
+        self.assertIn(f"{output.stem}.flac'", page)
+        self.assertNotIn("not rendered", page)
+
 
 if __name__ == "__main__":
     unittest.main()

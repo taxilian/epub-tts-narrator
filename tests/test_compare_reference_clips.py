@@ -17,6 +17,7 @@ finally:
     sys.path.remove(str(SCRIPTS))
 
 from epub_tts_narrator.renderer.common import file_hash, read_json
+from epub_tts_narrator.renderer.stored_audio import audio_hash, locate
 from epub_tts_narrator.renderer.engines import EngineError
 from epub_tts_narrator.renderer.workflow import SpeechVerificationFailed
 
@@ -124,7 +125,7 @@ class ClipTests(unittest.TestCase):
         self.assertEqual(self.designer.released, [self.folder / "hosted-voice"])
         for clip, script in zip(clips, self.plan["scripts"]):
             self.assertEqual(clip["reference_text"], script["text"])
-            self.assertEqual(clip["reference_sha256"], file_hash(clip["reference_audio"]))
+            self.assertEqual(clip["reference_sha256"], audio_hash(clip["reference_audio"]))
         self.assertEqual(list((self.folder / "hosted-voice").iterdir()), [])
 
     def test_saved_clips_are_reused_without_the_designer_and_refused_once_changed(self):
@@ -198,13 +199,18 @@ class JoinTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             clips = [write_tone(Path(temp) / f"clip-{index}.wav", index, value=0.1 * index) for index in (1, 2, 3)]
             joined = experiment.join_clips(clips, temp, "Mara")
-            audio, rate = soundfile.read(joined["reference_audio"], dtype="float32")
+            # Kept as its exact FLAC: the record names the WAV, the disk holds the FLAC.
+            kept = locate(joined["reference_audio"])
+            self.assertEqual(kept.suffix, ".flac")
+            self.assertFalse(Path(joined["reference_audio"]).exists())
+            self.assertEqual(joined["reference_sha256"], audio_hash(joined["reference_audio"]))
+            audio, rate = soundfile.read(kept, dtype="float32")
             self.assertEqual(len(audio), rate * (1 + 2 + 3) + 2 * rate // 2)
             self.assertAlmostEqual(float(audio[rate + rate // 4]), 0.0)
             self.assertAlmostEqual(float(audio[-1]), 0.3, places=3)
             self.assertEqual(joined["reference_text"], "words of clip-1 words of clip-2 words of clip-3")
             self.assertIn("Mara", Path(joined["reference_audio"]).name)
-            self.assertEqual(soundfile.info(joined["reference_audio"]).subtype, "PCM_16")
+            self.assertEqual(soundfile.info(kept).subtype, "PCM_16")
             again = experiment.join_clips(clips, temp, "Mara")
             self.assertEqual(again, joined)
 
@@ -260,6 +266,30 @@ class RenderTests(unittest.TestCase):
         self.references["all"] = dict(self.references["all"], reference_sha256="other")
         with self.assertRaisesRegex(ValueError, "made from other inputs"):
             self.render(FakeServeClient())
+
+    def test_a_float_engine_take_is_kept_as_16_bit_flac_reused_and_linked_from_the_page(self):
+        import numpy as np
+        import soundfile
+
+        class FloatEngine(FakeServeClient):
+            def synthesize(self, text, voice, output_path, *, seed):
+                self.calls.append({"text": text, "reference": voice["reference_sha256"], "seed": seed})
+                soundfile.write(output_path, np.full(2400, 0.25, dtype=np.float32), 24000, subtype="FLOAT")
+                return {"finish_reason": "eos"}
+
+        results = self.render(FloatEngine())
+        wav = self.folder / "renders" / "all" / experiment.render_name(self.plan, "all", 1)
+        self.assertFalse(wav.exists())
+        self.assertEqual(locate(wav).suffix, ".flac")
+        self.assertEqual(soundfile.info(locate(wav)).subtype, "PCM_16")
+        self.assertEqual(results[("all", 1)]["audio_sha256"], audio_hash(wav))
+        self.assertEqual(list(self.folder.rglob("*.wav")), [])
+        resumed = FloatEngine()
+        self.render(resumed)
+        self.assertEqual(resumed.calls, [])
+        page = experiment.write_index(self.folder, [{"plan": self.plan, "folder": str(self.folder),
+                                                     "saved": self.references["saved"], "clips": self.clips}])
+        self.assertIn(f"renders/all/{wav.stem}.flac", page.read_text())
 
     def test_a_failed_take_retries_with_the_next_seed_and_records_it(self):
         engine = FakeServeClient(fail_first=1)

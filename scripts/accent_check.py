@@ -53,6 +53,7 @@ for path in (PROJECT_ROOT, SCRIPTS):
         sys.path.insert(0, str(path))
 
 from epub_tts_narrator.renderer.common import digest, file_hash, read_json, write_json
+from epub_tts_narrator.renderer.stored_audio import audio_hash, audio_present, tool_path
 
 
 VERSION = 1
@@ -170,7 +171,7 @@ def load_audio(path, start=None, end=None):
     import numpy as np
     import soundfile
     from scipy.signal import resample_poly
-    audio, rate = soundfile.read(str(path), dtype="float32")
+    audio, rate = soundfile.read(str(tool_path(path)), dtype="float32")  # a take may be kept as its exact FLAC
     if audio.ndim > 1:
         audio = audio.mean(axis=1)
     if start is not None:
@@ -227,7 +228,7 @@ def experiment_takes(folder):
             for worker in plan["workers"]:
                 for seed in range(1, plan["seeds"] + 1):
                     path = render_path(folder, plan["name"], {"variant": variant, "number": number}, worker, seed)
-                    if path.is_file():
+                    if audio_present(path):
                         takes[f"{variant}|{worker}|{number}|{seed}"] = str(path)
     return plan["voice_id"], takes
 
@@ -288,7 +289,7 @@ def run(args):
             [load_audio(record["reference_audio"], start, end) for _text, start, end in clips], models.features))
         scores = {}
         for count, (key, path) in enumerate(sorted(takes.items()), 1):
-            features = cache.get(f"take:{file_hash(path)}", lambda path=path: models.features(load_audio(path)))
+            features = cache.get(f"take:{audio_hash(path)}", lambda path=path: models.features(load_audio(path)))
             scores[key] = score(features, windows, min_match=args.min_match)
             if count % 50 == 0:
                 cache.save()
