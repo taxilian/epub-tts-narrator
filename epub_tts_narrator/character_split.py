@@ -32,6 +32,8 @@ import json
 from pathlib import Path
 import sys
 
+from .contracts import SPOKEN_KINDS
+
 KEPT_FILENAME = "character-splits.json"
 MAX_PARAGRAPHS = 60
 
@@ -46,10 +48,9 @@ def _performers(row):
 
 
 def lines_of(document, character_id):
-    """Block IDs, in book order, of the paragraphs holding the entry's own spoken lines."""
-    roles = _roles_of(document, character_id)
-    return list(dict.fromkeys(row["block_id"] for row in document["segments"]
-                              if row.get("kind") != "narration" and roles & set(_performers(row))))
+    """Block IDs, in book order, of the paragraphs holding the entry's own spoken lines (its dialogue roles)."""
+    from .character_merge import line_blocks
+    return line_blocks(document, character_id, role_kinds={"dialogue"})
 
 
 def nominate(document, requests, instructions):
@@ -162,7 +163,7 @@ def split_document(document, character_id, found, *, reconsider_choices=False):
     wanted = set(found["blocks"])
     moved, kept = [], []
     for row in candidate["segments"]:
-        if row["block_id"] not in wanted or row.get("kind") == "narration" or not old_roles & set(_performers(row)):
+        if row["block_id"] not in wanted or row.get("kind") not in SPOKEN_KINDS or not old_roles & set(_performers(row)):
             continue
         if row["attribution"].get("basis") == "user" and not reconsider_choices:
             kept.append(row["id"])

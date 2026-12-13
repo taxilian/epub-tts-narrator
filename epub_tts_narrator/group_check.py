@@ -39,17 +39,12 @@ def unclear(document, settled=(), solo=()):
     ("Crowd", "Onlookers") whose lines carry no tag saying who speaks ("“Hail!” came the shout", "asking
     “what?”"), so the tags never showed it. ``solo``: characters earlier books cast in one voice; never asked."""
     from .group_proposals import _effective, _own_words, _personal, _plural_name, _tags, book_text, open_lines
-    from .speech_cues import SPOKEN
+    from .character_merge import segments_by_character
     tags = _tags(document)
     text = book_text(document)
     waiting = open_lines(document, tags) - set(settled)
-    roles = {role["id"]: role.get("character_id") for role in document["cast"]["roles"]}
     voices = {voice["id"]: voice for voice in document["cast"]["voices"]}
-    lines = {}
-    for row in document["segments"]:
-        character = roles.get(row.get("role_id") or "")
-        if character and row.get("kind") in SPOKEN and not row.get("simultaneous_speakers"):
-            lines.setdefault(character, []).append(row)
+    lines = segments_by_character(document, simultaneous=False)
     result = []
     for character in document["cast"]["characters"]:
         if ("group" in character or "ensemble" in voices.get(character["voice_id"], {})

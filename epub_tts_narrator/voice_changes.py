@@ -27,7 +27,6 @@ import hashlib
 import sys
 from pathlib import Path
 
-from .contracts import SPOKEN_KINDS
 KINDS = ("condition", "age")
 MAX_INSTRUCTION = 120
 MAX_WHEN = 160
@@ -118,16 +117,13 @@ def _line_hash(document, segment):
 
 def character_lines(document, character, state_voice):
     """The character's own lines on its own voice or ``state_voice``, in book order: ``[(qid, segment)]``."""
-    roles = {role["id"]: role for role in document["cast"]["roles"]}
-    voices = {character["voice_id"], state_voice}
-    found = []
-    for segment in document["segments"]:
-        role = roles.get(segment.get("role_id"))
-        if (segment["kind"] in SPOKEN_KINDS and "simultaneous_speakers" not in segment and role is not None
-                and role["kind"] == "dialogue" and role.get("character_id") == character["id"]
-                and role["voice_id"] in voices):
-            found.append((f"q{len(found) + 1}", segment))
-    return found
+    from .character_merge import character_segments
+    voices = {role["id"]: role["voice_id"] for role in document["cast"]["roles"]}
+    wanted = {character["voice_id"], state_voice}
+    lines = [segment for segment in character_segments(document, character["id"], simultaneous=False,
+                                                       role_kinds={"dialogue"})
+             if voices[segment["role_id"]] in wanted]
+    return [(f"q{number}", segment) for number, segment in enumerate(lines, 1)]
 
 
 def _mark(block, lines):
