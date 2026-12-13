@@ -8,13 +8,12 @@ import os
 from pathlib import Path
 import re
 import shutil
-import subprocess
 import tempfile
 
 from .assembly import _wave_info
 from .audio_naming import descriptive_audio_filename, validate_audio_filename
 from .common import digest, file_hash, read_json, write_json
-from .interrupts import run_subprocess
+from .interrupts import run_tool
 from .stored_audio import StoredAudioError, audio_exists, audio_hash, store_quietly, tool_path
 
 
@@ -76,6 +75,42 @@ def loudnorm_report(report):
     return stats
 
 
+def run_pass(ffmpeg, source, audio_filter, output, *, sample_rate, timeout, what, error=ValueError):
+    """One FFmpeg pass of a two-pass EBU R128 normalization: ``loudnorm``'s statistics with the scanner's ``r128``.
+
+    ``audio_filter`` is ``measuring_filter`` (``output=None``: measure only)
+    or ``linear_filter`` (``output``: mono PCM16 at ``sample_rate``, never
+    overwriting a file there). Chapters (``chapter_cache._normalize``) and
+    voice previews (``SampleNormalizer``) both normalize through it; a run
+    that fails, times out or measures nothing raises ``error``, naming
+    ``what`` ("chapter", "voice sample").
+    """
+    command = [ffmpeg, "-hide_banner", "-nostats", "-nostdin", "-n",
+               "-protocol_whitelist", "file,pipe", "-i", str(tool_path(source)),
+               "-map", "0:a:0", "-vn", "-sn", "-dn", "-af", audio_filter]
+    if output is None:
+        command += ["-f", "null", "-"]
+    else:
+        command += ["-map_metadata", "-1", "-ac", "1", "-ar", str(sample_rate),
+                    "-c:a", "pcm_s16le", "-f", "wav", str(output)]
+    result = run_tool(command, timeout=timeout, error=error, action=f"normalize {what}")
+    try:
+        stats = loudnorm_report(result.stderr.decode("utf-8", errors="replace"))
+        if "r128" not in stats:
+            raise ValueError("no scanner summary")
+    except (IndexError, KeyError, TypeError, ValueError) as exc:
+        raise error(f"{what[:1].upper()}{what[1:]} has no measurable loudness (silent or too short), "
+                    "or FFmpeg returned invalid loudness measurements") from exc
+    return stats
+
+
+def check_targets(what, measured, result, settings, *, error=ValueError):
+    """Raise ``error`` naming the values when a normalized result misses the loudness (±1 LU) or peak (+0.2 dB) target."""
+    if (abs(result["r128"]["i"] - settings["target_lufs"]) > 1.0
+            or float(result["output_tp"]) > settings["true_peak_db"] + .2):
+        raise error(missed_targets(what, measured, result, settings))
+
+
 class SampleNormalizer:
     """Cache two-pass EBU R128 previews by source bytes and playback settings.
 
@@ -105,31 +140,8 @@ class SampleNormalizer:
                 f"TP={self.settings['true_peak_db']}:LRA=50:print_format=json")
 
     def _run(self, source, audio_filter, output):
-        command = [self.ffmpeg, "-hide_banner", "-nostats", "-nostdin", "-n",
-                   "-protocol_whitelist", "file,pipe", "-i", str(tool_path(source)),
-                   "-map", "0:a:0", "-vn", "-sn", "-dn", "-af", audio_filter]
-        if output is None:
-            command += ["-f", "null", "-"]
-        else:
-            command += ["-map_metadata", "-1", "-ac", "1", "-ar", "44100",
-                        "-c:a", "pcm_s16le", "-f", "wav", str(output)]
-        try:
-            result = run_subprocess(command, stdin=subprocess.DEVNULL,
-                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                    timeout=120, check=False)
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            raise ValueError(f"Unable to normalize voice sample with {Path(self.ffmpeg).name}: {exc}") from exc
-        report = result.stderr.decode("utf-8", errors="replace")
-        if result.returncode:
-            raise ValueError(f"Voice sample normalization failed: {report[-2000:].strip()}")
-        try:
-            stats = loudnorm_report(report)
-            if "r128" not in stats:
-                raise ValueError("no scanner summary")
-        except (IndexError, KeyError, TypeError, ValueError) as exc:
-            raise ValueError("Voice sample has no measurable loudness (silent or too short), "
-                             "or FFmpeg returned invalid loudness measurements") from exc
-        return stats
+        return run_pass(self.ffmpeg, source, audio_filter, output, sample_rate=self.settings["sample_rate"],
+                        timeout=120, what="voice sample")
 
     def _cached(self, folder, identity, info):
         if folder.is_symlink() or not folder.is_dir():
@@ -199,15 +211,14 @@ class SampleNormalizer:
             staged = Path(temporary) / "ready"
             staged.mkdir()
             audio = staged / descriptive_audio_filename("loudness-sample", source.stem, suffix=".wav")
+            rate = self.settings["sample_rate"]
             measured = self._run(source, measuring_filter(self._filter()), None)
-            result = self._run(source, linear_filter(self._filter(), measured, 44100), audio)
-            if _wave_info(audio, 44100) != info:
+            result = self._run(source, linear_filter(self._filter(), measured, rate), audio)
+            if _wave_info(audio, rate) != info:
                 raise ValueError("Voice sample normalization changed the audio length")
             if audio_hash(source) != identity["source_sha256"]:
                 raise ValueError("Voice sample changed while preparing its preview")
-            if (abs(result["r128"]["i"] - self.settings["target_lufs"]) > 1.0
-                    or float(result["output_tp"]) > self.settings["true_peak_db"] + .2):
-                raise ValueError(missed_targets("Voice sample", measured, result, self.settings))
+            check_targets("Voice sample", measured, result, self.settings)
             write_json(staged / "normalization.json", {
                 "identity": identity, "audio_file": audio.name, "audio_sha256": file_hash(audio), **info,
                 "input_lufs": measured["r128"]["i"],

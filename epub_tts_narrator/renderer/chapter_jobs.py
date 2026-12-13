@@ -310,10 +310,10 @@ class ChapterJobs:
                     os.fsync(stream.fileno())
                 ffprobe = self.settings.get("ffprobe", "ffprobe")
                 try:
-                    result = subprocess.run(
+                    from .interrupts import run_tool
+                    result = run_tool(
                         [ffprobe, "-v", "error", "-protocol_whitelist", "file,pipe", "-show_streams",
-                         "-show_format", "-of", "json", str(target)],
-                        stdin=subprocess.DEVNULL, capture_output=True, timeout=30, check=True)
+                         "-show_format", "-of", "json", str(target)], timeout=30)
                     info = json.loads(result.stdout)
                     streams = info["streams"]
                     duration = float(info["format"]["duration"])

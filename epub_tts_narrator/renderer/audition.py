@@ -65,16 +65,14 @@ class AudioPlayer:
             raise ValueError("Playing at 2x needs afplay or FFmpeg on PATH; press > to return to 1x")
         self._tempo_dir = tempfile.TemporaryDirectory(prefix="epub-tts-narrator-listening-speed-")
         copy = Path(self._tempo_dir.name) / f"{path.stem}-{rate:g}x-speed-listening-copy.wav"
-        result = subprocess.run(
-            [ffmpeg, "-hide_banner", "-nostats", "-nostdin", "-loglevel", "error", "-n",
-             "-i", str(path), "-map", "0:a:0", "-vn", "-af", f"atempo={rate:g}",
-             "-c:a", "pcm_s16le", "-f", "wav", str(copy)],
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-            timeout=120, check=False, shell=False)
-        if result.returncode or not copy.is_file():
-            report = result.stderr.decode("utf-8", errors="replace").strip()[-500:]
+        from .interrupts import run_tool
+        try:
+            run_tool([ffmpeg, "-hide_banner", "-nostats", "-nostdin", "-loglevel", "error", "-n",
+                      "-i", str(path), "-map", "0:a:0", "-vn", "-af", f"atempo={rate:g}",
+                      "-c:a", "pcm_s16le", "-f", "wav"], timeout=120, output=copy)
+        except ValueError as exc:
             self._drop_tempo_copy()
-            raise ValueError(f"Could not prepare {rate:g}x playback: {display(report)}")
+            raise ValueError(f"Could not prepare {rate:g}x playback: {display(str(exc)[-500:])}") from exc
         return copy
 
     def _drop_tempo_copy(self):

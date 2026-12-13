@@ -25,7 +25,6 @@ import os
 from pathlib import Path
 import re
 import shutil
-import subprocess
 import tempfile
 import threading
 import time
@@ -109,10 +108,8 @@ def _regular_directory(path):
 
 
 def _run_audio(arguments):
-    result = subprocess.run(arguments, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                            stderr=subprocess.PIPE, timeout=3600)
-    if result.returncode:
-        raise ChapterClientError("Local lossless audio conversion failed")
+    from .interrupts import run_tool
+    run_tool(arguments, timeout=3600, error=lambda _: ChapterClientError("Local lossless audio conversion failed"))
 
 
 def _reference_pcm_hash(path):

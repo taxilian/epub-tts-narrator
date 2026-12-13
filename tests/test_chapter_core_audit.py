@@ -183,8 +183,9 @@ class ChapterLifetimeAuditTests(unittest.TestCase):
             entered.set()
             if not release.wait(3):
                 raise RuntimeError("Test upload was not released")
-            return SimpleNamespace(stdout=json.dumps({"streams": [{"codec_name": "flac", "channels": 1}],
-                                                        "format": {"duration": "1"}}).encode())
+            return SimpleNamespace(returncode=0, stderr=b"",
+                                   stdout=json.dumps({"streams": [{"codec_name": "flac", "channels": 1}],
+                                                      "format": {"duration": "1"}}).encode())
 
         def upload():
             try:

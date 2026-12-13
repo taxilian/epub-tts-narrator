@@ -7,12 +7,11 @@ from html.parser import HTMLParser
 import json
 from pathlib import Path
 import re
-import subprocess
 import tempfile
 import zipfile
 
 from ..epub import MAX_ARCHIVE_BYTES, _Archive, _parse_xml, _resolve_href, _tag
-from .interrupts import run_subprocess
+from .interrupts import run_tool
 
 
 _DC = "http://purl.org/dc/elements/1.1/"
@@ -161,10 +160,8 @@ def read_publication_metadata(epub: str | Path, expected_book_id: str) -> dict:
 
 def _command(command: list[str], message: str) -> bytes:
     try:
-        result = run_subprocess(command, check=True, stdout=subprocess.PIPE,
-                                stderr=subprocess.PIPE, stdin=subprocess.DEVNULL, timeout=90)
-        return result.stdout
-    except (OSError, subprocess.SubprocessError) as exc:
+        return run_tool(command, timeout=90).stdout
+    except ValueError as exc:
         raise ValueError(message) from exc
 
 

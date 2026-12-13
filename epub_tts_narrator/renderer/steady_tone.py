@@ -184,11 +184,11 @@ MARKER = "tone_filter"
 
 def _notched(source, target, frequencies, ffmpeg):
     """Write ``source`` with a narrow band-reject at each frequency to ``target`` (PCM16 mono 44.1 kHz)."""
-    import subprocess
+    from .interrupts import run_tool
     chain = ",".join(f"bandreject=f={frequency}:width_type=h:width={NOTCH_WIDTH_HZ}" for frequency in frequencies)
-    subprocess.run([ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i", str(source),
-                    "-af", chain, "-ac", "1", "-ar", "44100", "-c:a", "pcm_s16le", str(target)],
-                   check=True, capture_output=True)
+    run_tool([ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-i", str(source),
+              "-af", chain, "-ac", "1", "-ar", "44100", "-c:a", "pcm_s16le", "-f", "wav"],
+             timeout=600, action="filter a steady tone", output=target)
 
 
 def filtered_fallback(directory, request, text, verifier, config, *, notify=print):

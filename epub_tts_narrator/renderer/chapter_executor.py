@@ -13,7 +13,6 @@ import os
 import uuid
 from pathlib import Path
 import shutil
-import subprocess
 import tempfile
 from threading import Lock, RLock
 
@@ -47,23 +46,14 @@ def _flac_master(wav, target, ffmpeg):
     expected = _pcm_data_hash(wav)
     base = [ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-n",
             "-protocol_whitelist", "file,pipe"]
-    try:
-        from .stored_audio import tool_path
-        result = subprocess.run(base + ["-i", str(tool_path(wav)), "-map", "0:a:0", "-vn", "-sn", "-dn",
-                                        "-map_metadata", "-1", "-c:a", "flac",
-                                        "-compression_level", "8", str(target)],
-                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                stderr=subprocess.PIPE, timeout=3600, check=False)
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        raise ValueError("Could not encode or verify the lossless chapter master") from exc
-    if result.returncode:
-        raise ValueError("FFmpeg could not encode or verify the lossless chapter master")
-    try:
-        verify_flac_pcm(target, expected, ffmpeg,
-                        decode_error=ValueError("FFmpeg could not encode or verify the lossless chapter master"),
-                        mismatch_error=ValueError("FLAC chapter master does not preserve the PCM samples"))
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        raise ValueError("Could not encode or verify the lossless chapter master") from exc
+    from .interrupts import run_tool
+    from .stored_audio import tool_path
+    failed = "FFmpeg could not encode or verify the lossless chapter master"
+    run_tool(base + ["-i", str(tool_path(wav)), "-map", "0:a:0", "-vn", "-sn", "-dn",
+                     "-map_metadata", "-1", "-c:a", "flac", "-compression_level", "8", str(target)],
+             timeout=3600, error=lambda _: ValueError(failed))
+    verify_flac_pcm(target, expected, ffmpeg, decode_error=ValueError(failed),
+                    mismatch_error=ValueError("FLAC chapter master does not preserve the PCM samples"))
     return expected
 
 

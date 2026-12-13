@@ -87,5 +87,40 @@ class HistoryReviewTests(OtherChapterExampleTests):
         self.assertEqual([row["text"] for row in history.immediate()], ["The road ran on.", "Silk smiled."])
 
 
+class ExcerptTests(unittest.TestCase):
+    """A listening excerpt is written whole or not at all, so an interrupted cut is never replayed."""
+
+    @unittest.skipUnless(FFMPEG, "FFmpeg required")
+    def test_an_interrupted_cut_leaves_nothing_and_the_next_cut_makes_it(self):
+        import tempfile
+        import wave
+        from pathlib import Path
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from epub_tts_narrator.renderer import interrupts
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            take = root / "take.wav"
+            with wave.open(str(take), "wb") as audio:
+                audio.setparams((1, 2, 24000, 0, "NONE", "not compressed"))
+                audio.writeframes(b"\x10\x00" * 48000)
+            review = SimpleNamespace(work=root, review=SimpleNamespace(config={"render": {"ffmpeg": FFMPEG}}))
+            row = {"audio_path": str(take), "span": (0.5, 1.0), "word": {"text": "Mara"}, "book": "book-1",
+                   "request_hash": "a" * 64, "attempt": 3}
+            real = interrupts.run_subprocess
+
+            def interrupted(arguments, **options):
+                real(arguments, **options)
+                raise KeyboardInterrupt
+            with patch.object(interrupts, "run_subprocess", side_effect=interrupted), \
+                    self.assertRaises(KeyboardInterrupt):
+                HistoryReview.excerpt(review, row)
+            self.assertEqual(list((root / "name-excerpts").iterdir()), [])
+            excerpt = Path(HistoryReview.excerpt(review, row))
+            with wave.open(str(excerpt), "rb") as audio:
+                self.assertGreater(audio.getnframes(), 0)
+            self.assertEqual(list((root / "name-excerpts").iterdir()), [excerpt])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -6,7 +6,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import subprocess
 import tempfile
 from urllib.request import HTTPRedirectHandler
 import wave
@@ -97,13 +96,17 @@ def pcm_sha256(path, *, format_error=None):
 
 
 def verify_flac_pcm(path, expected, ffmpeg, *, decode_error, mismatch_error):
-    """Verify a FLAC decodes to the expected pcm_s16le samples via ffmpeg's stream hash."""
-    result = subprocess.run([ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin",
-                             "-protocol_whitelist", "file,pipe", "-i", str(path),
-                             "-map", "0:a:0", "-c:a", "pcm_s16le", "-f", "hash", "-hash", "sha256", "-"],
-                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                            timeout=3600, check=False)
-    if result.returncode:
-        raise decode_error
+    """Verify a FLAC decodes to the expected pcm_s16le samples via ffmpeg's stream hash.
+
+    A decode that fails or times out raises ``decode_error``; FFmpeg that cannot start raises ``ValueError``.
+    """
+    from .interrupts import run_tool
+
+    def failed(_message):
+        return decode_error
+    result = run_tool([ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin",
+                       "-protocol_whitelist", "file,pipe", "-i", str(path),
+                       "-map", "0:a:0", "-c:a", "pcm_s16le", "-f", "hash", "-hash", "sha256", "-"],
+                      timeout=3600, error=failed)
     if result.stdout.decode("ascii", errors="replace").strip().lower() != "sha256=" + expected:
         raise mismatch_error

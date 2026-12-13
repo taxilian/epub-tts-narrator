@@ -294,3 +294,47 @@ def run_subprocess(*popenargs, input=None, capture_output=False, timeout=None,
         return subprocess.CompletedProcess(process.args, returncode, stdout, stderr)
     finally:
         controller._children.pop(process.pid, None)
+
+
+def run_tool(arguments, *, timeout, error=ValueError, action=None, output=None):
+    """Run FFmpeg or FFprobe the one way every renderer caller does: its completed process.
+
+    No stdin, stdout and stderr captured, bounded by ``timeout`` and
+    interruptible like every render child (``run_subprocess``). A tool that
+    cannot start raises ``ValueError`` (a missing tool stops a render); a
+    timeout or a failed run raises ``error(message)`` with the tool's last
+    words. ``action`` words the messages ("Unable to <action> with ffmpeg",
+    "ffmpeg failed to <action>: ..."). With ``output`` the command writes to a
+    hidden staged file beside it (its path appended last), renamed onto
+    ``output`` only when the run succeeds, so an interrupted or failed run
+    never leaves a partial file under the real name.
+    """
+    from pathlib import Path
+    name = Path(str(arguments[0])).name
+    doing = f"{action} with {name}" if action else f"run {name}"
+    staged = None
+    if output is not None:
+        import uuid
+        from .audio_naming import temporary_audio_prefix
+        output = Path(output)
+        staged = output.with_name(temporary_audio_prefix(output, "partial", suffix=output.suffix)
+                                  + uuid.uuid4().hex[:8] + output.suffix)
+        arguments = [*arguments, str(staged)]
+    try:
+        try:
+            result = run_subprocess(arguments, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, timeout=timeout, check=False)
+        except subprocess.TimeoutExpired as exc:
+            raise error(f"Unable to {doing}: {exc}") from exc
+        except OSError as exc:
+            raise ValueError(f"Unable to {doing}: {exc}") from exc
+        if result.returncode:
+            detail = result.stderr.decode("utf-8", errors="replace")[-4000:].strip()
+            raise error(f"{name} failed{' to ' + action if action else ''}: {detail}")
+        if staged is not None:
+            os.replace(staged, output)
+            staged = None
+        return result
+    finally:
+        if staged is not None:
+            staged.unlink(missing_ok=True)

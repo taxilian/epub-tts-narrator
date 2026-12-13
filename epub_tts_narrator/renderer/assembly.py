@@ -15,7 +15,6 @@ import math
 from pathlib import Path
 import re
 import shutil
-import subprocess
 import sys
 import tempfile
 from typing import Sequence
@@ -30,7 +29,7 @@ from .book_output import (
     LEGACY_AUDIOBOOK_FILENAME, default_audiobook_filename, validate_audiobook_filename,
 )
 from .pacing import audio_edges, punctuation_pause
-from .interrupts import run_subprocess
+from .interrupts import run_tool
 from .stored_audio import StoredAudioError, audio_hash, audio_present, is_stored, materialize, open_wave, tool_path
 
 
@@ -48,18 +47,7 @@ class ChapterAudioFailed(ValueError):
 
 
 def _run(arguments: list[str], *, timeout: int = 3600) -> str:
-    try:
-        result = run_subprocess(arguments, stdin=subprocess.DEVNULL,
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                timeout=timeout, check=False)
-    except subprocess.TimeoutExpired as exc:
-        raise ChapterAudioFailed(f"Unable to run {Path(arguments[0]).name}: {exc}") from exc
-    except OSError as exc:
-        raise ValueError(f"Unable to run {Path(arguments[0]).name}: {exc}") from exc
-    if result.returncode:
-        detail = result.stderr.decode("utf-8", errors="replace")[-4000:]
-        raise ChapterAudioFailed(f"{Path(arguments[0]).name} failed: {detail.strip()}")
-    return result.stdout.decode("utf-8", errors="strict")
+    return run_tool(arguments, timeout=timeout, error=ChapterAudioFailed).stdout.decode("utf-8", errors="strict")
 
 
 def _rate(sample_rate: int) -> int:

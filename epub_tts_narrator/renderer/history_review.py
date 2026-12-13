@@ -428,7 +428,7 @@ class HistoryReview:
 
     def excerpt(self, row):
         """A short file of the take around the word (``row["span"]``), for listening; the whole take without one."""
-        import subprocess
+        from .interrupts import run_tool
         from .stored_audio import locate
         source = locate(row["audio_path"]) if row.get("audio_path") else None
         if source is None or row.get("span") is None:
@@ -440,9 +440,10 @@ class HistoryReview:
         target = folder / f"{row['book']}-{word}-{str(row['request_hash'])[:12]}-take-{row['attempt']}-excerpt.wav"
         from .stored_audio import audio_present, store_quietly
         if not audio_present(target):
+            # Written under a staged name and renamed when complete: an interrupted excerpt is never replayed.
             ffmpeg = (self.review.config.get("render") or {}).get("ffmpeg") or "ffmpeg"
-            subprocess.run([ffmpeg, "-y", "-loglevel", "error", "-ss", f"{max(0.0, start - EXCERPT_PAD_SECONDS):.3f}",
-                            "-to", f"{end + EXCERPT_PAD_SECONDS:.3f}", "-i", str(source), str(target)],
-                           check=True, capture_output=True)
+            run_tool([ffmpeg, "-nostdin", "-loglevel", "error", "-ss", f"{max(0.0, start - EXCERPT_PAD_SECONDS):.3f}",
+                      "-to", f"{end + EXCERPT_PAD_SECONDS:.3f}", "-i", str(source), "-f", "wav"],
+                     timeout=120, action="cut a listening excerpt", output=target)
             store_quietly(target)  # kept as its exact FLAC; players restore it
         return str(target)

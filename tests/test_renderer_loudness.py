@@ -232,7 +232,7 @@ class SampleLoudnessTests(unittest.TestCase):
 
     def test_external_process_failure_reports_error_and_leaves_no_partial_output(self):
         source = signal(self.root / "source.wav")
-        with patch("epub_tts_narrator.renderer.loudness.subprocess.run",
+        with patch("subprocess.run",
                    side_effect=subprocess.TimeoutExpired("ffmpeg", 120)):
             with self.assertRaisesRegex(ValueError, "Unable to normalize"):
                 self.normalizer.prepare(source)

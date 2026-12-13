@@ -8,6 +8,7 @@ import subprocess
 import unittest
 from unittest.mock import patch
 
+from epub_tts_narrator.renderer.loudness import measuring_filter
 from epub_tts_narrator.renderer import assembly, chapter_cache, stored_audio
 from epub_tts_narrator.renderer.chapter_cache import load_chapter, prepare_chapter
 from epub_tts_narrator.renderer.common import digest, file_hash, read_json, write_json
@@ -103,7 +104,7 @@ class ChapterCheckpointTests(unittest.TestCase):
         # Independently measure the published PCM instead of trusting the
         # normalization pass's report about its own output.
         measured = chapter_cache._loudness_pass(
-            Path(first["wav_path"]), "loudnorm=I=-20:TP=-1.5:LRA=50:print_format=json",
+            Path(first["wav_path"]), measuring_filter("loudnorm=I=-20:TP=-1.5:LRA=50:print_format=json"),
             None, first["settings"])
         self.assertAlmostEqual(float(measured["input_i"]), -20, delta=1)
         self.assertLessEqual(float(measured["input_tp"]), -1.3)
@@ -146,13 +147,14 @@ class ChapterCheckpointTests(unittest.TestCase):
 
     def test_loudness_normalization_scratch_targets_a_descriptive_name(self):
         commands = []
-        real_run = chapter_cache.run_subprocess
+        from epub_tts_narrator.renderer import interrupts
+        real_run = interrupts.run_subprocess
 
         def recording(command, **kwargs):
             commands.append([str(item) for item in command])
             return real_run(command, **kwargs)
 
-        with patch.object(chapter_cache, "run_subprocess", side_effect=recording):
+        with patch.object(interrupts, "run_subprocess", side_effect=recording):
             ready = self.prepare()
         self.assertEqual(ready["normalization"]["status"], "normalized")
         destinations = [Path(command[-1]) for command in commands if command[-1].endswith(".wav")]
@@ -266,7 +268,7 @@ class ChapterCheckpointTests(unittest.TestCase):
 
     def test_loudness_timeout_uses_long_chapter_budget_and_preserves_source(self):
         original = file_hash(self.source)
-        with patch.object(chapter_cache.subprocess, "run",
+        with patch("subprocess.run",
                           side_effect=subprocess.TimeoutExpired("ffmpeg", 3600)) as run:
             with self.assertRaisesRegex(ValueError, "Unable to normalize chapter"):
                 self.prepare()
