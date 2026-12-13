@@ -796,10 +796,10 @@ def main(argv=None, *, in_shell=False):
                                                 notes=notes("directions")), "directions")
             done("directions")
             stream_console.end_checks()
-            left = [*(f"{labels[key]} (skipped while a book was in use)" for key in dict.fromkeys(skipped)),
-                    *(f"{labels[key]} (not saved)" for key in dict.fromkeys(unsaved))]
+            left = [f"{why}: {', '.join(labels[key] for key in dict.fromkeys(keys))}"
+                    for why, keys in (("skipped while a book was in use", skipped), ("not saved", unsaved)) if keys]
             progress(f"Checks finished ({len(planned)} of {len(planned)})." if not left else
-                     f"Checks finished; left for later: {', '.join(left)}. Rerunning analyze on the book does them.")
+                     f"Checks finished; {'; '.join(left)}. Rerunning analyze on the book does them.")
             if after_fresh and not unassigned_segments(original):
                 # This command completed the speakers and asked its questions a moment ago. A check
                 # that left a line without a speaker (its speaker is not in the cast) is asked below.

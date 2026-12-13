@@ -98,6 +98,15 @@ class FindingReviewTests(unittest.TestCase):
         self.assertEqual(review.status(0), "new")
 
 
+    def test_a_new_character_is_refused_when_chosen_while_its_save_would_be(self):
+        review, _ = self.review()
+        review.blocked = lambda: "Book is being rendered, and adding a character changes it"
+        with self.assertRaisesRegex(ValueError, "being rendered"):
+            review.new_character(0, "Orrin", "Gravel bass.")
+        self.assertEqual(review.status(0), "undecided")
+        self.assertEqual(review.new_names(), [])
+
+
 class FindingsScreenTests(AttributionCLIHarness, unittest.IsolatedAsyncioTestCase):
     async def test_keys_accept_leave_add_a_character_and_save(self):
         from textual.app import App

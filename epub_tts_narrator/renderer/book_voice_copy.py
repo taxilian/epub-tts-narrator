@@ -274,10 +274,8 @@ def apply_join(session, plan, *, progress=print):
 
 
 def _require_idle(directory):
-    from ..analysis_revision import _render_active
-    reason = _render_active(Path(directory))
-    if reason:
-        raise ValueError(f"{Path(directory).name} is being rendered; finish that render first ({reason})")
+    from ..analysis_revision import require_not_rendering
+    require_not_rendering([directory], "moving its voice recording")
 
 
 def _withdraw(config, directory, voice_id, binding, progress):

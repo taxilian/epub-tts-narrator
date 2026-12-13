@@ -180,7 +180,7 @@ def reserve_revision_scope(directories, *, scope="attribution"):
     locks = {}
     try:
         if scope not in RENDER_ALLOWED_SCOPES:
-            _require_renderers_idle(own)
+            require_not_rendering(own)
         for path in paths:
             lock_path = path / ".analysis-update.lock"
             try:
@@ -190,7 +190,7 @@ def reserve_revision_scope(directories, *, scope="attribution"):
                     f"Analysis revision is already active, or the lock cannot be proven stale: {lock_path}. "
                     f"A marked lock left by a crashed process is reclaimed automatically when you rerun.") from exc
         if scope not in RENDER_ALLOWED_SCOPES:
-            _require_renderers_idle(own)
+            require_not_rendering(own)
         yield dict(locks)
     finally:
         for lock in reversed(list(locks.values())):
@@ -223,11 +223,14 @@ def refuse_before_asking(directories, scope, *, action):
         raise BookBusy(reason)
 
 
-def _require_renderers_idle(paths):
+def require_not_rendering(paths, action="revising analysis"):
+    """Raise ``BookBusy`` when one of ``paths`` is being rendered; ``action`` names what waits for it."""
     for path in paths:
-        reason = _render_active(path)
+        reason = _render_active(Path(path))
         if reason:
-            raise BookBusy(f"Rendering is active; finish it before revising analysis: {path} ({reason})")
+            raise BookBusy(f"Rendering is active; finish it before {action}: {path} ({reason})")
+
+
 
 
 def _require_owned_reservation(path, lock):
@@ -748,9 +751,8 @@ def _revise_directories(revisions, *, directories=None, expected_manifest_hashes
             _rebind_auditions(path, document, candidate, added_voices, sidecars, names, original_hashes)
         if readiness(candidate)["errors"]:
             raise ValueError("Cannot publish an invalid speaker revision")
-        if (scope not in RENDER_ALLOWED_SCOPES and path in revisions
-                and (reason := _render_active(path))):
-            raise BookBusy(f"Rendering is active; finish it before revising analysis: {path} ({reason})")
+        if scope not in RENDER_ALLOWED_SCOPES and path in revisions:
+            require_not_rendering([path])
     locks = []
     transaction = None
     installed = []

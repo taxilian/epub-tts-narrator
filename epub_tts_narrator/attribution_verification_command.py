@@ -164,7 +164,9 @@ def run_attribution_verification(args, config, client_factory, progress):
         if show is not None:
             # On screen: decide every finding beside its story, then save once.
             from .attribution_manual_review import FindingReview
-            review = FindingReview(document, audited, found)
+            from .analysis_revision import save_blocked
+            review = FindingReview(document, audited, found, blocked=lambda: save_blocked(
+                [directory], "speaker-decisions", action="adding a character"))
 
             def screen():
                 from .attribution_review_tui import FindingsScreen

@@ -597,7 +597,7 @@ class AnalyzeResumeTests(unittest.TestCase):
         self.assertEqual(status, 1)
         later.assert_called_once()
         self.assertIn("Gender check: the changes were not saved: disk full.", output + error)
-        self.assertIn("each character's gender (not saved)", output + error)
+        self.assertIn("Checks finished; not saved: each character's gender.", output + error)
 
     def test_concurrent_revision_between_load_and_hash_inventory_is_not_overwritten(self):
         _, path, _ = self.seed()

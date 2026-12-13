@@ -183,11 +183,15 @@ class FindingReview:
     start from the proposal, exactly like the line review's manual edit. A
     new character (``new_character``) is staged as an unassigned passage and
     assigned through ``speaker_decisions`` when the review is finished, so its
-    cast addition is a receipt-bound speaker decision (``finish``).
+    cast addition is a receipt-bound speaker decision (``finish``). ``blocked``
+    (no arguments) says why a new character could not be saved now (a render of
+    the book, ``analysis_revision.save_blocked``), so it is refused when chosen,
+    never after every other decision of the review.
     """
 
-    def __init__(self, document, audited, found):
+    def __init__(self, document, audited, found, *, blocked=None):
         self.document, self.audited, self.found = document, audited, list(found)
+        self.blocked = blocked
         self.originals = {segment["id"]: segment for segment in document["segments"]}
         self.proposals = {segment["id"]: segment for segment in audited["segments"]}
         self.roles = list(document["cast"]["roles"])
@@ -275,6 +279,8 @@ class FindingReview:
         ``description`` None reuses a new character staged earlier in this review by that name.
         """
         from .speaker_decisions import check_new_character
+        if self.blocked is not None and (reason := self.blocked()):
+            raise ValueError(reason)
         staged = [decision for decision in self.decisions.values() if decision["status"] == "new"]
         name, description = check_new_character(self.document, staged, name, description)
         segment = edit_speaker(self._editable(index), [], self.roles_by_id, self.labels)

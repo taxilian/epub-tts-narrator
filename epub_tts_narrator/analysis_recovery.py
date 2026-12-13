@@ -8,7 +8,7 @@ import uuid
 
 from .analysis_directory import (_bundle_files, _completed_directory, _continuation_chain, _continuation_entry,
                                  _read_json, _regular_file, _validate_script_rows)
-from .analysis_revision import _hash, _install, _render_active, related_directories
+from .analysis_revision import _hash, _install, related_directories
 from .contracts import review_items, validate_document
 from .pipeline import write_json
 
@@ -141,8 +141,8 @@ def _validate_drift(directory, baseline):
 
 def _require_idle(directory):
     from .voice_profile_guard import _require_ready
-    if reason := _render_active(directory):
-        raise ValueError(f"Rendering is active; finish it before recovering analysis: {directory} ({reason})")
+    from .analysis_revision import require_not_rendering
+    require_not_rendering([directory], "recovering analysis")
     for name in (".analysis-pending", ".analysis-update", ".analysis-publish"):
         if (directory / name).exists() or (directory / name).is_symlink():
             raise ValueError(f"Another analysis or update is pending; resume it before recovery: {directory / name}")
