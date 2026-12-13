@@ -2334,13 +2334,22 @@ def _compose_ignored_chapter(bundle, chapter, config, *, notify=print):
 
 def _same_chapter_audio_context(saved, current):
     """Compare inputs that affect audio, retaining old verification provenance."""
+    return not _chapter_audio_differences(saved, current)
+
+
+def _chapter_audio_differences(saved, current):
+    """The context keys whose difference means a saved chapter's audio is out of date (empty: it is current).
+
+    ``"engine"`` names an incompatible engine; the others are context keys
+    (``chapter_changes.why_rendered`` words them for the log).
+    """
     # chapter_hash still binds this chapter's full plan. A revision elsewhere
     # changes bundle_hash without changing any of this chapter's audio inputs.
     ignored = {"verifier", "verification_config_hash", "quality", "quality_version", "bundle_hash"}
     from .speech_identity import engines_compatible
     old_engine, new_engine = saved["engine"], current["engine"]
     if not engines_compatible(old_engine, new_engine):
-        return False
+        return ["engine"]
     # Once both contexts carry the audio-scoped plan digest it replaces the
     # full-plan chapter_hash, so analysis bookkeeping that never reaches
     # synthesis no longer rebuilds a completed chapter. A checkpoint saved
@@ -2356,8 +2365,11 @@ def _same_chapter_audio_context(saved, current):
                       != (new_engine.get("engine") == "fish_tts_pool"))
     if routing_change or new_engine.get("cache_model_alias"):
         ignored.add("engine_config_hash")
-    return ({key: value for key, value in saved.items() if key not in ignored}
-            == {key: value for key, value in current.items() if key not in ignored})
+    return sorted(key for key in set(saved) | set(current)
+                  if key not in ignored and saved.get(key, _MISSING) != current.get(key, _MISSING))
+
+
+_MISSING = object()
 
 
 def _total_restore_context(saved, current):
@@ -3709,28 +3721,39 @@ def _render(bundle, config, engine, verifier, *, notify, chapters_only, voice_st
             # saved plan context, then retag the same verified PCM.
             restore_context = (_display_restore_context(saved, context, chapter)
                                if saved is not None else context)
-            if (saved is not None and _same_chapter_audio_context(saved["context"], restore_context)
-                    and _saved_chapter_clips_present(work, saved)
-                    and _saved_chapter_engines_match(work, saved, context["engine"], chapter, config)):
-                try:
-                    composed, chapter_acceptance = _restore_chapter(
-                        work, chapter, saved, restore_context, voices, config, speech_cache=speech_cache, notify=notify)
-                except ChapterNeedsRendering as exc:
-                    if audible:
-                        notify(f"Rebuilding {chapter_label}: {exc.reason}; "
-                               "reusing matching verified clips.")
+            # Why this chapter needs new audio, said in the log (chapter_changes).
+            why = "it has no saved version"
+            if saved is not None:
+                from .chapter_changes import why_rendered
+                differences = _chapter_audio_differences(saved["context"], restore_context)
+                if differences:
+                    why = why_rendered(saved["context"], restore_context, differences,
+                                       owner=lambda voice_id: voice_owner(bundle, voice_id))
+                elif not _saved_chapter_clips_present(work, saved):
+                    why = "some of its saved takes are missing or were replaced"
+                elif not _saved_chapter_engines_match(work, saved, context["engine"], chapter, config):
+                    why = "some of its takes were made with a different speech model"
                 else:
-                    if restore_context is not context:
-                        composed = _retag_chapter(work, composed, chapter, context, bundle, config, notify=notify)
-                        with plan_lock:
-                            _save_checkpoint(work, chapter, composed, context, chapter_acceptance)
-                            _publish_work_chapter_link(config, composed, notify=notify)
-                    if audible:
-                        notify(f"Reusing completed {chapter_label}: {chapter['title']} "
-                               f"({composed['encoded_path']})")
+                    try:
+                        composed, chapter_acceptance = _restore_chapter(
+                            work, chapter, saved, restore_context, voices, config, speech_cache=speech_cache,
+                            notify=notify)
+                    except ChapterNeedsRendering as exc:
+                        why = exc.reason
+                    else:
+                        if restore_context is not context:
+                            composed = _retag_chapter(work, composed, chapter, context, bundle, config, notify=notify)
+                            with plan_lock:
+                                _save_checkpoint(work, chapter, composed, context, chapter_acceptance)
+                                _publish_work_chapter_link(config, composed, notify=notify)
+                        if audible:
+                            notify(f"Reusing completed {chapter_label}: {chapter['title']}; nothing in it changed "
+                                   f"({composed['encoded_path']})")
             if composed is None:
-                report_chapter_state(notify, book_key, chapter["number"], "rendering")
+                report_chapter_state(notify, book_key, chapter["number"], "rendering", why=why)
                 if audible:
+                    notify(f"{chapter_label[:1].upper()}{chapter_label[1:]} needs new audio: {why}. "
+                           "Takes that still match are reused.")
                     notify(f"Processing {chapter_label}: {chapter['title']} ({len(chapter['chunks'])} blocks)")
                 try:
                     rendered_chapter, clips, chapter_acceptance = _render_chapter_with_recovery(
@@ -3759,10 +3782,17 @@ def _render(bundle, config, engine, verifier, *, notify, chapters_only, voice_st
                 chapter = rendered_chapter
                 context = _chapter_context(bundle, chapter, config, voices, engine_identity, verifier_identity)
                 stop_if_requested()
+                from .chapter_changes import describe_changes, passage_changes
+                changed, passages = passage_changes(saved["acceptance"] if saved is not None else None,
+                                                    chapter_acceptance)
+                if audible:
+                    notify(f"{chapter_label[:1].upper()}{chapter_label[1:]}: "
+                           f"{describe_changes(changed, passages, saved=saved is not None)}.")
                 if scheduler is None:
                     # Legacy keeps exactly one outstanding assembly, in order.
                     finish_completed(final=True)
-                report_chapter_state(notify, book_key, chapter["number"], "assembling")
+                report_chapter_state(notify, book_key, chapter["number"], "assembling", why=why,
+                                     changed=changed, passages=passages)
                 future = assembly_executor.submit(compose, chapter, clips, context, chapter_acceptance)
                 # Publication bookkeeping stays in manifest order (finish_completed),
                 # but a chapter is shown done as soon as its own assembly is saved.

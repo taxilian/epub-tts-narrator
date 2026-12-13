@@ -279,8 +279,13 @@ class RunModel:
                     entry["reused"] = bool(data.get("reused"))
                     if data["state"] == "rendering":
                         entry["error"] = entry["error_type"] = None
+                        entry["changed"] = entry["passages"] = None
                     elif data["state"] == "done" and entry["blocks"] is not None:
                         entry["done"] = entry["blocks"]
+                    # Why it needed new audio, and how many passages changed (renderer/chapter_changes.py).
+                    for key in ("why", "changed", "passages"):
+                        if key in data:
+                            entry[key] = data[key]
                 if data.get("state") == "done":
                     for item in self.failures:
                         # A chapter that rendered after a retry is no longer failing.
@@ -967,7 +972,8 @@ class RunModel:
                     "done": snapshot["done"] if snapshot else entry["done"],
                     "rejected": rejected.get((book, number), 0), "error": entry["error"],
                     "error_type": entry["error_type"], "snapshot": snapshot, "text": row["text"] if row else "",
-                    "row_key": key, "first": entry.get("first", False)}))
+                    "row_key": key, "first": entry.get("first", False), "why": entry.get("why"),
+                    "changed": entry.get("changed"), "passages": entry.get("passages")}))
             for key, row in sorted((item for item in unplanned if item[1]["scope"].get("book") == book),
                                    key=lambda item: item[1]["scope"].get("chapter") or 0):
                 snapshot = row["snapshot"]

@@ -764,6 +764,8 @@ class RunApp(VimKeysMixin, CapturePrintMixin, App):
         lines = [f"State: {_state_label(chapter)}"]
         if chapter["title"]:
             lines.insert(0, chapter["title"])
+        if chapter.get("why") and not chapter["reused"]:
+            lines.append(f"Needed new audio: {chapter['why']}.")
         if snapshot:
             lines.append(f"{snapshot['done']} of {snapshot['blocks']} blocks accepted, "
                          f"{format_seconds(snapshot['elapsed'])} so far"
@@ -1669,7 +1671,13 @@ CHAPTER_STYLES = {"rendering": "bold cyan", "assembling": "cyan", "retrying": "b
 
 def _state_label(chapter, *, short=False):
     if chapter["state"] == "done" and chapter["reused"]:
-        return "done · earlier run" if short else "done (restored from an earlier run)"
+        return "done · earlier run" if short else "done (restored from an earlier run, nothing in it changed)"
+    if chapter["state"] == "done" and chapter.get("passages"):
+        changed = chapter.get("changed") or 0
+        if short:
+            return f"done · {changed} changed" if changed else "done · reassembled"
+        return (f"done ({changed} of {chapter['passages']} passages sound different)" if changed
+                else "done (put together again; no passage sounds different)")
     if chapter["state"] == "saved":
         return "saved earlier" if short else "saved earlier (its checkpoint is checked when it is reached)"
     return chapter["state"]

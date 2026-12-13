@@ -185,7 +185,14 @@ class IncrementalRendererTests(unittest.TestCase):
         self.assertNotEqual(first_checkpoint, self.checkpoint(1).read_bytes())
         self.assertEqual(unaffected_checkpoint, self.checkpoint(2).read_bytes())
         self.assertEqual(unaffected_mtime, self.checkpoint(2).stat().st_mtime_ns)
-        self.assertTrue(any("Reusing completed chapter 2 / 2" in message for message in self.messages))
+        self.assertTrue(any("Reusing completed chapter 2 / 2" in message and "nothing in it changed" in message
+                            for message in self.messages))
+        # The log says why chapter 1 needed new audio and how much of it changed.
+        self.assertIn("Chapter 1 / 2 needs new audio: its passages changed (words, speakers, directions or "
+                      "pronunciations). Takes that still match are reused.", self.messages)
+        passages = len(read_json(self.checkpoint(1))["acceptance"])
+        self.assertIn(f"Chapter 1 / 2: 1 of {passages} passages sound different from the saved chapter; "
+                      f"{passages - 1} kept as they were.", self.messages)
         for path, contents in original_clips.items():
             self.assertEqual(path.read_bytes(), contents)
         sync = read_json(self.output / "sync.json")
@@ -196,6 +203,38 @@ class IncrementalRendererTests(unittest.TestCase):
         manifest = read_json(self.output / "audio-manifest.json")
         self.assertEqual(manifest["sync"]["sha256"], audio_hash(self.output / "sync.json"))
         self.assertEqual(manifest["audiobook"]["sha256"], audio_hash(self.book_path()))
+
+    def test_a_new_recording_for_a_voice_is_said_as_why_its_chapter_needs_new_audio(self):
+        # Given a rendered book, then a new recording chosen for the voice chapter 1's dialogue uses.
+        import uuid
+        from epub_tts_narrator.renderer.book_context import voice_store
+        self.run_render()
+        store = voice_store(self.bundle, self.config)
+        current = store.load("v1")
+        sample = self.root / "replacement-v1-voice-recording.wav"
+        sample.write_bytes(stored_audio.read_bytes(current["reference_audio"]))
+        profile = next(voice for voice in self.bundle["cast"]["voices"] if voice["id"] == "v1")
+        lock = store.lock()
+        try:
+            candidate = store.publish_candidate("v1", profile, sample, current["reference_text"],
+                                                self.engine.identity, {"passed": True}, {},
+                                                candidate_id=uuid.uuid4().hex)
+            store.select_candidate("v1", candidate["candidate_id"], expected_asset_hash=current["asset_hash"])
+        finally:
+            lock.rmdir()
+        self.messages.clear()
+
+        # When the book renders again.
+        self.run_render()
+
+        # Then the log names the voice as the reason, and says the other chapter changed nothing.
+        reason = next(message for message in self.messages if message.startswith("Chapter 1 / 2 needs new audio:"))
+        self.assertIn("new recording for", reason)
+        self.assertIn("(v1)", reason)
+        self.assertTrue(any(message.startswith("Chapter 1 / 2: 1 of ") and "sound different" in message
+                            for message in self.messages), self.messages)
+        self.assertTrue(any("Reusing completed chapter 2 / 2" in message and "nothing in it changed" in message
+                            for message in self.messages), self.messages)
 
     def test_unchanged_published_book_is_reused_without_models_or_encoding(self):
         original = self.run_render()
