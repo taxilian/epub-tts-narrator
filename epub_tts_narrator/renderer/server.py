@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+from copy import deepcopy
 from datetime import datetime
 import hashlib
 import hmac
@@ -415,6 +416,34 @@ class _RenderServer(ThreadingHTTPServer):
             initialize_mlx=requires_mlx(self.engine),
         )
 
+    @property
+    def designs_voices(self):
+        """Whether this worker's engine designs a voice from a description (Drama 3 on MLX)."""
+        return bool(getattr(self.engine, "capabilities", {}).get("voice_design"))
+
+    def engine_identities(self):
+        """The engine's own identities, so a client designing here records what an in-process engine would."""
+        engine = self.engine
+        identity = deepcopy(engine.identity)
+        return {"identity": identity,
+                "voice_design_identity": deepcopy(getattr(engine, "voice_design_identity", identity)),
+                "voice_binding_identity": deepcopy(getattr(engine, "voice_binding_identity", identity)),
+                "capabilities": dict(getattr(engine, "capabilities", {}))}
+
+    def design(self, description, text, output, seed, *, request_id=None, queued_at=None):
+        """Design a voice from ``description`` saying ``text`` (``engine.create_voice``), on the model's thread.
+
+        Unbatched, it waits its turn on the inference thread like a take; a
+        batching engine runs its own MLX work on its own thread.
+        """
+        def run():
+            if request_id:
+                self.activity(request_id, f"voice design started (queued {time.monotonic() - queued_at:.2f}s)")
+            return self.engine.create_voice(description, text, output, seed=seed)
+        if getattr(self.engine, "concurrent_requests", 1) > 1:
+            return run()
+        return self.inference_runtime.run(run, initialize_mlx=requires_mlx(self.engine))
+
     def recognize(self, call, path, *, request_id=None):
         part, method = RECOGNITION_CALLS[call]
         recognizer = self.recognizers[0] if part == "primary" else self.recognizers[1]
@@ -537,8 +566,17 @@ class _Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self._authorized():
             return
+        if self.path == "/v1/engine":
+            # The engine's identities, for a client that designs voices here (renderer/served_design.py).
+            try:
+                self._json(200, self.server.engine_identities())
+            except Exception as exc:
+                self._json(500, {"error": {"message": redact(f"{type(exc).__name__}: {exc}",
+                                                             self.server.settings.get("api_key", ""))}})
+            return
         if self.path != "/health":
-            self._json(404, {"error": {"message": "Use GET /health, POST /v1/tts or POST /v1/recognize"}})
+            self._json(404, {"error": {"message": "Use GET /health, GET /v1/engine, POST /v1/tts, "
+                                                  "POST /v1/design or POST /v1/recognize"}})
             return
         model = "drama-3" if self.server.model_id == DEFAULT_DRAMA3_MODEL else self.server.model_id
         health = {"status": "ready", "model": model, "protocol": PROTOCOL, "reference_reuse": True,
@@ -546,6 +584,8 @@ class _Handler(BaseHTTPRequestHandler):
                   # Main-token rules (main_token.py) a request may ask this worker to draw with.
                   "main_token_rules": sorted(getattr(self.server.engine, "main_token_rules", ())),
                   "roles": ["tts"] + (["recognition"] if self.server.recognizers is not None else []),
+                  # POST /v1/design: the cast tool designs new voices on this worker's model.
+                  "voice_design": self.server.designs_voices,
                   # Requests this worker decodes at once (server.batch_rows on a
                   # batching engine); a controller's worker concurrency should match.
                   "concurrent_requests": getattr(self.server.engine, "concurrent_requests", 1),
@@ -596,8 +636,12 @@ class _Handler(BaseHTTPRequestHandler):
         if self.path == "/v1/shutdown":
             self._shutdown()
             return
+        if self.path == "/v1/design":
+            self._design()
+            return
         if self.path != "/v1/tts":
-            self._json(404, {"error": {"message": "Use POST /v1/tts, POST /v1/recognize or POST /v1/shutdown"}})
+            self._json(404, {"error": {"message": "Use POST /v1/tts, POST /v1/design, POST /v1/recognize "
+                                                  "or POST /v1/shutdown"}})
             return
         try:
             if self.headers.get("Transfer-Encoding"):
@@ -698,6 +742,67 @@ class _Handler(BaseHTTPRequestHandler):
             self.server.activity(self.request_id, f"failed ({failure_summary(exc)}); returning HTTP 500")
             self._json(500, {"error": {"message": redact(f"{type(exc).__name__}: {exc}", self.server.settings.get("api_key", ""))}})
 
+
+    def _design(self):
+        """``POST /v1/design``: a new voice from a description, as the cast tool's local Drama 3 designs it.
+
+        JSON ``{description, text, seed}``; answers MessagePack ``{audio, metadata}``
+        with the engine's own ``create_voice`` metadata. The description and text are
+        never logged.
+        """
+        if not self.server.designs_voices:
+            self._json(404, {"error": {"message": "This server's engine does not design voices"}})
+            return
+        try:
+            data = self._body()
+            if data is None:
+                self._json(413, {"error": {"message": "Request body exceeds the configured size limit"}})
+                return
+            if self.headers.get("model", self.server.model_id) not in self.server.accepted_models:
+                raise RequestError(f"This server provides model {self.server.model_id} only")
+            if self.headers.get_content_type() != "application/json":
+                raise RequestError("Voice design requests must be JSON")
+            try:
+                body = json.loads(data)
+            except (ValueError, UnicodeDecodeError) as exc:
+                raise RequestError("Invalid JSON body") from exc
+            if (not isinstance(body, dict) or set(body) != {"description", "text", "seed"}
+                    or not isinstance(body["description"], str) or not isinstance(body["text"], str)
+                    or type(body["seed"]) is not int):
+                raise RequestError("Send {description, text, seed}: two strings and a whole-number seed")
+        except RequestError as exc:
+            self._json(400, {"error": {"message": str(exc)}})
+            return
+        try:
+            with tempfile.TemporaryDirectory(prefix="audiobook-design-") as directory:
+                output = Path(directory) / descriptive_audio_filename("designed-voice-sample", self.request_id,
+                                                                      suffix=".wav")
+                queued_at = time.monotonic()
+                self.server.activity(self.request_id, f"voice design queued: {len(body['text'])} characters")
+                metadata = self.server.design(body["description"], body["text"], output, body["seed"],
+                                              request_id=self.request_id, queued_at=queued_at)
+                audio = inspect_wav(output)
+                if output.stat().st_size > MAX_AUDIO_BYTES:
+                    raise EngineError("Designed WAV exceeds the 100 MiB response limit")
+                import msgpack
+                payload = msgpack.packb({"audio": output.read_bytes(), "metadata": metadata}, use_bin_type=True)
+                self.send_response(200)
+                self.send_header("Content-Type", "application/msgpack")
+                self.send_header("Content-Length", str(len(payload)))
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.close_connection = True
+                self.wfile.write(payload)
+                self.wfile.flush()
+                self.server.activity(self.request_id, f"voice design completed in "
+                                     f"{time.monotonic() - self.request_started:.2f}s: "
+                                     f"{audio['duration_seconds']:.2f}s audio")
+        except (BrokenPipeError, ConnectionResetError, TimeoutError):
+            raise
+        except Exception as exc:
+            self.server.activity(self.request_id, f"voice design failed ({failure_summary(exc)}); returning HTTP 500")
+            self._json(500, {"error": {"message": redact(f"{type(exc).__name__}: {exc}",
+                                                         self.server.settings.get("api_key", ""))}})
 
     def _body(self):
         if self.headers.get("Transfer-Encoding"):

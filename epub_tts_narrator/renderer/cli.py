@@ -570,7 +570,7 @@ def _main(argv=None, *, in_shell=False):
         from . import name_phonemes
         name_phonemes.configure((config.get("verification") or {}).get("name_phoneme_model"))
         if args.command in {"render", "compare-performance", "pronunciations", "pronounce", "pronounce-name",
-                            "local-server"}:
+                            "local-server", "cast"}:
             # auto_serve spawns `serve --config` from this file; the config
             # dict alone does not carry its own path.
             from epub_tts_narrator.config import resolve_config_path

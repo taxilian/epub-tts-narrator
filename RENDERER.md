@@ -684,9 +684,18 @@ A single book without `--remote` renders exactly as before. `--remote` also work
 
 ## Local auto-serve
 
-Configured local render workers and interactive pronunciation jobs reuse a
-local `serve` worker on `server.port` by default (`server.auto_start = true`).
-They share the TTS model rather than loading competing copies.
+Configured local render workers, interactive pronunciation jobs and the cast
+tool reuse a local `serve` worker on `server.port` by default
+(`server.auto_start = true`). They share the TTS model rather than loading
+competing copies.
+
+The cast tool designs new Drama 3 voices on that worker too (`POST /v1/design`,
+the same design an in-process engine makes; `GET /v1/engine` describes the
+worker's engine). It reaches the worker only when it makes audio: choosing a
+hosted designer (Gemini, ElevenLabs) or browsing the cast starts nothing. A
+worker running different model weights than the configuration is refused, and
+one running older code without voice design is replaced when idle or asked to
+be restarted (`just server restart`).
 
 `just server` (`audiobook-render local-server`) says whether that server is
 running: its process, when it started, its batch rows, what it is working on
@@ -736,7 +745,8 @@ Diagnostics live in `~/.cache/epub-tts-narrator/`:
 `auto-serve-{port}.json` (pid, port, started-at of the last spawn) and
 `auto-serve-{port}.lock` (spawn serialization). `auto_start` requires
 `engine.type = "drama3_mlx"` with an existing `engine.checkpoint`.
-Voice-creation jobs retain their separate designer path.
+Hosted voice designers keep their own path; `create-voices` still builds its
+engine through the render components.
 
 ## Compare legacy and expressive chapter generation
 

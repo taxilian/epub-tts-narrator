@@ -142,8 +142,14 @@ class _Resources:
         def construct():
             engine_factory = self.session._engine_factory
             if engine_factory is None:
-                from .engines import create_engine
-                engine_factory = create_engine
+                from .served_design import served_engine, uses_served_engine
+                if uses_served_engine(self.session.config):
+                    # The shared local worker, as for one voice at a time (CastingSession._get_engine).
+                    engine_factory = lambda _settings: served_engine(self.session.config,
+                                                                     notify=self.session.notify)
+                else:
+                    from .engines import create_engine
+                    engine_factory = create_engine
             self.actual_engine = engine_factory(deepcopy(self.session.config["engine"]))
             self.engine = _BatchEngine(self.actual_engine)
 

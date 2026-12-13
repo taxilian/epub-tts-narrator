@@ -1181,6 +1181,11 @@ class CastingSession:
                 self._model_setup.ensure("engine")
             factory = self._engine_factory
             if factory is None:
+                from .served_design import served_engine, uses_served_engine
+                if uses_served_engine(self.config):
+                    # The shared local worker (started if none runs), never a second copy of the model.
+                    self._engine = served_engine(self.config, notify=self.notify)
+                    return self._engine
                 from .engines import create_engine
                 factory = create_engine
             self._engine = factory(deepcopy(self.config["engine"]))
