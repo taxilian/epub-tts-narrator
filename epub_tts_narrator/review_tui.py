@@ -26,7 +26,7 @@ from .renderer import playback_speed
 from .renderer.terminal import play_sample
 from .review_tui_model import (
     apply_edits, edit_direction, edit_review, edit_speaker, ignored_empty_chapters, metadata,
-    palette, passages, toc,
+    JOINER, UNASSIGNED, palette, passages, toc,
 )
 from .review_tui_render import (
     ChapterIndex, ClipRef, RenderIndex, TakeRow, archive_checkpoint, format_take, playback_notice,
@@ -372,13 +372,17 @@ class ReviewApp:
         failure = self._chapter_failure()
         known_ids = {row["segment_id"] for row in rows}
         failed_ids = set(failure["segment_ids"]) & known_ids if failure else set()
+        colors = self.role_colors()
         for row in rows:
             row["failed"] = row["segment_id"] in failed_ids
             row["ignored"] = row["segment_id"] in self.ignored_lines
             if row["segment_id"] in self.new_characters:
-                # A staged new character: named, in a colour of its own, until the save adds it.
-                row["speaker_labels"] = [self.new_characters[row["segment_id"]]["name"] + " (new)"]
-                row["role_indices"] = [len(self.roles)]
+                # A staged new character: named, in a colour of its own (as the speaker screen shows it),
+                # until the save adds it.
+                from .speaker_decisions import NEW
+                name = self.new_characters[row["segment_id"]]["name"]
+                row["speaker_labels"], row["role_ids"] = [name + " (new)"], [NEW + name]
+            row["role_indices"] = [self.role_slot(role_id, colors) for role_id in row["role_ids"]]
         if not self.show_ignored:
             rows = [row for row in rows if not row["ignored"]]
         if self.voice_filter is not None:
@@ -509,13 +513,13 @@ class ReviewApp:
         The likely speakers first, every cast voice, earlier books' characters this book lacks
         (labelled with their book), and new characters staged in this review (``new:NAME``).
         """
-        from .speaker_decisions import earlier_label, likely_speakers, offer_new_names, passage_view
+        from .speaker_decisions import NEW, earlier_label, likely_speakers, offer_new_names, passage_view
         document = self._effective_document()
         segment = self._segment(self.info_segment_id)
         cast_ids = {role["id"] for role in document["cast"]["roles"]}
         earlier = {**self.earlier, **self.taken}
-        roles = [*document["cast"]["roles"],
-                 *(records["role"] for role_id, records in earlier.items() if role_id not in cast_ids)]
+        # The list's own order, so every voice has the colour the passage list gives it.
+        roles = [role for role in self.role_order() if not role["id"].startswith(NEW)]
         labels = {**self.labels, **{role_id: earlier_label(records) for role_id, records in earlier.items()}}
         suggestions = likely_speakers(document, segment, earlier={key: value for key, value in earlier.items()
                                                                   if key not in cast_ids},
@@ -570,9 +574,26 @@ class ReviewApp:
         """A speaker choice's name: the cast's, or an earlier book's character's (its book is in the reason)."""
         return self.labels.get(role_id) or self.earlier[role_id]["character"]["name"]
 
-    def role_slot(self, role_id):
-        """The role's cast position, which picks its color."""
-        return list(self.roles).index(role_id)
+    def role_order(self):
+        """Every voice a passage can be given, in the order that fixes its colour on every screen: the cast's
+        (taken-in characters included), earlier books' characters, then new characters staged here (``new:NAME``)."""
+        from .speaker_decisions import NEW
+        document = self.document  # the saved cast: a character taken in keeps its colour
+        cast_ids = {role["id"] for role in document["cast"]["roles"]}
+        earlier = {**self.earlier, **self.taken}
+        return [*document["cast"]["roles"],
+                *(records["role"] for role_id, records in earlier.items() if role_id not in cast_ids),
+                *({"id": NEW + name, "kind": "dialogue"} for name in self.new_names())]
+
+    def role_colors(self):
+        """``review_tui_model.role_colors`` over ``role_order``: an xterm colour per voice, None for narrators."""
+        from .review_tui_model import role_colors
+        return role_colors(self.role_order())
+
+    def role_slot(self, role_id, colors=None):
+        """The voice's place in ``role_order`` (its colour), or None for a narrator or an unknown voice."""
+        colors = self.role_colors() if colors is None else colors
+        return list(colors).index(role_id) if colors.get(role_id) is not None else None
 
     def set_speakers(self, role_ids):
         """Reassign the focused passage to existing cast members (two or more: simultaneous)."""
@@ -1677,7 +1698,7 @@ class ReviewApp:
         data: dict[str, Any] = metadata(self._effective_document(), self.info_segment_id)
         attribution = data["attribution"]
         delivery = data["delivery"]
-        speaker = ", ".join(data["speaker_labels"]) if data["speaker_labels"] else "Unassigned"
+        speaker = JOINER.join(data["speaker_labels"]) if data["speaker_labels"] else UNASSIGNED
         if self.info_segment_id in self.new_characters:
             speaker = (self.new_characters[self.info_segment_id]["name"]
                        + " (new character, added to the cast when you save)")
@@ -1811,12 +1832,12 @@ class ReviewApp:
             if row["speaker_labels"]:
                 for speaker_index, (label, role_index) in enumerate(zip(row["speaker_labels"], row["role_indices"])):
                     if speaker_index:
-                        screen.write(line, x, ", ", _selected(selected))
-                        x += 2
+                        screen.write(line, x, JOINER, _selected(selected))
+                        x += len(JOINER)
                     x = self._write_marked(screen, line, x, _flat(label), selected, role_index)
             else:
-                screen.write(line, x, "Unassigned", _selected(selected))
-                x += len("Unassigned")
+                screen.write(line, x, UNASSIGNED, _selected(selected))
+                x += len(UNASSIGNED)
             # A small mark on a passage whose words a person corrected (it lists the corrected words).
             self._write_marked(screen, line, x, "  " + ("✎ " if row.get("corrected") else "") + _flat(row["text"]),
                                selected)
@@ -1908,8 +1929,7 @@ class ReviewApp:
             suffix = "  " + _flat(reason) if reason else ""
             marker = "> " if index == self.speaker_index else "  "
             screen.write(line, 0, f"{marker}[{'x' if chosen else ' '}] {_flat(label)}{suffix}",
-                         _selected(index == self.speaker_index,
-                                   list(self.roles).index(role_id) if role_id in self.roles else None))
+                         _selected(index == self.speaker_index, self.role_slot(role_id)))
         self._footer(screen, "Space toggle group  Enter confirm/choose  Unresolved clears assignment  Esc cancel")
 
     def _draw_book(self, screen):
@@ -2119,7 +2139,8 @@ def run_review(directory, *, screen=None, player_command=None):
     import curses
 
     def wrapped(stdscr):
-        adapter = CursesScreen(curses, stdscr, palette(len(app.roles)))
+        # Room for characters staged later in the review (``role_order`` grows); colours cycle anyway.
+        adapter = CursesScreen(curses, stdscr, palette(len(app.role_order()) + 16))
         return _drive(app, adapter)
 
     return curses.wrapper(wrapped)

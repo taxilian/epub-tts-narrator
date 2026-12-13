@@ -20,7 +20,8 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.widgets import OptionList, Static
 from textual.widgets.option_list import Option
 
-from .speaker_tui import NewVoiceScreen, SpeakerScreen, paragraph_text, speaker_styles
+from .review_tui_model import role_styles
+from .speaker_tui import NewVoiceScreen, SpeakerScreen, paragraph_text, speaker_names, speaker_styles
 from .tui_widgets import BASE_CSS, ConfirmScreen, Dialog, TextEditScreen
 
 
@@ -80,7 +81,7 @@ class FindingsScreen(Dialog):
 
     def _options(self):
         review, options = self.review, []
-        styles = speaker_styles({"roles": [{"role_id": role["id"], "kind": role["kind"]} for role in review.roles]})
+        styles = role_styles(review.roles)
         for index, finding in enumerate(review.found):
             mark, style = MARKS[review.status(index)]
             label = Text()
@@ -178,15 +179,7 @@ class FindingsScreen(Dialog):
         self.query_one("#review-detail", Static).update(detail)
 
     def _voices(self, segment, styles):
-        role_ids, label = _speaker_names(segment, self.review)
-        text = Text()
-        if not role_ids:
-            text.append("unresolved", style="bold red")
-        for number, role_id in enumerate(role_ids):
-            if number:
-                text.append(" & ")
-            text.append(self.review.names[role_id], style="bold " + styles.get(role_id, ""))
-        return text
+        return speaker_names(_speaker_names(segment, self.review)[0], self.review.names, styles)
 
     def _refresh_list(self, advance=False):
         menu = self.query_one("#review-list", OptionList)

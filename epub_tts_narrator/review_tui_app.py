@@ -23,7 +23,7 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.widgets import DataTable, Footer, Header, Static
 
 from .review_tui import _KIND_BADGES, _flat
-from .review_tui_model import palette
+from .review_tui_model import role_styles
 from .tui_widgets import (
     BASE_CSS, CapturePrintMixin, ChoiceScreen, VimKeysMixin, ConfirmScreen, DetailScreen, KeysScreen, MessageLog,
     MultiChoiceScreen, Playback,
@@ -103,7 +103,6 @@ class ReviewTuiApp(VimKeysMixin, CapturePrintMixin, App):
         super().__init__()
         self.controller = controller
         self.book_title = title or controller.book()["title"]
-        self.role_colors = palette(len(controller.roles))
         self.messages = []
         self.playback = Playback(self, controller.player, report=self._log, changed=self._subtitle)
         self._started = time.monotonic()
@@ -226,16 +225,11 @@ class ReviewTuiApp(VimKeysMixin, CapturePrintMixin, App):
                 if controller.ignored_chapters and not controller.show_ignored else "No chapters with passages."))
         self.render_passages()
 
-    def _speakers(self, row):
-        if not row["speaker_labels"]:
-            return Text("Unassigned", style="bold red")
-        text = Text()
-        for index, (label, slot) in enumerate(zip(row["speaker_labels"], row["role_indices"])):
-            if index:
-                text.append(", ")
-            text.append_text(self._marked(_flat(label), f"bold color({self.role_colors[slot % len(self.role_colors)]})"
-                                          if self.role_colors else "bold"))
-        return text
+    def _speakers(self, row, styles):
+        """The passage's speakers as every review screen writes them (``speaker_tui.speaker_names``)."""
+        from .speaker_tui import speaker_names
+        names = dict(zip(row["role_ids"], (_flat(label) for label in row["speaker_labels"])))
+        return speaker_names(row["role_ids"], names, styles, piece=self._marked)
 
     def _marked(self, plain, style=""):
         """``plain`` with the active search's matches highlighted."""
@@ -252,6 +246,7 @@ class ReviewTuiApp(VimKeysMixin, CapturePrintMixin, App):
             self._passage_keys = []
             return
         rows = controller.passage_rows()
+        styles = role_styles(controller.role_order())
         cells = []
         for row in rows:
             badge = Text(_KIND_BADGES.get(row["kind"], "?"))
@@ -266,7 +261,7 @@ class ReviewTuiApp(VimKeysMixin, CapturePrintMixin, App):
             passage = _flat(row["text"])
             if len(passage) > PASSAGE_CHARACTERS:
                 passage = passage[:PASSAGE_CHARACTERS - 1] + "…"
-            cells.append((row["segment_id"], (badge, self._speakers(row),
+            cells.append((row["segment_id"], (badge, self._speakers(row, styles),
                                                self._marked(passage, "dim strike" if row.get("ignored") else ""))))
         self._passage_keys = sync_table(table, cells)
         chapter = next((row for row in controller.chapter_rows() if row["id"] == controller.chapter_index), None)

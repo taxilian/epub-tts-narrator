@@ -265,6 +265,9 @@ class ReviewTuiAppTests(unittest.IsolatedAsyncioTestCase):
             await pilot.press("up")
             await pilot.press("e")
             self.assertIn("new:Oren", [role["role_id"] for role in app.screen.view["roles"]])
+            # The staged character has the same colour in the passage list and on the speaker screen.
+            listed = app.query_one("#passages").get_row_at(1)[1]
+            self.assertIn(app.screen.voice_styles["new:Oren"], str(listed.spans[0].style))
             app.screen.dismiss({"action": "assign", "roles": ["new:Oren"]})
             await pilot.pause()
             self.assertEqual(self.controller.new_names(), ["Oren"])

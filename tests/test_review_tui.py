@@ -541,9 +541,9 @@ class ReviewAppTests(unittest.TestCase):
 
         narrator = next(row for row in screen.current if row["text"] == "Narrator")
         mara = next(row for row in screen.current if row["text"] == "Mara")
-        self.assertEqual(narrator["attributes"]["role"], 0)
+        # Narration reads plainly, as on the speaker screen; each character has its colour.
+        self.assertIsNone(narrator["attributes"]["role"])
         self.assertEqual(mara["attributes"]["role"], 1)
-        self.assertNotEqual(narrator["attributes"]["role"], mara["attributes"]["role"])
         self.assertTrue(any("D!" in row["text"] for row in screen.current))
         self.assertTrue(any(row["attributes"]["reverse"] for row in screen.current if row["y"] == 3))
 

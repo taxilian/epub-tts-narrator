@@ -71,6 +71,32 @@ def palette(n):
     return [_PALETTE[index % len(_PALETTE)] for index in range(n)]
 
 
+# How every review screen writes speakers (the passage list, the speaker screen's story and menu,
+# verify-attribution's findings, the curses view): one colour per character in the order ``role_colors``
+# is given, narrators in italics without a colour (narration reads plainly), several said together joined
+# by ``JOINER``, none at all ``UNASSIGNED``.
+NARRATION_STYLE = "italic"
+UNASSIGNED_STYLE = "bold red"
+UNASSIGNED = "Unassigned"
+JOINER = " & "
+
+
+def role_colors(roles):
+    """``{role_id: xterm colour index, or None for a narrator}`` for ``roles`` (dicts with ``id`` or
+    ``role_id`` and ``kind``) in the order that fixes their colours: the cast's, then earlier books'
+    characters, then new ones made in this review."""
+    roles = list(roles)
+    colors = palette(len(roles))
+    return {role.get("role_id", role.get("id")): None if role.get("kind") == "narration" else colors[index]
+            for index, role in enumerate(roles)}
+
+
+def role_styles(roles):
+    """Rich style text by role ID (``role_colors``): ``color(N)``, or ``NARRATION_STYLE`` for a narrator."""
+    return {role_id: NARRATION_STYLE if color is None else f"color({color})"
+            for role_id, color in role_colors(roles).items()}
+
+
 def _role_ids(segment):
     if not has_assigned_speakers(segment):
         return []
@@ -184,8 +210,9 @@ def passages(document, chapter_index):
             "text": build_spoken(segment)[0] if fixed else segment["text"],
             "corrected": fixed,
             "kind": segment["kind"],
-            "from_label": ", ".join(speaker_labels) if speaker_labels else "Unassigned",
+            "from_label": JOINER.join(speaker_labels) if speaker_labels else UNASSIGNED,
             "speaker_labels": speaker_labels,
+            "role_ids": role_ids,
             "role_index": slots[role_ids[0]] if role_ids else None,
             "role_indices": [slots[role_id] for role_id in role_ids],
             "review_required": _needs_review(segment),

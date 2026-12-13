@@ -21,21 +21,30 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.widgets import Button, Input, Label, OptionList, SelectionList, Static
 from textual.widgets.option_list import Option
 
+from .review_tui_model import JOINER, NARRATION_STYLE, UNASSIGNED, UNASSIGNED_STYLE, role_styles
 from .tui_widgets import BASE_CSS, Dialog
 
 
-NARRATION_STYLE = "italic"
-UNASSIGNED_STYLE = "bold red"
 TARGET_STYLE = "bold black on yellow"
 
 
 def speaker_styles(view):
-    """Rich styles by role ID: cast order through ``review_tui_model.palette``; narrators read plainly."""
-    from .review_tui_model import palette
-    roles = view["roles"]
-    colors = palette(len(roles))
-    return {role["role_id"]: (NARRATION_STYLE if role["kind"] == "narration" else f"color({colors[index]})")
-            for index, role in enumerate(roles)}
+    """Rich styles by role ID, as every review screen colours speakers (``review_tui_model.role_styles``)."""
+    return role_styles(view["roles"])
+
+
+def speaker_names(role_ids, names, styles, *, piece=None):
+    """Speakers as every review screen writes them: each name bold in its voice's style, several joined by
+    ``JOINER``, none ``UNASSIGNED``. ``piece(name, style)`` makes one name's text (a search's matches marked)."""
+    piece = piece or (lambda name, style: Text(name, style=style))
+    if not role_ids:
+        return piece(UNASSIGNED, UNASSIGNED_STYLE)
+    text = Text()
+    for number, role_id in enumerate(role_ids):
+        if number:
+            text.append(JOINER)
+        text.append_text(piece(names.get(role_id, role_id), ("bold " + styles.get(role_id, "")).strip()))
+    return text
 
 
 def paragraph_text(paragraph, view, styles):
@@ -61,7 +70,7 @@ def paragraph_text(paragraph, view, styles):
         text.append(lead)
         narration = len(speakers) == 1 and kinds.get(speakers[0]) == "narration"
         if speakers != previous and not narration:
-            name = " & ".join(names.get(role_id, role_id) for role_id in speakers) or "Unassigned"
+            name = JOINER.join(names.get(role_id, role_id) for role_id in speakers) or UNASSIGNED
             text.append(f"{name} ", style=f"{style} reverse" if style else "reverse")
             text.append(" ")
         previous = speakers

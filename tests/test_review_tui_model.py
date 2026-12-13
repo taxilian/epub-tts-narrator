@@ -169,7 +169,7 @@ class ReviewModelTests(unittest.TestCase):
 
         self.assertEqual([row["sequence"] for row in rows], [0, 1, 2])
         self.assertEqual(rows[0]["role_index"], 0)
-        self.assertEqual(rows[1]["from_label"], "Mara, Lena")
+        self.assertEqual(rows[1]["from_label"], "Mara & Lena")
         self.assertEqual(rows[1]["role_index"], 1)
         self.assertEqual(rows[1]["role_indices"], [1, 2])
         self.assertEqual(rows[1]["basis"], "user")
