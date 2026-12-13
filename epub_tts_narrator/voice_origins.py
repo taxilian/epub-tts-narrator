@@ -15,6 +15,8 @@ from __future__ import annotations
 
 from copy import deepcopy
 
+from .contracts import SPOKEN_KINDS as _SPOKEN
+
 # What made each kind of voice, in the words the cast screen shows.
 KINDS = {
     "narrator_read": "the narrator read found this character speaking here",
@@ -28,7 +30,6 @@ KINDS = {
 }
 QUOTE_LIMIT = 160
 MAX_REASON = 240
-_SPOKEN = {"dialogue", "thought", "letter"}
 
 
 def citation(text, block_id, start=0, end=None, *, limit=QUOTE_LIMIT):

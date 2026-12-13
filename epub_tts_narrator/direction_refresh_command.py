@@ -11,6 +11,7 @@ from .analysis_progress import analysis_cache_directory
 from .analysis_revision import publish, read_for_revision, related_directories, reserve_revision_scope
 from .attribution_verification import chapter_block_ids
 from .command_support import ask, chapter_ids as selected_chapters, model_options, run_cache, write_mode
+from .contracts import SPOKEN_KINDS
 from .direction_refresh import refresh_directions
 from .pipeline import CachedRequests
 
@@ -74,7 +75,7 @@ def run_direction_refresh(args, config, client_factory, progress):
         old = {segment["id"]: segment["delivery"]["direction"] for segment in document["segments"]}
         shown = 0
         for segment in revised["segments"]:
-            if shown >= EXAMPLES or segment["kind"] not in {"dialogue", "thought", "letter"}:
+            if shown >= EXAMPLES or segment["kind"] not in SPOKEN_KINDS:
                 continue
             if old.get(segment["id"]) != segment["delivery"]["direction"]:
                 print(f"  {segment['id']}: {old.get(segment['id']) or '(none)'} -> "

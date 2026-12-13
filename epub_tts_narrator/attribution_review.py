@@ -15,7 +15,7 @@ from threading import Event, Lock
 
 from .attribution_review_prompts import (LENSES, RECONSIDER_CHOICES, REVIEW_VERSION, SCAN, SCAN_WITH_NOTES, VOTE,
                                           VOTE_WITH_NOTES)
-from .contracts import has_assigned_speakers, readiness, validate_document
+from .contracts import SPOKEN_KINDS, has_assigned_speakers, readiness, validate_document
 from .inline_performance import project_segments
 from .performance import BRACKET_DIRECTION, apply_bracket_delivery
 from .pipeline import (
@@ -270,7 +270,7 @@ def _context_assignments(batch, originals, positions):
     rows = []
     for block_id in sorted(near, key=positions.__getitem__):
         for item in originals[block_id]:
-            if item["kind"] not in {"dialogue", "thought", "letter"}:
+            if item["kind"] not in SPOKEN_KINDS:
                 continue
             row = {"block_id": block_id, "start": item["start"], "end": item["end"], "kind": item["kind"],
                    "role_id": item["role_id"], "basis": item["attribution"]["basis"]}

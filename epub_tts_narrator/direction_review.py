@@ -47,7 +47,7 @@ def block_states(document):
 
 def unreviewed_blocks(document, *, everything=False):
     """Paragraphs with a spoken line not reviewed at this version since they last changed (all of them: a recheck)."""
-    from .direction_refresh import SPOKEN_KINDS
+    from .contracts import SPOKEN_KINDS
     record = document["provenance"].get("direction_checks")
     checked = (record.get("blocks", {}) if isinstance(record, dict) and record.get("version") == VERSION
                and not everything else {})

@@ -11,12 +11,12 @@ from collections import Counter
 import re
 
 from .attribution_performance import _edit_outcome
+from .contracts import SPOKEN_KINDS as _SPOKEN_KINDS
 
 
 _WORDS = re.compile(r"[^\W_]+(?:[’'][^\W_]+)*", re.UNICODE)
 _STRETCH = re.compile(r"([^\W\d_])\1{2,}", re.UNICODE)
 _ROMAN_NUMERAL = re.compile(r"[IVXLCDM]+")
-_SPOKEN_KINDS = {"dialogue", "thought", "letter"}
 _DIRECTION = "drawn-out delivery"
 _REASON = "Deterministic normalization of an elongated letter run."
 

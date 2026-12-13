@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import re
 
+from .contracts import SPOKEN_KINDS
 from .quote_spans import SPEECH_VERBS, dialogue_style, find_tag, quote_spans, spans_by_block
 
 _WORD = re.compile(r"[^\W_](?:[\w'’-]*[^\W_])?")
@@ -106,7 +107,7 @@ def italic_misreads(document, *, skip=lambda rows: False):
             role = roles.get(row.get("role_id"), {})
             if any(low < row["end"] and high > row["start"] for low, high in quotes):
                 continue
-            if row["kind"] in {"dialogue", "thought", "letter"} and (role.get("kind") == "dialogue"
+            if row["kind"] in SPOKEN_KINDS and (role.get("kind") == "dialogue"
                                                                      or "simultaneous_speakers" in row):
                 if split_span(block, row["start"], row["end"]) != [(row["start"], row["end"])] and any(
                         is_narration(text[low:high]) for low, high in _gaps(block, row["start"], row["end"])):

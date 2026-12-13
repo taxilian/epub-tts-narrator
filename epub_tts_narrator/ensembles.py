@@ -23,6 +23,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from .contracts import SPOKEN_KINDS
+
 MODES = ("single", "unison", "alternate", "pool", "staggered", "layered", "split")
 # Modes heard as several takes at once; the others speak one voice per line.
 LANE_MODES = frozenset({"unison", "staggered", "layered"})
@@ -230,7 +232,7 @@ def validate_segment(check, segment: dict[str, Any], path: str, voice_index: dic
     chosen = ensemble(lead)
     if voice_id not in group_voices and chosen is None:
         check.error(at, "applies only to a group's lines")
-    if segment.get("kind") not in {"dialogue", "thought", "letter"}:
+    if segment.get("kind") not in SPOKEN_KINDS:
         check.error(f"{at}", "applies only to spoken lines")
     if not any(key in value for key in ("mode", "members", "lanes", "slot")):
         check.error(at, "must set at least one of mode, members, lanes or slot")
@@ -364,7 +366,7 @@ def validate_murmurs(check, document: dict[str, Any]) -> None:
             check.choice(value["level"], set(MURMUR_LEVELS), f"{path}.level")
         line = value.get("from_line")
         if line is not None and (not isinstance(line, str) or line not in position
-                                 or segments[position[line]].get("kind") not in {"dialogue", "thought", "letter"}):
+                                 or segments[position[line]].get("kind") not in SPOKEN_KINDS):
             check.error(f"{path}.from_line", "must name a spoken segment")
         check.choice(value.get("basis"), set(LINE_BASES), f"{path}.basis")
         if value.get("basis") != "user" or "evidence" in value:

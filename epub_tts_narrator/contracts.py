@@ -16,6 +16,8 @@ from .speech_traits import validate_speech_traits
 FORMAT = "epub-audiobook-analysis"
 VERSION = 1
 SEGMENT_KINDS = {"narration", "dialogue", "thought", "letter", "heading", "other"}
+# Kinds a character says: speech, thought, and written text read aloud.
+SPOKEN_KINDS = frozenset({"dialogue", "thought", "letter"})
 ATTRIBUTION_BASES = {"explicit", "context", "unresolved", "user"}
 # A lasting change to a character's own voice is a derived voice; equipment heard
 # over an unchanged voice is an audio preset applied to accepted speech.
@@ -398,7 +400,7 @@ class _Validator:
                 performers = segment["simultaneous_speakers"]
                 if role_id is not None or voice_id is not None:
                     self.error(path, "simultaneous speakers require null primary role_id and voice_id")
-                if segment.get("kind") not in {"dialogue", "thought", "letter"}:
+                if segment.get("kind") not in SPOKEN_KINDS:
                     self.error(f"{path}.kind", "simultaneous speakers require dialogue, thought, or letter text")
                 if attribution.get("basis") not in {"explicit", "context", "user"}:
                     self.error(f"{path}.attribution.basis", "simultaneous speakers must be resolved, not alternative candidates")
