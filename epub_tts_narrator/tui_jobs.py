@@ -369,6 +369,14 @@ class JobQueue:
         return True
 
 
+def described(error):
+    """An error as a person reads it, on one safe line: its message, or its kind when the kind tells more."""
+    from .speaker_decisions import _display
+    text = " ".join(_display(error).split())
+    return text if isinstance(error, (ValueError, RuntimeError, OSError)) and text else (
+        f"{type(error).__name__}: {text}" if text else type(error).__name__)
+
+
 def _scope_values(value):
     if value is None:
         return ()

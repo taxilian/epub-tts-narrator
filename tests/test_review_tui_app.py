@@ -312,13 +312,41 @@ class ReviewTuiAppTests(unittest.IsolatedAsyncioTestCase):
         async with app.run_test(size=(150, 45)) as pilot:
             await self.open_mara(pilot)
             await pilot.press("p")
+            await self.wait_for(pilot, lambda: self.player.started)
             self.assertTrue(self.player.started[-1].endswith("attempt-002.wav"))
-            await self.wait_for(pilot, lambda: app.playing is None)
+            await self.wait_for(pilot, lambda: app.playback.playing is None)
             self.assertIn("Playback finished", self.logged())
             self.player.polls = 1000
-            await pilot.press("p", "space")
-            self.assertIsNone(app.playing)
+            await pilot.press("p")
+            await self.wait_for(pilot, lambda: len(self.player.started) == 2)
+            await pilot.press("space")
+            self.assertIsNone(app.playback.playing)
+            await self.wait_for(pilot, lambda: self.player.stopped)
             self.assertIn("Playback stopped", self.logged())
+
+    async def test_a_slow_playback_start_never_freezes_the_screen(self):
+        # Given a player whose start takes a while (a 2x copy made with FFmpeg by a player without a rate option).
+        import threading
+        app = self.make(rendered=True)
+        release = threading.Event()
+        self.addCleanup(release.set)
+        started = self.player.start
+
+        def slow_start(path):
+            release.wait(5)
+            started(path)
+        self.player.start = slow_start
+        async with app.run_test(size=(150, 45)) as pilot:
+            await self.open_mara(pilot)
+            # When the person plays the passage, the screen still answers keys while the take is prepared.
+            begun = time.monotonic()
+            await pilot.press("p", "question_mark")
+            self.assertLess(time.monotonic() - begun, 2)
+            from epub_tts_narrator.tui_widgets import KeysScreen
+            self.assertIsInstance(app.screen, KeysScreen)
+            self.assertEqual(self.player.started, [])
+            release.set()
+            await self.wait_for(pilot, lambda: self.player.started)
 
     async def test_o_opens_what_drama3_was_given_for_the_passage(self):
         from epub_tts_narrator.tui_widgets import DetailScreen
@@ -342,11 +370,14 @@ class ReviewTuiAppTests(unittest.IsolatedAsyncioTestCase):
             await self.open_mara(pilot)
             self.assertIn("> speed (1x)", app.sub_title)
             self.player.polls = 1000
-            await pilot.press("p", "greater_than_sign")
+            await pilot.press("p")
+            await self.wait_for(pilot, lambda: self.player.started)
+            await pilot.press("greater_than_sign")
+            await self.wait_for(pilot, lambda: restarts)
             self.assertEqual(restarts, ["2x"])  # The take playing starts again at 2x.
             self.assertIn("> speed (2x)", app.sub_title)
             self.assertIn("Playback speed is now 2x", self.logged())
-            self.assertIsNotNone(app.playing)
+            self.assertIsNotNone(app.playback.playing)
             await pilot.press("question_mark")
             self.assertIn("Speed", " ".join(description for _, description in app.screen.rows))
 

@@ -45,23 +45,38 @@ def label(player=None):
     return speed_of(player).label
 
 
-def toggle(player=None):
+def toggle(player=None, *, restart=True):
     """Switch between 1x and 2x; a player that is playing restarts its audio at the new speed.
 
-    Returns the new label. Restarting is cheap (the same file from its
-    start), so a person hears the change at once instead of at the next play.
+    Returns the new label. Restarting plays the same file from its start, so a
+    person hears the change at once instead of at the next play. With
+    ``restart=False`` the caller restarts it (``tui_widgets.Playback`` does so
+    on a worker: a player without its own rate option makes a 2x copy first).
     """
     speed = speed_of(player)
     speed.toggle()
-    restart = getattr(player, "restart", None)
-    if callable(restart):
-        restart()
+    again = getattr(player, "restart", None)
+    if restart and callable(again):
+        again()
     return speed.label
 
 
 def help_text(player=None):
     """The short help entry every screen and line menu shows: the key and the current speed."""
     return f"{KEY} speed ({label(player)})"
+
+
+# What every listening screen says about playback (the curses review and line menus included).
+FINISHED = "Playback finished"
+STOPPED = "Playback stopped"
+INTERRUPTED = "Playback interrupted"
+
+
+def failed(error, what=None):
+    """``Could not play take 2: …`` / ``Playback failed: …``, the error on one safe line."""
+    from ..tui_jobs import described
+    text = described(error)
+    return (f"Could not play {what}: " if what else "Playback failed: ") + text
 
 
 def toggled_notice(player=None):

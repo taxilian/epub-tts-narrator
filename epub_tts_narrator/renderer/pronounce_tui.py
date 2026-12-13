@@ -23,7 +23,7 @@ from textual.containers import Horizontal, Vertical
 from textual.widgets import Label, OptionList, SelectionList, Static
 from textual.widgets.option_list import Option
 
-from ..tui_widgets import BASE_CSS, Dialog, MessageLog, TextEditScreen, VimKeysMixin
+from ..tui_widgets import BASE_CSS, Dialog, MessageLog, Playback, TextEditScreen, VimKeysMixin
 from . import playback_speed
 
 
@@ -115,8 +115,11 @@ class PronounceApp(VimKeysMixin, App):
         self.answers = queue.Queue()
         self.stop_playback = threading.Event()
         self.state, self.waiting, self.result, self.raised = None, False, 0, None
-        self.player, self.help_base = None, ""
+        self.help_base = ""
         self.status_text = ""
+        # Words play on the tool's own worker (``play_here``); the speed key restarts what plays.
+        self.playback = Playback(self, None, report=lambda text, severity: self.log_line(text),
+                                 changed=self.show_help)
 
     def compose(self) -> ComposeResult:
         yield Static(Text(self.title_text), id="pron-heading")
@@ -171,19 +174,16 @@ class PronounceApp(VimKeysMixin, App):
     def _play(self, player, path):
         """Play until done or Space; True only when it played to the end."""
         self.stop_playback.clear()
-        self.player = player  # So the speed key can restart what plays.
         self.call_from_thread(self.set_status, self.PLAYING)
         try:
-            player.start(path)
-            while player.poll():
-                if self.stop_playback.is_set():
-                    player.stop()
-                    return False
-                time.sleep(0.05)
-            return True
+            return self.playback.play_here(path, "the word", player=player)
         finally:
-            player.stop()
             self.call_from_thread(self.set_status, "")
+
+    def _interrupt(self):
+        """Space (or, in the queue, any key): stop the word playing and end the pause after it."""
+        self.stop_playback.set()
+        self.playback.stop(quiet=True)
 
     # UI side -------------------------------------------------------------------
     def log_line(self, text):
@@ -221,16 +221,11 @@ class PronounceApp(VimKeysMixin, App):
         self.show_help()
 
     def show_help(self):
-        self.query_one("#pron-help", Static).update(Text(self.help_base + " · " + playback_speed.help_text(self.player)))
+        self.query_one("#pron-help", Static).update(Text(self.help_base + " · " + self.playback.help()))
 
     def action_speed(self):
         """Switch every playback between 1x and 2x; a word playing now starts again at the new speed."""
-        try:
-            playback_speed.toggle(self.player)
-        except (OSError, ValueError) as error:
-            self.log_line(f"Playback stopped: {error}")
-        self.log_line(playback_speed.toggled_notice(self.player))
-        self.show_help()
+        self.playback.toggle_speed()
 
     def _show_define(self, state):
         forms = ", ".join(f"{count} {form}" for form, count in state["forms"].items())
@@ -309,7 +304,7 @@ class PronounceApp(VimKeysMixin, App):
         return True
 
     def action_stop_audio(self):
-        self.stop_playback.set()
+        self._interrupt()
 
     def action_quit_word(self):
         self.request_quit()
@@ -317,7 +312,7 @@ class PronounceApp(VimKeysMixin, App):
     def request_quit(self):
         """Quit as ``q`` does; while a step runs (an audition being made or checked), wait for it with Quit now."""
         from epub_tts_narrator.tui_widgets import QuitWaitScreen
-        self.stop_playback.set()
+        self._interrupt()
         if self.waiting:
             self.answer("q")
             return
@@ -334,15 +329,11 @@ class PronounceApp(VimKeysMixin, App):
             self.answer("q")
         elif choice == "now":
             from epub_tts_narrator.tui_support import quit_now
-            quit_now(self, cleanup=[self.stop_playback.set, self._stop_player])
-
-    def _stop_player(self):
-        if self.player is not None:
-            self.player.stop()
+            quit_now(self, cleanup=[self.stop_playback.set, self.playback.stop_now])
 
     def on_unmount(self):
         # Closing the screen ends input, which the tool treats as quitting with its draft kept.
-        self.stop_playback.set()
+        self._interrupt()
         self.answers.put(_EOF)
 
 
@@ -486,7 +477,7 @@ class PronunciationQueueApp(PronounceApp):
         # While a word plays or in the pause after it, any key interrupts the walk.
         # The speed key only changes the speed (a word playing restarts at it), so listening goes on.
         if not self.waiting and len(self.screen_stack) == 1 and event.character != playback_speed.KEY:
-            self.stop_playback.set()
+            self._interrupt()
             event.stop()
             if event.key in {"q", "escape", "ctrl+q"}:
                 self.request_quit()

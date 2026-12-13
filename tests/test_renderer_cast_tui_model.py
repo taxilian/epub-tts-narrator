@@ -171,13 +171,11 @@ class ControllerTests(unittest.TestCase):
         return not job.active
 
     def test_play_uses_the_accepted_take_or_the_chosen_one(self):
-        self.controller.play(self.row("v-ava"))
-        self.controller.play(self.row("v-ava"), "c-ava-1")
-        self.assertEqual(self.player.started, ["/voices/c-ava-2.wav", "/voices/c-ava-1.wav"])
+        # What plays (the screen's tui_widgets.Playback plays it on a worker).
+        self.assertEqual([self.controller.sample(self.row("v-ava")), self.controller.sample(self.row("v-ava"), "c-ava-1")],
+                         ["/voices/c-ava-2.wav", "/voices/c-ava-1.wav"])
         with self.assertRaisesRegex(ValueError, "has no voice yet: press g"):
-            self.controller.play(self.row("v-ben"))
-        self.controller.stop()
-        self.assertIsNone(self.controller.playing)
+            self.controller.sample(self.row("v-ben"))
 
     def test_comparison_alternates_between_the_marked_take_and_another(self):
         ava = self.row("v-ava")

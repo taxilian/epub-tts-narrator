@@ -61,11 +61,12 @@ def _flat(value: str | BaseException) -> str:
 
 def playback_notice(outcome: bool | BaseException) -> str:
     """Map play_sample's completion result or supported failure to one safe notice."""
+    from .renderer import playback_speed
     if outcome is True:
-        return "Playback finished"
+        return playback_speed.FINISHED
     if outcome is False:
-        return "Playback interrupted"
-    return "Playback failed: " + _flat(outcome)
+        return playback_speed.INTERRUPTED
+    return playback_speed.failed(outcome)
 
 
 def format_take(row: TakeRow) -> str:

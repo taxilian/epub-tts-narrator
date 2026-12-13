@@ -860,6 +860,165 @@ def sync_table(table: DataTable, rows):
     return keys
 
 
+class Playback:
+    """Listening in a full-screen screen, the same on every screen that plays audio to a person.
+
+    ``host`` is the ``App`` or screen whose workers play; ``player`` an
+    ``audition.AudioPlayer`` (``start``/``poll``/``stop``/``restart`` and its
+    speed); ``report(text, severity)`` says what happened where that screen
+    says things (its log, its message line); ``changed()`` redraws whatever
+    shows the playing state (``status``) or the speed (``help``).
+
+    The player is only ever started, polled and restarted on a worker thread:
+    starting at 2x with a player that has no rate option makes an FFmpeg copy
+    first, which would freeze the screen. ``play`` starts one take (a newer
+    play replaces it), Space's ``stop`` ends it, ``toggle_speed`` switches
+    1x/2x and restarts what plays, and quitting calls ``stop_now``. A worker
+    that already blocks (``pronounce``'s tool) plays with ``play_here``.
+    """
+
+    POLL_SECONDS = 0.05
+
+    def __init__(self, host, player, *, report, changed=None):
+        self.host, self.player, self.report, self.changed = host, player, report, changed
+        self.playing = None  # what plays: its label
+        self.key = None  # the caller's own name for it (a voice and take), or None
+        self._lock = threading.Lock()
+        self._start_lock = threading.Lock()
+        self._token = 0
+        self._stopped = False
+        self._restart = False
+        self._app = None
+
+    def _application(self):
+        """The ``App`` (found on the UI thread the first time: a worker thread cannot look it up)."""
+        if self._app is None:
+            self._app = self.host if hasattr(self.host, "call_from_thread") else self.host.app
+        return self._app
+
+    def _changed(self):
+        if self.changed is not None:
+            self.changed()
+
+    def _next(self, *, stopped):
+        with self._lock:
+            self._token += 1
+            self._stopped, self._restart = stopped, False
+            return self._token
+
+    def _current(self, token):
+        with self._lock:
+            return token == self._token
+
+    def _from_worker(self, function, *args):
+        try:
+            self._application().call_from_thread(function, *args)
+        except RuntimeError:
+            pass  # The screen has closed: nothing is left to tell.
+
+    def _loop(self, token, source):
+        """Start ``source`` (a path, or a function returning one) and wait: True when it played to its end."""
+        with self._start_lock:  # One start at a time, so a replaced take never starts after its replacement.
+            if not self._current(token):
+                return False
+            path = source() if callable(source) else source
+            if not self._current(token):
+                return False
+            self.player.start(path)
+        while True:
+            with self._lock:
+                current, stopped = token == self._token, self._stopped
+                restart, self._restart = (self._restart and current), (self._restart and not current)
+            if not current or not getattr(self._application(), "is_running", True):
+                if stopped or current:  # stopped, or the app closed: nothing may go on playing
+                    self.player.stop()
+                return False
+            if restart:
+                again = getattr(self.player, "restart", None)
+                if callable(again):
+                    again()
+            if not self.player.poll():
+                return True
+            time.sleep(self.POLL_SECONDS)
+
+    def play(self, source, label, *, key=None):
+        """Play ``source`` (a path, or a function returning one, called on the worker) as ``label``."""
+        from .renderer import playback_speed
+        self._application()
+        token = self._next(stopped=False)
+        self.playing, self.key = label, key
+        self.report(f"Playing {label} (Space stops)", "info")
+        self._changed()
+
+        def work():
+            try:
+                done = self._loop(token, source)
+            except Exception as error:  # noqa: BLE001 - playback trouble is reported, never closes the screen
+                self._from_worker(self._ended, token, playback_speed.failed(error, label), "error")
+                return
+            if done:
+                self._from_worker(self._ended, token, playback_speed.FINISHED, "info")
+        self.host.run_worker(work, thread=True, group="playback")
+
+    def play_here(self, source, label, *, player=None):
+        """Play on this (worker) thread until the end (True) or a stop (False); errors are raised."""
+        if player is not None:
+            self.player = player
+        token = self._next(stopped=False)
+        self.playing, self.key = label, None
+        self._from_worker(self._changed)
+        try:
+            return self._loop(token, source)
+        finally:
+            if self._current(token):
+                self.playing = None
+                self._from_worker(self._changed)
+
+    def _ended(self, token, text, severity):
+        if not self._current(token):
+            return  # Stopped or replaced: that was said then.
+        self.playing = self.key = None
+        self.report(text, severity)
+        self._changed()
+
+    def stop(self, *, quiet=False):
+        """Stop what plays (Space); the worker stops the player, so this never waits."""
+        self._next(stopped=True)
+        if self.playing is None:
+            return
+        self.playing = self.key = None
+        if not quiet:
+            from .renderer import playback_speed
+            self.report(playback_speed.STOPPED, "info")
+        self._changed()
+
+    def stop_now(self):
+        """Stop at once, waiting for the player (quitting)."""
+        self.stop(quiet=True)
+        try:
+            if self.player is not None:
+                self.player.stop()
+        except (ValueError, OSError):
+            pass
+
+    def toggle_speed(self):
+        """``>``: switch every playback between 1x and 2x; a take playing starts again at the new speed."""
+        from .renderer import playback_speed
+        playback_speed.toggle(self.player, restart=False)
+        with self._lock:
+            self._restart = self.playing is not None
+        self.report(playback_speed.toggled_notice(self.player), "info")
+        self._changed()
+
+    def status(self):
+        """``playing take 2 (Space stops)`` while something plays, else ``""``."""
+        return f"playing {self.playing} (Space stops)" if self.playing is not None else ""
+
+    def help(self):
+        from .renderer import playback_speed
+        return playback_speed.help_text(self.player)
+
+
 def highlighted_key(table: DataTable):
     if not table.row_count:
         return None

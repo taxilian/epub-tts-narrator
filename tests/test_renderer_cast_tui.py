@@ -73,7 +73,7 @@ class CastAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIsInstance(self.app.screen, TextEditScreen, "an earlier book's voice is not edited here")
             await pilot.press("p")
             await self.settle(pilot)
-            self.assertEqual(self.controller.playing[0], "v-hal")
+            self.assertEqual(self.app.playback.key[0], "v-hal")
             await pilot.press("H")
             await self.settle(pilot)
             self.assertNotIn("v-gil", self.voice_keys())

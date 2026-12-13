@@ -8,6 +8,10 @@
   good (optionally teaching the recognizer); returns ``{"attempt", "learn"}``.
   Marking the used take bad retires it at once and calls ``on_retired`` so its
   chapter renders the passage again.
+* ``HistoryTakesScreen`` — takes around a passage blocked on a name.
+
+Both share ``_TakesDialog``: playback (``tui_widgets.Playback``), the
+good/bad/truncated marks and ``VERDICT_CELLS``.
 
 Import only after ``tui_support.wants_tui`` said yes.
 """
@@ -23,7 +27,7 @@ from textual.containers import Vertical, VerticalScroll
 from textual.widgets import DataTable, Label, OptionList, Static
 from textual.widgets.option_list import Option
 
-from .tui_widgets import BASE_CSS, ChoiceScreen, Dialog, highlighted_key, sync_table
+from .tui_widgets import BASE_CSS, ChoiceScreen, Dialog, Playback, highlighted_key, sync_table
 
 
 ACTIONS = {
@@ -112,14 +116,114 @@ def _seconds(value):
     return "" if value is None else f"{value:.1f}s"
 
 
-class TakesScreen(Dialog):
+# A person's verdict on a take, as every takes dialog shows it.
+VERDICT_CELLS = {"good": Text("good", style="green"), "bad": Text("bad", style="red"),
+                 "truncated": Text("truncated", style="yellow"), "redo": Text("set aside", style="magenta"), None: ""}
+
+MARK_HELP = ("g marks it good (wrongly rejected) · b marks it bad (a take in use renders again) · t marks it truncated "
+             "(right but cut short: the rest is generated after it) · c clears the mark")
+
+
+class _TakesDialog(Dialog):
+    """What every dialog listing takes shares: play/stop/speed, good/bad/truncated marks, messages, closing.
+
+    A subclass names its message and help lines (``MESSAGE``/``HELP``),
+    ``current()`` row, the ``TakeReview`` that judges a row (``_review_of``),
+    the row's name in messages (``_row_name``), what it plays (``_play_source``)
+    and how it shows a mark (``_marked``). Marks are saved on a worker; a bad
+    or truncated mark on the take in use retires it and calls
+    ``on_retired(self._retired_arg(row))`` (on that worker), whose message is shown.
+    """
+
+    MESSAGE = "takes-error"
+    HELP = "takes-help"
+    BINDINGS = [
+        Binding("escape", "close", "Close", priority=True),
+        Binding("space", "stop", "Stop"),
+        Binding("g", "mark('good')", "Good"),
+        Binding("b", "mark('bad')", "Bad"),
+        Binding("t", "mark('truncated')", "Truncated"),
+        Binding("c", "mark(None)", "Clear mark"),
+        Binding("greater_than_sign", "speed", "Speed", tooltip="Play at 2x or 1x (pitch unchanged), here and everywhere"),
+    ]
+
+    def __init__(self, player, *, on_retired=None):
+        super().__init__()
+        self.player, self.on_retired = player, on_retired
+        self.playback = Playback(self, player, report=lambda text, severity: self._error(text),
+                                 changed=self._show_help)
+
+    def _error(self, text):
+        self.query_one(f"#{self.MESSAGE}", Static).update(Text(text))
+
+    def _show_help(self):
+        if self.query(f"#{self.HELP}"):
+            self.query_one(f"#{self.HELP}", Static).update(self._help())
+
+    def _play(self, row, *, label=None, **options):
+        self.playback.play(self._play_source(row, **options), label or self._row_name(row))
+
+    def action_stop(self):
+        self.playback.stop()
+
+    def action_speed(self):
+        self.playback.toggle_speed()
+
+    def _markable(self, row):
+        return row is not None
+
+    def action_mark(self, verdict):
+        row = self.current()
+        if not self._markable(row):
+            return
+        if verdict == "good" and row.get("learnable"):
+            def chosen(value):
+                if value is not None:
+                    self._mark(row, "good", value == "learn")
+            self.app.push_screen(ChoiceScreen(
+                f"{self._row_name(row)} sounds right. Teach the recognizer how it heard these words too?",
+                [("learn", "Mark it good and teach the recognizer"), ("good", "Only mark it good")],
+                filterable=False), chosen)
+            return
+        self._mark(row, verdict, False)
+
+    def _mark(self, row, verdict, learn):
+        self.run_worker(lambda: self._save_mark(row, verdict, learn), thread=True, group="takes-mark")
+
+    def _save_mark(self, row, verdict, learn):
+        try:
+            outcome = self._review_of(row).mark(row["attempt"], verdict, learn=learn)
+        except (ValueError, OSError) as error:
+            self.app.call_from_thread(self._error, f"Could not save the mark: {error}")
+            return
+        learned = "; ".join(f"{expected} → {heard}" for expected, heard in outcome.get("learned") or [])
+        message = f"{self._row_name(row)}: " + (
+            f"marked {verdict}" if verdict else "mark cleared") + (f"; learned {learned}" if learned else "")
+        if outcome.get("retired"):
+            follow = self.on_retired(self._retired_arg(row)) if callable(self.on_retired) else None
+            message += "; it is no longer used. " + (follow or "The next render makes a new take of it.")
+        self.app.call_from_thread(self._error, message)
+        self.app.call_from_thread(self._marked, row, outcome)
+
+    def _retired_arg(self, row):
+        return row
+
+    def action_close(self):
+        self.playback.stop(quiet=True)
+        self.dismiss(None)
+
+    def on_unmount(self):
+        self.playback.stop(quiet=True)
+
+
+class TakesScreen(_TakesDialog):
     """Every take of one passage, to compare by ear, choose the one used, and judge verification.
 
     Dismisses with ``{"attempt", "learn"}`` when a person chooses a take to
-    use; marks (good/bad) are saved at once and the dialog stays open. A bad
-    mark on the used take retires it, and ``on_retired(attempt)`` (called on a
-    worker thread) arranges for the passage to render again and returns the
-    message to show.
+    use; marks (good/bad/truncated) are saved at once and the dialog stays
+    open. A bad mark on the used take retires it, and ``on_retired(attempt)``
+    (called on a worker thread) arranges for the passage to render again and
+    returns the message to show.
     """
 
     DEFAULT_CSS = BASE_CSS + """
@@ -130,27 +234,19 @@ class TakesScreen(Dialog):
     TakesScreen #takes-differs { margin-top: 1; }
     """
     BINDINGS = [
-        Binding("escape", "close", "Close", priority=True),
         Binding("enter,p", "play", "Play"),
-        Binding("space", "stop", "Stop"),
         Binding("u,a", "use", "Use this take"),
-        Binding("g", "mark('good')", "Good"),
-        Binding("b", "mark('bad')", "Bad"),
-        Binding("t", "mark('truncated')", "Truncated"),
-        Binding("c", "mark(None)", "Clear mark"),
         # Before the table's own paging: the table is short, the passage may not be.
         Binding("pageup", "scroll_pane('passage', -1)", "Scroll passage up", show=False, priority=True),
         Binding("pagedown", "scroll_pane('passage', 1)", "Scroll passage down", show=False, priority=True),
         Binding("shift+pageup", "scroll_pane('detail', -1)", "Scroll heard up", show=False, priority=True),
         Binding("shift+pagedown", "scroll_pane('detail', 1)", "Scroll heard down", show=False, priority=True),
-        Binding("greater_than_sign", "speed", "Speed", tooltip="Play at 2x or 1x (pitch unchanged), here and everywhere"),
     ]
 
     def __init__(self, title, review, player, *, highlight=None, on_retired=None):
-        super().__init__()
-        self.title_text, self.review, self.player = title, review, player
+        super().__init__(player, on_retired=on_retired)
+        self.title_text, self.review = title, review
         self.highlight = highlight
-        self.on_retired = on_retired
         self.rows = []
 
     # The name the failed-passage dialog first used for its handle.
@@ -186,15 +282,12 @@ class TakesScreen(Dialog):
             return
         expected = next((row["expected_text"] for row in self.rows if row["expected_text"]), "")
         self.query_one("#takes-expected", Static).update(Text("Passage: " + expected) if expected else "")
-        verdicts = {"good": Text("good", style="green"), "bad": Text("bad", style="red"),
-                    "truncated": Text("truncated", style="yellow"), "redo": Text("set aside", style="magenta"),
-                    None: ""}
         sync_table(table, [(str(row["attempt"]), (
             str(row["attempt"]), Text("●", style="bold green") if row["accepted"] else "",
             ("passed" if row["passed"] else "rejected")
             + (f" · finished take {row['finished_from']}" if row.get("finished_from") else ""),
             _seconds(row["duration_seconds"]),
-            ", ".join(row["reasons"]) or "—", verdicts.get(row.get("verdict"), ""),
+            ", ".join(row["reasons"]) or "—", VERDICT_CELLS.get(row.get("verdict"), ""),
             "yes" if row["eligible"] else f"no: {row['ineligible_reason']}")) for row in self.rows])
         if self.highlight is not None:
             keys = [str(row["attempt"]) for row in self.rows]
@@ -225,9 +318,6 @@ class TakesScreen(Dialog):
                 differs.append("Differs: " + line + "\n", style="yellow")
         self.query_one("#takes-differs", Static).update(differs)
 
-    def _error(self, text):
-        self.query_one("#takes-error", Static).update(Text(text))
-
     def on_data_table_row_highlighted(self, event):
         self._show_heard()
 
@@ -236,42 +326,32 @@ class TakesScreen(Dialog):
 
     def action_play(self):
         row = self.current()
-        if row is None:
-            return
-        self._error("")
-        self.run_worker(lambda: self._play(row["audio_path"]), thread=True, exclusive=True, group="takes-play")
+        if row is not None:
+            self._play(row)
 
-    def _play(self, path):
-        try:
-            self.player.start(path)
-        except (ValueError, OSError) as error:
-            self.app.call_from_thread(self._error, f"Could not play: {error}")
+    def _row_name(self, row):
+        return f"Take {row['attempt']}"
 
-    def action_stop(self):
-        try:
-            self.player.stop()
-        except (ValueError, OSError):
-            pass
+    def _play_source(self, row):
+        return row["audio_path"]
+
+    def _review_of(self, row):
+        return self.review
+
+    def _retired_arg(self, row):
+        return row["attempt"]
+
+    def _marked(self, row, outcome):
+        self.reload()
 
     def action_scroll_pane(self, pane, direction):
         view = self.query_one(f"#takes-{pane}", VerticalScroll)
         (view.scroll_page_down if direction > 0 else view.scroll_page_up)(animate=False)
 
     def _help(self):
-        from .renderer import playback_speed
         return Text("PgUp/PgDn scroll the passage, Shift+PgUp/PgDn what was heard · "
-                    "Enter/p plays · Space stops · u uses this take · g marks it good (wrongly rejected) · "
-                    "b marks it bad (the used take is then rendered again) · t marks it truncated "
-                    "(right but cut short: the rest is generated after it) · c clears the mark · "
-                    f"{playback_speed.help_text(self.player)} · Escape closes")
-
-    def action_speed(self):
-        from .renderer import playback_speed
-        try:
-            playback_speed.toggle(self.player)  # A playing take starts again at the new speed.
-        except (ValueError, OSError) as error:
-            self._error(f"Could not play: {error}")
-        self.query_one("#takes-help", Static).update(self._help())
+                    f"Enter/p plays · Space stops · u uses this take · {MARK_HELP} · "
+                    f"{self.playback.help()} · Escape closes")
 
     def action_use(self):
         row = self.current()
@@ -291,7 +371,7 @@ class TakesScreen(Dialog):
 
         def chosen(value):
             if value is not None:
-                self.action_stop()
+                self.playback.stop(quiet=True)
                 self.dismiss({"attempt": row["attempt"], "learn": value == "learn"})
         self.app.push_screen(ChoiceScreen(
             f"Use take {row['attempt']} for this passage? Its chapter is rebuilt from its verified clips with it.",
@@ -299,43 +379,6 @@ class TakesScreen(Dialog):
 
     # The failed-passage dialog's original key name.
     action_accept = action_use
-
-    def action_mark(self, verdict):
-        row = self.current()
-        if row is None:
-            return
-        if verdict == "good" and row["learnable"]:
-            def chosen(value):
-                if value is not None:
-                    self._mark(row, "good", value == "learn")
-            self.app.push_screen(ChoiceScreen(
-                f"Take {row['attempt']} sounds right. Teach the recognizer how it heard these words too?",
-                [("learn", "Mark it good and teach the recognizer"), ("good", "Only mark it good")],
-                filterable=False), chosen)
-            return
-        self._mark(row, verdict, False)
-
-    def _mark(self, row, verdict, learn):
-        self.run_worker(lambda: self._save_mark(row, verdict, learn), thread=True, group="takes-mark")
-
-    def _save_mark(self, row, verdict, learn):
-        try:
-            outcome = self.review.mark(row["attempt"], verdict, learn=learn)
-        except (ValueError, OSError) as error:
-            self.app.call_from_thread(self._error, f"Could not save the mark: {error}")
-            return
-        learned = "; ".join(f"{expected} → {heard}" for expected, heard in outcome["learned"])
-        message = f"Take {row['attempt']}: " + (
-            f"marked {verdict}" if verdict else "mark cleared") + (f"; learned {learned}" if learned else "")
-        if outcome.get("retired"):
-            follow = self.on_retired(row["attempt"]) if callable(self.on_retired) else None
-            message += "; it is no longer used. " + (follow or "The next render makes a new take of this passage.")
-        self.app.call_from_thread(self._error, message)
-        self.app.call_from_thread(self.reload)
-
-    def action_close(self):
-        self.action_stop()
-        self.dismiss(None)
 
 
 def _check_cell(word):
@@ -347,19 +390,21 @@ def _check_cell(word):
     return Text("said right", style="green") if word.get("ok") else Text("MISREAD", style="bold red")
 
 
-class HistoryTakesScreen(Dialog):
+class HistoryTakesScreen(_TakesDialog):
     """Takes around a passage blocked on a name (``renderer.history_review``): listen, judge, and act.
 
     ``mode`` is ``heard`` (what the passage heard as history), ``word`` (the
     voice's takes of the problem word) or ``stream`` (the voice's chain of
-    takes in the chapter). Rows load on a worker (``loader``). Good and bad
-    marks are saved at once; ``on_retired(row)`` (on a worker thread) arranges
-    for a retired take's chapter to render again and returns the message to
-    show. Dismisses with ``{"action": "avoid", "rows"}`` (the passage never
-    hears them again), ``{"action": "stream", "start"}`` (render the stream
-    again from that take) or ``None``.
+    takes in the chapter). Rows load on a worker (``loader``). Good, bad and
+    truncated marks are saved at once; ``on_retired(row)`` (on a worker
+    thread) arranges for a retired take's chapter to render again and returns
+    the message to show. Dismisses with ``{"action": "avoid", "rows"}`` (the
+    passage never hears them again), ``{"action": "stream", "start"}`` (render
+    the stream again from that take) or ``None``.
     """
 
+    MESSAGE = "history-error"
+    HELP = "history-help"
     DEFAULT_CSS = BASE_CSS + """
     HistoryTakesScreen .dialog { width: 95%; max-width: 220; height: 95%; max-height: 95%; }
     HistoryTakesScreen #history-intro { height: auto; max-height: 6; }
@@ -367,24 +412,18 @@ class HistoryTakesScreen(Dialog):
     HistoryTakesScreen #history-detail { height: auto; max-height: 8; margin-top: 1; }
     """
     BINDINGS = [
-        Binding("escape", "close", "Close", priority=True),
         Binding("enter,p", "play(False)", "Play"),
         Binding("f", "play(True)", "Play the whole take"),
-        Binding("space", "stop", "Stop"),
-        Binding("g", "mark('good')", "Good"),
-        Binding("b", "mark('bad')", "Bad"),
-        Binding("c", "mark(None)", "Clear mark"),
         Binding("a", "avoid(False)", "Not for this passage", show=False),
         Binding("A", "avoid(True)", "None of these for this passage", show=False),
         Binding("r", "stream_from", "Render again from here", show=False),
         Binding("h", "immediate", "Only this passage's history", show=False),
-        Binding("greater_than_sign", "speed", "Speed", tooltip="Play at 2x or 1x (pitch unchanged), here and everywhere"),
     ]
 
     def __init__(self, title, intro, history, loader, player, *, mode, on_retired=None):
-        super().__init__()
+        super().__init__(player, on_retired=on_retired)
         self.title_text, self.intro, self.history, self.loader = title, intro, history, loader
-        self.player, self.mode, self.on_retired = player, mode, on_retired
+        self.mode = mode
         self.rows = []
 
     def compose(self) -> ComposeResult:
@@ -422,12 +461,10 @@ class HistoryTakesScreen(Dialog):
 
     def _show(self, rows):
         self.rows = rows
-        marks = {"good": Text("good", style="green"), "bad": Text("bad", style="red"),
-                 "truncated": Text("truncated", style="yellow"), "redo": Text("set aside", style="magenta")}
         table = self.query_one("#history-table", DataTable)
         sync_table(table, [(str(index), (
             row["where"], row["relation"], (row["word"] or {}).get("heard") or "—", _check_cell(row["word"]),
-            "yes" if row["in_use"] else "no", marks.get(self._verdict(row), ""),
+            "yes" if row["in_use"] else "no", VERDICT_CELLS.get(self._verdict(row), ""),
             (row["text"][:70] + "…") if len(row["text"]) > 70 else row["text"])) for index, row in enumerate(rows)])
         self._error("" if rows else "No takes to show.")
         self._detail()
@@ -440,17 +477,12 @@ class HistoryTakesScreen(Dialog):
         row = self.current()
         self.query_one("#history-text", Static).update(Text(f"{row['where']}: {row['text']}") if row else "")
 
-    def _error(self, text):
-        self.query_one("#history-error", Static).update(Text(text))
-
     def _help(self):
-        from .renderer import playback_speed
         extra = {"heard": " · a: this passage never hears it again · A: none of these for this passage",
                  "stream": " · r: render the stream again from this take · h: change only this passage's history"
                  }.get(self.mode, "")
-        return Text("Enter/p plays (around the name) · f plays the whole take · Space stops · g good · b bad "
-                    "(a take in the book renders again) · c clears" + extra +
-                    f" · {playback_speed.help_text(self.player)} · Escape closes")
+        return Text(f"Enter/p plays (around the name) · f plays the whole take · Space stops · {MARK_HELP}" + extra +
+                    f" · {self.playback.help()} · Escape closes")
 
     def on_data_table_row_highlighted(self, event):
         self._detail()
@@ -462,69 +494,41 @@ class HistoryTakesScreen(Dialog):
         row = self.current()
         if row is None or not row.get("audio_path"):
             return
-        self._error("")
-        self.run_worker(lambda: self._play(row, whole), thread=True, exclusive=True, group="history-play")
+        self._play(row, whole=whole, label=row["where"] + ("" if whole else " (around the name)"))
 
-    def _play(self, row, whole):
-        try:
-            path = row["audio_path"] if whole else self.history.excerpt(row)
-            self.player.start(path)
-        except Exception as error:  # an excerpt or player failure is shown, never fatal
-            self.app.call_from_thread(self._error, f"Could not play: {error}")
+    def _row_name(self, row):
+        return row["where"]
 
-    def action_stop(self):
-        try:
-            self.player.stop()
-        except (ValueError, OSError):
-            pass
+    def _play_source(self, row, whole=False):
+        # The excerpt around the name is cut on the worker, like every start.
+        return row["audio_path"] if whole else (lambda: self.history.excerpt(row))
 
-    def action_speed(self):
-        from .renderer import playback_speed
-        try:
-            playback_speed.toggle(self.player)
-        except (ValueError, OSError) as error:
-            self._error(f"Could not play: {error}")
-        self.query_one("#history-help", Static).update(self._help())
+    def _markable(self, row):
+        return row is not None and type(row.get("attempt")) is int
 
-    def action_mark(self, verdict):
-        row = self.current()
-        if row is None or type(row.get("attempt")) is not int:
-            return
-        self.run_worker(lambda: self._save_mark(row, verdict), thread=True, group="history-mark")
+    def _review_of(self, row):
+        return self.history.review_of(row)
 
-    def _save_mark(self, row, verdict):
-        try:
-            outcome = self.history.review_of(row).mark(row["attempt"], verdict)
-        except (ValueError, OSError) as error:
-            self.app.call_from_thread(self._error, f"Could not save the mark: {error}")
-            return
-        message = f"{row['where']}: " + (f"marked {verdict}" if verdict else "mark cleared")
+    def _marked(self, row, outcome):
         if outcome.get("retired"):
-            follow = self.on_retired(row) if callable(self.on_retired) else None
-            message += "; it is no longer used. " + (follow or "The next render makes a new take of it.")
             row["in_use"] = False
-        self.app.call_from_thread(self._error, message)
-        self.app.call_from_thread(self._show, self.rows)
+        self._show(self.rows)
 
     def action_avoid(self, every):
         if self.mode != "heard":
             return
         rows = list(self.rows) if every else [row for row in [self.current()] if row is not None]
         if rows:
-            self.action_stop()
+            self.playback.stop(quiet=True)
             self.dismiss({"action": "avoid", "rows": rows})
 
     def action_stream_from(self):
         row = self.current()
         if self.mode == "stream" and row is not None:
-            self.action_stop()
+            self.playback.stop(quiet=True)
             self.dismiss({"action": "stream", "start": row})
 
     def action_immediate(self):
         if self.mode == "stream":
-            self.action_stop()
+            self.playback.stop(quiet=True)
             self.dismiss({"action": "immediate"})
-
-    def action_close(self):
-        self.action_stop()
-        self.dismiss(None)

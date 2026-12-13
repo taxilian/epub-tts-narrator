@@ -26,7 +26,7 @@ from .review_tui import _KIND_BADGES, _flat
 from .review_tui_model import palette
 from .tui_widgets import (
     BASE_CSS, CapturePrintMixin, ChoiceScreen, VimKeysMixin, ConfirmScreen, DetailScreen, KeysScreen, MessageLog,
-    MultiChoiceScreen,
+    MultiChoiceScreen, Playback,
     TextEditScreen, highlighted_key, sync_table,
 )
 
@@ -105,7 +105,7 @@ class ReviewTuiApp(VimKeysMixin, CapturePrintMixin, App):
         self.book_title = title or controller.book()["title"]
         self.role_colors = palette(len(controller.roles))
         self.messages = []
-        self.playing = None
+        self.playback = Playback(self, controller.player, report=self._log, changed=self._subtitle)
         self._started = time.monotonic()
         self._said = ""
         self._chapter_keys = []
@@ -138,7 +138,6 @@ class ReviewTuiApp(VimKeysMixin, CapturePrintMixin, App):
         self._say()  # A notice from loading (an unreadable ignore file).
         self.render_chapters()
         chapters.focus()
-        self.set_interval(0.3, self._poll_playback)
         if self.controller.stale_lines:
             self.controller.view = "toc"  # The curses view's own question; asked here as a dialog.
             self._ask_drop_stale_lines()
@@ -185,10 +184,9 @@ class ReviewTuiApp(VimKeysMixin, CapturePrintMixin, App):
             parts.append(f"only {_flat(self.controller.voice_name(self.controller.voice_filter))}'s lines · w shows all")
         if self.controller.search_query:
             parts.append(f"search “{_flat(self.controller.search_query)}” · n/N")
-        if self.playing is not None:
-            parts.append("playing (space stops)")
-        from .renderer import playback_speed
-        parts.append(playback_speed.help_text(self.controller.player))
+        if self.playback.status():
+            parts.append(self.playback.status())
+        parts.append(self.playback.help())
         self.sub_title = " · ".join(parts)
 
     def render_chapters(self):
@@ -544,7 +542,7 @@ class ReviewTuiApp(VimKeysMixin, CapturePrintMixin, App):
                 self.exit()
             elif choice == "now":
                 from .tui_support import quit_now
-                quit_now(self, cleanup=[self.action_stop])
+                quit_now(self, cleanup=[self.playback.stop_now])
         self.push_screen(QuitWaitScreen(
             self._busy_work, waiting="Quitting when this finishes:",
             consequence="Quit now ends at once: a save in progress may not finish, so its edits may need saving "
@@ -751,55 +749,13 @@ class ReviewTuiApp(VimKeysMixin, CapturePrintMixin, App):
         if not row.get("audio_path"):
             self._log(f"Take {row.get('attempt', '?')} has no playable audio file.", "warning")
             return
-        self._start(row["audio_path"], f"Playing take {row.get('attempt', '?')} (space stops)")
-
-    def _start(self, path, message):
-        self.action_stop(quiet=True)
-        try:
-            self.controller.player.start(str(path))
-        except (ValueError, OSError) as error:
-            self._log("Playback failed: " + _flat(error), "error")
-            return
-        self.playing = path
-        self._log(message)
-        self._subtitle()
+        self.playback.play(row["audio_path"], f"take {row.get('attempt', '?')}")
 
     def action_stop(self, quiet=False):
-        if self.playing is None:
-            return
-        try:
-            self.controller.player.stop()
-        except (ValueError, OSError):
-            pass
-        self.playing = None
-        if not quiet:
-            self._log("Playback stopped")
-        self._subtitle()
+        self.playback.stop(quiet=quiet)
 
     def action_speed(self):
-        from .renderer import playback_speed
-        try:
-            playback_speed.toggle(self.controller.player)  # A playing take starts again at the new speed.
-        except (ValueError, OSError) as error:
-            self.playing = None
-            self._log("Playback failed: " + _flat(error), "error")
-        self._log(playback_speed.toggled_notice(self.controller.player))
-        self._subtitle()
-
-    def _poll_playback(self):
-        if self.playing is None:
-            return
-        try:
-            still = self.controller.player.poll()
-        except (ValueError, OSError) as error:
-            self.playing = None
-            self._log("Playback failed: " + _flat(error), "error")
-            self._subtitle()
-            return
-        if not still:
-            self.playing = None
-            self._log("Playback finished")
-            self._subtitle()
+        self.playback.toggle_speed()
 
     def action_sent(self):
         if self._passage() is None:

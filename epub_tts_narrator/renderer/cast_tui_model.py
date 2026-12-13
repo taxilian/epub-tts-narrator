@@ -476,7 +476,6 @@ class CastController:
         # from ``rows`` so counts, bulk generation and choosers see only the voices this book uses.
         self.show_all = False
         self._unused = []
-        self.playing = None
         self.compare = None  # (voice_id, candidate_id) marked for A/B
         self.reopen = False  # a character merge changed the cast: the screen reopens on the saved book
         self.voice_changes = 0  # finished jobs that changed a voice: an unedited accent plan is read again
@@ -570,32 +569,6 @@ class CastController:
                 raise ValueError(f"{label(row)} has no voice yet: press g to generate it")
             raise ValueError(f"{label(row)} has no accepted take yet: Tab to its takes to play or accept one")
         return row["selected"]["reference_audio"]
-
-    def play(self, row, candidate_id=None):
-        """Start playback (blocking while a playback copy is prepared); stop with ``stop``."""
-        path = self.sample(row, candidate_id)
-        self.player.start(path)
-        self.playing = (row["voice_id"], candidate_id)
-        self.log(f"Playing {label(row)}" + (f" take {candidate_id}" if candidate_id else ""))
-        return path
-
-    def poll_playback(self):
-        if self.playing is None:
-            return False
-        try:
-            running = self.player.poll()
-        except (OSError, ValueError) as error:
-            self.playing = None
-            self.log(f"Playback stopped: {error}", "error")
-            return False
-        if not running:
-            self.playing = None
-        return running
-
-    def stop(self):
-        if self.playing is not None:
-            self.player.stop()
-            self.playing = None
 
     def mark_compare(self, row, candidate_id):
         self.compare = (row["voice_id"], candidate_id)
@@ -1192,13 +1165,13 @@ class CastController:
         from .ensemble_command import plan_decline
         return plan_decline(self.session.bundle, row["voice_id"])
 
-    def hear_ensemble(self, row, *, murmur=False):
-        """Make and play a preview of the group's voices together (or its murmur), as a job."""
+    def hear_ensemble(self, row, *, play, murmur=False):
+        """Make a preview of the group's voices together (or its murmur) as a job; then ``play(path, label, key)``
+        (the screen's ``tui_widgets.Playback``)."""
         def run():
             path = self.session.hear_ensemble(row["voice_id"], murmur=murmur)
-            self.player.start(path)
-            self.playing = (row["voice_id"], "murmur" if murmur else "ensemble")
-            self.log(f"Playing {label(row)}'s " + ("murmur" if murmur else "voices together"))
+            play(path, f"{label(row)}'s " + ("murmur" if murmur else "voices together"),
+                 (row["voice_id"], "murmur" if murmur else "ensemble"))
         return self.jobs.submit(f"Hear {label(row)}'s " + ("murmur" if murmur else "voices"), run,
                                 scope={"voice": [row["voice_id"]]})
 
@@ -1412,7 +1385,6 @@ class CastController:
     def close(self):
         self._warming_stopped.set()
         self.jobs.close()
-        self.stop()
 
     def _job_changed(self, job):
         if job.state == RUNNING:

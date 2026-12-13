@@ -16,11 +16,11 @@ from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.widgets import DataTable, Footer, Header, Input, Label, SelectionList, Static
 
+from epub_tts_narrator.tui_jobs import described as _described
 from epub_tts_narrator.tui_widgets import (
-    BASE_CSS, CapturePrintMixin, ChoiceScreen, MultiChoiceScreen, VimKeysMixin, ConfirmScreen, DetailScreen, Dialog, JobsTable, KeysScreen, MessageLog, TextEditScreen, highlighted_key, sync_table,
+    BASE_CSS, CapturePrintMixin, ChoiceScreen, MultiChoiceScreen, VimKeysMixin, ConfirmScreen, DetailScreen, Dialog, JobsTable, KeysScreen, MessageLog, Playback, TextEditScreen, highlighted_key, sync_table,
 )
 
-from . import playback_speed
 from .cast_tui_model import (DESIGNERS, FIELDS, SHARED_MARK, STATUS_FILTERS, CastController, candidate_rows, label,
                              next_status_filter, share_note)
 
@@ -115,11 +115,6 @@ REVISE_SCOPES = (("this", "This voice"), ("chosen", "Voices I choose… (revised
                  ("untaken", "Every voice without an accepted take"), ("all", "Every voice"))
 
 
-def _described(error):
-    """An error as a person reads it: its message, or its kind when it has none."""
-    text = str(error).strip()
-    return text if isinstance(error, (ValueError, RuntimeError, OSError)) and text else (
-        f"{type(error).__name__}: {text}" if text else type(error).__name__)
 
 
 MIN_COLUMN = 8  # a cut column never gets narrower than this
@@ -236,6 +231,7 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
         self.book_title = title
         self.run_startup = startup
         self._ui_thread = None
+        self.playback = Playback(self, controller.player, report=controller.log, changed=self.render_all)
         self._started = time.monotonic()
         self._voice_widths = None
         self._fitted_width = None
@@ -326,9 +322,7 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
         if self.controller.reopen and self.controller.jobs.running() is None:
             self.exit()
             return
-        if self.controller.playing is not None and not self.controller.poll_playback():
-            self.render_all()
-        elif self.controller.jobs.running() is not None:
+        if self.controller.jobs.running() is not None:
             self.query_one("#jobs", JobsTable).show(self.controller.jobs.jobs())
 
     def render_all(self):
@@ -346,9 +340,9 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
             summary += " · sorted by status"
         if controller.show_all:
             summary += " · all voices of the series (H hides those without lines here)"
-        if controller.playing is not None:
-            summary += " · playing (space stops)"
-        summary += " · " + playback_speed.help_text(controller.player)
+        if self.playback.status():
+            summary += " · " + self.playback.status()
+        summary += " · " + self.playback.help()
         self.sub_title = summary
         # A group's voices are listed under it, indented (sorted by status, each stands alone).
         indent = "" if controller.filter.by_status else "  └ "
@@ -508,29 +502,22 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
         row = self._require_row(read_only=True)
         if row is None:
             return
-        take = self.current_take()
-        self.run_worker(lambda: self._play(row, take), thread=True, exclusive=True, group="play")
+        self._play(row, self.current_take())
 
     def _play(self, row, take):
-        try:
-            self.controller.play(row, take)
-        except Exception as error:  # noqa: BLE001 - playback trouble is reported, never closes the screen
-            text = _described(error)
-            self.call_from_thread(self.controller.log, f"Could not play: {text}", "error")
-            self.call_from_thread(self.notify, text, severity="warning")
-        self.call_from_thread(self.render_all)
+        """Play a take (or the accepted take); its playback copy is prepared on the worker, never here."""
+        self.playback.play(lambda: self.controller.sample(row, take), label(row) + (f" take {take}" if take else ""),
+                           key=(row["voice_id"], take))
+
+    def _play_made(self, path, what, key):
+        """From a job that made audio (a group's preview): play it."""
+        self.call_from_thread(lambda: self.playback.play(path, what, key=key))
 
     def action_stop(self):
-        self.controller.stop()
-        self.render_all()
+        self.playback.stop()
 
     def action_speed(self):
-        try:
-            playback_speed.toggle(self.controller.player)  # A playing take starts again at the new speed.
-        except (OSError, ValueError) as error:
-            self.controller.log(f"Could not play: {_described(error)}", "error")
-        self.controller.log(playback_speed.toggled_notice(self.controller.player))
-        self.render_all()
+        self.playback.toggle_speed()
 
     def action_mark(self):
         row, take = self.current_row(), self.current_take()
@@ -549,9 +536,8 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
         if partner is None:
             self.notify("Mark another take of this voice with m first", severity="warning")
             return
-        playing = self.controller.playing
-        other = partner if playing == (row["voice_id"], take) else take
-        self.run_worker(lambda: self._play(row, other), thread=True, exclusive=True, group="play")
+        other = partner if self.playback.key == (row["voice_id"], take) else take
+        self._play(row, other)
 
     def action_generate(self):
         row = self._require_row()
@@ -911,7 +897,7 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
 
         def started(choice):
             if choice in {"hear", "murmur"}:
-                self._attempt(lambda: self.controller.hear_ensemble(row, murmur=choice == "murmur"))
+                self._attempt(lambda: self.controller.hear_ensemble(row, murmur=choice == "murmur", play=self._play_made))
                 return
             if choice is None or self._refused("ensemble"):
                 return
@@ -1340,7 +1326,7 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
     def _quit_now(self):
         from epub_tts_narrator.tui_support import quit_now
         accents = self._accents["controller"] if isinstance(self._accents, dict) else None
-        quit_now(self, cleanup=[self.controller.jobs.cancel_queued, self.controller.stop,
+        quit_now(self, cleanup=[self.controller.jobs.cancel_queued, self.playback.stop_now,
                                 *([accents.close] if accents is not None else [])])
 
 
