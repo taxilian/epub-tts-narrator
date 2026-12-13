@@ -18,11 +18,12 @@ from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
-from textual.widgets import Button, Input, Label, OptionList, SelectionList, Static
+from textual.widgets import Button, Input, Label, OptionList, Static
 from textual.widgets.option_list import Option
 
 from .review_tui_model import JOINER, NARRATION_STYLE, UNASSIGNED, UNASSIGNED_STYLE, role_styles
-from .tui_widgets import BASE_CSS, Dialog
+from .tui_support import matches
+from .tui_widgets import BASE_CSS, Dialog, FilterBox, MultiChoiceScreen, first_enabled
 
 
 TARGET_STYLE = "bold black on yellow"
@@ -111,91 +112,23 @@ class NewVoiceScreen(Dialog):
         self.dismiss(None)
 
 
-class TogetherScreen(Dialog):
-    """Several characters saying the same words at once; / filters, Space marks, Enter confirms.
+class TogetherScreen(MultiChoiceScreen):
+    """Several characters saying the same words at once: the shared marking dialog, two or more.
 
     Voices heard most recently before the passage come first (``since``); marks
     are kept while the filter hides a voice.
     """
 
-    DEFAULT_CSS = BASE_CSS + """
-    TogetherScreen .dialog { width: 70%; height: 80%; }
-    TogetherScreen #together-filter { margin-bottom: 1; }
-    TogetherScreen SelectionList { height: 1fr; }
-    TogetherScreen #together-marked { color: $text-muted; height: auto; }
-    """
-    BINDINGS = [Binding("escape", "cancel", "Back", priority=True), Binding("enter", "confirm", "Confirm", priority=True),
-                Binding("slash", "filter", "Filter speakers")]
-
     def __init__(self, view):
-        super().__init__()
-        self.view = view
-        self.marked = []  # role IDs in the order marked, kept while hidden by the filter
-        self.speakers = sorted((role for role in view["roles"] if role["kind"] == "dialogue"),
-                               key=lambda role: (role.get("since") is None, role.get("since") or 0))
-        self._rebuilding = False
+        speakers = sorted((role for role in view["roles"] if role["kind"] == "dialogue"),
+                          key=lambda role: (role.get("since") is None, role.get("since") or 0))
+        super().__init__("Who says these words together?", [(role["role_id"], role["label"]) for role in speakers],
+                         minimum=2, too_few="Mark at least two speakers, or go back and choose one.",
+                         help_text="Type to filter · Space marks a speaker · Enter confirms two or more · "
+                                   "Escape goes back")
 
-    def compose(self) -> ComposeResult:
-        with Vertical(classes="dialog"):
-            yield Label("Who says these words together?", classes="dialog-title")
-            yield Input(placeholder="/ to filter speakers", id="together-filter")
-            yield SelectionList(*self._selections(""), id="together")
-            yield Static("", id="together-marked")
-            yield Static(Text("/ filter · ↓ back to the list · Space marks a speaker · Enter confirms two or more · "
-                              "Escape goes back"), classes="dialog-help")
-
-    def _selections(self, text):
-        words = text.casefold().split()
-        return [(role["label"], role["role_id"], role["role_id"] in self.marked) for role in self.speakers
-                if all(word in role["label"].casefold() for word in words)]
-
-    def on_mount(self):
-        self.query_one("#together", SelectionList).focus()
-
-    def action_filter(self):
-        self.query_one("#together-filter", Input).focus()
-
-    def on_input_changed(self, event):
-        if event.input.id != "together-filter":
-            return
-        listing = self.query_one("#together", SelectionList)
-        self._rebuilding = True
-        listing.clear_options()
-        listing.add_options(self._selections(event.value))
-        self._rebuilding = False
-        if listing.option_count:
-            listing.highlighted = 0  # Down then Space marks the first match
-
-    def on_key(self, event):
-        # Down from the filter box goes back to the list, where Space marks.
-        if isinstance(self.focused, Input) and event.key == "down":
-            event.stop()
-            self.query_one("#together", SelectionList).focus()
-
-    def check_action(self, action, parameters):
-        return not (action == "filter" and isinstance(self.focused, Input))
-
-    def on_selection_list_selected_changed(self, event):
-        if self._rebuilding:
-            return
-        listing = event.selection_list
-        shown = {listing.get_option_at_index(index).value for index in range(listing.option_count)}
-        selected = set(listing.selected)
-        self.marked = [role for role in self.marked if role not in shown or role in selected]
-        self.marked += [role for role in listing.selected if role not in self.marked]
-        labels = {role["role_id"]: role["label"] for role in self.speakers}
-        self.query_one("#together-marked", Static).update(
-            Text("Marked: " + ", ".join(labels[role] for role in self.marked)) if self.marked else "")
-
-    def action_confirm(self):
-        chosen = list(self.marked)
-        if len(chosen) >= 2:
-            self.dismiss({"action": "assign", "roles": chosen})
-        else:
-            self.notify("Mark at least two speakers, or go back and choose one.", severity="warning")
-
-    def action_cancel(self):
-        self.dismiss(None)
+    def finish(self, values):
+        self.dismiss({"action": "assign", "roles": values})
 
 
 ACTIONS = {"more": "Show more of the story around it", "together": "Several speak these words together…",
@@ -256,7 +189,7 @@ class SpeakerScreen(Dialog):
                         yield Static(paragraph_text(paragraph, view, self.voice_styles),
                                      id="speaker-target" if index == view["target"] else None)
                 with Vertical(id="speaker-side"):
-                    yield Input(placeholder="/ to filter voices", id="speaker-filter")
+                    yield FilterBox(placeholder="/ to filter voices", id="speaker-filter", target="#speaker-menu")
                     yield OptionList(*self._options(""), id="speaker-menu")
                     yield Static(Text(view.get("error") or ""), id="speaker-error")
             keys = {"more": "M more context", "together": "T together", "new": "N new character", "skip": "S skip",
@@ -273,18 +206,18 @@ class SpeakerScreen(Dialog):
 
     def _options(self, text):
         """Menu entries: likely speakers (numbered), groups heard earlier, every voice, then the other choices."""
-        words = text.casefold().split()
+        words = text.split()
 
-        def matches(label):
-            return all(word in label.casefold() for word in words)
+        def fits(label):
+            return matches(text, label)
 
         options, suggested = [], set()
-        likely = [row for row in self.view["suggestions"] if matches(row["label"])]
+        likely = [row for row in self.view["suggestions"] if fits(row["label"])]
         if likely and not words:
             options.append(Option(Text("Likely speakers", style="bold"), disabled=True))
         for number, row in enumerate(self.view["suggestions"], 1):
             suggested.add(row["role_id"])
-            if not matches(row["label"]):
+            if not fits(row["label"]):
                 continue
             label = Text(f"{number}. ")
             label.append_text(self._voice_label(row["role_id"], row["label"]))
@@ -295,7 +228,7 @@ class SpeakerScreen(Dialog):
             options.append(Option(label, id=f"role:{row['role_id']}"))
         # Groups heard together earlier in the chapter, nearest first: one choice assigns them all.
         groups = [(index, group) for index, group in enumerate(self.view.get("groups") or [])
-                  if matches(group["label"])]
+                  if fits(group["label"])]
         if groups and not words:
             options.append(Option(Text("Heard together earlier in this chapter", style="bold"), disabled=True))
         for index, group in groups:
@@ -310,7 +243,7 @@ class SpeakerScreen(Dialog):
             options.append(Option(label, id=f"group:{index}"))
         # Every other voice, the ones heard most recently before the passage first (``since``).
         others = sorted((role for role in self.view["roles"] if role["role_id"] not in suggested
-                         and matches(role["label"])),
+                         and fits(role["label"])),
                         key=lambda role: (role.get("since") is None, role.get("since") or 0))
         if others and not words:
             options.append(Option(Text("All voices, most recently heard first", style="bold"), disabled=True))
@@ -347,8 +280,7 @@ class SpeakerScreen(Dialog):
         self.call_after_refresh(self.action_center)
         menu = self.query_one("#speaker-menu", OptionList)
         menu.focus()
-        first = next((index for index in range(menu.option_count)
-                      if not menu.get_option_at_index(index).disabled), None)
+        first = first_enabled(menu)
         if first is not None:
             menu.highlighted = first
 
@@ -369,8 +301,7 @@ class SpeakerScreen(Dialog):
         menu = self.query_one("#speaker-menu", OptionList)
         menu.clear_options()
         menu.add_options(self._options(event.value))
-        first = next((index for index in range(menu.option_count)
-                      if not menu.get_option_at_index(index).disabled), None)
+        first = first_enabled(menu)
         if first is not None:
             menu.highlighted = first
 
@@ -380,13 +311,6 @@ class SpeakerScreen(Dialog):
             self._choose(menu.get_option_at_index(menu.highlighted).id)
         else:
             menu.focus()
-
-    def on_key(self, event):
-        # Up and Down move through the menu while typing in the filter box.
-        if isinstance(self.focused, Input) and event.key in ("up", "down"):
-            event.stop()
-            menu = self.query_one("#speaker-menu", OptionList)
-            menu.action_cursor_down() if event.key == "down" else menu.action_cursor_up()
 
     def check_action(self, action, parameters):
         # Letters and digits are shortcuts only while the menu, not the filter box, has focus.

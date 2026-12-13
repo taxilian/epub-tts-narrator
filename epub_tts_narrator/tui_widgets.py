@@ -480,12 +480,103 @@ def direction_editor(value, *, where="", note=""):
                    "empty clears it · Enter saves · Escape cancels" + (" · " + note if note else "")))
 
 
+def first_enabled(choices, start=0):
+    """The first option of ``choices`` at or after ``start`` that can be chosen (headings are disabled), or None."""
+    return next((index for index in range(start, choices.option_count)
+                 if not choices.get_option_at_index(index).disabled), None)
+
+
+def move_highlight(choices, step):
+    """Move ``choices``' highlight to the next option that can be chosen, ``step`` 1 down or -1 up; stays at the ends."""
+    if choices.highlighted is None:
+        choices.highlighted = first_enabled(choices)
+        return
+    index = choices.highlighted + step
+    while 0 <= index < choices.option_count:
+        if not choices.get_option_at_index(index).disabled:
+            choices.highlighted = index
+            return
+        index += step
+
+
+class FilterBox(Input):
+    """The filter box of every list: what is typed filters the list (``tui_support.matches``).
+
+    The same keys in every one: Up and Down move the list's highlight while
+    the box keeps the typing; Enter chooses (the screen's ``on_input_submitted``);
+    ``/`` as the first character is the filter key itself, so it is not typed.
+    In a list that marks (``marks=True``) Space marks the highlighted entry
+    unless it follows a typed letter (then it is part of the filter).
+    ``target`` selects the list on the same screen.
+    """
+
+    def __init__(self, *args, target="#choices", marks=False, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.target, self.marks = target, marks
+        self._typing = False
+
+    def _leaves(self, key):
+        return self.marks and key == "space" and (not self.value.strip() or not self._typing)
+
+    def check_consume_key(self, key, character):
+        return False if self._leaves(key) else super().check_consume_key(key, character)
+
+    async def _on_key(self, event):
+        if event.key in ("up", "down"):
+            event.prevent_default()
+            event.stop()
+            self._typing = False
+            move_highlight(self.screen.query_one(self.target), 1 if event.key == "down" else -1)
+            return
+        if self._leaves(event.key) or (event.key == "slash" and not self.value):
+            event.prevent_default()  # Input's own handler would type it; the screen's Space marks instead
+            return
+        if event.is_printable:
+            self._typing = True
+
+
+class InlineFilter(Input):
+    """A screen's own filter box above its table or log (cast ``/``, run shell ``/``): hidden until ``open()``.
+
+    It filters as it is typed, like ``FilterBox``; Enter, Escape, Up or Down
+    go back to the list (``back()``), and an empty box hides again.
+    """
+
+    DEFAULT_CSS = "InlineFilter { display: none; } InlineFilter.visible { display: block; }"
+
+    def __init__(self, *args, back=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.back = back or (lambda: None)
+
+    def open(self):
+        self.add_class("visible")
+        self.focus()
+
+    def leave(self):
+        if not self.value:
+            self.remove_class("visible")
+        self.back()
+
+    async def _on_key(self, event):
+        if event.key in ("escape", "up", "down"):
+            event.prevent_default()
+            event.stop()
+            self.leave()
+            return
+        if event.key == "slash" and not self.value:
+            event.prevent_default()  # the key that opened it
+            return
+
+    async def action_submit(self):
+        await super().action_submit()
+        self.leave()
+
+
 class ChoiceScreen(Dialog):
     """Choose one of ``options`` (``[(value, label)]``); type to filter, Escape cancels."""
 
     DEFAULT_CSS = BASE_CSS
-    BINDINGS = [Binding("escape", "cancel", "Cancel", priority=True),
-                Binding("down", "move(1)", "Next", show=False), Binding("up", "move(-1)", "Previous", show=False)]
+    BINDINGS = [Binding("escape", "cancel", "Cancel", priority=True)]
 
     def __init__(self, title, options, *, help_text="", filterable=True):
         super().__init__()
@@ -496,7 +587,7 @@ class ChoiceScreen(Dialog):
         with Vertical(classes="dialog"):
             yield Label(Text(self.title_text), classes="dialog-title")
             if self.filterable:
-                yield Input(placeholder="Type to filter", id="choice-filter")
+                yield FilterBox(placeholder="Type to filter", id="choice-filter")
             yield OptionList(*self._options(""), id="choices")
             yield Static(Text(self.help_text or "Enter chooses · Escape cancels"), classes="dialog-help")
 
@@ -507,24 +598,16 @@ class ChoiceScreen(Dialog):
     def on_mount(self):
         self.query_one("#choice-filter" if self.filterable else "#choices").focus()
 
-    def action_move(self, delta):
-        """Up/Down while typing in the filter move the list's highlight."""
-        choices = self.query_one("#choices", OptionList)
-        if choices.option_count:
-            current = choices.highlighted if choices.highlighted is not None else -1 if delta > 0 else 0
-            choices.highlighted = max(0, min(choices.option_count - 1, current + delta))
-
     def on_input_changed(self, event):
         choices = self.query_one("#choices", OptionList)
         choices.clear_options()
         choices.add_options(self._options(event.value))
-        if choices.option_count:
-            choices.highlighted = 0
+        choices.highlighted = first_enabled(choices)
 
     def on_input_submitted(self, event):
         choices = self.query_one("#choices", OptionList)
-        if choices.option_count:
-            index = choices.highlighted or 0
+        index = choices.highlighted if choices.highlighted is not None else first_enabled(choices)
+        if index is not None:
             self.dismiss(self.options[int(choices.get_option_at_index(index).id)][0])
 
     def on_option_list_option_selected(self, event):
@@ -572,28 +655,19 @@ def ask_unsaved(app, summary, *, discard, save=None, leave="quit", save_note="")
     app.push_screen(UnsavedChangesScreen(summary, leave=leave, can_save=save is not None, save_note=save_note), chosen)
 
 
-class _ListFilter(Input):
-    """A list's filter box that leaves Space to the list while nothing is typed (so Space marks there)."""
-
-    def _leaves(self, key):
-        return key == "space" and not self.value.strip()
-
-    def check_consume_key(self, key, character):
-        return False if self._leaves(key) else super().check_consume_key(key, character)
-
-    async def _on_key(self, event):
-        if self._leaves(event.key):
-            event.prevent_default()  # Input's own handler would type it; the list's binding marks instead
-
-
 class MultiChoiceScreen(Dialog):
     """Choose one option, or mark several (Space) and choose them together; Escape cancels.
 
     ``options`` is ``[(value, label)]``; a value of ``None`` means "none of
     them" and always returns ``[]``. Enter returns the highlighted option
     alone, unless it is marked or two or more are marked: then it returns the
-    marked ones, in the order they were marked. Typing filters the list; Space
-    marks the highlighted option, except inside a typed filter, where it is a space.
+    marked ones, in the order they were marked (``order="options"``: in the
+    options' order). With ``minimum``, Enter always returns the marked ones and
+    refuses fewer than ``minimum`` with ``too_few`` (speakers said together: 2;
+    parts of speech: 1). Typing filters the list (``FilterBox``); Space marks the
+    highlighted option, except right after a typed letter, where it is a space.
+    Marks are kept while the filter hides them, and listed under the list.
+    Subclasses turn the values into their answer in ``finish``.
     """
 
     DEFAULT_CSS = BASE_CSS + """
@@ -602,17 +676,20 @@ class MultiChoiceScreen(Dialog):
     BINDINGS = [Binding("escape", "cancel", "Cancel", priority=True),
                 Binding("space", "toggle", "Mark", show=False)]
 
-    def __init__(self, title, options, *, selected=(), help_text=""):
+    def __init__(self, title, options, *, selected=(), help_text="", minimum=None, order="marked", too_few=None):
         super().__init__()
         self.title_text, self.options, self.help_text = title, list(options), help_text
         self.marked = [value for value in selected if value is not None]
+        self.minimum, self.order = minimum, order
+        self.too_few = too_few or f"Mark at least {minimum}."
         self._shown = []
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="dialog"):
             yield Label(Text(self.title_text), classes="dialog-title")
-            yield _ListFilter(placeholder="Type to filter", id="choice-filter")
+            yield FilterBox(placeholder="Type to filter", id="choice-filter", marks=True)
             yield OptionList(id="choices")
+            yield Static("", id="choice-marked", classes="dialog-help")
             yield Static(Text(self.help_text or "Enter chooses the highlighted one, or the marked ones · "
                                                 "Space marks · Escape cancels"),
                          classes="dialog-help")
@@ -630,6 +707,9 @@ class MultiChoiceScreen(Dialog):
         if self._shown:
             position = self._shown.index(keep) if keep in self._shown else 0
             choices.highlighted = position
+        labels = dict(self.options)
+        self.query_one("#choice-marked", Static).update(
+            Text("Marked: " + ", ".join(labels.get(value, str(value)) for value in self.marked)) if self.marked else "")
 
     def on_mount(self):
         self._fill("")
@@ -643,11 +723,6 @@ class MultiChoiceScreen(Dialog):
         if not choices.option_count or choices.highlighted is None:
             return None
         return int(choices.get_option_at_index(choices.highlighted).id)
-
-    def on_key(self, event):
-        if event.key == "down" and self.focused is self.query_one("#choice-filter", Input):
-            self.query_one("#choices", OptionList).focus()
-            event.stop()
 
     def on_input_changed(self, event):
         self._fill(event.value)
@@ -666,18 +741,31 @@ class MultiChoiceScreen(Dialog):
         self._fill(self.query_one("#choice-filter", Input).value, keep=index)
 
     def _choose(self, index):
-        value = self.options[index][0]
-        if value is None:
-            self.dismiss([])
+        value = self.options[index][0] if index is not None else None
+        if self.minimum is not None:
+            if len(self.marked) < self.minimum:
+                self.notify(self.too_few, severity="warning")
+            else:
+                self.finish(self._ordered(self.marked))
+        elif index is None:
+            return
+        elif value is None:
+            self.finish([])
         elif len(self.marked) >= 2 or value in self.marked:
-            self.dismiss(list(self.marked))
+            self.finish(self._ordered(self.marked))
         else:
-            self.dismiss([value])
+            self.finish([value])
+
+    def _ordered(self, values):
+        if self.order == "options":
+            return [value for value, _ in self.options if value in values]
+        return list(values)
+
+    def finish(self, values):
+        self.dismiss(values)
 
     def on_input_submitted(self, event):
-        index = self._highlighted()
-        if index is not None:
-            self._choose(index)
+        self._choose(self._highlighted())
 
     def on_option_list_option_selected(self, event):
         self._choose(int(event.option.id))

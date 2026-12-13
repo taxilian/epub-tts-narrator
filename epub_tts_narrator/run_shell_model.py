@@ -20,6 +20,7 @@ import time
 
 from .run_events import (ADDER, BOOK, CHAPTER, CHAPTERS, FAILURE, FINISHED, HOLD, LOG, OUTCOME, PROGRESS, REBUILD,
                          REJECTED, SEVERITIES, STATUS, STATUS_REMOVED)
+from .tui_support import matches as filter_matches
 
 
 SEVERITY_LEVELS = ("info", "warning", "error", "debug")  # cycle order; "debug" shows everything
@@ -142,8 +143,7 @@ class RunFilter:
             return False
         if severity is not None and SEVERITIES.index(severity) < SEVERITIES.index(self.severity):
             return False
-        words = self.text.casefold().split()
-        return all(word in text.casefold() for word in words)
+        return filter_matches(self.text, text)
 
 
 def book_paths(text):

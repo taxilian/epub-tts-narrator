@@ -21,10 +21,11 @@ from textual.widgets.option_list import Option
 
 from epub_tts_narrator.tui_widgets import (
     BASE_CSS, CapturePrintMixin, ChoiceScreen, VimKeysMixin, ConfirmScreen, JobsTable, KeysScreen, MessageLog, TextEditScreen,
-    ask_unsaved, highlighted_key, sync_table,
+    ask_unsaved, first_enabled, highlighted_key, sync_table,
 )
 
 from . import accent_catalog as catalog
+from epub_tts_narrator.tui_support import matches as filter_matches
 
 SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 TYPE_OWN = "type-own"
@@ -106,7 +107,7 @@ class AccentPickerScreen(ChoiceScreen):
         return text
 
     def _options(self, text):
-        words = text.casefold().split()
+        words = text.split()
         own = Option(Text(self.options[-1][1], style="italic"), id=str(len(self.options) - 1))
         if not words:
             # The whole list under family headings: a family's accents sound related.
@@ -118,19 +119,10 @@ class AccentPickerScreen(ChoiceScreen):
                 found.append(Option(self._label(value, grouped=True), id=str(index)))
             return [*found, own]
         matches = [(index, value) for index, (value, label) in enumerate(self.options)
-                   if value != TYPE_OWN and all(word in label.casefold() for word in words)]
+                   if value != TYPE_OWN and filter_matches(text, label)]
         # Accents whose own name matches come first, then those that only sound close to it.
-        matches.sort(key=lambda item: not all(word in item[1].casefold() for word in words))
+        matches.sort(key=lambda item: not filter_matches(text, item[1]))
         return [*(Option(self._label(value), id=str(index)) for index, value in matches), own]
-
-    def _first_choice(self, start=0, step=1):
-        choices = self.query_one("#choices", OptionList)
-        index = start
-        while 0 <= index < choices.option_count:
-            if not choices.get_option_at_index(index).disabled:
-                return index
-            index += step
-        return None
 
     def on_mount(self):
         super().on_mount()
@@ -138,19 +130,11 @@ class AccentPickerScreen(ChoiceScreen):
         if self.current is not None:
             choices.highlighted = choices.get_option_index(str(list(catalog.ACCENTS).index(self.current)))
         else:
-            choices.highlighted = self._first_choice()
+            choices.highlighted = first_enabled(choices)
 
     def on_input_changed(self, event):
         self.typed = event.value.strip()  # offered when typing an accent of your own
         super().on_input_changed(event)
-        self.query_one("#choices", OptionList).highlighted = self._first_choice()
-
-    def action_move(self, delta):
-        choices = self.query_one("#choices", OptionList)
-        current = choices.highlighted if choices.highlighted is not None else -1
-        target = self._first_choice(current + delta, 1 if delta > 0 else -1)
-        if target is not None:
-            choices.highlighted = target
 
 
 def assignment_limit():

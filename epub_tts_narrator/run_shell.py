@@ -31,7 +31,7 @@ from .run_shell_model import CHAPTER_STATES, RunModel, book_paths, next_severity
 from .tui_support import prompt_streams, screen_host
 from .tui_widgets import (
     BASE_CSS, CapturePrintMixin, ChoiceScreen, VimKeysMixin, ConfirmScreen, DetailScreen, KeysScreen, PromptBridge,
-    QuitWaitScreen, SEVERITY_STYLES, TextEditScreen, format_seconds, highlighted_key, sync_table,
+    InlineFilter, QuitWaitScreen, SEVERITY_STYLES, TextEditScreen, format_seconds, highlighted_key, sync_table,
 )
 
 
@@ -149,8 +149,6 @@ class RunApp(VimKeysMixin, CapturePrintMixin, App):
     #sched { height: auto; color: $text-muted; padding: 0 1; }
     #progress { height: auto; padding: 0 1; }
     #filters { height: auto; color: $text-muted; padding: 0 1; }
-    #search { display: none; }
-    #search.visible { display: block; }
     #log { height: 1fr; }
     #paused-banner { display: none; height: 1; padding: 0 1; background: $warning; color: $background;
                      text-style: bold; }
@@ -277,7 +275,8 @@ class RunApp(VimKeysMixin, CapturePrintMixin, App):
                 yield DataTable(id="stages", cursor_type="row")
         with TabPane("Log", id="log-tab"):
             yield Static("", id="filters")
-            yield Input(placeholder="Filter messages by text", id="search")
+            yield InlineFilter(placeholder="Filter messages by text", id="search",
+                               back=lambda: self.query_one("#log", RichLog).focus())
             yield RichLog(id="log", wrap=True, markup=False, highlight=False)
         with TabPane("Errors", id="errors-tab"):
             yield DataTable(id="errors", cursor_type="row")
@@ -652,18 +651,12 @@ class RunApp(VimKeysMixin, CapturePrintMixin, App):
 
     def action_search(self):
         self.action_tab("log")
-        box = self.query_one("#search", Input)
-        box.add_class("visible")
-        box.focus()
+        self.query_one("#search", InlineFilter).open()
 
     def on_input_changed(self, event):
         if event.input.id == "search":
             self.model.filter.text = event.value
             self.refresh_view(force=True)
-
-    def on_input_submitted(self, event):
-        if event.input.id == "search" and not event.value:
-            event.input.remove_class("visible")
 
     def action_clear_filters(self):
         from .run_shell_model import RunFilter

@@ -20,10 +20,10 @@ from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
-from textual.widgets import Label, OptionList, SelectionList, Static
+from textual.widgets import OptionList, Static
 from textual.widgets.option_list import Option
 
-from ..tui_widgets import BASE_CSS, Dialog, MessageLog, Playback, TextEditScreen, VimKeysMixin
+from ..tui_widgets import BASE_CSS, MessageLog, MultiChoiceScreen, Playback, TextEditScreen, VimKeysMixin
 from . import playback_speed
 
 
@@ -43,38 +43,18 @@ TAG_ACTIONS = [("y", "✓  Yes, this use gets the reading"), ("n", "✗  No, kee
 _EOF = object()
 
 
-class PartsScreen(Dialog):
-    """Which parts of speech get the reading; Space marks, Enter confirms."""
-
-    DEFAULT_CSS = BASE_CSS + "PartsScreen .dialog { width: 60; height: auto; } PartsScreen SelectionList { height: 9; }"
-    BINDINGS = [Binding("escape", "cancel", "Back", priority=True),
-                Binding("enter", "confirm", "Confirm", priority=True)]
+class PartsScreen(MultiChoiceScreen):
+    """Which parts of speech get the reading: the shared marking dialog, one or more."""
 
     def __init__(self, chosen):
-        super().__init__()
-        self.chosen = set(chosen)
-
-    def compose(self) -> ComposeResult:
         from ..name_pronunciations import PART_LABELS, PARTS_OF_SPEECH
-        with Vertical(classes="dialog"):
-            yield Label("Which uses get this reading?", classes="dialog-title")
-            yield SelectionList(*[(PART_LABELS[part], part, part in self.chosen) for part in PARTS_OF_SPEECH],
-                                id="parts")
-            yield Static(Text("Space marks · Enter confirms · Escape goes back"), classes="dialog-help")
+        super().__init__("Which uses get this reading?", [(part, PART_LABELS[part]) for part in PARTS_OF_SPEECH],
+                         selected=[part for part in PARTS_OF_SPEECH if part in set(chosen)], minimum=1,
+                         order="options", too_few="Mark at least one part of speech.",
+                         help_text="Space marks · Enter confirms · Escape goes back")
 
-    def on_mount(self):
-        self.query_one("#parts", SelectionList).focus()
-
-    def action_confirm(self):
-        from ..name_pronunciations import PART_LABELS, PARTS_OF_SPEECH
-        selected = set(self.query_one("#parts", SelectionList).selected)
-        if not selected:
-            self.notify("Mark at least one part of speech.", severity="warning")
-            return
-        self.dismiss(", ".join(PART_LABELS[part] for part in PARTS_OF_SPEECH if part in selected))
-
-    def action_cancel(self):
-        self.dismiss(None)
+    def finish(self, values):
+        self.dismiss(", ".join(dict(self.options)[part] for part in values))
 
 
 def sentence_text(sentence, spans):

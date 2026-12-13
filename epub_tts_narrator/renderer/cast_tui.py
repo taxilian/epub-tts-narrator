@@ -18,7 +18,7 @@ from textual.widgets import DataTable, Footer, Header, Input, Label, SelectionLi
 
 from epub_tts_narrator.tui_jobs import described as _described
 from epub_tts_narrator.tui_widgets import (
-    BASE_CSS, CapturePrintMixin, ChoiceScreen, MultiChoiceScreen, VimKeysMixin, ConfirmScreen, DetailScreen, Dialog, JobsTable, KeysScreen, MessageLog, Playback, TextEditScreen, ask_unsaved, highlighted_key, sync_table,
+    BASE_CSS, CapturePrintMixin, ChoiceScreen, MultiChoiceScreen, VimKeysMixin, ConfirmScreen, DetailScreen, Dialog, JobsTable, InlineFilter, KeysScreen, MessageLog, Playback, TextEditScreen, ask_unsaved, highlighted_key, sync_table,
 )
 
 from .cast_tui_model import (DESIGNERS, FIELDS, SHARED_MARK, STATUS_FILTERS, CastController, candidate_rows, label,
@@ -153,8 +153,6 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
     #main { height: 1fr; }
     #left { width: 46%; min-width: 40; }
     #right { width: 1fr; }
-    #filter { display: none; }
-    #filter.visible { display: block; }
     #voices { height: 1fr; }
     #detail-scroll { height: 1fr; border: round $primary-background; padding: 0 1; }
     #takes { height: 9; border: round $primary-background; }
@@ -246,7 +244,8 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
         yield Header()
         with Horizontal(id="main"):
             with Vertical(id="left"):
-                yield Input(placeholder="Filter by name, voice ID, description or accent", id="filter")
+                yield InlineFilter(placeholder="Filter by name, voice ID, description or accent", id="filter",
+                                   back=lambda: self.query_one("#voices", DataTable).focus())
                 yield DataTable(id="voices", cursor_type="row", zebra_stripes=True)
             with Vertical(id="right"):
                 with VerticalScroll(id="detail-scroll"):
@@ -475,20 +474,12 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
         self.push_screen(KeysScreen(self.BINDINGS, title="Casting keys"))
 
     def action_filter(self):
-        box = self.query_one("#filter", Input)
-        box.add_class("visible")
-        box.focus()
+        self.query_one("#filter", InlineFilter).open()
 
     def on_input_changed(self, event):
         if event.input.id == "filter":
             self.controller.filter.text = event.value
             self.render_all()
-
-    def on_input_submitted(self, event):
-        if event.input.id == "filter":
-            if not event.value:
-                event.input.remove_class("visible")
-            self.query_one("#voices", DataTable).focus()
 
     def action_status_filter(self):
         self.controller.filter.status = next_status_filter(self.controller.filter.status)

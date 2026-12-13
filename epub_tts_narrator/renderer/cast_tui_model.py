@@ -174,15 +174,13 @@ class CastFilter:
     def matches(self, row, status, shared=""):
         if self.status is not None and status != self.status:
             return False
-        words = self.text.casefold().split()
-        if not words:
+        if not self.text.split():
             return True
+        from ..tui_support import matches
         from .character_notes import summary
         # The accent is the cue the details show (``accent_cues``: chosen, assigned, or the description's).
-        haystack = " ".join([label(row), row["voice_id"], *row.get("characters", []),
-                             row.get("description", ""), summary(row.get("notes")),
-                             row.get("accent") or "", shared]).casefold()
-        return all(word in haystack for word in words)
+        return matches(self.text, label(row), row["voice_id"], *row.get("characters", []),
+                       row.get("description", ""), summary(row.get("notes")), row.get("accent") or "", shared)
 
 
 def _short(text, limit=60):
