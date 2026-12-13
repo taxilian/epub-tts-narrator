@@ -116,10 +116,11 @@ class ExcerptTests(unittest.TestCase):
                     self.assertRaises(KeyboardInterrupt):
                 HistoryReview.excerpt(review, row)
             self.assertEqual(list((root / "name-excerpts").iterdir()), [])
+            from epub_tts_narrator.renderer.stored_audio import locate, open_wave
             excerpt = Path(HistoryReview.excerpt(review, row))
-            with wave.open(str(excerpt), "rb") as audio:
+            with open_wave(excerpt) as audio:  # kept as its exact FLAC
                 self.assertGreater(audio.getnframes(), 0)
-            self.assertEqual(list((root / "name-excerpts").iterdir()), [excerpt])
+            self.assertEqual(list((root / "name-excerpts").iterdir()), [locate(excerpt)])
 
 
 if __name__ == "__main__":
