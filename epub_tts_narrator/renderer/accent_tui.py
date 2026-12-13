@@ -21,7 +21,7 @@ from textual.widgets.option_list import Option
 
 from epub_tts_narrator.tui_widgets import (
     BASE_CSS, CapturePrintMixin, ChoiceScreen, VimKeysMixin, ConfirmScreen, JobsTable, KeysScreen, MessageLog, TextEditScreen,
-    highlighted_key, sync_table,
+    ask_unsaved, highlighted_key, sync_table,
 )
 
 from . import accent_catalog as catalog
@@ -607,13 +607,21 @@ class AccentScreen(Screen):
 
     def action_quit_accents(self):
         planner = self.controller.planner
-        leave = "Quit" if self._on_close is not None else "Close the accents"
+        leave = "quit" if self._on_close is not None else "close the accents"
         if self.controller.busy():
-            self._confirm(f"A model request is still running. {leave} without saving?", self.close)
+            # Its answer would change the plan: nothing can be saved until it is back.
+            ask_unsaved(self.app, "A model request for the accent plan is still running.", leave=leave,
+                        discard=self.close)
         elif planner.dirty:
-            self._confirm(f"{leave} without saving this plan?", self.close)
+            ask_unsaved(self.app, self._unsaved_summary(), leave=leave, discard=self.close,
+                        save=(lambda: self._save() and self.close()) if planner.groups else None)
         else:
             self.close()
+
+    def _unsaved_summary(self):
+        planner = self.controller.planner
+        return (f"The accent plan has unsaved changes: {planner.changed()} voice(s) change accent "
+                "(their lines render again on the next render of this book).")
 
     def close(self):
         if self._on_close is not None:
@@ -650,25 +658,19 @@ class CastAccentScreen(AccentScreen):
             self.app.pop_screen()
             return
         # Unsaved changes are never left silently: the cast would go on using the saved accents.
-        options = [("save", f"Save the plan ({planner.changed()} voice(s) change accent and render again), "
-                            "then show the cast"),
-                   ("discard", "Discard the changes, then show the cast"),
-                   ("stay", "Stay on the plan")]
+        def save():
+            if self.app.screen is self and self._save():
+                self.app.pop_screen()
 
-        def chosen(choice):
+        def discard():
             if self.app.screen is not self:
                 return
-            if choice == "save":
-                if self._save():
-                    self.app.pop_screen()
-            elif choice == "discard":
-                self.app.pop_screen()
-                self.controller.log("Discarded the unsaved accent plan; the saved accents stay.")
-                close = getattr(self.app, "close_accents", None)
-                if close is not None:
-                    close()  # v reads the saved plan again
-        self.app.push_screen(ChoiceScreen("The accent plan has unsaved changes", options, filterable=False,
-                                          help_text="Enter chooses · Escape stays on the plan"), chosen)
+            self.app.pop_screen()
+            self.controller.log("Discarded the unsaved accent plan; the saved accents stay.")
+            close = getattr(self.app, "close_accents", None)
+            if close is not None:
+                close()  # v reads the saved plan again
+        ask_unsaved(self.app, self._unsaved_summary(), leave="show the cast", save=save, discard=discard)
 
     def action_quit_accents(self):
         self.app.action_quit_cast()

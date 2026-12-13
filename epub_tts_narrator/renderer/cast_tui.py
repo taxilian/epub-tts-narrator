@@ -18,7 +18,7 @@ from textual.widgets import DataTable, Footer, Header, Input, Label, SelectionLi
 
 from epub_tts_narrator.tui_jobs import described as _described
 from epub_tts_narrator.tui_widgets import (
-    BASE_CSS, CapturePrintMixin, ChoiceScreen, MultiChoiceScreen, VimKeysMixin, ConfirmScreen, DetailScreen, Dialog, JobsTable, KeysScreen, MessageLog, Playback, TextEditScreen, highlighted_key, sync_table,
+    BASE_CSS, CapturePrintMixin, ChoiceScreen, MultiChoiceScreen, VimKeysMixin, ConfirmScreen, DetailScreen, Dialog, JobsTable, KeysScreen, MessageLog, Playback, TextEditScreen, ask_unsaved, highlighted_key, sync_table,
 )
 
 from .cast_tui_model import (DESIGNERS, FIELDS, SHARED_MARK, STATUS_FILTERS, CastController, candidate_rows, label,
@@ -1286,9 +1286,13 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
             return  # Already quitting; its dialog offers Quit now.
         view = self._accents if isinstance(self._accents, dict) else None
         if view is not None and (view["controller"].busy() or view["controller"].planner.dirty):
-            message = ("A model request for the accent plan is still running. Quit without saving the plan?"
-                       if view["controller"].busy() else "Quit without saving the accent plan?")
-            self._confirm(message, self._quit_cast, title="Quit casting?")
+            # The accent view asks as it does when it is left: save, discard or stay.
+            screen, planner = view["screen"], view["controller"].planner
+            if view["controller"].busy():
+                ask_unsaved(self, "A model request for the accent plan is still running.", discard=self._quit_cast)
+            else:
+                ask_unsaved(self, screen._unsaved_summary(), discard=self._quit_cast,
+                            save=(lambda: screen._save() and self._quit_cast()) if planner.groups else None)
             return
         self._quit_cast()
 

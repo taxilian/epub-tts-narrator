@@ -473,8 +473,10 @@ class AccentAppTests(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
             self.assertEqual(self.planner.accents()[first], "Welsh accent")
             await pilot.press("q")
-            self.assertIsInstance(self.app.screen, ConfirmScreen)
-            await pilot.press("n")
+            from epub_tts_narrator.tui_widgets import UnsavedChangesScreen
+            self.assertIsInstance(self.app.screen, UnsavedChangesScreen)
+            self.assertIn("save", [value for value, _ in self.app.screen.options])  # Save is offered here too.
+            await pilot.press("escape")  # Stay.
             await pilot.pause()
             self.assertFalse(self.planner.saved)
 
@@ -658,16 +660,17 @@ class CastAccentViewTests(unittest.IsolatedAsyncioTestCase):
     async def test_q_on_an_unsaved_plan_asks_then_quits_casting(self):
         async with self.app.run_test(size=(160, 45)) as pilot:
             await self.open_plan(pilot)
+            from epub_tts_narrator.tui_widgets import UnsavedChangesScreen
             await pilot.press("q")
             await pilot.pause()
-            self.assertIsInstance(self.app.screen, ConfirmScreen)
-            await pilot.press("n")
+            self.assertIsInstance(self.app.screen, UnsavedChangesScreen)
+            await pilot.press("escape")  # Stay.
             await pilot.pause()
             self.assertTrue(self.app.is_running)
             await pilot.press("ctrl+q")
             await pilot.pause()
-            self.assertIsInstance(self.app.screen, ConfirmScreen)
-            await pilot.press("y")
+            self.assertIsInstance(self.app.screen, UnsavedChangesScreen)
+            await pilot.press("d")  # Discard and quit.
             await pilot.pause()
             self.assertFalse(self.app.is_running)
         self.assertFalse(self.planner.saved)

@@ -27,7 +27,7 @@ from .review_tui import _KIND_BADGES, _flat
 from .review_tui_model import role_styles
 from .tui_widgets import (
     BASE_CSS, CapturePrintMixin, ChoiceScreen, VimKeysMixin, ConfirmScreen, DetailScreen, KeysScreen, MessageLog,
-    MultiChoiceScreen, Playback, direction_editor,
+    MultiChoiceScreen, Playback, ask_unsaved, direction_editor,
     TextEditScreen, highlighted_key, sync_table,
 )
 
@@ -542,17 +542,11 @@ class ReviewTuiApp(VimKeysMixin, CapturePrintMixin, App):
             self._quit_when_idle()
             return
 
-        def chosen(value):
-            if value == "save":
-                self._log("Saving…")
-                self.run_worker(lambda: self._save(then_exit=True), thread=True, exclusive=True, group="save")
-            elif value == "discard":
-                self._quit_when_idle()
-        count = self.controller.unsaved_count()
-        self.push_screen(ChoiceScreen(
-            f"{count} unsaved edit(s). Save them before quitting?",
-            [("save", "Save and quit"), ("discard", "Discard the edits and quit"), ("stay", "Keep reviewing")],
-            filterable=False), chosen)
+        def save():
+            self._log("Saving…")
+            self.run_worker(lambda: self._save(then_exit=True), thread=True, exclusive=True, group="save")
+        ask_unsaved(self, f"{self.controller.unsaved_count()} unsaved edit(s).", save=save,
+                    discard=self._quit_when_idle)
 
     # Search --------------------------------------------------------------------
 

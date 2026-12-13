@@ -22,7 +22,7 @@ from textual.widgets.option_list import Option
 
 from .review_tui_model import role_styles
 from .speaker_tui import NewVoiceScreen, SpeakerScreen, paragraph_text, speaker_names, speaker_styles
-from .tui_widgets import BASE_CSS, ConfirmScreen, Dialog, direction_editor
+from .tui_widgets import BASE_CSS, ConfirmScreen, Dialog, ask_unsaved, direction_editor
 
 
 MARKS = {"undecided": ("·", "dim"), "accept": ("✓", "green"), "leave": ("✗", "red"),
@@ -272,7 +272,6 @@ class FindingsScreen(Dialog):
         if counts["accept"] + counts["edit"] + counts["new"] == 0:
             self.dismiss("leave")
             return
-        self.app.push_screen(ConfirmScreen("Quit without saving? Your decisions here are discarded and the book "
-                                           "stays as it is.", title="Leave the book unchanged?",
-                                           yes="Quit without saving", danger=True),
-                             lambda yes: self.dismiss("leave") if yes else None)
+        ask_unsaved(self.app, f"{counts['accept'] + counts['edit'] + counts['new']} decision(s) here are not saved; "
+                    "discarding them leaves the book as it is.", save=lambda: self.dismiss("save"),
+                    discard=lambda: self.dismiss("leave"))

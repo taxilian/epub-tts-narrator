@@ -1125,7 +1125,7 @@ The first time, it asks the model for a plan covering every voice in the book ex
 | `n` | Ask for a fresh plan, replacing the current one |
 | `e` | Edit the accent guidance the plan saves (the book's saved guidance plus every instruction given since, one per line): remove what no longer applies or repeats. Saved with `s`; the next `i` or `n` request uses it. Once the guidance is moved into series notes, `e` points to `epub-tts-narrator notes BOOK` instead |
 | `s` | Save, after confirming; nothing is saved before this |
-| `q` | Quit; with unsaved changes it asks first |
+| `q` | Quit; with unsaved changes it asks first: `s` saves then quits, `d` discards, Escape stays (as every screen asks) |
 
 The same review is the casting screen's second view: `v` switches between the cast and the book's accent plan. When the plan has unsaved edits, `v` first asks whether to save it (the cast then uses its accents), discard the edits (the saved plan is read again next time) or stay on the plan (Escape); unsaved edits are never left behind silently. A model request still running carries on while the cast is shown, and you can come back to it; an untouched plan is read again only when a voice changed in the meantime. While the plan is shown, the casting keys do nothing; after you save, the cast shows the new accents. `q` (or `Ctrl+Q`) in either view quits casting, asking first when the plan has unsaved changes or a model request is still running.
 

@@ -4,7 +4,9 @@ Import this module only after ``tui_support.wants_tui`` said yes: Textual is an
 optional extra, and nothing else in the package imports it at module level.
 
 * ``ConfirmScreen``, ``TextEditScreen``, ``ChoiceScreen``, ``MultiChoiceScreen``,
-  ``PromptScreen`` — modal dialogs that return their answer through ``dismiss``.
+  ``PromptScreen``, ``UnsavedChangesScreen`` — modal dialogs that return their
+  answer through ``dismiss``; ``ask_unsaved`` and ``direction_editor`` build two of them.
+* ``Playback`` — listening on any screen (play, stop, speed) without blocking it.
 * ``PromptBridge`` — file-like input/output streams that turn a worker
   thread's line prompt (``readline``) into a ``PromptScreen``, so code written
   for a terminal (model download confirmation, speaker choices) can run under a
@@ -530,6 +532,44 @@ class ChoiceScreen(Dialog):
 
     def action_cancel(self):
         self.dismiss(None)
+
+
+class UnsavedChangesScreen(ChoiceScreen):
+    """Leaving unsaved work, asked the same way on every screen: Save (``s``), Discard (``d``) or Stay (Escape).
+
+    Dismisses with ``"save"``, ``"discard"`` or ``"stay"``. ``summary`` says
+    what is unsaved; ``leave`` what happens next (``quit``, ``show the cast``);
+    ``can_save=False`` when saving is not possible now (only Discard and Stay).
+    """
+
+    BINDINGS = [Binding("s", "pick('save')", "Save", show=False), Binding("d", "pick('discard')", "Discard", show=False)]
+
+    def __init__(self, summary, *, leave="quit", can_save=True, save_note=""):
+        self.can_save = can_save
+        options = ([("save", f"Save{save_note}, then {leave}")] if can_save else []) + [
+            ("discard", f"Discard the changes and {leave}"), ("stay", "Stay")]
+        super().__init__(summary, options, filterable=False,
+                         help_text=("s saves · " if can_save else "") + "d discards · Enter chooses · Escape stays")
+
+    def action_pick(self, value):
+        if value != "save" or self.can_save:
+            self.dismiss(value)
+
+    def action_cancel(self):
+        self.dismiss("stay")
+
+
+def ask_unsaved(app, summary, *, discard, save=None, leave="quit", save_note=""):
+    """Ask before leaving unsaved work (``UnsavedChangesScreen``); run ``save()`` or ``discard()`` for the answer.
+
+    ``save`` is None when the work cannot be saved now; Stay does nothing.
+    """
+    def chosen(choice):
+        if choice == "save" and save is not None:
+            save()
+        elif choice == "discard":
+            discard()
+    app.push_screen(UnsavedChangesScreen(summary, leave=leave, can_save=save is not None, save_note=save_note), chosen)
 
 
 class _ListFilter(Input):
