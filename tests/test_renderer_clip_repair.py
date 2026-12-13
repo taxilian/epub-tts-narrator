@@ -293,6 +293,13 @@ class BroadRepairTests(unittest.TestCase):
         self.assertEqual(len(self.engine.calls), 6)
         self.assertEqual(len(self.client.repair_calls), 1)
         self.assertEqual(len(self.client.review_calls), 2)
+        # Each part take is kept as exact FLAC and its float engine output is gone.
+        parts = next((self.work / 'clips').glob('*/clip-repair-parts'))
+        self.assertFalse(list(parts.glob('*-raw.*')))
+        for part in state['parts']:
+            take = parts / part['audio_file']
+            self.assertTrue(stored_audio.is_stored(take))
+            self.assertEqual(stored_audio.audio_hash(take), part['audio_sha256'])
 
     def test_operationally_failed_repair_resumes_approved_plan_without_new_model_calls(self):
         from epub_tts_narrator.renderer.workflow import RenderBlocked

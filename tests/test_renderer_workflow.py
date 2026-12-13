@@ -287,7 +287,8 @@ class RendererWorkflowTests(unittest.TestCase):
         self.assertEqual(len(verifier.calls), 0)
         self.assertEqual(first, resumed)
         self.assertEqual(first["audio_sha256"], resumed["audio_sha256"])
-        self.assertEqual(len(list((self.root / "takes").glob("attempt-*-raw.wav"))), 1)
+        self.assertFalse(list((self.root / "takes").glob("attempt-*-raw.*")),
+                         "the engine's float output goes once its take is recorded")
 
     def test_changed_quality_keeps_original_successful_acceptance(self):
         wav, first = self.take()
@@ -312,7 +313,8 @@ class RendererWorkflowTests(unittest.TestCase):
             self.assertEqual(generate.call_count, 1)
             self.assertTrue(accepted["report"]["passed"])
         self.assertEqual(len(self.verifier.calls), 3)
-        self.assertEqual(len(list((self.root / "takes").glob("attempt-001-*regenerated-*.wav"))), 2)
+        self.assertFalse(list((self.root / "takes").glob("attempt-001-*regenerated-*")),
+                         "each regenerated take's float output goes once the take is recorded")
 
     def test_changed_policy_rechecks_word_rejections_but_never_resets_an_exhausted_budget(self):
         self.verifier.wrong_texts.add("Hello there.")

@@ -1239,6 +1239,14 @@ def _verified_take(text, generate, directory, request, verifier, config, *, noti
         if record["audio_file"] is not None and purpose == "speech":
             # Kept takes live as exact FLAC copies; the record still names the WAV.
             store_quietly(wav, expected_sha256=record["audio_sha256"])
+        if (record["audio_file"] is not None and record["raw_file"] is not None
+                and not config["render"].get("keep_intermediate_audio", False)
+                and not (generation_path.exists() or generation_path.is_symlink())):
+            # The engine's float output is read only to make the normalized take, now recorded
+            # with its checksum; resumes, rechecks, recoveries and choosers all read the take.
+            # (A hosted ElevenLabs generation record binds its raw download, which stays.)
+            from .cleanup import drop_raw
+            drop_raw(directory, record, notify=notify)
         last_report = report
         if report.get("passed") is True:
             chosen = chosen_meanwhile()

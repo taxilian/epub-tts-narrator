@@ -151,6 +151,13 @@ def execute_plan(session, generate, verifier, config, *, budget, episode, reserv
                 os.replace(normalized, wav)
             saved.update(audio_file=wav.name, audio_sha256=file_hash(regular_file(wav)))
             session.save()
+            # Kept as exact FLAC at once (a repair that stops before its join keeps it too); the
+            # engine's float output of every start of this part is read no more.
+            store_quietly(wav, expected_sha256=saved['audio_sha256'])
+            if not config['render'].get('keep_intermediate_audio', False):
+                from .cleanup import finished_part_raws
+                for item in finished_part_raws(folder, saved):
+                    item.unlink(missing_ok=True)
         if 'joined_sha256' not in state:
             with tempfile.TemporaryDirectory(prefix='.clip-join-', dir=directory) as staging:
                 joined = Path(staging) / target.name

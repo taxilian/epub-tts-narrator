@@ -70,15 +70,25 @@ class AcceptedSpeechCleanupTests(unittest.TestCase):
         self.assertFalse(raw.exists())
         self.assertEqual(stored_audio.audio_hash(audio), accepted["audio_sha256"])
 
-    def test_reference_purpose_keeps_original_audio_even_for_recognized_request(self):
-        # Purpose alone must protect a sample even if a caller supplies a speech
-        # request; protecting only the request kind would not be sufficient.
+    def test_reference_purpose_keeps_its_take_and_drops_only_raw_output(self):
+        # A voice sample is read from its normalized take (never stored as FLAC
+        # here, since engines read it by path); the float output is redundant.
         audio, accepted = self.take(purpose="reference")
-        raw = self.attempt_path(field="raw_file")
-        self.assertTrue(raw.is_file())
-        checksum = file_hash(raw)
+        self.assertFalse(list(self.directory.glob("*-raw.wav")))
+        self.assertTrue(audio.is_file())
+        self.assertFalse(stored_audio.is_stored(audio))
+        checksum = file_hash(audio)
         self.assertEqual((audio, accepted), self.take(purpose="reference"))
-        self.assertEqual(file_hash(raw), checksum)
+        self.assertEqual(file_hash(audio), checksum)
+
+    def test_hosted_generation_record_keeps_its_raw_download(self):
+        # An ElevenLabs generation record binds its raw download by checksum.
+        def generate(path, seed):
+            self.engine._write(self.text, path, seed)
+            (self.directory / "attempt-001-generation.json").write_text("{}")
+            return {}
+        self.take(purpose="reference", generate=generate)
+        self.assertTrue(self.attempt_path(field="raw_file").is_file())
 
     def test_explicit_keep_setting_preserves_generated_and_cached_intermediates(self):
         self.config["render"]["keep_intermediate_audio"] = True
@@ -97,7 +107,8 @@ class AcceptedSpeechCleanupTests(unittest.TestCase):
         for number in (1, 2):
             prefix = f"attempt-{number:03d}"
             self.assertTrue(stored_audio.audio_exists(self.attempt_path(number)))
-            self.assertTrue(self.attempt_path(number, "raw_file").is_file())
+            self.assertFalse(list(self.directory.glob(f"{prefix}*-raw.*")),
+                             "a rejected take's float output goes once its take is saved")
             self.assertFalse(read_json(self.directory / f"{prefix}.json")["report"]["passed"])
 
     def test_accepted_later_attempt_keeps_earlier_failed_normalized_audio(self):
@@ -120,8 +131,12 @@ class AcceptedSpeechCleanupTests(unittest.TestCase):
                 self.take()
         self.assertFalse((self.directory / "accepted.json").exists())
         self.assertTrue(stored_audio.audio_exists(self.attempt_path()))
-        self.assertTrue(self.attempt_path(field="raw_file").is_file())
+        self.assertFalse(list(self.directory.glob("*-raw.*")), "verification resumes from the take")
         self.assertEqual(read_json(self.directory / "attempt-001.json")["report"], pending)
+        with patch.object(self.engine, "_write", side_effect=AssertionError("regenerated speech")):
+            audio, accepted = self.take()
+        self.assertEqual(audio, self.attempt_path())
+        self.assertTrue(accepted["report"]["passed"])
 
     def test_failed_legacy_acceptance_is_replaced_with_fresh_verified_audio(self):
         self.config["render"]["keep_intermediate_audio"] = True
@@ -139,9 +154,11 @@ class AcceptedSpeechCleanupTests(unittest.TestCase):
         self.assertFalse(self.attempt_path(field="raw_file").exists())
 
     def test_cleanup_error_warns_but_preserves_successful_acceptance(self):
+        self.config["render"]["keep_intermediate_audio"] = True
+        audio, accepted = self.take()
+        self.config["render"]["keep_intermediate_audio"] = False
         with patch("epub_tts_narrator.renderer.cleanup.clean_take_intermediates",
                    side_effect=OSError("test disk permission failure")):
-            audio, accepted = self.take()
             with patch.object(self.verifier, "transcribe", side_effect=AssertionError("reverified speech")):
                 self.assertEqual((audio, accepted), self.take())
         self.assertTrue(accepted["report"]["passed"])

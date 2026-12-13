@@ -340,14 +340,57 @@ class CleanupTests(unittest.TestCase):
         self.assertEqual(before, self.snapshot())
         self.assertEqual(clean_take_intermediates(misplaced)["files_removed"], 1)
 
-    def test_failed_and_pending_only_directories_are_left_untouched(self):
+    def test_failed_and_pending_directories_lose_only_raw_output_of_saved_takes(self):
         directory, record = self.take(accepted=False)
         record["report"] = {"passed": False, "text_judge": {"decision": "unavailable"}}
         write_json(directory / "attempt-001.json", record)
+        # An interrupted generation has no normalized take yet: its raw stays.
+        interrupted = {**record, "attempt": 2, "audio_file": None, "audio_sha256": None,
+                       "report": {"passed": False, "reasons": ["generation_incomplete"]}}
+        write_json(directory / "attempt-002.json", interrupted)
+        (directory / "attempt-002-raw.wav").write_bytes(b"not yet normalized")
         before = self.snapshot()
-        self.assertEqual(clean_take_intermediates(directory)["files_removed"], 0)
-        self.assertEqual(cleanup_work(self.work)["files_removed"], 0)
+        report = cleanup_work(self.work, dry_run=True)
+        self.assertEqual([item["path"] for item in report["files"]],
+                         [str((directory / "attempt-001-raw.wav").relative_to(self.work))])
         self.assertEqual(before, self.snapshot())
+        self.assertEqual(clean_take_intermediates(directory)["files_removed"], 1)
+        after = self.snapshot()
+        del before[str((directory / "attempt-001-raw.wav").relative_to(self.work))]
+        self.assertEqual(before, after)
+
+    def test_hosted_generation_raw_and_unaccepted_reference_directories_are_kept(self):
+        directory, _ = self.take(accepted=False)
+        (directory / "attempt-001-generation.json").write_text("{}")
+        reference, _ = self.take(kind="create_voice", accepted=False, text="A sample.")
+        before = self.snapshot()
+        self.assertEqual(cleanup_work(self.work)["files_removed"], 0)
+        self.assertEqual(clean_take_intermediates(reference)["files_removed"], 0)
+        self.assertEqual(before, self.snapshot())
+
+    def test_clip_repair_part_raws_go_once_the_part_take_is_recorded(self):
+        directory, _ = self.take()
+        (directory / "attempt-001-raw.wav").unlink()
+        folder = directory / "clip-repair-parts"
+        folder.mkdir()
+        for start in (1, 2):
+            (folder / f"part-001-start-{start:03d}-raw.wav").write_bytes(b"float part output")
+        (folder / "part-001-take.wav").write_bytes(b"normalized part")
+        (folder / "part-002-start-001-raw.wav").write_bytes(b"unfinished part")
+        finished = {"raw_file": "part-001-start-002-raw.wav", "audio_file": "part-001-take.wav",
+                    "audio_sha256": file_hash(folder / "part-001-take.wav")}
+        body = {"phase": "parts", "parts": [finished, {"raw_file": "part-002-start-001-raw.wav"}]}
+        write_json(directory / "clip-repair.json", dict(body, record_sha256=digest(body)))
+        report = clean_take_intermediates(directory)
+        self.assertEqual(report["files_removed"], 2)
+        self.assertEqual(sorted(path.name for path in folder.iterdir()),
+                         ["part-001-take.wav", "part-002-start-001-raw.wav"])
+        body["parts"][0]["audio_sha256"] = "f" * 64
+        write_json(directory / "clip-repair.json", dict(body, record_sha256=digest(body)))
+        (folder / "part-001-start-001-raw.wav").write_bytes(b"float part output")
+        with self.assertRaisesRegex(ValueError, "checksum"):
+            clean_take_intermediates(directory)
+        self.assertTrue((folder / "part-001-start-001-raw.wav").exists())
 
     def test_reference_samples_are_never_pruned_even_in_clips(self):
         for kind in ("create_voice", "reference", "casting"):

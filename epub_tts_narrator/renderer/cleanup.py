@@ -154,23 +154,56 @@ def _normalized(record, directory, plan, *, request_hash, attempt=None):
         raise ValueError(f"Cleanup needs a normalized audio checksum: {wav}")
 
 
+def drop_raw(directory, record, *, notify=print):
+    """Remove one finished attempt's raw engine output, kept nowhere else once its normalized take exists.
+
+    ``record`` is the attempt record just written: it names the raw file and a
+    normalized take whose bytes match its checksum. Anything else (a missing or
+    changed take, an unexpected name) leaves the raw in place, so a resume can
+    still normalize it.
+    """
+    try:
+        raw_name = validate_audio_filename(record.get("raw_file"), suffix=".wav")
+        if _RAW.fullmatch(raw_name) is None or not _hash(record.get("audio_sha256")):
+            return
+        take = Path(directory) / validate_audio_filename(record.get("audio_file"), suffix=".wav")
+        if not audio_present(take) or audio_hash(take) != record["audio_sha256"]:
+            return
+        for path in (Path(directory) / raw_name, Path(directory) / raw_name.replace(".wav", ".flac")):
+            if _exists(path):
+                _file(path)
+                path.unlink()
+    except (ValueError, OSError) as exc:
+        notify(f"  Raw speech output kept ({type(exc).__name__}); its normalized take is saved.")
+
+
 def _take(directory, plan, *, require_directory_identity=False):
+    """Plan removing a speech directory's raw engine output whose normalized take is saved.
+
+    A raw file goes once its own attempt record names a normalized take that
+    matches its checksum, accepted or not: from then on only the take is read.
+    An interrupted generation (a record without a normalized take, or no
+    record) keeps its raw. Legacy directories whose accepted take has no
+    attempt record still release that attempt's raw.
+    """
     _directory(directory)
     accepted_path = directory / "accepted.json"
-    if not _exists(accepted_path):
-        return
-    accepted = _json(accepted_path)
-    plan.check_file(accepted_path)
-    request = _request(accepted, accepted_path)
-    # A caller accidentally passing a reference directory must never cause
-    # cleanup of its audio, even if its filenames resemble speech takes.
-    if request.get("kind") not in _SPEECH:
-        return
-    if require_directory_identity and directory.name != accepted["request_hash"]:
-        raise ValueError(f"Cleanup found a speech cache with the wrong request identity: {directory}")
-    _normalized(accepted, directory, plan, request_hash=accepted["request_hash"])
-    if accepted["report"].get("passed") is not True:
-        return
+    accepted = None
+    request_hash = directory.name if require_directory_identity else None
+    if _exists(accepted_path):
+        accepted = _json(accepted_path)
+        plan.check_file(accepted_path)
+        request = _request(accepted, accepted_path)
+        # A caller accidentally passing a reference directory must never cause
+        # cleanup of its audio, even if its filenames resemble speech takes.
+        if request.get("kind") not in _SPEECH:
+            return
+        if require_directory_identity and directory.name != accepted["request_hash"]:
+            raise ValueError(f"Cleanup found a speech cache with the wrong request identity: {directory}")
+        request_hash = accepted["request_hash"]
+        _normalized(accepted, directory, plan, request_hash=request_hash)
+        if accepted["report"].get("passed") is not True:
+            accepted = None
     for raw in sorted(directory.iterdir()):
         match = _RAW.fullmatch(raw.name)
         if match is None:
@@ -184,14 +217,20 @@ def _take(directory, plan, *, require_directory_identity=False):
             plan.check_file(metadata)
             candidate_request = _request(record, metadata)
             if candidate_request.get("kind") not in _SPEECH:
+                if not _exists(accepted_path):
+                    return  # Not a speech take: nothing here is this module's to remove.
                 raise ValueError(f"Cleanup found reference voice metadata in a speech take: {metadata}")
+            if _exists(directory / f"attempt-{attempt:03d}-generation.json"):
+                continue  # A hosted generation record binds its raw download.
+            if request_hash is None:
+                request_hash = record["request_hash"]
             # Interrupted generation can leave a diagnostic JSON without a
             # normalized recording. Retain the raw until a checked copy exists.
             if record.get("audio_file") is None and record.get("audio_sha256") is None:
                 continue
-            _normalized(record, directory, plan, request_hash=accepted["request_hash"], attempt=attempt)
+            _normalized(record, directory, plan, request_hash=request_hash, attempt=attempt)
             owner = record
-        elif attempt == accepted["attempt"]:
+        elif accepted is not None and attempt == accepted["attempt"]:
             owner = accepted
         else:
             continue
@@ -202,10 +241,45 @@ def _take(directory, plan, *, require_directory_identity=False):
         elif _LEGACY_RAW.fullmatch(raw.name) is None:
             continue
         plan.remove_file(raw, "speech_intermediates")
+    _repair_parts(directory, plan)
+
+
+def finished_part_raws(folder, part):
+    """A clip-repair part's raw outputs (every start) once its normalized take is recorded, else none."""
+    raw_file, take = part.get("raw_file"), part.get("audio_file")
+    if not (isinstance(raw_file, str) and isinstance(take, str) and _hash(part.get("audio_sha256"))
+            and "-start-" in raw_file):
+        return []
+    validate_audio_filename(raw_file, suffix=".wav")
+    prefix = raw_file.rsplit("-start-", 1)[0] + "-start-"
+    return [path for path in sorted(Path(folder).iterdir())
+            if _logical_name(path.name).startswith(prefix) and _logical_name(path.name).endswith("-raw.wav")]
+
+
+def _repair_parts(directory, plan):
+    """Plan removing a clip repair's part raws whose normalized part takes are recorded."""
+    folder, state_path = directory / "clip-repair-parts", directory / "clip-repair.json"
+    if not _exists(folder) or not _exists(state_path):
+        return
+    _directory(folder)
+    saved = _json(state_path)
+    plan.check_file(state_path)
+    body = {key: value for key, value in saved.items() if key != "record_sha256"}
+    if saved.get("record_sha256") != digest(body) or not isinstance(body.get("parts"), list):
+        raise ValueError(f"Cleanup found an invalid clip repair record: {state_path}")
+    for part in body["parts"]:
+        if not isinstance(part, dict):
+            raise ValueError(f"Cleanup found an invalid clip repair record: {state_path}")
+        raws = finished_part_raws(folder, part)
+        if raws:
+            plan.check_file(folder / validate_audio_filename(part["audio_file"], suffix=".wav"),
+                            part["audio_sha256"])
+        for raw in raws:
+            plan.remove_file(raw, "speech_intermediates")
 
 
 def clean_take_intermediates(directory, *, dry_run=False):
-    """Remove redundant raw speech takes after acceptance, under caller-held locks.
+    """Remove raw engine output whose normalized take is saved, under caller-held locks.
 
     All normalized attempts, verification records, and failed/pending-only take
     directories are retained. Dry runs report the same paths and byte counts
