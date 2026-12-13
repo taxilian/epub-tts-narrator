@@ -208,6 +208,116 @@ def passage_view(document, item, *, number, total, labels, suggestions, roles, p
             "previous": previous, "error": None}
 
 
+# Choosing a speaker inside another review (verify-attribution's findings, review-ui) ------------
+# The review stages its edits and publishes later, so a new character is staged too: its passage is
+# left unresolved and the character joins the cast through ``prompt_speaker_decisions`` on saving
+# (``staged_chooser``), the same receipt-bound path the speaker-decisions run takes.
+
+def likely_speakers(document, item, *, earlier, roles_by_id, jev_client=None, limit=3):
+    """The likely speakers of ``item``, best first: ``[{"role_id", "reason"}]``, at most ``limit``.
+
+    An earlier book's character (``earlier``: ``earlier_choices``) named in the passage's paragraph or
+    the ones just before it comes first (at most two), since nothing else can rank it; then the cast's
+    ranked speakers (``rank_speakers``). Every speaker chooser offers these.
+    """
+    suggestions = []
+    if earlier:
+        from .known_speakers import BEFORE, named_in
+        blocks = document["source"]["blocks"]
+        index = next(position for position, block in enumerate(blocks) if block["id"] == item["block_id"])
+        text = "\n".join(block["text"] for block in blocks[max(0, index - BEFORE):index + 1]
+                         if block["chapter_id"] == blocks[index]["chapter_id"])
+        for role_id, records in earlier.items():
+            if role_id not in roles_by_id and named_in(text, records["character"]) and len(suggestions) < 2:
+                suggestions.append({"role_id": role_id, "reason": f"Named here; a character from {records['book']} "
+                                                                  "who is not yet in this book's cast."})
+    for suggestion in rank_speakers(document, item, jev_client=jev_client):
+        if suggestion["role_id"] in roles_by_id and suggestion["role_id"] not in {
+                existing["role_id"] for existing in suggestions}:
+            suggestions.append(suggestion)
+        if len(suggestions) == limit:
+            break
+    return suggestions
+
+
+NEW = "new:"
+
+
+def offer_new_names(view, names):
+    """``view`` with the new characters made earlier in this review offered like any voice (``new:NAME``)."""
+    for name in names:
+        role_id = NEW + name
+        view["roles"].append({"role_id": role_id, "label": f"{name} (new)", "kind": "dialogue",
+                              "voice_id": role_id, "since": None})
+        view["labels"][role_id] = view["names"][role_id] = f"{name} (new)"
+    return view
+
+
+def staged_answer(answer):
+    """A speaker screen's answer inside a review, read the same way everywhere.
+
+    ``("assign", role_ids)`` (several: said together), ``("new", name, description)``,
+    ``("unresolved",)``, or None for no change; ValueError when the answer is refused.
+    A new character made earlier in the review (``new:NAME``) is ``("new", NAME, None)``:
+    the review reuses the description it was given.
+    """
+    if not answer:
+        return None
+    action = answer.get("action")
+    if action == "new":
+        return ("new", answer["name"], answer["description"])
+    if action == "unresolved":
+        return ("unresolved",)
+    if action != "assign":
+        return None
+    roles = list(answer["roles"])
+    fresh = [role_id for role_id in roles if role_id.startswith(NEW)]
+    if fresh and len(roles) == 1:
+        return ("new", fresh[0].removeprefix(NEW), None)
+    if fresh:
+        raise ValueError("A new character speaks alone here; choose them without others.")
+    return ("assign", roles)
+
+
+def check_new_character(document, staged, name, description, *, taken_names=()):
+    """``(name, description)`` for a new character a review stages; ValueError if refused.
+
+    ``staged`` are the new characters staged so far (``{"name", "description"}``): one of the
+    same name is reused with its description, so a new character can speak several passages.
+    ``taken_names`` are further names a new character may not take (earlier books' characters).
+    """
+    name = " ".join(str(name or "").split())
+    earlier = next((row for row in staged if row["name"].casefold() == name.casefold()), None)
+    if earlier is not None:
+        return earlier["name"], earlier["description"]
+    description = " ".join(str(description or "").split())
+    if not name or not description:
+        raise ValueError("A new character needs a name and a voice description")
+    if any(row["name"].casefold() == name.casefold() for row in document["cast"]["characters"]):
+        raise ValueError(f"{name} is already in the cast; choose them from the list instead")
+    if any(taken.casefold() == name.casefold() for taken in taken_names):
+        raise ValueError(f"{name} is a character from an earlier book; choose them from the list instead")
+    return name, description
+
+
+def staged_chooser(new):
+    """A ``prompt_speaker_decisions`` chooser that answers only the staged passages.
+
+    ``new`` is ``{segment_id: {"name", "description"}}``; every other unassigned passage is skipped.
+    A name the cast has by then (made for an earlier passage of this run) is assigned, not made twice.
+    """
+    def chooser(view):
+        decision = new.get(view["segment_id"])
+        if decision is None:
+            return {"action": "skip"}
+        known = next((role["role_id"] for role in view["roles"]
+                      if view["names"].get(role["role_id"], "").casefold() == decision["name"].casefold()), None)
+        if known is not None:
+            return {"action": "assign", "roles": [known]}
+        return {"action": "new", "name": decision["name"], "description": decision["description"]}
+    return chooser
+
+
 def _screen_chooser():
     """A chooser on the open full-screen UI, or None for the line prompt."""
     from .tui_support import active_screen_host
@@ -707,24 +817,7 @@ def prompt_speaker_decisions(document, *, book_path=None, input_stream=None, out
         return take_back(order[index - 1])
 
     def likely(item):
-        suggestions = []
-        # An earlier book's character named beside the passage comes first: nothing else can rank it.
-        if earlier:
-            from .known_speakers import BEFORE, named_in
-            index = positions[item["block_id"]]
-            text = "\n".join(block["text"] for block in blocks[max(0, index - BEFORE):index + 1]
-                             if block["chapter_id"] == blocks[index]["chapter_id"])
-            for role_id, records in earlier.items():
-                if role_id not in roles_by_id and named_in(text, records["character"]) and len(suggestions) < 2:
-                    suggestions.append({"role_id": role_id, "reason": f"Named here; a character from {records['book']} "
-                                                                      "who is not yet in this book's cast."})
-        for suggestion in rank_speakers(result, item, jev_client=jev_client):
-            if suggestion["role_id"] in roles_by_id and suggestion["role_id"] not in {
-                    existing["role_id"] for existing in suggestions}:
-                suggestions.append(suggestion)
-            if len(suggestions) == 3:
-                break
-        return suggestions
+        return likely_speakers(result, item, earlier=earlier, roles_by_id=roles_by_id, jev_client=jev_client)
 
     def choose_on_screen(item, index, total, suggestions):
         """One passage on the full-screen chooser: "done", "skip", "back" or "stop"."""

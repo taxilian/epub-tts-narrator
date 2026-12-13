@@ -270,16 +270,13 @@ class FindingReview:
                                   if decision["status"] == "new"))
 
     def new_character(self, index, name, description):
-        """Give this finding a character the cast lacks; another finding may reuse the same new name."""
-        name, description = name.strip(), description.strip()
-        if not name or not description:
-            raise ValueError("A new character needs a name and a voice description")
-        if any(row["name"].casefold() == name.casefold() for row in self.characters.values()):
-            raise ValueError(f"{name} is already in the cast; choose them from the list instead")
-        earlier = next((decision for decision in self.decisions.values()
-                        if decision["status"] == "new" and decision["name"].casefold() == name.casefold()), None)
-        if earlier is not None:
-            name, description = earlier["name"], earlier["description"]
+        """Give this finding a character the cast lacks; another finding may reuse the same new name.
+
+        ``description`` None reuses a new character staged earlier in this review by that name.
+        """
+        from .speaker_decisions import check_new_character
+        staged = [decision for decision in self.decisions.values() if decision["status"] == "new"]
+        name, description = check_new_character(self.document, staged, name, description)
         segment = edit_speaker(self._editable(index), [], self.roles_by_id, self.labels)
         self._stage(index, segment, status="new", name=name, description=description)
 
@@ -304,16 +301,7 @@ class FindingReview:
         new = {segment_id: decision for segment_id, decision in self.decisions.items() if decision["status"] == "new"}
         if not new:
             return revised, None, len(applied), len(edited)
-        from .speaker_decisions import prompt_speaker_decisions
-
-        def chooser(view):
-            decision = new.get(view["segment_id"])
-            if decision is None:
-                return {"action": "skip"}
-            known = next((role["role_id"] for role in view["roles"]
-                          if view["names"].get(role["role_id"], "").casefold() == decision["name"].casefold()), None)
-            if known is not None:
-                return {"action": "assign", "roles": [known]}
-            return {"action": "new", "name": decision["name"], "description": decision["description"]}
+        from .speaker_decisions import prompt_speaker_decisions, staged_chooser
+        chooser = staged_chooser(new)
         candidate = prompt_speaker_decisions(revised, chooser=chooser)
         return candidate, revised, len(applied), len(edited)

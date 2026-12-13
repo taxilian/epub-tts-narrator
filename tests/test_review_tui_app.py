@@ -177,13 +177,16 @@ class ReviewTuiAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("has no lines in this book", app.controller.notice)
 
     async def test_speaker_direction_and_review_edits_stay_pending_until_saved(self):
-        from epub_tts_narrator.tui_widgets import MultiChoiceScreen, TextEditScreen
+        from epub_tts_narrator.speaker_tui import SpeakerScreen
+        from epub_tts_narrator.tui_widgets import TextEditScreen
         app = self.make()
         async with app.run_test(size=(150, 45)) as pilot:
             await self.open_mara(pilot)
             await pilot.press("e")
-            self.assertIsInstance(app.screen, MultiChoiceScreen)
-            await pilot.press(*"narr", "enter")
+            # The same speaker screen resolve-speakers and verify-attribution use.
+            self.assertIsInstance(app.screen, SpeakerScreen)
+            self.assertEqual(app.screen.view["segment_id"], "s2")
+            app.screen.dismiss({"action": "assign", "roles": ["narrator"]})
             await pilot.pause()
             self.assertEqual(self.controller.pending["s2"]["role_id"], "narrator")
             self.assertEqual(self.controller.pending["s2"]["attribution"]["basis"], "user")
@@ -234,24 +237,45 @@ class ReviewTuiAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(self.revision.calls[0]["person_text"])
             self.assertIn("render again", self.logged())
 
-    async def test_two_marked_speakers_are_offered_as_one_simultaneous_line(self):
+    async def test_speakers_said_together_reach_the_shared_edit(self):
         app = self.make()
         async with app.run_test(size=(150, 45)) as pilot:
             await self.open_mara(pilot)
             await pilot.press("e")
-            screen = app.screen
-            await pilot.press("down")  # Into the list; Mara is marked already.
-            choices = screen.query_one("#choices")
-            target = [value for value, _ in screen.options].index("narrator")
-            current = int(choices.get_option_at_index(choices.highlighted).id)
-            await pilot.press(*(["down"] * (target - current) if target > current else ["up"] * (current - target)))
-            await pilot.press("space")
-            self.assertEqual(screen.marked, ["mara", "narrator"])
-            await pilot.press("enter")
+            app.screen.dismiss({"action": "assign", "roles": ["mara", "narrator"]})
             await pilot.pause()
         # The group reached the shared edit, which keeps narration out of simultaneous speech.
         self.assertEqual(self.controller.pending, {})
         self.assertIn("Simultaneous speech requires dialogue roles", self.logged())
+
+    async def test_a_new_character_is_staged_then_added_through_speaker_decisions(self):
+        from epub_tts_narrator.speaker_tui import NewVoiceScreen
+        app = self.make()
+        async with app.run_test(size=(150, 45)) as pilot:
+            await self.open_mara(pilot)
+            await pilot.press("e", "n")
+            self.assertIsInstance(app.screen, NewVoiceScreen)
+            app.screen.dismiss({"action": "new", "name": "Oren", "description": "A gruff older man"})
+            await pilot.pause()
+            self.assertEqual(self.controller.new_characters, {"s2": {"name": "Oren",
+                                                                     "description": "A gruff older man"}})
+            self.assertIn("Oren (new)", app.query_one("#passages").get_row_at(1)[1].plain)
+            self.assertIn("1 unsaved", app.sub_title)
+            # A second passage may reuse the staged character, offered on the screen like any voice.
+            await pilot.press("up")
+            await pilot.press("e")
+            self.assertIn("new:Oren", [role["role_id"] for role in app.screen.view["roles"]])
+            app.screen.dismiss({"action": "assign", "roles": ["new:Oren"]})
+            await pilot.pause()
+            self.assertEqual(self.controller.new_names(), ["Oren"])
+            await pilot.press("S")
+            await self.wait_for(pilot, lambda: not self.controller.new_characters)
+        scopes = [call["scope"] for call in self.revision.calls]
+        self.assertEqual(scopes, ["attribution", "speaker-decisions"])
+        added = self.revision.calls[1]["revisions"][self.controller.directory]
+        self.assertIn("Oren", [row["name"] for row in added["cast"]["characters"]])
+        self.assertEqual(self.revision.calls[1]["speaker_decision_inputs"],
+                         {self.controller.directory: self.revision.calls[0]["revisions"][self.controller.directory]})
 
     async def test_quitting_with_unsaved_edits_asks_and_can_discard(self):
         from epub_tts_narrator.tui_widgets import ChoiceScreen

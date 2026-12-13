@@ -75,6 +75,9 @@ class ReviewApp:
         self._select_take = select_take
         self.render_index = RenderIndex(self.directory, config=render_config)
         self.pending = {}
+        # New characters staged for passages (``choose_speaker``): {segment_id: {"name", "description"}}.
+        # Their passages stay unresolved in ``pending``; saving adds them through speaker decisions.
+        self.new_characters = {}
         self.running = True
         self.view = "toc"
         rows = toc(self.document)
@@ -352,6 +355,10 @@ class ReviewApp:
         for row in rows:
             row["failed"] = row["segment_id"] in failed_ids
             row["ignored"] = row["segment_id"] in self.ignored_lines
+            if row["segment_id"] in self.new_characters:
+                # A staged new character: named, in a colour of its own, until the save adds it.
+                row["speaker_labels"] = [self.new_characters[row["segment_id"]]["name"] + " (new)"]
+                row["role_indices"] = [len(self.roles)]
         if not self.show_ignored:
             rows = [row for row in rows if not row["ignored"]]
         if self.voice_filter is not None:
@@ -380,7 +387,7 @@ class ReviewApp:
             self.pending.pop(segment["id"], None)
         else:
             self.pending[segment["id"]] = segment
-        self.notice = "Unsaved changes" if self.pending else "No unsaved changes"
+        self.notice = "Unsaved changes" if self.unsaved_count() else "No unsaved changes"
 
     def _move_chapter(self, amount):
         rows = self._toc_rows()
@@ -476,6 +483,63 @@ class ReviewApp:
                    for role_id in self.speaker_options]
         return options, list(self.speaker_selected)
 
+    def speaker_view(self, paragraphs=6):
+        """The focused passage as the shared speaker screen shows it (``speaker_decisions.passage_view``).
+
+        The likely speakers first, every cast voice, earlier books' characters this book lacks
+        (labelled with their book), and new characters staged in this review (``new:NAME``).
+        """
+        from .speaker_decisions import earlier_label, likely_speakers, offer_new_names, passage_view
+        document = self._effective_document()
+        segment = self._segment(self.info_segment_id)
+        cast_ids = {role["id"] for role in document["cast"]["roles"]}
+        earlier = {**self.earlier, **self.taken}
+        roles = [*document["cast"]["roles"],
+                 *(records["role"] for role_id, records in earlier.items() if role_id not in cast_ids)]
+        labels = {**self.labels, **{role_id: earlier_label(records) for role_id, records in earlier.items()}}
+        suggestions = likely_speakers(document, segment, earlier={key: value for key, value in earlier.items()
+                                                                  if key not in cast_ids},
+                                      roles_by_id={role["id"]: role for role in document["cast"]["roles"]})
+        view = passage_view(document, segment, number=1, total=1, labels=labels, suggestions=suggestions,
+                            roles=roles, paragraphs=paragraphs)
+        view["names"].update({role_id: _display(records["character"]["name"]) for role_id, records in earlier.items()})
+        return offer_new_names(view, self.new_names())
+
+    def new_names(self):
+        """Names of the new characters staged in this review, in first-use order."""
+        return list(dict.fromkeys(row["name"] for row in self.new_characters.values()))
+
+    def new_character_blocked(self):
+        """Why a new character could not be saved now (a render of a book it changes), else None."""
+        from .analysis_revision import save_blocked
+        return save_blocked(self.directories, "speaker-decisions", action="adding a character")
+
+    def choose_speaker(self, answer):
+        """Apply the shared speaker screen's answer to the focused passage (``speaker_decisions.staged_answer``).
+
+        False with ``notice`` saying why when the answer is refused.
+        """
+        from .speaker_decisions import check_new_character, staged_answer
+        try:
+            choice = staged_answer(answer)
+            if choice is None:
+                return True
+            if choice[0] != "new":
+                return self.set_speakers(choice[1] if choice[0] == "assign" else [])
+            if (blocked := self.new_character_blocked()):
+                raise ValueError(blocked)
+            taken_names = [records["character"]["name"] for records in self.earlier.values()]
+            name, description = check_new_character(self.document, list(self.new_characters.values()),
+                                                    choice[1], choice[2], taken_names=taken_names)
+            edited = edit_speaker(self._segment(self.info_segment_id), [], self.roles, self.labels)
+        except ValueError as exc:
+            self.notice = str(exc)
+            return False
+        self._store_edit(edited)
+        self.new_characters[self.info_segment_id] = {"name": name, "description": description}
+        self.notice = f"{name} joins the cast when you save"
+        return True
+
     def speaker_label(self, role_id):
         """A speaker choice's name: the cast's, or an earlier book's character's (its book is in the reason)."""
         return self.labels.get(role_id) or self.earlier[role_id]["character"]["name"]
@@ -497,6 +561,7 @@ class ReviewApp:
             return False
         for role_id in earlier:
             self._take(role_id)
+        self.new_characters.pop(self.info_segment_id, None)
         self._store_edit(edited)
         if earlier:
             self.notice = ("Joins this book's cast when you save: "
@@ -1275,18 +1340,70 @@ class ReviewApp:
         elif key in {"n", "N", "ESC", "q", "Q"}:
             self.view = "toc"
 
+    def unsaved_count(self):
+        """Passages with unsaved changes: edits, and passages a staged new character speaks."""
+        return len(set(self.pending) | set(self.new_characters))
+
     def _request_quit(self):
-        if not self.pending:
+        if not self.unsaved_count():
             self.running = False
             return
         self.return_view = self.view
         self.view = "confirm_quit"
 
     def save(self):
-        """Publish pending edits without printing through the active curses screen."""
-        if not self.pending:
+        """Publish pending edits without printing through the active curses screen.
+
+        New characters are added in a second save, through speaker decisions exactly as the
+        speaker-decisions run and verify-attribution add them, once their passages are saved
+        unresolved by the first; if that second save fails, they stay staged to save again.
+        """
+        if not self.pending and not self.new_characters:
             self.notice = "No unsaved changes"
             return True
+        if self.pending and not self._save_edits():
+            return False
+        if self.new_characters:
+            return self._save_new_characters()
+        return True
+
+    def _save_new_characters(self):
+        """Add the staged new characters to the saved book (scope ``speaker-decisions``)."""
+        import io
+        from .speaker_decisions import prompt_speaker_decisions, staged_chooser
+        messages = []
+        names = self.new_names()
+        try:
+            candidate = prompt_speaker_decisions(self.document, chooser=staged_chooser(self.new_characters),
+                                                 output_stream=io.StringIO())
+            result = self._revise(
+                {self.directory: candidate}, directories=self.directories,
+                expected_manifest_hashes=self.expected_manifest_hashes, scope="speaker-decisions",
+                progress=messages.append, speaker_decision_inputs={self.directory: self.document},
+            )
+        except (ValueError, OSError) as exc:
+            self.notice = "Adding the new character(s) failed: " + str(exc)
+            return False
+        self.new_characters.clear()
+        self._after_save(candidate, result, messages)
+        self.notice = f"Saved; {', '.join(names)} joined the cast (design their voices in the cast screen)"
+        return True
+
+    def _after_save(self, revised, result, messages):
+        self.document = revised
+        self.pending.clear()
+        self._cast_labels(revised)
+        self.taken = {}
+        self.earlier = self._earlier_choices()
+        self.render_index.reset()
+        self.expected_manifest_hashes = self._manifest_hashes()
+        self.canonical_manifest_hash = self._canonical_manifest_hash()
+        self.progress.extend(messages)
+        backup = result.get("backup_directory") if isinstance(result, dict) else None
+        if backup:
+            self.progress.append("Original analysis files and revision journal: " + str(backup))
+
+    def _save_edits(self):
         revised = apply_edits(self._with_taken(self.document, self.pending), self.pending)
         from .spoken_text import build_spoken
         reworded = sum(build_spoken(segment)[0] != build_spoken(self._original(segment_id))[0]
@@ -1302,18 +1419,7 @@ class ReviewApp:
         except (ValueError, OSError) as exc:
             self.notice = "Save failed: " + str(exc)
             return False
-        self.document = revised
-        self.pending.clear()
-        self._cast_labels(revised)
-        self.taken = {}
-        self.earlier = self._earlier_choices()
-        self.render_index.reset()
-        self.expected_manifest_hashes = self._manifest_hashes()
-        self.canonical_manifest_hash = self._canonical_manifest_hash()
-        self.progress.extend(messages)
-        backup = result.get("backup_directory") if isinstance(result, dict) else None
-        if backup:
-            self.progress.append("Original analysis files and revision journal: " + str(backup))
+        self._after_save(revised, result, messages)
         self.notice = "Saved revision"
         if reworded:
             self.notice = (f"Saved revision; {reworded} passage(s) with changed text render again "
@@ -1572,6 +1678,9 @@ class ReviewApp:
         attribution = data["attribution"]
         delivery = data["delivery"]
         speaker = ", ".join(data["speaker_labels"]) if data["speaker_labels"] else "Unassigned"
+        if self.info_segment_id in self.new_characters:
+            speaker = (self.new_characters[self.info_segment_id]["name"]
+                       + " (new character, added to the cast when you save)")
         rows = [
             ("speaker", "Speaker(s): " + speaker),
             ("direction", "Direction: " + (delivery["direction"] or "(none)")),
@@ -1639,7 +1748,7 @@ class ReviewApp:
     def _header(self, screen, title):
         _, width = screen.size()
         screen.write(0, 0, _flat(title), {"reverse": True})
-        dirty = f"  {len(self.pending)} unsaved edit(s)" if self.pending else ""
+        dirty = f"  {self.unsaved_count()} unsaved edit(s)" if self.unsaved_count() else ""
         screen.write(1, 0, _flat(self.book()["title"] + dirty), None)
 
     def _footer(self, screen, controls):

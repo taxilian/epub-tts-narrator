@@ -177,7 +177,7 @@ class ReviewTuiApp(VimKeysMixin, CapturePrintMixin, App):
         self._subtitle()
 
     def _subtitle(self):
-        pending = len(self.controller.pending)
+        pending = self.controller.unsaved_count()
         parts = [f"{pending} unsaved edit(s) · S saves" if pending else "no unsaved edits"]
         if self.controller.show_ignored:
             parts.append("showing ignored chapters and lines")
@@ -359,21 +359,26 @@ class ReviewTuiApp(VimKeysMixin, CapturePrintMixin, App):
 
     # Editing -------------------------------------------------------------------
 
-    def action_speaker(self):
+    def action_speaker(self, paragraphs=6):
+        """Who speaks the passage, on the shared speaker screen (as in resolve-speakers and verify-attribution)."""
         if self._passage() is None:
             return
-        options, selected = self.controller.speaker_choices()
-        labels = [(role_id, label + (f" — {_flat(reason)}" if reason else "")) for role_id, label, reason in options]
-        labels[0] = (None, "Unresolved (clears the assignment)")
+        from .speaker_tui import SpeakerScreen
+        controller = self.controller
+        view = controller.speaker_view(paragraphs)
+        # A new character is offered only when the save that adds it would be allowed now.
+        blocked = controller.new_character_blocked()
+        actions = ("more", "together", "unresolved") if blocked else ("more", "together", "new", "unresolved")
+        if blocked:
+            self._log(blocked)
 
-        def chosen(role_ids):
-            if role_ids is not None:
-                ok = self.controller.set_speakers(role_ids)
-                self.refresh_all(ok)
-        self.push_screen(MultiChoiceScreen(
-            "Who speaks this passage?", labels, selected=selected,
-            help_text="Likely speakers are first. Enter chooses the highlighted one · Space (in the list) marks "
-                      "two or more for a line said together, then Enter · Escape cancels"), chosen)
+        def chosen(answer):
+            if isinstance(answer, dict) and answer.get("action") == "more":
+                self.action_speaker(paragraphs + 6)
+                return
+            if answer is not None:
+                self.refresh_all(controller.choose_speaker(answer))
+        self.push_screen(SpeakerScreen(view, actions=actions, back=True, title="Who speaks this passage?"), chosen)
 
     def action_direction(self):
         if self._passage() is None:
@@ -546,7 +551,7 @@ class ReviewTuiApp(VimKeysMixin, CapturePrintMixin, App):
                         "again; everything saved before stays."), chosen)
 
     def action_quit_review(self):
-        if not self.controller.pending or self._busy_work():
+        if not self.controller.unsaved_count() or self._busy_work():
             self._quit_when_idle()
             return
 
@@ -556,7 +561,7 @@ class ReviewTuiApp(VimKeysMixin, CapturePrintMixin, App):
                 self.run_worker(lambda: self._save(then_exit=True), thread=True, exclusive=True, group="save")
             elif value == "discard":
                 self._quit_when_idle()
-        count = len(self.controller.pending)
+        count = self.controller.unsaved_count()
         self.push_screen(ChoiceScreen(
             f"{count} unsaved edit(s). Save them before quitting?",
             [("save", "Save and quit"), ("discard", "Discard the edits and quit"), ("stay", "Keep reviewing")],

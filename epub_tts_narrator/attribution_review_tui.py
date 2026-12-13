@@ -223,32 +223,20 @@ class FindingsScreen(Dialog):
         self._attempt(lambda: self.review.set_review(self.index, not staged["attribution"]["review_required"]))
 
     def action_speaker(self):
+        from .speaker_decisions import offer_new_names, staged_answer
         index = self.index
-        view = self.view(index)
-        for name in self.review.new_names():
-            # Reusing a character made earlier in this review: offered like any voice.
-            view["roles"].append({"role_id": f"new:{name}", "label": f"{name} (new)", "kind": "dialogue",
-                                  "voice_id": f"new:{name}"})
-            view["labels"][f"new:{name}"] = view["names"][f"new:{name}"] = f"{name} (new)"
+        view = offer_new_names(self.view(index), self.review.new_names())
 
         def chosen(answer):
-            if not answer:
-                return
-            if answer["action"] == "new":
-                self._attempt(lambda: self.review.new_character(index, answer["name"], answer["description"]))
-            elif answer["action"] == "unresolved":
-                self._attempt(lambda: self.review.set_speaker(index, []))
-            elif answer["action"] == "assign":
-                roles = answer["roles"]
-                fresh = [role_id for role_id in roles if role_id.startswith("new:")]
-                if fresh and len(roles) == 1:
-                    name = fresh[0].removeprefix("new:")
-                    self._attempt(lambda: self.review.new_character(index, name, "-"))
-                elif fresh:
-                    self.error = "A new character speaks alone here; choose them without others."
-                    self.refresh_finding()
+            def apply():
+                choice = staged_answer(answer)
+                if choice is None:
+                    return
+                if choice[0] == "new":
+                    self.review.new_character(index, choice[1], choice[2])
                 else:
-                    self._attempt(lambda: self.review.set_speaker(index, roles))
+                    self.review.set_speaker(index, choice[1] if choice[0] == "assign" else [])
+            self._attempt(apply)
         self.app.push_screen(SpeakerScreen(view, actions=("together", "new", "unresolved"), back=True,
                                            title=f"Who speaks finding {index + 1}?"), chosen)
 

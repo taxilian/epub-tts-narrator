@@ -516,14 +516,28 @@ class ChoiceScreen(Dialog):
         self.dismiss(None)
 
 
+class _ListFilter(Input):
+    """A list's filter box that leaves Space to the list while nothing is typed (so Space marks there)."""
+
+    def _leaves(self, key):
+        return key == "space" and not self.value.strip()
+
+    def check_consume_key(self, key, character):
+        return False if self._leaves(key) else super().check_consume_key(key, character)
+
+    async def _on_key(self, event):
+        if self._leaves(event.key):
+            event.prevent_default()  # Input's own handler would type it; the list's binding marks instead
+
+
 class MultiChoiceScreen(Dialog):
     """Choose one option, or mark several (Space) and choose them together; Escape cancels.
 
     ``options`` is ``[(value, label)]``; a value of ``None`` means "none of
     them" and always returns ``[]``. Enter returns the highlighted option
     alone, unless it is marked or two or more are marked: then it returns the
-    marked ones, in the order they were marked. Typing filters the list; Down
-    (or Tab) moves into it, where Space marks.
+    marked ones, in the order they were marked. Typing filters the list; Space
+    marks the highlighted option, except inside a typed filter, where it is a space.
     """
 
     DEFAULT_CSS = BASE_CSS + """
@@ -541,10 +555,10 @@ class MultiChoiceScreen(Dialog):
     def compose(self) -> ComposeResult:
         with Vertical(classes="dialog"):
             yield Label(Text(self.title_text), classes="dialog-title")
-            yield Input(placeholder="Type to filter", id="choice-filter")
+            yield _ListFilter(placeholder="Type to filter", id="choice-filter")
             yield OptionList(id="choices")
             yield Static(Text(self.help_text or "Enter chooses the highlighted one, or the marked ones · "
-                                                "Space marks (in the list) · Escape cancels"),
+                                                "Space marks · Escape cancels"),
                          classes="dialog-help")
 
     def _label(self, value, label):
@@ -585,10 +599,6 @@ class MultiChoiceScreen(Dialog):
         self._fill(event.value)
 
     def action_toggle(self):
-        if self.focused is self.query_one("#choice-filter", Input):
-            # Space types in the filter; it marks only in the list.
-            self.query_one("#choice-filter", Input).insert_text_at_cursor(" ")
-            return
         index = self._highlighted()
         if index is None:
             return

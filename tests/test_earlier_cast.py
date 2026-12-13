@@ -114,6 +114,45 @@ class ReviewSpeakersTests(EarlierBooks, unittest.TestCase):
         self.assertEqual([(label, reason) for _, label, reason in options if label in {"Mara", "Jon"}],
                          [("Mara", ""), ("Jon", "from The Crones")])
 
+    def test_the_shared_speaker_screen_offers_earlier_characters_with_their_book(self):
+        from epub_tts_narrator.analysis_revision import related_directories
+        from epub_tts_narrator.review_tui import ReviewApp
+        document = _completed_directory(self.second)[0]
+        app = ReviewApp(self.second, document, revise_directories=revise_directories,
+                        related_directories=related_directories, player=object())
+        line = next(segment for segment in document["segments"] if segment.get("voice_id") == self.pair)
+        app.focus(segment_id=line["id"])
+        view = app.speaker_view()
+        labels = {role["label"]: role["role_id"] for role in view["roles"]}
+        self.assertIn("Mara (from The Crones)", labels)
+        self.assertEqual(view["names"][labels["Mara (from The Crones)"]], "Mara")
+        self.assertTrue(app.choose_speaker({"action": "assign", "roles": [labels["Mara (from The Crones)"]]}))
+        self.assertTrue(app.save(), app.notice)
+        self.assertIn("Mara", [item["name"] for item in _completed_directory(self.second)[0]["cast"]["characters"]])
+
+    def test_a_new_character_is_added_through_speaker_decisions_on_save(self):
+        from epub_tts_narrator.analysis_revision import related_directories
+        from epub_tts_narrator.review_tui import ReviewApp
+        document = _completed_directory(self.second)[0]
+        app = ReviewApp(self.second, document, revise_directories=revise_directories,
+                        related_directories=related_directories, player=object())
+        line = next(segment for segment in document["segments"] if segment.get("voice_id") == self.pair)
+        app.focus(segment_id=line["id"])
+        self.assertFalse(app.choose_speaker({"action": "new", "name": "Mara", "description": "A voice"}))
+        self.assertIn("earlier book", app.notice)  # an earlier book's character is chosen, not made again
+        self.assertTrue(app.choose_speaker({"action": "new", "name": "Oren", "description": "A gruff older man"}),
+                        app.notice)
+        self.assertTrue(app.save(), app.notice)
+        saved = _completed_directory(self.second)[0]
+        self.assertEqual(validate_document(saved), [])
+        oren = next(item for item in saved["cast"]["characters"] if item["name"] == "Oren")
+        spoken = next(segment for segment in saved["segments"] if segment["id"] == line["id"])
+        role = next(role for role in saved["cast"]["roles"] if role["id"] == spoken["role_id"])
+        self.assertEqual(role["character_id"], oren["id"])
+        self.assertEqual(spoken["attribution"]["basis"], "user")
+        self.assertEqual(app.new_characters, {})
+        self.assertIn("Oren joined the cast", app.notice)
+
     def test_a_choice_changed_back_before_saving_takes_nobody_in(self):
         from epub_tts_narrator.analysis_revision import related_directories
         from epub_tts_narrator.review_tui import ReviewApp
