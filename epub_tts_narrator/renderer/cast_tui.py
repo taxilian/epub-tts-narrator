@@ -18,7 +18,7 @@ from textual.widgets import DataTable, Footer, Header, Input, Label, SelectionLi
 
 from epub_tts_narrator.tui_jobs import described as _described
 from epub_tts_narrator.tui_widgets import (
-    BASE_CSS, CapturePrintMixin, ChoiceScreen, MultiChoiceScreen, VimKeysMixin, ConfirmScreen, DetailScreen, Dialog, JobsTable, InlineFilter, KeysScreen, MessageLog, Playback, TextEditScreen, ask_unsaved, highlighted_key, sync_table,
+    BASE_CSS, CapturePrintMixin, ChoiceScreen, MultiChoiceScreen, VimKeysMixin, ConfirmScreen, DetailScreen, Dialog, JobsTable, BusyBanner, InlineFilter, KeysScreen, MessageLog, Playback, TextEditScreen, ask_unsaved, highlighted_key, sync_table,
 )
 
 from .cast_tui_model import (DESIGNERS, FIELDS, SHARED_MARK, STATUS_FILTERS, CastController, candidate_rows, label,
@@ -241,7 +241,10 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
     # Layout --------------------------------------------------------------------
 
     def compose(self) -> ComposeResult:
+        from .cast_tui_model import ASK_LANE
         yield Header()
+        yield BusyBanner(id="busy", lanes={ASK_LANE},
+                         note="Its answer appears here when it arrives; other work goes on meanwhile.")
         with Horizontal(id="main"):
             with Vertical(id="left"):
                 yield InlineFilter(placeholder="Filter by name, voice ID, description or accent", id="filter",
@@ -323,6 +326,7 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
             return
         if self.controller.jobs.running() is not None:
             self.query_one("#jobs", JobsTable).show(self.controller.jobs.jobs())
+        self.query_one("#busy", BusyBanner).show(self.controller.jobs.jobs())
 
     def render_all(self):
         controller = self.controller

@@ -792,6 +792,44 @@ def prompt_choices(question):
     return choices if len(choices) >= 2 else []
 
 
+SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+
+
+class BusyBanner(Static):
+    """A banner across a screen while a model request runs, so it cannot be missed (accents, cast).
+
+    ``show(jobs)`` (a ``tui_jobs.JobQueue``'s jobs, read on every timer tick)
+    shows the first active job of ``lanes`` (all lanes when None) with a
+    spinner and its time, then ``note``; hidden when none runs. Returns
+    whether one runs.
+    """
+
+    DEFAULT_CSS = """
+    BusyBanner { display: none; height: auto; padding: 0 1; background: $warning 25%; color: $text;
+                 text-style: bold; border: heavy $warning; }
+    BusyBanner.running { display: block; }
+    """
+
+    def __init__(self, *, lanes=None, note="", **kwargs):
+        super().__init__("", **kwargs)
+        self.lanes, self.note = (set(lanes) if lanes is not None else None), note
+
+    def show(self, jobs):
+        active = [job for job in jobs if job.active and (self.lanes is None or job.lane in self.lanes)]
+        self.set_class(bool(active), "running")
+        if not active:
+            return False
+        job = next((job for job in active if job.started is not None), active[0])
+        now = time.monotonic()
+        seconds = int(job.elapsed(now)) if job.started is not None else 0
+        text = Text(f"{SPINNER[int(now * 8) % len(SPINNER)]} Asking the model: {job.label} — {seconds} s",
+                    style="bold")
+        if self.note:
+            text.append("\n" + self.note, style="")
+        self.update(text)
+        return True
+
+
 class ChoiceRow(Horizontal):
     """A question's lettered answers as a row of buttons, ``[(letter, label)]`` or ``(letter, label, variant)``.
 

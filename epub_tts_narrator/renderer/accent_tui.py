@@ -21,13 +21,12 @@ from textual.widgets.option_list import Option
 
 from epub_tts_narrator.tui_widgets import (
     BASE_CSS, CapturePrintMixin, ChoiceScreen, VimKeysMixin, ConfirmScreen, JobsTable, KeysScreen, MessageLog, TextEditScreen,
-    ask_unsaved, first_enabled, highlighted_key, sync_table,
+    BusyBanner, ask_unsaved, first_enabled, highlighted_key, sync_table,
 )
 
 from . import accent_catalog as catalog
 from epub_tts_narrator.tui_support import matches as filter_matches
 
-SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 TYPE_OWN = "type-own"
 UNASSIGNED = "unassigned"
 
@@ -152,9 +151,6 @@ class AccentScreen(Screen):
     # Screen CSS applies app-wide: every rule names this screen, so the cast screen's ids are untouched
     # and every property the cast screen sets on a shared id is set here too.
     CSS = """
-    AccentScreen #busy { display: none; height: auto; padding: 0 1; background: $warning 25%; color: $text;
-                         text-style: bold; border: heavy $warning; }
-    AccentScreen #busy.running { display: block; }
     AccentScreen #main { height: 1fr; }
     AccentScreen #left { width: 50%; min-width: 40; }
     AccentScreen #right { width: 1fr; }
@@ -192,7 +188,8 @@ class AccentScreen(Screen):
 
     def compose(self) -> ComposeResult:
         yield Header()
-        yield Static("", id="busy")
+        yield BusyBanner(id="busy", note="The plan appears here when the reply arrives (often a minute or two); "
+                                         "editing waits until then. Q quits without saving.")
         with Horizontal(id="main"):
             with Vertical(id="left"):
                 yield DataTable(id="groups", cursor_type="row", zebra_stripes=True)
@@ -253,25 +250,13 @@ class AccentScreen(Screen):
         """A banner across the screen while a model request runs, so it cannot be missed."""
         from textual.css.query import NoMatches
         try:
-            banner = self.query_one("#busy", Static)
+            banner = self.query_one("#busy", BusyBanner)
             groups = self.query_one("#groups", DataTable)
         except NoMatches:
             return  # The screen is closing; a last timer tick has nothing to draw.
-        jobs = [job for job in self.controller.jobs.jobs() if job.active]
-        busy = bool(jobs)
-        banner.set_class(busy, "running")
+        busy = banner.show(self.controller.jobs.jobs())
         # No plan to show yet: the groups table itself says it is waiting.
         groups.loading = busy and not self.controller.planner.groups
-        if not busy:
-            return
-        job = next((job for job in jobs if job.started is not None), jobs[0])
-        now = time.monotonic()
-        seconds = int(job.elapsed(now)) if job.started is not None else 0
-        frame = SPINNER[int(now * 8) % len(SPINNER)]
-        text = Text(f"{frame} Asking the model: {job.label} — {seconds} s", style="bold")
-        text.append("\nThe plan appears here when the reply arrives (often a minute or two); editing waits until "
-                    "then. Q quits without saving.", style="")
-        banner.update(text)
 
     def render_all(self):
         planner = self.controller.planner

@@ -47,6 +47,30 @@ class CastAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("A calm voice for Ava.", detail)
             self.assertEqual(self.app.query_one("#takes", DataTable).row_count, 2)
 
+    async def test_a_model_request_shows_the_busy_banner_the_accent_plan_uses(self):
+        import threading
+        from epub_tts_narrator.renderer.cast_tui_model import ASK_LANE, SAVE_LANE
+        from epub_tts_narrator.tui_widgets import BusyBanner
+        release = threading.Event()
+        self.addCleanup(release.set)
+        async with self.app.run_test(size=(160, 45)) as pilot:
+            banner = self.app.query_one("#busy", BusyBanner)
+            self.controller.jobs.submit("Save a note", lambda: release.wait(5), lane=SAVE_LANE)
+            await pilot.pause(0.6)
+            self.assertFalse(banner.has_class("running"), "only model requests show it")
+            self.controller.jobs.submit("Revise 2 descriptions", lambda: release.wait(5), lane=ASK_LANE)
+            for _ in range(40):
+                if banner.has_class("running"):
+                    break
+                await pilot.pause(0.1)
+            self.assertIn("Asking the model: Revise 2 descriptions", str(banner.render()))
+            release.set()
+            for _ in range(40):
+                if not banner.has_class("running"):
+                    break
+                await pilot.pause(0.1)
+            self.assertFalse(banner.has_class("running"))
+
     async def test_h_lists_every_voice_of_the_series_and_an_earlier_books_one_is_only_listened_to(self):
         from cast_tui_fixtures import take, voice_row
         unused = dict(voice_row("v-gil", "Gil", selected=take("c-gil", selected=True)), unused=True)
