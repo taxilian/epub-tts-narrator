@@ -389,7 +389,8 @@ def kept_apart(directory):
     if path.is_symlink() or not path.is_file():
         return set()
     record = json.loads(path.read_text(encoding="utf-8"))
-    return {_key(*row["pair"]) for row in record.get("kept_apart", [])}
+    return {_key(*row["pair"]) for row in record.get("kept_apart", [])
+            if isinstance(row, dict) and isinstance(row.get("pair"), list) and len(row["pair"]) == 2}
 
 
 def kept_apart_records(directory):
@@ -424,14 +425,14 @@ def apart_by_name(names_a, names_b, pairs):
 
 
 def keep_apart(directory, a, b, names):
-    path = Path(directory) / REVIEW_FILENAME
-    record = {"version": 1, "kept_apart": []}
-    if path.is_file() and not path.is_symlink():
-        record = json.loads(path.read_text(encoding="utf-8"))
-    record["kept_apart"].append({"pair": sorted((a, b)), "names": names})
-    temporary = path.with_name(path.name + ".tmp")
-    temporary.write_text(json.dumps(record, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    temporary.replace(path)
+    """Remember that a person keeps ``a`` and ``b`` apart (``names``: the names they were kept apart under)."""
+    from .analysis_revision import update_book_file
+    pair = sorted((a, b))
+
+    def change(record):
+        kept = [row for row in record.get("kept_apart", []) if not (isinstance(row, dict) and row.get("pair") == pair)]
+        return dict(record, kept_apart=[*kept, {"pair": pair, "names": names}])
+    update_book_file(directory, REVIEW_FILENAME, change, default={"version": 1, "kept_apart": []})
 
 
 def _ask(question):

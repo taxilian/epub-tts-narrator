@@ -231,14 +231,15 @@ def kept(directory):
 
 
 def keep(directory, character_id, blocks, name):
-    path = Path(directory) / KEPT_FILENAME
-    record = {"version": 1, "kept": []}
-    if path.is_file() and not path.is_symlink():
-        record = json.loads(path.read_text(encoding="utf-8"))
-    record["kept"].append({"character_id": character_id, "blocks": sorted(blocks), "name": name})
-    temporary = path.with_name(path.name + ".tmp")
-    temporary.write_text(json.dumps(record, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    temporary.replace(path)
+    """Remember that a person keeps these lines together (asked again only when the split names other lines)."""
+    from .analysis_revision import update_book_file
+    entry = {"character_id": character_id, "blocks": sorted(blocks), "name": name}
+
+    def change(record):
+        kept = [row for row in record.get("kept", []) if not (
+            isinstance(row, dict) and row.get("character_id") == character_id and row.get("blocks") == entry["blocks"])]
+        return dict(record, kept=[*kept, entry])
+    update_book_file(directory, KEPT_FILENAME, change, default={"version": 1, "kept": []})
 
 
 def _ask(question):

@@ -142,7 +142,7 @@ def set_ignored(directory, document, chapter_index, ignored, *, expected_manifes
     writes nothing. The source and partition boundaries must also match the
     saved bundle, so a stale document paired with a newer receipt is refused.
     The toggle runs under the book's ``.analysis-update.lock``
-    (serialized against analysis updates), rereads the latest sidecar under
+    (waiting for another save of the book like every save, then ``BookBusy``), rereads the latest sidecar under
     that lock so concurrent toggles never lose a choice, and replaces the
     sidecar atomically. Choices never propagate to descendant books.
     """
@@ -153,13 +153,8 @@ def set_ignored(directory, document, chapter_index, ignored, *, expected_manifes
                          f"between 0 and {len(partitions) - 1}")
     book_id = _book_id(document)
     entry = _locator(partitions[chapter_index])
-    from .renderer.run_locks import acquire_directory_lock
-    lock_path = directory / UPDATE_LOCK
-    try:
-        lock = acquire_directory_lock(lock_path)
-    except FileExistsError as exc:
-        raise ValueError(f"An analysis revision of this book is already active; retry the "
-                         f"chapter ignore when it finishes: {lock_path}") from exc
+    from .analysis_revision import _acquire_update_lock
+    lock = _acquire_update_lock(directory)
     try:
         manifest = read_json(regular_file(directory / "manifest.json"))
         if digest(manifest) != expected_manifest_hash:

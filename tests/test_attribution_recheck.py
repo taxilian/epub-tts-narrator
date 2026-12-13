@@ -208,6 +208,15 @@ class WholeBookRecheckTests(AttributionCLIHarness):
                   for step, mock in mocks.items()}
         return caches, output.getvalue()
 
+    def test_a_recheck_record_whose_run_id_is_not_one_it_made_is_ignored(self):
+        # The run ID names a cache folder; a hand-edited "../x" must never become a path.
+        from epub_tts_narrator import recheck
+        self.make_book(risk=False)
+        started = recheck.start(self.book, DEFAULTS["analysis"])
+        record = json.loads(started.path.read_text(encoding="utf-8"))
+        started.path.write_text(json.dumps(dict(record, run_id="../outside")), encoding="utf-8")
+        self.assertIsNone(recheck.pending(self.book, DEFAULTS["analysis"]))
+
     def test_recheck_gives_every_step_a_fresh_cache_and_resumes_after_an_interruption(self):
         from epub_tts_narrator import recheck
         self.make_book(risk=False)

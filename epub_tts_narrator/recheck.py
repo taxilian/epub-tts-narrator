@@ -69,11 +69,8 @@ class Recheck:
             self._save()
 
     def _save(self):
-        self.base.mkdir(parents=True, exist_ok=True)
-        temporary = self.path.with_suffix(".tmp")
-        temporary.write_text(json.dumps({"version": VERSION, "run_id": self.run_id, "done": self.done}),
-                             encoding="utf-8")
-        temporary.replace(self.path)
+        from .pipeline import write_json
+        write_json(self.path, {"version": VERSION, "run_id": self.run_id, "done": self.done}, overwrite=True)
 
 
 def _base(directory, settings):
@@ -91,7 +88,9 @@ def pending(directory, settings):
         record = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    if (not isinstance(record, dict) or record.get("version") != VERSION or not isinstance(record.get("run_id"), str)
+    from .command_support import is_run_id
+    # The run ID names a cache folder: only one this module made (32 hex digits) is used.
+    if (not isinstance(record, dict) or record.get("version") != VERSION or not is_run_id(record.get("run_id"))
             or not isinstance(record.get("done"), list)):
         return None
     return Recheck(base, record["run_id"], [step for step in record["done"] if step in STEPS])

@@ -102,9 +102,12 @@ class SidecarTests(unittest.TestCase):
             self.save(ignore=["nope"])
 
     def test_a_running_analysis_revision_refuses_the_save(self):
+        from unittest.mock import patch
+        from epub_tts_narrator.analysis_revision import BookBusy
         lock = acquire_directory_lock(self.directory / line_ignores.UPDATE_LOCK)
         try:
-            with self.assertRaisesRegex(ValueError, "already active"):
+            with (patch("epub_tts_narrator.analysis_revision.LOCK_WAIT_SECONDS", 0.2),
+                  self.assertRaisesRegex(BookBusy, "already active")):
                 self.save(ignore=["s1_2"])
         finally:
             lock.rmdir()

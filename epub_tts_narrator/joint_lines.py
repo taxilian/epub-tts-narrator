@@ -55,15 +55,12 @@ def kept(directory):
 
 def keep(directory, row, speakers):
     """Remember that a person keeps ``row`` with its one speaker (never asked again while unchanged)."""
-    path = Path(directory) / KEPT_FILENAME
-    record = {"version": 1, "kept": []}
-    if path.is_file() and not path.is_symlink():
-        record = json.loads(path.read_text(encoding="utf-8"))
-    record["kept"] = [item for item in record["kept"] if item["segment_id"] != row["id"]]
-    record["kept"].append({"segment_id": row["id"], "key": _text_key(row), "not_with": speakers})
-    temporary = path.with_name(path.name + ".tmp")
-    temporary.write_text(json.dumps(record, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    temporary.replace(path)
+    from .analysis_revision import update_book_file
+
+    def change(record):
+        kept = [item for item in record.get("kept", []) if item["segment_id"] != row["id"]]
+        return dict(record, kept=[*kept, {"segment_id": row["id"], "key": _text_key(row), "not_with": speakers}])
+    update_book_file(directory, KEPT_FILENAME, change, default={"version": 1, "kept": []})
 
 
 def candidates(document, kept_lines=None):

@@ -166,13 +166,8 @@ def save(directory, document, *, ignore=(), restore=(), drop_stale=False, expect
     if unknown:
         raise ValueError(f"Unknown passage {unknown[0]}; reload the book and retry the line ignore")
     book_id = _book_id(document)
-    from .renderer.run_locks import acquire_directory_lock
-    lock_path = directory / UPDATE_LOCK
-    try:
-        lock = acquire_directory_lock(lock_path)
-    except FileExistsError as exc:
-        raise ValueError(f"An analysis revision of this book is already active; retry the "
-                         f"line ignore when it finishes: {lock_path}") from exc
+    from .analysis_revision import _acquire_update_lock
+    lock = _acquire_update_lock(directory)   # waits for another save of the book, then BookBusy
     try:
         _check_unchanged(directory, document, expected_manifest_hash)
         record = _load(directory, book_id)

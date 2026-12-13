@@ -171,7 +171,6 @@ def reserve_revision_scope(directories, *, scope="attribution"):
     Yield the mapping of directory to owned lock for
     ``revise_directories(reserved_update_locks=...)``; release on exit.
     """
-    from .renderer.run_locks import acquire_directory_lock
     paths = related_directories(directories)
     # A render blocks a change to the book it renders, not one to another book of the series: the books
     # around it are only relinked to the revised history, which a running render tolerates as it does a
@@ -182,19 +181,67 @@ def reserve_revision_scope(directories, *, scope="attribution"):
         if scope not in RENDER_ALLOWED_SCOPES:
             require_not_rendering(own)
         for path in paths:
-            lock_path = path / ".analysis-update.lock"
-            try:
-                locks[path] = acquire_directory_lock(lock_path)
-            except FileExistsError as exc:
-                raise BookBusy(
-                    f"Analysis revision is already active, or the lock cannot be proven stale: {lock_path}. "
-                    f"A marked lock left by a crashed process is reclaimed automatically when you rerun.") from exc
+            locks[path] = _acquire_update_lock(path)
         if scope not in RENDER_ALLOWED_SCOPES:
             require_not_rendering(own)
         yield dict(locks)
     finally:
         for lock in reversed(list(locks.values())):
             lock.rmdir()
+
+
+UPDATE_LOCK = ".analysis-update.lock"
+
+
+def _acquire_update_lock(path, progress=None):
+    """Take ``path``'s ``.analysis-update.lock``, the lock every save of the book holds.
+
+    Another process's save holds it for seconds, so this waits up to
+    ``LOCK_WAIT_SECONDS`` before ``BookBusy``. Never deletes another owner's lock;
+    a marked lock left by a crashed process is reclaimed by ``acquire_directory_lock``."""
+    from .renderer.run_locks import acquire_directory_lock
+    lock_path = Path(path) / UPDATE_LOCK
+    waited = 0.0
+    while True:
+        try:
+            return acquire_directory_lock(lock_path)
+        except FileExistsError as exc:
+            if waited >= LOCK_WAIT_SECONDS:
+                raise BookBusy(
+                    f"Analysis revision is already active, or the lock cannot be proven stale: {lock_path}. "
+                    f"A marked lock left by a crashed process is reclaimed automatically when you "
+                    f"rerun.") from exc
+            if not waited and progress is not None:
+                progress(f"Waiting for another save of {Path(path).name} to finish")
+            time.sleep(LOCK_POLL_SECONDS)
+            waited += LOCK_POLL_SECONDS
+
+
+@contextmanager
+def book_update_lock(directory, progress=None):
+    """Hold the book's update lock (``_acquire_update_lock``) for a change outside a revision (a sidecar)."""
+    lock = _acquire_update_lock(Path(directory), progress)
+    try:
+        yield
+    finally:
+        lock.rmdir()
+
+
+def update_book_file(directory, name, change, *, default):
+    """Change the book-local JSON file ``name`` under the book's update lock; the record written.
+
+    ``change(record)`` gets the saved record (a copy of ``default`` when there is
+    none) and returns the one to write, which replaces the file atomically. Every
+    kept answer beside a book is written this way, so concurrent answers are never
+    lost and a crash never leaves half a file."""
+    path = Path(directory) / name
+    with book_update_lock(directory):
+        record = deepcopy(default)
+        if path.is_file() and not path.is_symlink():
+            record = json.loads(path.read_text(encoding="utf-8"))
+        record = change(record)
+        write_json(path, record, overwrite=True)
+    return record
 
 
 def save_blocked(directories, scope, *, action="this change"):
@@ -757,28 +804,11 @@ def _revise_directories(revisions, *, directories=None, expected_manifest_hashes
     transaction = None
     installed = []
     try:
-        from .renderer.run_locks import acquire_directory_lock
         for path in paths:
             if path in reserved:
                 continue
-            lock_path = path / ".analysis-update.lock"
-            waited = 0.0
-            while True:
-                try:
-                    lock = acquire_directory_lock(lock_path)
-                    break
-                except FileExistsError as exc:
-                    # Another process (an analysis of a later book saving a step) holds it for seconds.
-                    if waited >= LOCK_WAIT_SECONDS:
-                        raise BookBusy(
-                            f"Analysis revision is already active, or the lock cannot be proven stale: {lock_path}. "
-                            f"A marked lock left by a crashed process is reclaimed automatically when you "
-                            f"rerun.") from exc
-                    if not waited:
-                        progress(f"Waiting for another save of {path.name} to finish")
-                    time.sleep(LOCK_POLL_SECONDS)
-                    waited += LOCK_POLL_SECONDS
-            locks.append(lock)
+            # Another process (an analysis of a later book saving a step) holds it for seconds.
+            locks.append(_acquire_update_lock(path, progress))
         transaction = paths[0] / ".analysis-revisions" / uuid.uuid4().hex
         transaction.mkdir(parents=True)
         snapshots, prepared, journal = {}, {}, {"version": 1, "status": "preparing", "books": []}

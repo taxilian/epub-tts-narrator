@@ -274,3 +274,17 @@ class OverlapTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class KeptApartFileTests(unittest.TestCase):
+    def test_a_malformed_row_is_skipped_and_keeping_a_pair_again_saves_it_once(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as root:
+            (Path(root) / cast_review.REVIEW_FILENAME).write_text(json.dumps(
+                {"version": 1, "kept_apart": [{"names": ["A"]}, "not a row"]}), encoding="utf-8")
+            cast_review.keep_apart(root, "b", "a", ["B", "A"])
+            cast_review.keep_apart(root, "a", "b", ["A", "B"])
+            self.assertEqual(cast_review.kept_apart(root), {cast_review._key("a", "b")})
+            rows = json.loads((Path(root) / cast_review.REVIEW_FILENAME).read_text(encoding="utf-8"))["kept_apart"]
+        self.assertEqual(sum(isinstance(row, dict) and row.get("pair") == ["a", "b"] for row in rows), 1)

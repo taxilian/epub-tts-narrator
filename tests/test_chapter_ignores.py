@@ -97,9 +97,13 @@ class ChapterIgnoreSidecarTests(unittest.TestCase):
         self.assertEqual(self.set_ignored(1, True), frozenset({1}))
 
     def test_toggle_holds_the_analysis_update_lock_and_rereads_the_latest_choice(self):
+        from unittest.mock import patch
+        from epub_tts_narrator.analysis_revision import BookBusy
         held = acquire_directory_lock(self.directory / chapter_ignores.UPDATE_LOCK)
         try:
-            with self.assertRaisesRegex(ValueError, "analysis revision of this book is already active"):
+            # It waits for another save of the book like every save, then the book is busy.
+            with (patch("epub_tts_narrator.analysis_revision.LOCK_WAIT_SECONDS", 0.2),
+                  self.assertRaisesRegex(BookBusy, "Analysis revision is already active")):
                 self.set_ignored(1, True)
         finally:
             held.rmdir()

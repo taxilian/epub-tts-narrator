@@ -186,3 +186,15 @@ class SplitScreenTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class KeptAnswerTests(unittest.TestCase):
+    def test_keeping_the_same_lines_again_saves_one_answer(self):
+        import json
+        from epub_tts_narrator.character_split import KEPT_FILENAME, keep
+        with tempfile.TemporaryDirectory() as root:
+            keep(root, "c1", ["b2", "b1"], "Whisper")
+            keep(root, "c1", ["b1", "b2"], "Whisper")
+            keep(root, "c1", ["b3"], "Whisper")
+            record = json.loads((Path(root) / KEPT_FILENAME).read_text(encoding="utf-8"))
+        self.assertEqual([row["blocks"] for row in record["kept"]], [["b1", "b2"], ["b3"]])

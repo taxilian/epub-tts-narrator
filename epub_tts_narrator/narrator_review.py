@@ -102,12 +102,9 @@ def kept_one_narrator(directory):
 
 
 def keep_one_narrator(directory, instead_of):
-    path = Path(directory) / STYLE_FILENAME
-    temporary = path.with_name(path.name + ".tmp")
-    temporary.write_text(json.dumps({"format": STYLE_FORMAT, "version": 1, "style": "single", "basis": "user",
-                                     "instead_of": instead_of}, indent=2, ensure_ascii=False) + "\n",
-                         encoding="utf-8")
-    temporary.replace(path)
+    from .analysis_revision import update_book_file
+    update_book_file(directory, STYLE_FILENAME, lambda _: {"format": STYLE_FORMAT, "version": 1, "style": "single",
+                                                            "basis": "user", "instead_of": instead_of}, default=None)
 
 
 def book_style(directory):
