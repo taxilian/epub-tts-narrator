@@ -51,8 +51,11 @@ from __future__ import annotations
 from .analysis_revision import BookBusy
 import json
 from pathlib import Path
-import re
 import sys
+
+from .character_merge import segments_by_character, spread
+from .voice_gender import voice_gender
+from .names import entries_overlap, mentions, name_pattern, names_of
 
 REVIEW_FILENAME = "cast-review.json"
 VERIFY_BATCH = 25
@@ -60,39 +63,12 @@ BATCH_CHARS = 60000
 NO_VOICE = "no accepted voice yet"
 
 
-def _names(row):
-    return [name for name in [row["name"], *row.get("aliases", [])] if name and name.strip()]
+_names = names_of
 
 
 def _sex(document, row):
     voices = {voice["id"]: voice for voice in document["cast"]["voices"]}
-    first = (voices.get(row["voice_id"], {}).get("description") or "").split(",")[0].split()
-    return first[0] if first and first[0] in {"Male", "Female", "Androgynous"} else ""
-
-
-# A form of address ("your Grace", "my Lord") is said to many people; it never names one.
-_ADDRESS = re.compile(r"^(?:your|her|his|my|our|their|thy|thine)\b", re.I)
-
-
-def _person_names(row):
-    return [name for name in _names(row) if not _ADDRESS.match(name.strip())]
-
-
-def _describes_another(longer, shorter):
-    """True when ``shorter`` (a name) stands in ``longer`` only as a word describing someone else.
-
-    A possessive ("Silk's servant", "Actas' wife") or a name followed by a lowercase noun ("Cherek sleigh
-    driver", "Temple guard") names another person: one belonging to, or from, the named one."""
-    words = re.findall(r"\w+", shorter)
-    if not words:
-        return False
-    match = re.search(r"\b" + r"\W+".join(map(re.escape, words)) + r"\b(['’]s?(?!\w))?", longer, re.I)
-    if match is None:
-        return False
-    if match.group(1):
-        return True
-    following = re.match(r"\W*(\w+)", longer[match.end():])
-    return bool(following and following.group(1)[:1].islower())
+    return voice_gender(voices.get(row["voice_id"], {}).get("description"))
 
 
 def with_earlier_characters(document, registry):
@@ -180,24 +156,15 @@ def overlap_pairs(document, earlier):
     """Pairs of entries whose names overlap; two different earlier-book characters are never paired.
 
     The same name, or one name's words inside the other's ("Mara" and "Mara Venn", "General Varana"), make
-    a pair; a form of address, or a name standing only as a word about someone else, does not."""
-    from .narrator_ledger import _norm
+    a pair; a form of address, or a name standing only as a word about someone else, does not
+    (``names.entries_overlap``, the narrator read's rule too)."""
     rows = document["cast"]["characters"]
     pairs = []
-
-    def overlap(x, y):
-        nx, ny = _norm(x), _norm(y)
-        if not nx or not ny:
-            return False
-        if nx == ny:
-            return True
-        small, large, large_raw = (nx, ny, y) if len(nx.split()) < len(ny.split()) else (ny, nx, x)
-        return set(small.split()) < set(large.split()) and not _describes_another(large_raw, small)
     for index, left in enumerate(rows):
         for right in rows[index + 1:]:
             if left["id"] in earlier and right["id"] in earlier:
                 continue
-            if any(overlap(x, y) for x in _person_names(left) for y in _person_names(right)):
+            if entries_overlap(left, right):
                 pairs.append((left["id"], right["id"]))
     return pairs
 
@@ -222,37 +189,81 @@ def note_pairs(document, notes):
 LINES_SHOWN = 6
 
 
-def _spread(values, count):
-    """Up to ``count`` of ``values`` spread from the first to the last."""
-    if len(values) <= count:
-        return list(values)
-    return [values[round(index * (len(values) - 1) / (count - 1))] for index in range(count)]
-
-
-def _spoken_blocks(document, row):
-    from .character_merge import character_roles
-    roles = {role["id"] for role in character_roles(document, row["id"])}
-    return list(dict.fromkeys(segment["block_id"] for segment in document["segments"]
-                              if segment.get("role_id") in roles
-                              or any(member["role_id"] in roles
-                                     for member in segment.get("simultaneous_speakers", []))))
-
-
-def _context(document, row, other, numbers):
-    """Paragraphs naming each entry, paragraphs each speaks (spread over the book), and paragraphs naming both."""
-    blocks = document["source"]["blocks"]
+def pair_context(blocks, numbers, entries, *, lines=LINES_SHOWN, extra=()):
+    """Paragraphs naming each entry (two each), the paragraphs it speaks spread over the book (``lines``),
+    two paragraphs naming both, and ``extra``, in book order. ``entries``: ``[(names, spoken block IDs)]``."""
     by_id = {block["id"]: block for block in blocks}
     found = []
-    patterns = []
-    for entry in (row, other):
-        pattern = re.compile(r"\b(?:" + "|".join(re.escape(name) for name in _names(entry)) + r")\b", re.I)
-        patterns.append(pattern)
-        spoken = _spoken_blocks(document, entry)
-        found += [block for block in blocks if pattern.search(block["text"])][:2]
-        found += [by_id[block_id] for block_id in _spread(spoken, LINES_SHOWN)]
-    found += [block for block in blocks if all(pattern.search(block["text"]) for pattern in patterns)][:2]
+    for names, spoken in entries:
+        found += mentions(blocks, names, limit=2)
+        found += [by_id[block_id] for block_id in spread(spoken, lines)]
+    patterns = [name_pattern(names) for names, _ in entries]
+    if all(patterns):
+        found += [block for block in blocks if all(pattern.search(block["text"]) for pattern in patterns)][:2]
+    found += list(extra)
     unique = list({block["id"]: block for block in found}.values())
     return sorted(unique, key=lambda block: numbers[block["id"]])
+
+
+def same_person_item(blocks, numbers, a, b, *, extra=()):
+    """One ``SAME_PERSON_CHECK`` item for entries ``a`` and ``b``: each ``{"line": id|name|aliases|sex|description,
+    "names": [...], "spoken": [block IDs of its lines]}``. The fresh read's duplicate and merge checks ask with
+    these items too, so both paths decide one pair alike."""
+    from .narrator_read import _render_blocks
+    shown = pair_context(blocks, numbers, [(a["names"], a["spoken"]), (b["names"], b["spoken"])], extra=extra)
+    shown_ids = {block["id"] for block in shown}
+    return {"a": a["line"], "b": b["line"], "text": _render_blocks(shown, numbers),
+            "a_lines": [numbers[block_id] for block_id in a["spoken"] if block_id in shown_ids],
+            "b_lines": [numbers[block_id] for block_id in b["spoken"] if block_id in shown_ids],
+            "_blocks": {numbers[block["id"]]: block for block in shown}}
+
+
+def ask_same_person(requests, run, items, *, mode, workers=1):
+    """``[(verdict, quote)]`` for ``items`` (``same_person_item``), in order, from ``SAME_PERSON_CHECK``: "y" with
+    an exact quote from the item's own paragraphs showing one person, "p" (an entry mixes several people), "n"
+    or "?". ``run(prompt, payload, validate)`` sends one request; ``requests`` gives the configured size."""
+    from .batching import batches, request_chars
+    from .narrator_read import _is, _item_row, _parallel, _unwrap
+    from .quote_evidence import ELSEWHERE, verify_item_quote
+    from .rerun_review_prompts import SAME_PERSON_CHECK, SAME_PERSON_VERSION
+    items = [{"id": f"m{index}", **item} for index, item in enumerate(items, 1)]
+    chars = request_chars(requests, SAME_PERSON_CHECK, {"mode": mode, "v": SAME_PERSON_VERSION}, cap=BATCH_CHARS)
+
+    def ask(batch):
+        payload = {"mode": mode, "v": SAME_PERSON_VERSION,
+                   "items": [{key: value for key, value in item.items() if not key.startswith("_")} for item in batch]}
+        by_id = {item["id"]: item for item in batch}
+        # A quote must come from the item's own paragraphs; one shown only for another item makes it unsure.
+        request = {number: block for item in batch for number, block in item["_blocks"].items()}
+
+        def validate(response):
+            answers = _unwrap(response.get("r")) if isinstance(response, dict) else None
+            if not isinstance(answers, list):
+                raise ValueError('response must be {"r":[[item_id,"y",N,quote]|[item_id,"p"|"n"|"?"]]}')
+            result = {}
+            for row in answers:
+                row = _item_row(row, "m")
+                if not (isinstance(row, list) and len(row) >= 2 and _is(row[0], set(by_id))
+                        and _is(row[1], {"y", "p", "n", "?"})):
+                    continue
+                if row[1] != "y":
+                    result[row[0]] = (row[1], "")
+                    continue
+                found = (verify_item_quote(row[3], by_id[row[0]]["_blocks"], request, prefer=row[2])
+                         if len(row) >= 4 else None)
+                if found is None:
+                    raise ValueError(f'{row[0]}: "y" needs [item_id,"y",N,quote] with an exact quote from a '
+                                     f"paragraph shown in this item that shows they are one person")
+                result[row[0]] = ("?", "") if found == ELSEWHERE else ("y", found["quote"])
+            missing = sorted(set(by_id) - set(result), key=lambda name: int(name[1:]))
+            if missing:
+                raise ValueError(f"missing or invalid verdicts for items: {', '.join(missing[:20])}")
+            return result
+        return run(SAME_PERSON_CHECK, payload, validate)
+    verdicts = {}
+    for result in _parallel(ask, batches(items, count=VERIFY_BATCH, chars=chars), workers):
+        verdicts.update(result)
+    return [verdicts[item["id"]] for item in items]
 
 
 def nominate(document, requests, notes, instructions=None):
@@ -311,73 +322,22 @@ def nominate(document, requests, notes, instructions=None):
 
 def check_pairs(document, requests, pairs, *, workers=1):
     """``{(a, b): (verdict, quote)}``: "y" with the exact quote showing one person, "p" (an entry mixes
-    several people), "n" or "?", from ``rerun_review_prompts.SAME_PERSON_CHECK``."""
-    from .narrator_read import _is, _item_row, _numbers, _parallel, _render_blocks, _unwrap
-    from .rerun_review_prompts import SAME_PERSON_CHECK, SAME_PERSON_VERSION
+    several people), "n" or "?", from ``rerun_review_prompts.SAME_PERSON_CHECK`` (``ask_same_person``)."""
+    from .narrator_read import _numbers
     if not pairs:
         return {}
     numbers = _numbers(document["source"])
     rows = {row["id"]: row for row in document["cast"]["characters"]}
+    spoken = segments_by_character(document)
 
-    def line(row):
-        return "|".join([row["id"], row["name"], ";".join(row.get("aliases", [])), _sex(document, row),
-                         " ".join(row.get("description", "").split())])
-    items = []
-    for index, (a, b) in enumerate(pairs, 1):
-        shown = _context(document, rows[a], rows[b], numbers)
-        shown_ids = {block["id"] for block in shown}
-        items.append({"id": f"m{index}", "a": line(rows[a]), "b": line(rows[b]),
-                      "text": _render_blocks(shown, numbers),
-                      "a_lines": [numbers[block_id] for block_id in _spoken_blocks(document, rows[a])
-                                  if block_id in shown_ids],
-                      "b_lines": [numbers[block_id] for block_id in _spoken_blocks(document, rows[b])
-                                  if block_id in shown_ids],
-                      "_pair": (a, b), "_text": {numbers[block["id"]]: block["text"] for block in shown}})
-    batches, batch, size = [], [], 0
-    for item in items:
-        if batch and (len(batch) >= VERIFY_BATCH or size + len(item["text"]) > BATCH_CHARS):
-            batches.append(batch)
-            batch, size = [], 0
-        batch.append(item)
-        size += len(item["text"])
-    if batch:
-        batches.append(batch)
-
-    def run(batch):
-        payload = {"mode": "cast_review_same_person", "v": SAME_PERSON_VERSION,
-                   "items": [{key: value for key, value in item.items() if not key.startswith("_")} for item in batch]}
-        by_id = {item["id"]: item for item in batch}
-        # A quote may come from any paragraph the request showed.
-        shown = {number: text for item in batch for number, text in item["_text"].items()}
-
-        def validate(response):
-            answers = _unwrap(response.get("r")) if isinstance(response, dict) else None
-            if not isinstance(answers, list):
-                raise ValueError('response must be {"r":[[item_id,"y",N,quote]|[item_id,"p"|"n"|"?"]]}')
-            result = {}
-            for row in answers:
-                row = _item_row(row, "m")
-                if not (isinstance(row, list) and len(row) >= 2 and _is(row[0], set(by_id))
-                        and _is(row[1], {"y", "p", "n", "?"})):
-                    continue
-                if row[1] != "y":
-                    result[row[0]] = (row[1], "")
-                    continue
-                text = shown.get(row[2]) if len(row) >= 4 and type(row[2]) is int else None
-                quote = row[3].strip() if len(row) >= 4 and isinstance(row[3], str) else ""
-                if text is None or not quote or quote not in text:
-                    raise ValueError(f'{row[0]}: "y" needs [item_id,"y",N,quote] with an exact quote from '
-                                     f"paragraph N that shows they are one person")
-                result[row[0]] = ("y", quote)
-            missing = sorted(set(by_id) - set(result), key=lambda name: int(name[1:]))
-            if missing:
-                raise ValueError(f"missing or invalid verdicts for items: {', '.join(missing[:20])}")
-            return result
-        return requests.run(SAME_PERSON_CHECK, payload, validate)
-    verdicts = {}
-    for result in _parallel(run, batches, workers):
-        verdicts.update(result)
-    return {item["_pair"]: verdicts[item["id"]] for item in items}
+    def entry(row):
+        return {"line": "|".join([row["id"], row["name"], ";".join(row.get("aliases", [])), _sex(document, row),
+                                  " ".join(row.get("description", "").split())]),
+                "names": _names(row),
+                "spoken": list(dict.fromkeys(segment["block_id"] for segment in spoken.get(row["id"], [])))}
+    items = [same_person_item(document["source"]["blocks"], numbers, entry(rows[a]), entry(rows[b])) for a, b in pairs]
+    verdicts = ask_same_person(requests, requests.run, items, mode="cast_review_same_person", workers=workers)
+    return dict(zip(pairs, verdicts))
 
 
 def _key(a, b):

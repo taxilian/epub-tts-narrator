@@ -33,6 +33,8 @@ from __future__ import annotations
 import hashlib
 import re
 
+from .names import name_pattern, names_of
+
 WINDOW_CHARS = 40000
 BEFORE_CHARS = 2000
 RECHECK_WINDOWS = 8   # windows a clue's re-read may run before it gives up following a wrong teller
@@ -52,7 +54,7 @@ def text_hash(text):
 
 def names(character):
     """A character's names as narration writes them: name, aliases and a several-word name's first word."""
-    found = [character["name"], *character.get("aliases", [])]
+    found = names_of(character)
     words = character["name"].split()
     if len(words) > 1 and words[0][:1].isupper() and len(words[0]) >= 3:
         found.append(words[0])
@@ -60,7 +62,7 @@ def names(character):
 
 
 def _name_pattern(character):
-    return re.compile(r"\b(?:" + "|".join(re.escape(name) for name in names(character)) + r")\b")
+    return name_pattern(names(character))
 
 
 _QUOTED = re.compile(r"(?<!\w)'(?:[^'\n]|(?<=\w)'(?=\w)){1,80}?'(?!\w)|‘(?:[^’\n]|(?<=\w)’(?=\w)){1,80}?’(?!\w)")
@@ -158,24 +160,34 @@ def cast_lines(document):
     return lines, ids
 
 
+def before_blocks(blocks, start, *, chars=None, most=40):
+    """The paragraphs just before ``blocks[start]`` a request shows as text before (context only): up to ``most``
+    paragraphs and ``chars`` characters (default ``BEFORE_CHARS``), nearest kept first."""
+    chars = BEFORE_CHARS if chars is None else chars
+    before, size = [], 0
+    for block in reversed(blocks[max(0, start - most):start]):
+        if size + len(block["text"]) > chars:
+            break
+        before.insert(0, block)
+        size += len(block["text"])
+    return before
+
+
 def read_window(document, requests, blocks, window, numbers, *, notes="", pov=False, clue=None, cast=None):
     """``[(block index, teller or UNSURE, evidence)]``: where each teller starts in one window."""
     from .narrator_read import _render_blocks, _unwrap
+    from .quote_evidence import verify_quote
     from .rerun_review_prompts import NARRATION_SPANS, NARRATION_SPANS_POV, NARRATION_SPANS_VERSION
     lines, ids = cast if cast is not None else cast_lines(document)
     first, last = window
     shown = blocks[first:last]
-    before, size = [], 0
-    for block in reversed(blocks[max(0, first - 40):first]):
-        if size + len(block["text"]) > BEFORE_CHARS:
-            break
-        before.insert(0, block["text"])
-        size += len(block["text"])
     payload = {"mode": "narration_spans_pov" if pov else "narration_spans", "v": NARRATION_SPANS_VERSION,
-               "notes": notes, "cast": lines, "before": "\n".join(before), "text": _render_blocks(shown, numbers)}
+               "notes": notes, "cast": lines, "before": "\n".join(block["text"] for block in before_blocks(blocks, first)),
+               "text": _render_blocks(shown, numbers)}
     if clue:
         payload["clue"] = clue
     by_number = {numbers[block["id"]]: first + offset for offset, block in enumerate(shown)}
+    quoted = {numbers[block["id"]]: block for block in shown}
 
     def validate(response):
         rows = _unwrap(response.get("r")) if isinstance(response, dict) else None
@@ -192,13 +204,12 @@ def read_window(document, requests, blocks, window, numbers, *, notes="", pov=Fa
             if who in ("-", UNSURE):
                 result.append((by_number[row[0]], None if who == "-" else UNSURE, []))
                 continue
-            if who not in ids or len(row) < 4 or type(row[2]) is not int or row[2] not in by_number:
+            if who not in ids or len(row) < 4:
                 raise ValueError(f'paragraph {row[0]}: give [N,cast_id,M,quote], [N,"-"] or [N,"?"]')
-            text = blocks[by_number[row[2]]]["text"]
-            quote = row[3].strip() if isinstance(row[3], str) else ""
-            if not quote or quote not in text:
-                raise ValueError(f"paragraph {row[0]}: the quote must be exact text from paragraph {row[2]}")
-            result.append((by_number[row[0]], ids[who], [{"block_id": blocks[by_number[row[2]]]["id"], "quote": quote}]))
+            found = verify_quote(row[3], quoted, prefer=row[2])
+            if found is None:
+                raise ValueError(f"paragraph {row[0]}: the quote must be exact text from a paragraph of the text")
+            result.append((by_number[row[0]], ids[who], [{"block_id": found["block_id"], "quote": found["quote"]}]))
         return result
     return requests.run(NARRATION_SPANS_POV if pov else NARRATION_SPANS, payload, validate)
 

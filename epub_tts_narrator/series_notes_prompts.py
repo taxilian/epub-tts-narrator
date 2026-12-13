@@ -47,6 +47,8 @@ def noted(run, notes, *, framing=KNOWLEDGE):
     def run_with_notes(system, payload, validate, **options):
         system, payload = with_notes(system, payload, notes, framing=framing)
         return run(system, payload, validate, **options)
+    from .batching import max_request_chars
+    run_with_notes.max_request_chars = max_request_chars(run)   # batches keep to the configured limit
     return run_with_notes
 
 

@@ -13,6 +13,8 @@ from copy import deepcopy
 import re
 
 from .contracts import VOICE_CHANGE_KINDS as IDENTITY_CHANGES, VOICE_EFFECT_PRESETS as EFFECT_PRESETS
+from .names import beyond_names
+from .quote_evidence import MAX_QUOTE, exact_quote, paragraph_number  # noqa: F401  (exact_quote: imported from here by callers)
 
 # Lasting changes to a character's own voice (a derived voice) and equipment
 # effects heard over the unchanged voice (an audio preset).
@@ -47,7 +49,6 @@ MAX_IDENTITY_CHANGES = 3
 MAX_EFFECT_SPANS = 40
 MAX_NOTE = 120
 MAX_ALIASES = 10
-MAX_QUOTE = 240
 SEXES = {"m", "f", "n", "?"}
 
 
@@ -57,35 +58,10 @@ def _clean(value, limit):
     return " ".join(value.replace("|", "/").split())[:limit]
 
 
-# Where models elide, join or comment on a quotation.
-_QUOTE_BREAKS = re.compile(r'\s*(?:\.\.\.|…|—|–|"|“|”)\s*')
-
-
-def exact_quote(quote, text, limit=MAX_QUOTE):
-    """The model's quote when it is exact text; otherwise its longest exact piece.
-
-    A quote is split where models elide, join or annotate (ellipses, dashes,
-    quotation marks); a piece of at least three words that occurs verbatim in
-    ``text`` is kept. The result is always verbatim source text, never a repair.
-    """
-    if not isinstance(quote, str) or not quote.strip():
-        return None
-    if len(quote) <= limit and quote in text:
-        return quote
-    pieces = [piece.strip(" ,;:") for piece in _QUOTE_BREAKS.split(quote)]
-    exact = [piece for piece in pieces if len(re.findall(r"\w+", piece)) >= 3 and len(piece) <= limit and piece in text]
-    return max(exact, key=len) if exact else None
-
-
 _ARTICLES = frozenset({"the", "a", "an"})
 
 
-def _number(value):
-    if type(value) is int:
-        return value
-    if isinstance(value, str) and re.fullmatch(r"\s*\d+\s*", value):
-        return int(value)
-    return None
+_number = paragraph_number
 
 
 def _unpack_new(row):
@@ -630,10 +606,8 @@ def undo_merge(ledger, source_id, target_id):
 
 
 def contextual_series_evidence(row):
-    """Series evidence quotes containing words beyond the character's own names."""
-    names = set(" ".join(_norm(name) for name in [row["name"], *row["aliases"]]).split())
-    return [item for item in row["series_evidence"]
-            if set(re.findall(r"\w+", item["quote"].casefold())) - names]
+    """Series evidence quotes containing words beyond the character's own names (``names.beyond_names``)."""
+    return [item for item in row["series_evidence"] if beyond_names(item["quote"], [row["name"], *row["aliases"]])]
 
 
 def name_index(ledger, *, include_unseen=False):

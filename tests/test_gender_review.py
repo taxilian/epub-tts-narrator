@@ -168,13 +168,14 @@ class OneAnswer:
 
 
 class QuoteSourceTests(unittest.TestCase):
-    """A request shows several characters' paragraphs; the evidence for one is often under another."""
+    """A request shows several characters' paragraphs; an answer is evidence only from its own item's."""
 
     def setUp(self):
         # Xera's line is in a paragraph that names only Xantha, so the request lists it under Xantha.
         blocks = [("b1", "Xera stood beside her mother."),
                   ("b2", "Xantha watched the girl at her side. \u201cThese are friends,\u201d she said."),
-                  ("b3", "Xera smiled.")]
+                  ("b3", "Xera smiled."),
+                  ("b4", "Xera brushed her hair back.")]
         self.document = {
             "source": {"blocks": [{"id": block_id, "chapter_id": "c1", "text": text} for block_id, text in blocks]},
             "cast": {"voices": [{"id": "v1", "description": "Female, regal."}, {"id": "v2", "description": "Male, quick."}],
@@ -185,13 +186,17 @@ class QuoteSourceTests(unittest.TestCase):
     def check(self, answer):
         return gender_review.check_genders(self.document, OneAnswer([["g1", "?"], answer]), self.rows)
 
-    def test_a_quote_from_a_paragraph_listed_under_another_character_is_accepted(self):
-        self.assertEqual(self.check(["g2", "Female", 2, "she said"]), {"c_xera": ("Female", "she said")})
+    def test_a_quote_from_a_paragraph_listed_under_another_character_is_unsure(self):
+        # Not asked again (a repair would fail on alternating items), but no evidence about Xera either:
+        # the answer never depends on which characters share a request.
+        self.assertEqual(self.check(["g2", "Female", 2, "she said"]), {})
 
-    def test_a_paragraph_the_request_never_showed_is_refused(self):
-        with self.assertRaisesRegex(ValueError, "paragraph 9 is not in this request"):
-            self.check(["g2", "Female", 9, "she said"])
+    def test_a_quote_from_the_items_own_paragraph_is_kept(self):
+        self.assertEqual(self.check(["g2", "Female", 4, "brushed her hair"]), {"c_xera": ("Female", "brushed her hair")})
 
-    def test_a_quote_that_is_not_in_the_paragraph_is_refused(self):
-        with self.assertRaisesRegex(ValueError, "exact text from paragraph 1"):
-            self.check(["g2", "Female", 1, "she said"])
+    def test_a_wrong_paragraph_number_still_finds_the_items_own_quote(self):
+        self.assertEqual(self.check(["g2", "Female", 9, "brushed her hair"]), {"c_xera": ("Female", "brushed her hair")})
+
+    def test_a_quote_the_request_never_showed_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "exact text from a paragraph shown in this item"):
+            self.check(["g2", "Female", 1, "she laughed"])

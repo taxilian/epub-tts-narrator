@@ -54,6 +54,7 @@ from copy import deepcopy
 import re
 
 from .ensembles import MAX_VOICES, proposed_voices
+from .names import DETERMINERS, names_in, personal_name
 from .group_cues import COLLECTIVE_NOUNS, _WORD, _plural_noun, subject_kind, tag_subject
 from .speech_cues import SPOKEN, _clauses
 
@@ -93,9 +94,9 @@ def _label(name, text):
     lowercase ("Onlookers" for "over a dozen people"; "Army" where the book says "the army")."""
     if text is None or not name.strip():
         return False
-    if not re.search(rf"(?<!\w){re.escape(name)}(?!\w)", text):
+    if not names_in(text, [name]):
         return True
-    return name.lower() != name and bool(re.search(rf"(?<!\w){re.escape(name.lower())}(?!\w)", text))
+    return name.lower() != name and names_in(text, [name.lower()])
 
 
 def _plural_name(name, text=None):
@@ -110,12 +111,12 @@ def _plural_name(name, text=None):
 
 
 def _personal(name, text=None):
-    """A person's name ("Beltira", "Taur Urgas"): every word capitalized and no plural head noun.
+    """A person's name ("Beltira", "Taur Urgas"; ``names.personal_name``: never "My Lord" or "The Seven") with
+    no plural head noun.
 
     With the book's ``text``, a label the book does not write as a name ("Onlookers", "Army") is none."""
-    words = _WORD.findall(name)
-    return (bool(words) and all(word[:1].isupper() for word in words) and words[0].casefold() != "the"
-            and not _plural_name(name, text) and not _head_noun(name).islower() and not _label(name, text))
+    return (personal_name(name) and not _plural_name(name, text) and not _head_noun(name).islower()
+            and not _label(name, text))
 
 
 def _size(heads):
@@ -222,7 +223,7 @@ def scene_speakers(document):
                 found.append(role_id)
         for head in heads:
             for cid, name in names:
-                if re.search(rf"(?<!\w){re.escape(name)}(?!\w)", head):
+                if names_in(head, [name]):
                     add(talking[cid])
         for block in reversed(scene):
             for other in by_block.get(block["id"], []):
@@ -364,8 +365,7 @@ def _own_words(character):
             for word in _WORD.findall(name)}
 
 
-_DETERMINERS = frozenset({"the", "a", "an", "one", "another", "each", "some", "that", "this", "these", "those",
-                          "its", "their", "his", "her", "our", "my", "your"})
+_DETERMINERS = DETERMINERS
 
 
 def _effective(kind, head, own):

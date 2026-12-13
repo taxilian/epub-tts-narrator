@@ -20,10 +20,12 @@ is also handed to the director model, so its direction agrees with the book.
 
 import re
 
+from .contracts import SPOKEN_KINDS
 from .quote_spans import SPEECH_VERBS
+from .voice_gender import voice_gender
 
 
-SPOKEN = frozenset({"dialogue", "thought", "letter"})
+SPOKEN = SPOKEN_KINDS
 REASON = "The narration beside this line says how it is spoken."
 MAX_CLAUSE = 160
 
@@ -81,13 +83,8 @@ _SENTENCES = re.compile(r"(?<=[.!?…])[\"”’']?\s+")
 _LEAD = re.compile(r"^[\s,;:\-—–]*(?:(?:and|then|but|so)\s+)?", re.IGNORECASE)
 _INVERTED_TAG = re.compile(rf"^(?:{SPEECH_VERBS})\s+", re.IGNORECASE)
 _PRONOUNS = {"he": "m", "him": "m", "his": "m", "she": "f", "her": "f", "i": "i", "my": "i"}
-_GENDER = (("m", re.compile(r"\b(?:male|man|boy|masculine)\b", re.IGNORECASE)),
-           ("f", re.compile(r"\b(?:female|woman|girl|feminine)\b", re.IGNORECASE)))
-
-
 def _sex(description):
-    found = [(match.start(), sex) for sex, pattern in _GENDER for match in [pattern.search(description or "")] if match]
-    return min(found)[1] if found else None
+    return {"Male": "m", "Female": "f"}.get(voice_gender(description))
 
 
 def speakers(cast):

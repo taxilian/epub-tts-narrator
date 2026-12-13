@@ -27,7 +27,7 @@ import hashlib
 import sys
 from pathlib import Path
 
-SPOKEN_KINDS = {"dialogue", "thought", "letter"}
+from .contracts import SPOKEN_KINDS
 KINDS = ("condition", "age")
 MAX_INSTRUCTION = 120
 MAX_WHEN = 160
@@ -140,8 +140,8 @@ def _mark(block, lines):
 
 def check_lines(document, state, lines, run, *, notes, workers=1):
     """``{segment_id: ("c", evidence) | ("n", None)}`` for ``lines`` (``[(qid, segment)]``); "?" lines left out."""
-    from .narration_spans import BEFORE_CHARS, windows
-    from .narrator_ledger import exact_quote
+    from .narration_spans import before_blocks, windows
+    from .quote_evidence import MAX_QUOTE, verify_quote
     from .narrator_read import _item_row, _numbers, _parallel, _unwrap
     from .rerun_review_prompts import VOICE_CHANGE_CHECK, VOICE_CHANGE_VERSION
     if not lines:
@@ -162,19 +162,15 @@ def check_lines(document, state, lines, run, *, notes, workers=1):
     def ask(window):
         start, end = window
         shown = blocks[start:end]
-        before, size = [], 0
-        for block in reversed(blocks[max(0, start - 40):start]):
-            if size + len(block["text"]) > BEFORE_CHARS:
-                break
-            before.insert(0, block["text"])
-            size += len(block["text"])
+        before = before_blocks(blocks, start)
         marked = {qid: segment for block in shown for qid, segment in by_block.get(block["id"], [])}
-        quoted = [*shown, *blocks[max(0, start - 40):start]]
+        # A quote may come from the paragraphs shown, the text before included.
+        quoted = {numbers[block["id"]]: block for block in [*shown, *before]}
         payload = {"mode": "voice_change_check", "v": VOICE_CHANGE_VERSION, "notes": notes, "character": label,
-                   "state": f"{state['when']} ({state['instruction']})", "before": "\n".join(before),
+                   "state": f"{state['when']} ({state['instruction']})",
+                   "before": "\n".join(block["text"] for block in before),
                    "text": "\n".join(f"{numbers[block['id']]}|{_mark(block, by_block.get(block['id'], []))}"
                                      for block in shown)}
-        by_number = {numbers[block["id"]]: block for block in shown}
 
         def validate(response):
             rows = _unwrap(response.get("r")) if isinstance(response, dict) else None
@@ -189,7 +185,8 @@ def check_lines(document, state, lines, run, *, notes, workers=1):
                 if qid not in marked:
                     raise ValueError(f"{qid[:20]!r} is not a marked line in text")
                 if row[1] == "c":
-                    evidence = _evidence(row, by_number, quoted, exact_quote)
+                    found = verify_quote(row[3], quoted, prefer=row[2], limit=MAX_QUOTE) if len(row) >= 4 else None
+                    evidence = {"block_id": found["block_id"], "quote": found["quote"]} if found else None
                     # A changed voice needs the text showing it: without a quote found there the line stays.
                     result[qid] = ("c", evidence) if evidence is not None else ("?", None)
                 elif row[1] in {"n", "?"}:
@@ -205,22 +202,6 @@ def check_lines(document, state, lines, run, *, notes, workers=1):
     for result in _parallel(ask, jobs, workers):
         answers.update(result)
     return answers
-
-
-def _evidence(row, by_number, blocks, exact_quote):
-    """``{"block_id", "quote"}`` for a "c" row: its quote in paragraph N, else in another paragraph shown (the
-    text before included); a quote's longest verbatim piece counts (``narrator_ledger.exact_quote``). None when
-    the quote is not the book's text."""
-    quote = row[3] if len(row) >= 4 and isinstance(row[3], str) else ""
-    number = row[2] if len(row) >= 3 else None
-    if isinstance(number, str) and number.strip().isdigit():
-        number = int(number.strip())
-    first = by_number.get(number) if type(number) is int else None
-    for block in ([first] if first is not None else []) + [block for block in blocks if block is not first]:
-        found = exact_quote(quote.strip(), block["text"])
-        if found:
-            return {"block_id": block["id"], "quote": found}
-    return None
 
 
 def _new_voice(document, character, state, evidence):

@@ -24,6 +24,7 @@ import re
 import unicodedata
 
 from .character_merge import name_key
+from .names import mentions
 
 
 def clean_name(name):
@@ -42,8 +43,9 @@ def _replace(text, old, new):
 
 
 def used_in_text(document, name):
-    pattern = re.compile(r"(?<!\w)" + re.escape(name) + r"(?!\w)", re.I)
-    return any(pattern.search(block["text"]) for block in document["source"]["blocks"])
+    """Whether the book uses ``name``, in any case: a name a description gave ("Old man") is often written
+    in lowercase in the narration ("the old man"), and an old name kept as an alias costs nothing."""
+    return bool(mentions(document["source"]["blocks"], [name], case=False, limit=1))
 
 
 def rename_document(document, character_id, new_name, *, old_name=None, basis=None):

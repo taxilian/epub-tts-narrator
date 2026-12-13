@@ -114,17 +114,9 @@ def make_units(source, chunk_chars=12000):
                     unit[key] = block[key]
             units.append(_slice_unit(unit, start, end))
             start = end
-    batches, batch, size = [], [], 0
-    for unit in units:
-        if batch and (size + len(unit["text"]) > chunk_chars or
-                      unit["chapter_id"] != batch[-1]["chapter_id"]):
-            batches.append(batch)
-            batch, size = [], 0
-        batch.append(unit)
-        size += len(unit["text"])
-    if batch:
-        batches.append(batch)
-    return batches
+    from .batching import batches
+    return batches(units, chars=chunk_chars, size=lambda unit: len(unit["text"]),
+                   split=lambda previous, unit: unit["chapter_id"] != previous["chapter_id"])
 
 
 def seed_cast():

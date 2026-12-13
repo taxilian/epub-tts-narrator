@@ -81,16 +81,14 @@ def near_new_characters(document):
     Their other lines may be theirs too, so these are checked again with the
     new character among the choices.
     """
-    import re
+    from .names import mentions, names_of
     added = new_characters(document)
     if not added:
         return set()
     blocks = document["source"]["blocks"]
     position = {block["id"]: index for index, block in enumerate(blocks)}
     roles = {role["id"] for role in document["cast"]["roles"] if role.get("character_id") in {row["id"] for row in added}}
-    names = [name for row in added for name in [row["name"], *row.get("aliases", [])] if name.strip()]
-    pattern = re.compile(r"\b(?:" + "|".join(re.escape(name) for name in names) + r")\b", re.I) if names else None
-    found = {block["id"] for block in blocks if pattern is not None and pattern.search(block["text"])}
+    found = {block["id"] for block in mentions(blocks, [name for row in added for name in names_of(row)])}
     for segment in document["segments"]:
         if set(_role_ids(segment)) & roles:
             index = position[segment["block_id"]]

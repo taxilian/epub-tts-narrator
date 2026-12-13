@@ -92,6 +92,8 @@ def check_lines(document, requests, found, *, workers=1, apart=None):
 
     ``apart`` (a set) receives the IDs of lines the model answers "n": said by none of these speakers together."""
     from .narrator_read import _item_row, _numbers, _parallel, _render_blocks, _unwrap
+    from .batching import batches as request_batches, request_chars
+    from .quote_evidence import verify_quote
     from .rerun_review_prompts import JOINT_CHECK, JOINT_REVIEW_VERSION
     numbers = _numbers(document["source"])
     roles = {role["id"]: role for role in document["cast"]["roles"]}
@@ -104,7 +106,7 @@ def check_lines(document, requests, found, *, workers=1, apart=None):
                                    for number, role_id in choices.items()],
                       "text": _render_blocks(scene, numbers), "_row": row, "_choices": choices,
                       "_blocks": {numbers[block["id"]]: block for block in scene}})
-    batches = [items[start:start + BATCH] for start in range(0, len(items), BATCH)]
+    batches = request_batches(items, count=BATCH, chars=request_chars(requests, JOINT_CHECK, {"mode": "joint_line_review", "v": JOINT_REVIEW_VERSION}))
 
     def run(batch):
         payload = {"mode": "joint_line_review", "v": JOINT_REVIEW_VERSION,
@@ -124,18 +126,17 @@ def check_lines(document, requests, found, *, workers=1, apart=None):
                 if answer[1:2] in (["n"], ["?"]):
                     result[answer[0]] = answer[1]
                     continue
-                if len(answer) < 4 or not isinstance(answer[1], list) or type(answer[2]) is not int:
+                if len(answer) < 4 or not isinstance(answer[1], list):
                     raise ValueError(f'{answer[0]}: give [item_id,[speaker numbers],N,quote], [item_id,"n"] or [item_id,"?"]')
                 chosen = list(dict.fromkeys(answer[1]))
                 if (len(chosen) < 2 or any(type(number) is not int or number not in item["_choices"] for number in chosen)
                         or len({roles[item["_choices"][number]]["voice_id"] for number in chosen}) < len(chosen)):
                     raise ValueError(f"{answer[0]}: name two or more different speakers by their numbers in this item")
-                block = item["_blocks"].get(answer[2])
-                if block is None:
-                    raise ValueError(f"{answer[0]}: paragraph {answer[2]} is not in this item; cite one of its paragraphs")
-                if not isinstance(answer[3], str) or not answer[3].strip() or answer[3].strip() not in block["text"]:
-                    raise ValueError(f"{answer[0]}: the quote must be exact text from paragraph {answer[2]}")
-                result[answer[0]] = ([item["_choices"][number] for number in chosen], answer[2], answer[3].strip(), block)
+                found = verify_quote(answer[3], item["_blocks"], prefer=answer[2])
+                if found is None:
+                    raise ValueError(f"{answer[0]}: the quote must be exact text from a paragraph shown in this item")
+                result[answer[0]] = ([item["_choices"][number] for number in chosen], found["number"], found["quote"],
+                                     item["_blocks"][found["number"]])
             missing = sorted(set(by_id) - set(result))
             if missing:
                 raise ValueError("missing answers for items: " + ", ".join(missing[:20]))

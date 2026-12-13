@@ -355,18 +355,9 @@ def _validate_votes(response, proposals):
 
 
 def _batches(document):
-    batches, current, size = [], [], 0
-    for row in document["segments"]:
-        if not any(char.isalnum() for char in row["text"]):
-            continue
-        if current and (size + len(row["text"]) > BATCH_CHARS or len(current) >= BATCH_SEGMENTS):
-            batches.append(current)
-            current, size = [], 0
-        current.append(row)
-        size += len(row["text"])
-    if current:
-        batches.append(current)
-    return batches
+    from .batching import batches
+    return batches([row for row in document["segments"] if any(char.isalnum() for char in row["text"])],
+                   count=BATCH_SEGMENTS, chars=BATCH_CHARS, size=lambda row: len(row["text"]))
 
 
 def normalize_document_speech(document, requests, *, workers=5, progress=lambda message: None):

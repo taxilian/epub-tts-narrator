@@ -17,6 +17,7 @@ import unicodedata
 from threading import Event, Lock
 
 from .cast_scope import CAST_SCOPE_GUIDANCE, scoped_cast
+from .names import name_pattern, names_of
 from .identity_prompts import (LENSES, PREPARE_SPLIT, SCAN, SERIES_RETRY_SCAN, SERIES_RETRY_VOTE,
                                SERIES_SCAN, SERIES_VOTE, VOTE)
 
@@ -303,9 +304,8 @@ def _series_scan_requests(source, cast, prior, registry_hash, units, requests, w
                 for index in sorted(indexes)]
     def character_request(character):
         selected = {by_id[item["block_id"]] for item in character["evidence"]}
-        names = [name for name in [character["name"], *character["aliases"]] if name.strip()]
-        patterns = [re.compile(r"(?<!\w)" + re.escape(name) + r"(?!\w)", re.IGNORECASE) for name in names]
-        mentions = [index for index, block in enumerate(blocks) if any(pattern.search(block["text"]) for pattern in patterns)]
+        pattern = name_pattern(names_of(character))
+        mentions = [index for index, block in enumerate(blocks) if pattern is not None and pattern.search(block["text"])]
         if not selected:
             selected.add(mentions[0] if mentions else 0)
         payload = _series_scan_payload(source, cast, prior, registry_hash, source_units(selected), [character], "selected_blocks")

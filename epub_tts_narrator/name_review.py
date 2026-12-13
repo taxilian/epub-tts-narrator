@@ -27,6 +27,9 @@ import re
 import sys
 from pathlib import Path
 
+from .character_merge import line_blocks, spread
+from .names import mentions, name_key, names_in, names_of, personal_name, words
+
 BATCH = 20
 NAME_SHOWN, LINES_SHOWN, CURRENT_SHOWN = 4, 3, 2
 
@@ -37,19 +40,16 @@ def person_renamed(document):
             if isinstance(record, dict) and not record.get("basis")}
 
 
-_DETERMINERS = {"the", "a", "an", "my", "your", "his", "her", "its", "our", "their", "this", "that"}
 _NAMED = re.compile(r"\b(?:named|called)\s+([A-Z][\w'’-]*(?:\s+[A-Z][\w'’-]*)*)")
 
 
 def name_on_hand(row):
-    """Whether the entry carries a personal name besides its listed one: a capitalized alias sharing no word with
-    the listed name ("Aurora" for "Eosian Beacon"), or a note saying it is "named"/"called" someone."""
-    listed = {word.casefold() for word in re.findall(r"\w+", row["name"])}
-    for alias in row.get("aliases", []):
-        words = re.findall(r"[\w'’-]+", alias)
-        if (words and all(word[:1].isupper() for word in words) and words[0].casefold() not in _DETERMINERS
-                and not listed & {word.casefold() for word in words}):
-            return True
+    """Whether the entry carries a personal name besides its listed one: an alias written as a person's name
+    (``names.personal_name``) sharing no word with the listed name ("Aurora" for "Eosian Beacon"), or a note
+    saying it is "named"/"called" someone."""
+    listed = set(words(row["name"]))
+    if any(personal_name(alias) and not listed & set(words(alias)) for alias in row.get("aliases", [])):
+        return True
     return bool(_NAMED.search(row.get("description", "")))
 
 
@@ -63,46 +63,19 @@ def eligible(document):
             if row["id"] not in renamed and row["voice_id"] not in narration and name_on_hand(row)]
 
 
-def _word(name):
-    return re.compile(r"(?<!\w)" + re.escape(name) + r"(?!\w)")
-
-
-def _names(row):
-    return [name for name in [row["name"], *row.get("aliases", [])] if name and name.strip()]
-
-
-def _spoken(document, row):
-    from .character_merge import character_roles
-    roles = {role["id"] for role in character_roles(document, row["id"])}
-    return list(dict.fromkeys(segment["block_id"] for segment in document["segments"]
-                              if segment.get("role_id") in roles
-                              or any(member.get("role_id") in roles
-                                     for member in segment.get("simultaneous_speakers", []))))
-
-
-def _spread(values, count):
-    if len(values) <= count:
-        return list(values)
-    return [values[round(index * (len(values) - 1) / (count - 1))] for index in range(count)]
-
-
 def _passages(document, row, name, numbers):
     """The entry's own lines and listed names, and the paragraphs that use the proposed name."""
     blocks = document["source"]["blocks"]
     by_id = {block["id"]: block for block in blocks}
-    found = [block for block in blocks if _word(name).search(block["text"])][:NAME_SHOWN]
-    found += [by_id[block_id] for block_id in _spread(_spoken(document, row), LINES_SHOWN)]
-    others = [item for item in _names(row) if item != name]
-    if others:
-        listed = re.compile(r"(?<!\w)(?:" + "|".join(re.escape(item) for item in others) + r")(?!\w)")
-        found += [block for block in blocks if listed.search(block["text"])][:CURRENT_SHOWN]
+    found = mentions(blocks, [name], limit=NAME_SHOWN)
+    found += [by_id[block_id] for block_id in spread(line_blocks(document, row["id"]), LINES_SHOWN)]
+    found += mentions(blocks, [item for item in names_of(row) if item != name], limit=CURRENT_SHOWN)
     unique = list({block["id"]: block for block in found}.values())
     return sorted(unique, key=lambda block: numbers[block["id"]])
 
 
 def nominate(document, rows, run):
     """``{character_id: name}`` the cast's names, aliases and notes suggest for entries listed under a description."""
-    from .character_merge import name_key
     from .narrator_read import _item_row, _unwrap
     from .rerun_review_prompts import NAME_NOMINATE, NAME_REVIEW_VERSION
     if not rows:
@@ -110,7 +83,7 @@ def nominate(document, rows, run):
     labels = {f"c{index}": row for index, row in enumerate(rows, 1)}
     cast = "\n".join("|".join([label, row["name"], ";".join(row.get("aliases", [])),
                                " ".join(row.get("description", "").split())]) for label, row in labels.items())
-    taken = {name_key(name): row["id"] for row in document["cast"]["characters"] for name in _names(row)}
+    taken = {name_key(name): row["id"] for row in document["cast"]["characters"] for name in names_of(row)}
     text = "\n".join(block["text"] for block in document["source"]["blocks"])
 
     def validate(response):
@@ -126,7 +99,7 @@ def nominate(document, rows, run):
             row, name = labels[answer[0]], " ".join(answer[1].split())
             # Only a name the book uses, that is not this entry's name already or another entry's.
             if (not name or len(name) > 80 or name_key(name) == name_key(row["name"])
-                    or taken.get(name_key(name), row["id"]) != row["id"] or not _word(name).search(text)):
+                    or taken.get(name_key(name), row["id"]) != row["id"] or not names_in(text, [name])):
                 continue
             result[row["id"]] = name
         return result
@@ -136,6 +109,8 @@ def nominate(document, rows, run):
 def check_names(document, proposals, run, *, workers=1):
     """``{character_id: (name, quote)}`` for proposals the text shows are the character's own name."""
     from .narrator_read import _item_row, _numbers, _parallel, _render_blocks, _unwrap
+    from .batching import batches as request_batches, request_chars
+    from .quote_evidence import ELSEWHERE, verify_item_quote
     from .rerun_review_prompts import NAME_CHECK, NAME_REVIEW_VERSION
     if not proposals:
         return {}
@@ -149,13 +124,14 @@ def check_names(document, proposals, run, *, workers=1):
                                                          " ".join(row.get("description", "").split())]),
                       "name": name, "text": _render_blocks(shown, numbers),
                       "_row": character_id, "_name": name, "_blocks": {numbers[block["id"]]: block for block in shown}})
-    batches = [items[start:start + BATCH] for start in range(0, len(items), BATCH)]
+    batches = request_batches(items, count=BATCH, chars=request_chars(run, NAME_CHECK, {"mode": "name_review_check", "v": NAME_REVIEW_VERSION}))
 
     def ask(batch):
         payload = {"mode": "name_review_check", "v": NAME_REVIEW_VERSION,
                    "items": [{key: value for key, value in item.items() if not key.startswith("_")} for item in batch]}
         by_id = {item["id"]: item for item in batch}
-        shown = {number: block for item in batch for number, block in item["_blocks"].items()}
+        # A quote must come from the item's own paragraphs; one shown only for another item makes it unsure.
+        request = {number: block for item in batch for number, block in item["_blocks"].items()}
 
         def validate(response):
             answers = _unwrap(response.get("r")) if isinstance(response, dict) else None
@@ -170,13 +146,16 @@ def check_names(document, proposals, run, *, workers=1):
                 if answer[1] != "y":
                     result[answer[0]] = None
                     continue
-                block = shown.get(answer[2]) if len(answer) >= 4 and type(answer[2]) is int else None
-                quote = answer[3].strip() if len(answer) >= 4 and isinstance(answer[3], str) else ""
-                name = by_id[answer[0]]["_name"]
-                if block is None or not quote or quote not in block["text"] or not _word(name).search(quote):
+                item, name = by_id[answer[0]], by_id[answer[0]]["_name"]
+                found = (verify_item_quote(answer[3], item["_blocks"], request, prefer=answer[2], must_name=[name])
+                         if len(answer) >= 4 else None)
+                if found is None:
                     raise ValueError(f'{answer[0]}: "y" needs [item_id,"y",N,quote] with an exact quote from a '
-                                     f"paragraph shown here that contains {name!r}")
-                result[answer[0]] = quote
+                                     f"paragraph shown in this item that contains {name!r}")
+                if found == ELSEWHERE:
+                    result[answer[0]] = None
+                    continue
+                result[answer[0]] = found["quote"]
             missing = sorted(set(by_id) - set(result), key=lambda value: int(value[1:]))
             if missing:
                 raise ValueError("missing or invalid answers for items: " + ", ".join(missing[:20]))

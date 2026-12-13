@@ -86,6 +86,7 @@ def find_authors(title, paragraphs, run):
     """``[(name, quote)]`` the paragraphs show wrote the book; ``[]`` when they do not show it."""
     from .book_details import clean_name, placeholder
     from .narrator_read import _unwrap
+    from .quote_evidence import verify_quote
     from .rerun_review_prompts import AUTHOR_FIND, AUTHOR_REVIEW_VERSION
     if not paragraphs:
         return []
@@ -105,12 +106,14 @@ def find_authors(title, paragraphs, run):
             if not (isinstance(answer, list) and len(answer) >= 3 and isinstance(answer[0], str)
                     and type(answer[1]) is int and isinstance(answer[2], str)):
                 raise ValueError("each author must be [name, paragraph number, exact quote]")
-            name, quote = clean_name(answer[0]), answer[2].strip()
-            text = numbered.get(answer[1])
-            if text is None or not quote or quote not in text:
+            name = clean_name(answer[0])
+            if not verify_quote(answer[2], numbered, prefer=answer[1]):
                 raise ValueError(f"{name!r}: the quote must be exact text from paragraph N shown here")
-            if placeholder(name) or len(name) > 200 or fold(name) not in fold(quote):
+            # Title pages often print a name in capitals ("J. R. R. TOLKIEN"): matched without case.
+            named = verify_quote(answer[2], numbered, prefer=answer[1], must_name=[name], case=False)
+            if placeholder(name) or len(name) > 200 or named is None:
                 raise ValueError(f"{name!r}: the quote must contain the author's name as the book prints it")
+            quote = named["quote"]
             if fold(name) == fold(title) or fold(name) in seen:
                 continue
             seen.add(fold(name))

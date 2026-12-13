@@ -86,6 +86,7 @@ def nominate(document, requests, instructions):
 def check(document, requests, nominated, instructions, *, workers=1):
     """``{character_id: {"name", "description", "blocks", "evidence"}}`` for entries the text shows hold two characters."""
     from .narrator_read import _item_row, _numbers, _parallel, _render_blocks, _unwrap
+    from .quote_evidence import verify_quote
     from .rerun_review_prompts import SPLIT_CHECK, SPLIT_REVIEW_VERSION
     numbers = _numbers(document["source"])
     blocks = {block["id"]: block for block in document["source"]["blocks"]}
@@ -113,26 +114,23 @@ def check(document, requests, nominated, instructions, *, workers=1):
             if answer[1:2] in (["n"], ["?"]):
                 return None
             if (len(answer) < 6 or not all(isinstance(value, str) and value.strip() for value in answer[1:3])
-                    or not isinstance(answer[3], list) or not answer[3] or type(answer[4]) is not int):
+                    or not isinstance(answer[3], list) or not answer[3]):
                 raise ValueError(f'{item["id"]}: give [item_id,name,description,[N...],N,quote], [item_id,"n"] or [item_id,"?"]')
             moved = []
             for number in answer[3]:
                 if type(number) is not int or number not in item["_blocks"]:
                     raise ValueError(f"{item['id']}: paragraph {number!r} is not one shown in this item")
                 moved.append(item["_blocks"][number]["id"])
-            block = item["_blocks"].get(answer[4])
-            if block is None:
-                raise ValueError(f"{item['id']}: paragraph {answer[4]} is not one shown in this item")
-            quote = answer[5].strip() if isinstance(answer[5], str) else ""
-            if not quote or quote not in block["text"]:
-                raise ValueError(f"{item['id']}: the quote must be exact text from paragraph {answer[4]}")
+            found = verify_quote(answer[5], item["_blocks"], prefer=answer[4])
+            if found is None:
+                raise ValueError(f"{item['id']}: the quote must be exact text from a paragraph shown in this item")
             if len(set(moved)) == len(item["_blocks"]):
                 raise ValueError(f"{item['id']}: if every line is the other character's, this is a rename, not a "
                                  "split; list only the paragraphs whose lines are theirs")
             name = " ".join(answer[1].split())[:80]
             description = " ".join(answer[2].split())[:400]
             return {"name": name, "description": description, "blocks": list(dict.fromkeys(moved)),
-                    "evidence": {"block_id": block["id"], "quote": quote}}
+                    "evidence": {"block_id": found["block_id"], "quote": found["quote"]}}
         return item["_row"]["id"], requests.run(SPLIT_CHECK, payload, validate)
     return {character_id: found for character_id, found in _parallel(run, items, workers) if found}
 

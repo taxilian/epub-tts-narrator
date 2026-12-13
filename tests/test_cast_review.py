@@ -8,7 +8,7 @@ from threading import Lock
 import unittest
 from unittest.mock import patch
 
-from epub_tts_narrator import cast_review
+from epub_tts_narrator import cast_review, character_merge
 from epub_tts_narrator.tui_support import screen_host
 from epub_tts_narrator.config import DEFAULTS
 from shared_fixtures import ScreenHost
@@ -233,8 +233,8 @@ class CastReviewTests(AttributionCLIHarness):
         self.assertEqual(len(self.cast()), 2)
 
     def test_the_check_sees_lines_from_across_each_entry(self):
-        self.assertEqual(cast_review._spread(list(range(100)), 6), [0, 20, 40, 59, 79, 99])
-        self.assertEqual(cast_review._spread([1, 2], 6), [1, 2])
+        self.assertEqual(character_merge.spread(list(range(100)), 6), [0, 20, 40, 59, 79, 99])
+        self.assertEqual(character_merge.spread([1, 2], 6), [1, 2])
 
     def test_an_unsure_pair_is_reported_and_left(self):
         self.make_book(risk=False, prepare=renamed("Mara Vell"))

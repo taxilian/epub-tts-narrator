@@ -11,6 +11,7 @@ import re
 
 from .jev import JevError
 from .jev_prompts import _questions
+from .names import names_in
 from .narration_identity import author_narrator_name
 
 
@@ -76,7 +77,7 @@ def _names(character):
 
 
 def _mentioned(name, text):
-    return bool(re.search(r"(?<!\w)" + re.escape(name) + r"(?!\w)", text, re.IGNORECASE))
+    return names_in(text, [name])
 
 
 def _chapter(document, segment):

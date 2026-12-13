@@ -30,29 +30,22 @@ from __future__ import annotations
 
 from copy import deepcopy
 import hashlib
-import re
 import sys
 import uuid
 from pathlib import Path
 
+from .contracts import SPOKEN_KINDS
+from .names import form_of_address, name_key, names_in, names_of
 from .pipeline import fingerprint
 
 BEFORE = 2
 BATCH = 12
-SPOKEN_KINDS = {"dialogue", "thought", "letter"}
-
-
-def _names(row):
-    return [name for name in [row.get("name", ""), *row.get("aliases", [])] if isinstance(name, str) and name.strip()]
 
 
 def _proper(name):
-    """A name the text writes capitalized: matched case-sensitively as a whole word."""
-    return len(name) >= 2 and name[:1].isupper()
-
-
-def _word(name):
-    return re.compile(r"(?<![\w’'])" + re.escape(name) + r"(?![\w])")
+    """A name the text writes capitalized (matched case-sensitively, ``names.name_pattern``); a form of
+    address ("My Lord") is said to many people and names none of them."""
+    return len(name) >= 2 and name[:1].isupper() and not form_of_address(name)
 
 
 def earlier_books(registry, document):
@@ -135,14 +128,13 @@ def absent_characters(document, registry):
     ``records`` (``earlier_records``) when an earlier book has the character,
     else None and ``ledger`` is this book's ledger entry (a new character).
     """
-    from .character_merge import name_key
     cast = document["cast"]["characters"]
     ids = {row["id"] for row in cast}
-    names = {name_key(name) for row in cast for name in _names(row)}
+    names = {name_key(name) for row in cast for name in names_of(row)}
     found, seen = [], set(ids)
 
     def present(row):
-        return any(name_key(name) in names for name in _names(row))
+        return any(name_key(name) in names for name in names_of(row))
     for row in _ledger(document):
         if row.get("series") in ids or present(row):
             continue
@@ -173,7 +165,7 @@ def absent_characters(document, registry):
 
 def named_in(text, row):
     """Whether ``text`` names ``row`` by one of its capitalized names."""
-    return any(_proper(name) and _word(name).search(text) for name in _names(row))
+    return names_in(text, [name for name in names_of(row) if _proper(name)])
 
 
 def _window(document, segment, positions):
@@ -225,6 +217,8 @@ def _about(row):
 def check(document, nominated, run, *, workers=1):
     """``{segment_id: (absent row, block_id, quote)}`` for lines the text shows an absent known character says."""
     from .narrator_read import _item_row, _numbers, _parallel, _unwrap
+    from .batching import batches as request_batches, request_chars
+    from .quote_evidence import verify_quote
     from .rerun_review_prompts import KNOWN_SPEAKER_CHECK, KNOWN_SPEAKER_VERSION
     numbers = _numbers(document["source"])
     items = []
@@ -236,7 +230,7 @@ def check(document, nominated, run, *, workers=1):
                                                      _about(row)]) for label, row in options.items()),
                       "_segment": segment["id"], "_options": options, "_absent": {id(row) for row in named},
                       "_blocks": {numbers[block["id"]]: block for block in shown}})
-    batches = [items[start:start + BATCH] for start in range(0, len(items), BATCH)]
+    batches = request_batches(items, count=BATCH, chars=request_chars(run, KNOWN_SPEAKER_CHECK, {"mode": "known_speaker_check", "v": KNOWN_SPEAKER_VERSION}))
 
     def ask(batch):
         payload = {"mode": "known_speaker_check", "v": KNOWN_SPEAKER_VERSION,
@@ -257,13 +251,12 @@ def check(document, nominated, run, *, workers=1):
                     result[answer[0]] = None
                     continue
                 row = item["_options"].get(answer[1])
-                block = item["_blocks"].get(answer[2]) if len(answer) >= 4 and type(answer[2]) is int else None
-                quote = answer[3].strip() if len(answer) >= 4 and isinstance(answer[3], str) else ""
-                if (row is None or block is None or not quote or quote not in block["text"]
-                        or not any(name.casefold() in quote.casefold() for name in _names(row))):
+                found = (verify_quote(answer[3], item["_blocks"], prefer=answer[2], must_name=names_of(row))
+                         if row is not None and len(answer) >= 4 else None)
+                if found is None:
                     raise ValueError(f'{answer[0]}: an option needs [item_id,option_id,N,quote] with an option id from '
                                      'the item and an exact quote from paragraph N that contains its name')
-                result[answer[0]] = (row, block["id"], quote) if id(row) in item["_absent"] else None
+                result[answer[0]] = (row, found["block_id"], found["quote"]) if id(row) in item["_absent"] else None
             missing = sorted(set(by_id) - set(result), key=lambda value: int(value[1:]))
             if missing:
                 raise ValueError("missing or invalid answers for items: " + ", ".join(missing[:20]))

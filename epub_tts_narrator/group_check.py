@@ -86,6 +86,8 @@ def unclear(document, settled=(), solo=()):
 def check_groups(document, requests, candidates, *, workers=1):
     """``{character_id: (paragraph number, quote, block, how)}`` for entries the model says are groups."""
     from .narrator_read import _item_row, _numbers, _parallel, _render_blocks, _unwrap
+    from .batching import batches as request_batches, request_chars
+    from .quote_evidence import ELSEWHERE, verify_item_quote
     from .rerun_review_prompts import GROUP_CHECK, GROUP_REVIEW_VERSION
     numbers = _numbers(document["source"])
     blocks = {block["id"]: block for block in document["source"]["blocks"]}
@@ -95,14 +97,14 @@ def check_groups(document, requests, candidates, *, workers=1):
         items.append({"id": f"k{index}", "who": "|".join([character["name"], ";".join(character.get("aliases", []))]),
                       "text": _render_blocks(found, numbers), "_row": character,
                       "_blocks": {numbers[block["id"]]: block for block in found}})
-    batches = [items[start:start + BATCH] for start in range(0, len(items), BATCH)]
+    batches = request_batches(items, count=BATCH, chars=request_chars(requests, GROUP_CHECK, {"mode": "group_review", "v": GROUP_REVIEW_VERSION}))
 
     def run(batch):
         payload = {"mode": "group_review", "v": GROUP_REVIEW_VERSION,
                    "items": [{key: value for key, value in item.items() if not key.startswith("_")} for item in batch]}
         by_id = {item["id"]: item for item in batch}
-        # A quote may come from any paragraph the request showed.
-        shown = {number: block for item in batch for number, block in item["_blocks"].items()}
+        # A quote must come from the item's own paragraphs; one shown only for another item makes it unsure.
+        request = {number: block for item in batch for number, block in item["_blocks"].items()}
 
         def validate(response):
             answers = _unwrap(response.get("r")) if isinstance(response, dict) else None
@@ -116,17 +118,18 @@ def check_groups(document, requests, candidates, *, workers=1):
                 if answer[1:2] in (["n"], ["?"]):
                     result[answer[0]] = None
                     continue
-                if len(answer) < 4 or answer[1] != "y" or type(answer[2]) is not int:
+                if len(answer) < 4 or answer[1] != "y":
                     raise ValueError(f'{answer[0]}: give [item_id,"y",N,quote,how], [item_id,"n"] or [item_id,"?"]')
-                block = shown.get(answer[2])
-                if block is None:
-                    raise ValueError(f"{answer[0]}: paragraph {answer[2]} is not in this request; cite a paragraph shown here")
-                if not isinstance(answer[3], str) or not answer[3].strip() or answer[3].strip() not in block["text"]:
-                    raise ValueError(f"{answer[0]}: the quote must be exact text from paragraph {answer[2]}")
+                found = verify_item_quote(answer[3], by_id[answer[0]]["_blocks"], request, prefer=answer[2])
+                if found is None:
+                    raise ValueError(f"{answer[0]}: the quote must be exact text from a paragraph shown in this item")
+                if found == ELSEWHERE:
+                    result[answer[0]] = None
+                    continue
                 how = answer[4] if len(answer) > 4 else "unison"
                 if how not in HOW:
                     raise ValueError(f'{answer[0]}: how must be one of {", ".join(HOW)}')
-                result[answer[0]] = (answer[2], answer[3].strip(), block, how)
+                result[answer[0]] = (found["number"], found["quote"], by_id[answer[0]]["_blocks"][found["number"]], how)
             missing = sorted(set(by_id) - set(result))
             if missing:
                 raise ValueError("missing answers for items: " + ", ".join(missing[:20]))

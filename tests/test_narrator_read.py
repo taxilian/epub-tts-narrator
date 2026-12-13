@@ -53,6 +53,14 @@ BOOK = [
 ]
 
 
+
+def same_person_answer(item, answer):
+    """A ``SAME_PERSON_CHECK`` answer for ``item``: "y" with the item's first paragraph as its quote."""
+    if answer != "y":
+        return [item["id"], answer]
+    number, _, text = item["text"].splitlines()[0].partition("|")
+    return [item["id"], "y", int(number), text]
+
 class NarratorClient:
     """Fake model: reads names from the text like a careful narrator would."""
 
@@ -119,10 +127,10 @@ class NarratorClient:
             return {"r": answers}
         if mode == "inline_performance_review":
             return {"decisions": [{"id": item["id"], "verdict": self.review_answer} for item in payload["proposals"]]}
-        if mode == "narrator_duplicate_check":
-            return {"r": [[item["id"], self.duplicate_answer] for item in payload["items"]]}
-        if mode == "narrator_merge_check":
-            return {"r": [[item["id"], self.merge_answer] for item in payload["items"]]}
+        if mode in {"narrator_duplicate_check", "narrator_merge_check"}:
+            # The rerun's same-person question: "y" quotes the item's text.
+            answer = self.duplicate_answer if mode == "narrator_duplicate_check" else self.merge_answer
+            return {"r": [same_person_answer(item, answer) for item in payload["items"]]}
         if mode in {"narrator_series_check", "narrator_series_name_check"}:
             answer = self.series_answer if mode == "narrator_series_check" else self.name_answer
             rows = []
@@ -300,7 +308,7 @@ class LedgerTests(unittest.TestCase):
             identity = {"model": "fixture", "base_url": "http://offline.invalid/v1"}
 
             def complete(self, system, payload):
-                return {"r": [[item["id"], "y"] for item in payload["items"]]}
+                return {"r": [same_person_answer(item, "y") for item in payload["items"]]}
 
         source = make_source([[("Mara met Mar and Mae.", "p"), ("Mar is Mae, and Mae is Mara.", "p")]])
         client = Yes()
@@ -1164,10 +1172,14 @@ class NarratedAnalyzeTests(unittest.TestCase):
 
     def test_every_designed_voice_states_its_gender(self):
         from epub_tts_narrator.narrator_read import gendered_description
-        self.assertEqual(gendered_description("Deep gravelly old voice.", "m"), "Male voice; deep gravelly old voice.")
-        self.assertEqual(gendered_description("Bright quick voice.", "f"), "Female voice; bright quick voice.")
+        self.assertEqual(gendered_description("Deep gravelly old voice.", "m"), "Male, deep gravelly old voice.")
+        self.assertEqual(gendered_description("Bright quick voice.", "f"), "Female, bright quick voice.")
         self.assertEqual(gendered_description("Androgynous, cool and dry.", "m"), "Androgynous, cool and dry.")
         self.assertIsNone(gendered_description("Bright quick voice.", "?"))
+        # A gender said later in the description leads it, as the rerun's gender check reads it.
+        self.assertEqual(gendered_description("A weathered woman's voice, low.", "?"), "Female, a weathered woman's voice, low.")
+        from epub_tts_narrator.gender_review import given_gender
+        self.assertEqual(given_gender(gendered_description("A weathered woman's voice, low.", "m")), "Female")
 
         class Genderless(NarratorClient):
             unknown_too = False
@@ -1184,7 +1196,7 @@ class NarratedAnalyzeTests(unittest.TestCase):
         document = self.analyze(Genderless(), repair_attempts=0)
         for person in document["cast"]["characters"]:
             voice = next(item for item in document["cast"]["voices"] if item["id"] == person["voice_id"])
-            self.assertRegex(voice["description"], r"^(Male|Female) voice; ", person["name"])
+            self.assertRegex(voice["description"], r"^(Male|Female), ", person["name"])
         # With no known sex to fall back on, a genderless design is sent back to the model.
         client = Genderless()
         client.unknown_too = True
@@ -1299,11 +1311,11 @@ class NarratedAnalyzeTests(unittest.TestCase):
         self.assertEqual(again["voice_id"], jon["voice_id"])
         entry = {row[1]: row[0] for call in client.calls if call["mode"] == "narrator_voices" for row in call["voices"]}
         later, start = entry["Jon (later: a grown man now, deeper)"], entry["Jon (at the start of the book, before any change)"]
-        self.assertEqual(voices[jon["voice_id"]]["description"], f"A clear male voice number {later[1:]}.")
+        self.assertEqual(voices[jon["voice_id"]]["description"], f"Male, a clear male voice number {later[1:]}.")
         young = voices[hi["voice_id"]]
         self.assertEqual(young["derived_from"]["voice_id"], jon["voice_id"])
         self.assertFalse(young["derived_from"]["through_end"])
-        self.assertEqual(young["description"], f"A clear male voice number {start[1:]}.")
+        self.assertEqual(young["description"], f"Male, a clear male voice number {start[1:]}.")
         self.assertEqual(young["derived_from"]["instruction"], young["description"])
         self.assertEqual(young["origin"]["kind"], "changed_voice", "it came from the text of the change")
         self.assertEqual(young["origin"]["evidence"], young["derived_from"]["evidence"][:1])
@@ -1785,7 +1797,7 @@ class NarratorCliTests(unittest.TestCase):
         # Series reconciliation renames IDs; each voice is still designed from its own character's notes.
         voices = {voice["id"]: voice for voice in analysis["cast"]["voices"]}
         for person in analysis["cast"]["characters"]:
-            self.assertRegex(voices[person["voice_id"]]["description"], r"^A clear (male|female) voice number \d+\.$")
+            self.assertRegex(voices[person["voice_id"]]["description"], r"^(Male|Female), a clear (male|female) voice number \d+\.$")
         modes = {call.get("mode") for client in self.clients for call in client.calls}
         self.assertTrue(modes <= {"narrator_prep", "narrator_markup", "narrator_verify", "narrator_verify_tiebreak", "narrator_voices",
                                   "narrator_merge_check", "narrator_series_check", "audition_script"}, modes)

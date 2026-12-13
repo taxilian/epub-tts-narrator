@@ -8,11 +8,11 @@ import json
 import os
 from pathlib import Path
 import re
-import unicodedata
 import uuid
 
 from .changed_voices import copy_names, names as changed_names
 from .contracts import validate_document
+from .names import beyond_names, name_key, names_of
 from .narration_identity import author_name_key, author_narrator_name
 from .speech_traits import validate_speech_traits
 
@@ -23,8 +23,7 @@ def _hash(value):
 
 
 def _names(character):
-    return {" ".join(unicodedata.normalize("NFKC", name).casefold().split())
-            for name in [character["name"], *character["aliases"]] if name.strip()}
+    return {name_key(name) for name in names_of(character)}
 
 
 def validate_registry(registry):
@@ -424,9 +423,8 @@ def reconcile_series_cast(source, cast, registry, *, confirmed_identity_matches=
         proposal = character.get("series_identity")
         if proposal:
             identity = proposal["character_id"]
-            name_words = {tuple(re.findall(r"\w+", name)) for name in names | _names(prior[identity])}
-            evidence_words = [tuple(re.findall(r"\w+", item["quote"].casefold())) for item in proposal["evidence"]]
-            evidence_has_context = any(words and words not in name_words for words in evidence_words)
+            evidence_has_context = any(beyond_names(item["quote"], names | _names(prior[identity]))
+                                       for item in proposal["evidence"])
             verified = confirmed is not None and confirmed.get(character["id"]) == identity
             checked = (checked_matches or {}).get(character["id"]) == identity
             if (proposal["basis"] == "context" and not proposal["review_required"] and evidence_has_context

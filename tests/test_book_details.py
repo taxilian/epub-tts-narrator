@@ -207,9 +207,18 @@ class AuthorReviewTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "contain the author's name"):
             find_authors("T", paragraphs, lambda system, payload, validate: validate(
                 {"a": [["Anne McCaffrey", 1, "Copyright © 2002 by Jo Penn."]]}))
+        # A wrong paragraph number: the quote is still found in the paragraph shown that has it.
+        self.assertEqual(find_authors("T", paragraphs, lambda system, payload, validate: validate(
+            {"a": [["Jo Penn", 2, "by Jo Penn"]]})), [("Jo Penn", "by Jo Penn")])
         with self.assertRaisesRegex(ValueError, "exact text"):
             find_authors("T", paragraphs, lambda system, payload, validate: validate(
-                {"a": [["Jo Penn", 2, "by Jo Penn"]]}))
+                {"a": [["Jo Penn", 2, "written by Jo Penn"]]}))
+        # A title page in capitals still names its author; a name inside another word does not.
+        self.assertEqual(find_authors("T", ["BY JO PENN"], lambda system, payload, validate: validate(
+            {"a": [["Jo Penn", 1, "BY JO PENN"]]})), [("Jo Penn", "BY JO PENN")])
+        with self.assertRaisesRegex(ValueError, "contain the author's name"):
+            find_authors("T", ["Copyright Alma Penn."], lambda system, payload, validate: validate(
+                {"a": [["Al", 1, "Copyright Alma Penn."]]}))
 
     def test_without_an_answer_a_terminal_is_asked_and_otherwise_nothing_is_made_up(self):
         directory, _ = publish(self.root, authors=[])

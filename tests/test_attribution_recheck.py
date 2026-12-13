@@ -86,8 +86,10 @@ class RecheckTests(AttributionCLIHarness):
         self.check(NoFindingAuditClient())
         document = self.analysis()
         self.assertEqual(unchecked_blocks(document), [])
-        # Mentioned in the second paragraph only ("They left."), speaking nowhere yet.
-        self.assertEqual(unchecked_blocks(self.added(document, "Left")), ["b2"])
+        # Named in the second paragraph only ("They left."), speaking nowhere yet.
+        self.assertEqual(unchecked_blocks(self.added(document, "They")), ["b2"])
+        # A name is matched as the book writes it: "Left" is not the word "left".
+        self.assertEqual(unchecked_blocks(self.added(document, "Left")), [])
         # Given a line by a person: the paragraphs around that line are checked again.
         blocks = [block["id"] for block in document["source"]["blocks"]]
         self.assertEqual(unchecked_blocks(self.added(document, "Quill", speaks_in="b2")), blocks)

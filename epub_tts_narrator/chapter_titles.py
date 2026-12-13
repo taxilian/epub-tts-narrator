@@ -239,16 +239,9 @@ def name_chapters(document, run, *, batch_chars=BATCH_CHARS):
     book = document_book(document)
     contents = [f"{item['number']}|{item['title']}{' (chosen by a listener)' if item['fixed'] else ''}|"
                 f"{item['opening'][0][:100]}" for item in items]
-    batches, current, size = [], [], 0
-    for item in (item for item in items if not item["fixed"]):
-        cost = sum(len(text) for text in item["opening"]) + 200
-        if current and size + cost > batch_chars:
-            batches.append(current)
-            current, size = [], 0
-        current.append(item)
-        size += cost
-    if current:
-        batches.append(current)
+    from .batching import batches as request_batches
+    batches = request_batches([item for item in items if not item["fixed"]], chars=batch_chars,
+                              size=lambda item: sum(len(text) for text in item["opening"]) + 200)
     found = {}
     for batch in batches:
         by_id = {str(item["number"]): item for item in batch}

@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import re
 
+from .names import names_of
 from .quote_spans import SPEECH_VERBS
 from .speech_cues import SPOKEN, _clauses, _LEAD
 
@@ -152,7 +153,7 @@ def _plural_noun(word):
 
 
 def _names(character):
-    return [name for name in [character.get("name", ""), *character.get("aliases", [])] if name]
+    return names_of(character)
 
 
 def _content(words):

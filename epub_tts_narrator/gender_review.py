@@ -21,52 +21,43 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-import re
 import sys
 
-GENDERS = ("Male", "Female", "Androgynous")
+from .names import mentions, names_of
+from .voice_gender import GENDERS, voice_gender, with_gender  # noqa: F401  (with_gender: used below)
+
 # This process's answers to "fix the description?", so a retried save does not ask again.
 _ANSWERS = {}
 BATCH = 25
 
 
-def given_gender(description):
-    words = re.findall(r"[A-Za-z]+", description or "")
-    return words[0] if words and words[0] in GENDERS else ""
-
-
-def with_gender(description, gender):
-    current = given_gender(description)
-    if current:
-        return re.sub(r"\b" + current + r"\b", gender, description, count=1)
-    return f"{gender}, {description}" if description else gender
+given_gender = voice_gender
 
 
 def check_genders(document, requests, rows, *, workers=1):
     """``{character_id: (gender, quote)}`` the text shows, for ``rows`` (cast characters)."""
     from .narrator_read import _item_row, _numbers, _parallel, _render_blocks, _unwrap
+    from .batching import batches as request_batches, request_chars
+    from .quote_evidence import ELSEWHERE, verify_item_quote
     from .rerun_review_prompts import GENDER_CHECK, GENDER_REVIEW_VERSION
     voices = {voice["id"]: voice for voice in document["cast"]["voices"]}
     numbers = _numbers(document["source"])
     items = []
     for index, row in enumerate(rows, 1):
-        names = [name for name in [row["name"], *row.get("aliases", [])] if name.strip()]
-        pattern = re.compile(r"\b(?:" + "|".join(re.escape(name) for name in names) + r")\b", re.I)
-        found = [block for block in document["source"]["blocks"] if pattern.search(block["text"])][:4]
+        found = mentions(document["source"]["blocks"], names_of(row), limit=4)
         if not found:
             continue
         items.append({"id": f"g{index}", "who": "|".join([row["name"], ";".join(row.get("aliases", [])),
                                                          given_gender(voices[row["voice_id"]]["description"])]),
                       "text": _render_blocks(found, numbers), "_row": row, "_blocks": {numbers[b["id"]]: b for b in found}})
-    batches = [items[start:start + BATCH] for start in range(0, len(items), BATCH)]
+    batches = request_batches(items, count=BATCH, chars=request_chars(requests, GENDER_CHECK, {"mode": "gender_review", "v": GENDER_REVIEW_VERSION}))
 
     def run(batch):
         payload = {"mode": "gender_review", "v": GENDER_REVIEW_VERSION,
                    "items": [{key: value for key, value in item.items() if not key.startswith("_")} for item in batch]}
         by_id = {item["id"]: item for item in batch}
-        # A quote may come from any paragraph the request showed: an item's
-        # evidence is often in a paragraph listed under a neighbouring character.
-        shown = {number: block for item in batch for number, block in item["_blocks"].items()}
+        # A quote must come from the item's own paragraphs; one shown only for another item makes it unsure.
+        request = {number: block for item in batch for number, block in item["_blocks"].items()}
 
         def validate(response):
             answers = _unwrap(response.get("r")) if isinstance(response, dict) else None
@@ -80,14 +71,15 @@ def check_genders(document, requests, rows, *, workers=1):
                 if answer[1:2] == ["?"]:
                     result[answer[0]] = None
                     continue
-                if len(answer) < 4 or answer[1] not in GENDERS or type(answer[2]) is not int:
+                if len(answer) < 4 or answer[1] not in GENDERS:
                     raise ValueError(f'{answer[0]}: give [item_id,"Male"|"Female"|"Androgynous",N,quote] or [item_id,"?"]')
-                block = shown.get(answer[2])
-                if block is None:
-                    raise ValueError(f"{answer[0]}: paragraph {answer[2]} is not in this request; cite a paragraph shown here")
-                if not isinstance(answer[3], str) or not answer[3].strip() or answer[3].strip() not in block["text"]:
-                    raise ValueError(f"{answer[0]}: the quote must be exact text from paragraph {answer[2]}")
-                result[answer[0]] = (answer[1], answer[3].strip())
+                found = verify_item_quote(answer[3], by_id[answer[0]]["_blocks"], request, prefer=answer[2])
+                if found is None:
+                    raise ValueError(f"{answer[0]}: the quote must be exact text from a paragraph shown in this item")
+                if found == ELSEWHERE:
+                    result[answer[0]] = None
+                    continue
+                result[answer[0]] = (answer[1], found["quote"])
             missing = sorted(set(by_id) - set(result))
             if missing:
                 raise ValueError("missing answers for items: " + ", ".join(missing[:20]))

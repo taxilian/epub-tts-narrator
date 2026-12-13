@@ -34,6 +34,10 @@ from .narrator_prompts import (HINTS, MARKUP, MERGE_CHECK, PREP, SERIES_CHECK, S
 from .performance_plan import DELIVERY_TAGS, VOCAL_SOUNDS
 from .italic_speech import split_span
 from .provider import OutputTruncatedError
+from .batching import batches as request_batches, request_chars
+from .names import entries_overlap, lowercase_words, mentions, name_pattern, names_of, personal_name
+from .quote_evidence import MAX_QUOTE, verify_quote
+from .voice_gender import voice_gender, with_gender
 from .quote_spans import _NOT_NAMES, quote_spans, spans_by_block
 from .speech_cues import REASON as CUE_REASON, SCOPED_TONES, line_cues, speakers, tone_direction
 from .speech_traits import ACCENT_FREE, accent_words, validate_speech_traits
@@ -308,6 +312,11 @@ def prep_read(source, requests, meter, ledger, *, window_chars=PREP_WINDOW_CHARS
     return recheck_aliases(ledger), len(windows)
 
 
+def _identity_run(requests, meter):
+    """``run(prompt, payload, validate)`` for an identity check of the read, metered."""
+    return lambda prompt, payload, validate: meter.run(requests, "identity_check", prompt, payload, validate)
+
+
 def _entry_names(row):
     from .character_merge import name_key
     return {name_key(name) for name in [row["name"], *row["aliases"]] if name.strip()}
@@ -342,10 +351,11 @@ def check_merges(source, requests, meter, ledger, *, workers=1, progress=lambda 
     if not applied:
         return ledger, kept_outcomes + [{"from": row["from"], "into": row["into"], "verdict": "superseded"}
                                         for row in superseded]
+    from .cast_review import ask_same_person, same_person_item
     numbers = _numbers(source)
     positions = {block["id"]: index for index, block in enumerate(source["blocks"])}
     items = []
-    for index, row in enumerate(applied, 1):
+    for row in applied:
         target = character(ledger, row["into"])
         snapshot = next(item for item in target["merged"] if item["id"] == row["from"])
         target_view = dict(target, aliases=[alias for alias in target["aliases"]
@@ -355,40 +365,17 @@ def check_merges(source, requests, meter, ledger, *, workers=1, progress=lambda 
         for block_id in wanted:
             position = positions[block_id]
             selected.update(range(max(0, position - 1), min(len(source["blocks"]), position + 2)))
-        context = [source["blocks"][position] for position in sorted(selected)]
-        items.append({"id": f"m{index}", "a": _cast_line(snapshot), "b": _cast_line(target_view),
-                      "evidence": [numbers[row["evidence"]["block_id"]], row["evidence"]["quote"]],
-                      "text": _render_blocks(context, numbers), "_merge": row})
+        # The same question, evidence rule and context as the rerun's cast review, with the
+        # paragraphs the merge came from added.
+        items.append(same_person_item(source["blocks"], numbers,
+                                      {"line": _cast_line(snapshot), "names": names_of(snapshot), "spoken": []},
+                                      {"line": _cast_line(target_view), "names": names_of(target_view), "spoken": []},
+                                      extra=[source["blocks"][position] for position in sorted(selected)]))
     progress(f"Narrator read: checking {len(items)} merge(s) found during prep")
-    verdicts = {}
-    batches = [items[start:start + VERIFY_BATCH] for start in range(0, len(items), VERIFY_BATCH)]
-
-    def run(batch):
-        payload = {"mode": "narrator_merge_check", "v": PROMPT_VERSION,
-                   "items": [{key: value for key, value in item.items() if not key.startswith("_")} for item in batch]}
-        expected = {item["id"] for item in batch}
-
-        def validate(response):
-            rows = _unwrap(response.get("r")) if isinstance(response, dict) else None
-            if not isinstance(rows, list):
-                raise ValueError('response must be {"r":[[item_id,"y"|"n"|"?"]]}')
-            result = {}
-            for row in rows:
-                row = _item_row(row, "m")
-                if isinstance(row, list) and len(row) >= 2 and _is(row[0], expected) and _is(row[1], {"y", "n", "?"}):
-                    result[row[0]] = row[1]
-            missing = sorted(expected - set(result))
-            if missing:
-                raise ValueError(f"missing or invalid verdicts for items: {', '.join(missing[:20])}")
-            return result
-
-        return meter.run(requests, "identity_check", MERGE_CHECK, payload, validate)
-
-    for result in _parallel(run, batches, workers):
-        verdicts.update(result)
+    verdicts = ask_same_person(requests, _identity_run(requests, meter), items, mode="narrator_merge_check",
+                               workers=workers)
     outcomes = []
-    for item in items:
-        row, verdict = item["_merge"], verdicts[item["id"]]
+    for row, (verdict, _) in zip(applied, verdicts):
         outcomes.append({"from": row["from"], "into": row["into"], "verdict": verdict})
         if verdict != "y":
             ledger = undo_merge(ledger, row["from"], row["into"])
@@ -415,10 +402,9 @@ def alias_conflicts(source, ledger, *, limit=2):
             if not key or any(word.startswith(part) or part.startswith(word)
                               for word in main_words for part in key.split()):
                 continue
-            name_pattern = re.compile(r"\b" + re.escape(row["name"].split()[0]) + r"\b")
-            alias_pattern = re.compile(r"\b" + re.escape(alias) + r"\b")
-            blocks = [block for block in source["blocks"]
-                      if name_pattern.search(block["text"]) and alias_pattern.search(block["text"])][:limit]
+            alias_pattern = name_pattern([alias])
+            blocks = [block for block in mentions(source["blocks"], [row["name"].split()[0]])
+                      if alias_pattern.search(block["text"])][:limit]
             if blocks:
                 found.append((row["id"], alias, blocks))
     return found
@@ -436,7 +422,8 @@ def check_aliases(source, requests, meter, ledger, *, workers=1, progress=lambda
         items.append({"id": f"m{index}", "a": f"{alias}|(given as an alias)", "b": _cast_line(row),
                       "text": _render_blocks(blocks, numbers), "_conflict": (entry_id, alias)})
     progress(f"Narrator read: checking {len(items)} alias(es) that may name a different person")
-    batches = [items[start:start + VERIFY_BATCH] for start in range(0, len(items), VERIFY_BATCH)]
+    batches = request_batches(items, count=VERIFY_BATCH, chars=request_chars(
+        requests, MERGE_CHECK, {"mode": "narrator_alias_check", "v": PROMPT_VERSION}))
 
     def run(batch):
         payload = {"mode": "narrator_alias_check", "v": PROMPT_VERSION,
@@ -486,8 +473,8 @@ def check_aliases(source, requests, meter, ledger, *, workers=1, progress=lambda
 
 
 def duplicate_candidates(ledger):
-    """Pairs of active entries whose names overlap (shared name, shared first
-    name, or one name contained in the other): a name only nominates a check.
+    """Pairs of active entries whose names overlap (``names.entries_overlap``, as the rerun's cast review
+    pairs them): a name only nominates a check.
 
     Returns (from_id, into_id) with ``into`` preferring the prior-book entry, then
     the earlier entry. Two different prior-book characters are never paired.
@@ -498,14 +485,9 @@ def duplicate_candidates(ledger):
         for right in active[left_index + 1:]:
             if left["series"] and right["series"] and left["series"] != right["series"]:
                 continue
-            left_names = {_norm(name) for name in [left["name"], *left["aliases"]]} - {""}
-            right_names = {_norm(name) for name in [right["name"], *right["aliases"]]} - {""}
-            first_word = ({name.split()[0] for name in left_names if " " in name} & right_names
-                          or {name.split()[0] for name in right_names if " " in name} & left_names)
-            # One name's words all inside the other's ("Andurs" / "Captain Andurs").
-            contained = any(set(a.split()) < set(b.split()) or set(b.split()) < set(a.split())
-                            for a in left_names for b in right_names)
-            if not (left_names & right_names or first_word or contained):
+            # The rerun's cast review rule: one name's words all inside the other's ("Andurs" / "Captain
+            # Andurs"), never a form of address or a name about someone else ("Silk's servant").
+            if not entries_overlap(left, right):
                 continue
             into, source = ((left, right) if left["series"] or not right["series"] and int(left["id"]) < int(right["id"])
                             else (right, left))
@@ -526,7 +508,7 @@ def described_candidates(source, ledger):
 
     Returns (from_id, into_id) with ``into`` the earlier character, seen in this book or not.
     """
-    lowercase = {word for block in source["blocks"] for word in re.findall(r"\b[a-z][\w'’-]*", block["text"])}
+    lowercase = lowercase_words("\n".join(block["text"] for block in source["blocks"]))
     earlier_names = {_norm(name) for row in ledger["characters"] if row["series"] is not None
                      for name in [row["name"], *row["aliases"]]}
     pairs = []
@@ -534,8 +516,7 @@ def described_candidates(source, ledger):
         if row["series"] is not None or not row["seen"] or row.get("voice_of"):
             continue
         words = re.findall(r"[^\W\d_][\w'’-]*", row["name"])
-        if (not words or not all(word[:1].isupper() and word.casefold() not in lowercase for word in words)
-                or _norm(row["name"]) in earlier_names):
+        if not personal_name(row["name"], lowercase) or _norm(row["name"]) in earlier_names:
             continue
         pattern = re.compile(r"\b" + r"\W+".join(re.escape(word) for word in words) + r"\b")
         for other in ledger["characters"]:
@@ -557,8 +538,8 @@ def check_duplicates(source, requests, meter, ledger, labels, extras, spans=(), 
         _entry_names(character(ledger, pair[0])), _entry_names(character(ledger, pair[1])), kept_apart))]
     if not pairs:
         return ledger, labels, extras, []
+    from .cast_review import ask_same_person, same_person_item
     numbers = _numbers(source)
-    by_id = {block["id"]: block for block in source["blocks"]}
     spoken = {}
     for span in spans:
         who = labels.get(span["id"], {}).get("who", ("",))
@@ -566,61 +547,19 @@ def check_duplicates(source, requests, meter, ledger, labels, extras, spans=(), 
             spoken.setdefault(who[1], [])
             if span["block_id"] not in spoken[who[1]]:
                 spoken[who[1]].append(span["block_id"])
-    items = []
-    for index, (from_id, into_id) in enumerate(pairs, 1):
-        context = []
-        for identifier in (from_id, into_id):
-            row = character(ledger, identifier)
-            names = [name for name in [row["name"], *row["aliases"]] if name]
-            pattern = re.compile(r"\b(?:" + "|".join(re.escape(name) for name in names) + r")\b")
-            hits = [block for block in source["blocks"] if pattern.search(block["text"])][:2]
-            hits += [by_id[block_id] for block_id in spoken.get(identifier, [])[:2]]
-            context.extend(block for block in hits if block not in context)
-        # Paragraphs naming both entries: two names in one scene usually mean two people.
-        first_names = []
-        for identifier in (from_id, into_id):
-            row = character(ledger, identifier)
-            first_names.append(re.compile(r"\b" + re.escape(row["name"]) + r"\b"))
-        together = [block for block in source["blocks"]
-                    if all(pattern.search(block["text"]) for pattern in first_names)][:2]
-        context.extend(block for block in together if block not in context)
-        context.sort(key=lambda block: numbers[block["id"]])
-        items.append({"id": f"m{index}", "a": _cast_line(character(ledger, from_id)),
-                      "b": _cast_line(character(ledger, into_id)), "text": _render_blocks(context, numbers),
-                      "_pair": (from_id, into_id)})
+
+    def entry(identifier):
+        row = character(ledger, identifier)
+        return {"line": _cast_line(row), "names": names_of(row), "spoken": spoken.get(identifier, [])}
+    # The same question, evidence rule and context as the rerun's cast review (``cast_review.check_pairs``).
+    items = [same_person_item(source["blocks"], numbers, entry(from_id), entry(into_id)) for from_id, into_id in pairs]
     progress(f"Narrator read: checking {len(items)} possible duplicate character entr(y/ies)")
-    batches = [items[start:start + VERIFY_BATCH] for start in range(0, len(items), VERIFY_BATCH)]
-
-    def run(batch):
-        payload = {"mode": "narrator_duplicate_check", "v": PROMPT_VERSION,
-                   "items": [{key: value for key, value in item.items() if not key.startswith("_")} for item in batch]}
-        expected = {item["id"] for item in batch}
-
-        def validate(response):
-            rows = _unwrap(response.get("r")) if isinstance(response, dict) else None
-            if not isinstance(rows, list):
-                raise ValueError('response must be {"r":[[item_id,"y"|"n"|"?"]]}')
-            result = {}
-            for row in rows:
-                row = _item_row(row, "m")
-                if isinstance(row, list) and len(row) >= 2 and _is(row[0], expected) and _is(row[1], {"y", "n", "?"}):
-                    result[row[0]] = row[1]
-            missing = sorted(expected - set(result))
-            if missing:
-                raise ValueError(f"missing or invalid verdicts for items: {', '.join(missing[:20])}")
-            return result
-
-        return meter.run(requests, "identity_check", MERGE_CHECK, payload, validate)
-
-    verdicts = {}
-    for result in _parallel(run, batches, workers):
-        verdicts.update(result)
+    verdicts = ask_same_person(requests, _identity_run(requests, meter), items, mode="narrator_duplicate_check",
+                               workers=workers)
     ledger, labels, extras = deepcopy(ledger), deepcopy(labels), deepcopy(extras)
     outcomes, renamed = [], {}
-    for item in items:
-        from_id, into_id = item["_pair"]
+    for (from_id, into_id), (verdict, _) in zip(pairs, verdicts):
         from_id, into_id = renamed.get(from_id, from_id), renamed.get(into_id, into_id)
-        verdict = verdicts[item["id"]]
         outcomes.append({"from": from_id, "into": into_id, "verdict": verdict})
         if verdict == "n" and character(ledger, from_id) is not None and character(ledger, into_id) is not None:
             # Two people: drop any alias that is the other person's own name.
@@ -661,9 +600,8 @@ def own_name_words(source, ledger, row):
         return []
     others = {word for other in ledger["characters"] if other["id"] != row["id"]
               for name in [other["name"], *other["aliases"]] for word in _norm(name).split()}
-    lowercase = {word for block in source["blocks"] for word in re.findall(r"\b[a-z][\w'’-]*", block["text"])}
-    return [word for word in words if word[:1].isupper() and word.casefold() not in lowercase
-            and _norm(word) not in others]
+    lowercase = lowercase_words("\n".join(block["text"] for block in source["blocks"]))
+    return [word for word in words if personal_name(word, lowercase) and _norm(word) not in others]
 
 
 def check_series(source, requests, meter, ledger, labels=None, spans=(), *, workers=1, only=None,
@@ -698,9 +636,6 @@ def check_series(source, requests, meter, ledger, labels=None, spans=(), *, work
             spoken.setdefault(identifier, [])
             if span["block_id"] not in spoken[identifier]:
                 spoken[identifier].append(span["block_id"])
-
-    def name_pattern(names):
-        return re.compile(r"\b(?:" + "|".join(re.escape(name) for name in names) + r")\b") if names else None
 
     def evidence_blocks(row, *, mentions, lines, same_name=False):
         """Paragraphs naming the character and lines it speaks, those that share the
@@ -756,15 +691,11 @@ def check_series(source, requests, meter, ledger, labels=None, spans=(), *, work
                         continue
                     verdict, evidence = row[1], None
                     if verdict == "y":
-                        shown = expected[row[0]]["_numbers"]
-                        named = shown.get(row[2]) if len(row) > 3 and type(row[2]) is int else None
-                        quote = row[3] if len(row) > 3 else None
                         # The named paragraph first, then any other paragraph shown in the item.
-                        for block_id in dict.fromkeys([named, *shown.values()]) if quote is not None else ():
-                            exact = exact_quote(quote, by_id[block_id]["text"]) if block_id else None
-                            if exact:
-                                evidence = {"block_id": block_id, "quote": exact}
-                                break
+                        shown = {number: by_id[block_id] for number, block_id in expected[row[0]]["_numbers"].items()}
+                        found = verify_quote(row[3], shown, prefer=row[2], limit=MAX_QUOTE) if len(row) > 3 else None
+                        if found:
+                            evidence = {"block_id": found["block_id"], "quote": found["quote"]}
                         else:
                             verdict = "?"
                     result[row[0]] = (verdict, evidence)
@@ -778,7 +709,8 @@ def check_series(source, requests, meter, ledger, labels=None, spans=(), *, work
 
     def ask(rows, *, mentions, lines, same_name=False):
         items = items_for(rows, mentions=mentions, lines=lines, same_name=same_name)
-        batches = [items[start:start + VERIFY_BATCH] for start in range(0, len(items), VERIFY_BATCH)]
+        batches = request_batches(items, count=VERIFY_BATCH, chars=request_chars(
+            requests, SERIES_NAME_CHECK if same_name else SERIES_CHECK, {"mode": "narrator_series_check", "v": PROMPT_VERSION}))
         run = (runner("narrator_series_name_check", SERIES_NAME_CHECK) if same_name
                else runner("narrator_series_check", SERIES_CHECK))
         verdicts = {}
@@ -1394,7 +1326,8 @@ def _verify_items(source, requests, meter, ledger, spans, labels, items, *, work
             entry["named_beside"] = list(dict.fromkeys(named))
         payload_items.append(entry)
         item["item_id"] = f"i{number}"
-    batches = [payload_items[start:start + VERIFY_BATCH] for start in range(0, len(payload_items), VERIFY_BATCH)]
+    batches = request_batches(payload_items, count=VERIFY_BATCH, chars=request_chars(
+        requests, VERIFY, {"mode": "narrator_verify", "v": PROMPT_VERSION}))
     known = {row["id"] for row in ledger["characters"]}
 
     def outcome(item, before, verdict):
@@ -1478,7 +1411,8 @@ def _verify_items(source, requests, meter, ledger, spans, labels, items, *, work
         return meter.run(requests, "verify", VERIFY_TIEBREAK, payload, validate)
 
     selections = {}
-    tie_batches = [tie_items[start:start + VERIFY_BATCH] for start in range(0, len(tie_items), VERIFY_BATCH)]
+    tie_batches = request_batches(tie_items, count=VERIFY_BATCH, chars=request_chars(
+        requests, VERIFY_TIEBREAK, {"mode": "narrator_verify_tiebreak", "v": PROMPT_VERSION}))
     for result in _parallel(choose, tie_batches, workers):
         for item_id, choice in result.items():
             selections[item_id] = tie_outcomes[item_id][choice]
@@ -1587,19 +1521,14 @@ def _partners(source, labels, extras, spans):
 
 
 # A design without a gender gets men with women's voices and the reverse.
-_GENDERED = re.compile(r"\b(?:male|female|man|woman|men|women|masculine|feminine|androgynous|non-binary|nonbinary"
-                       r"|gender-?neutral)\b", re.I)
 _SEX_WORD = {"m": "Male", "f": "Female", "n": "Androgynous"}
 
 
 def gendered_description(description, sex):
-    """``description`` stating the voice's gender, or None when neither it nor ``sex`` gives one."""
-    if _GENDERED.search(description):
-        return description
-    word = _SEX_WORD.get(sex)
-    if word is None:
-        return None
-    return f"{word} voice; {description[:1].lower()}{description[1:]}"
+    """``description`` led by the voice's gender, as the rerun's gender check reads it (``voice_gender``): the
+    gender it names, else ``sex``'s; None when neither gives one."""
+    gender = voice_gender(description) or _SEX_WORD.get(sex)
+    return with_gender(description, gender) if gender else None
 
 
 # Real-world words a voice designer understands, even when a book uses them as names.
@@ -1705,8 +1634,9 @@ def design_voices(source, requests, meter, ledger, cast, partners, *, workers=1,
     by_short = {f"v{number}": voice for number, (voice, _row) in enumerate(targets, 1)
                 if f"v{number}" not in changes_by_short}
     progress(f"Narrator read: designing {len(entries)} voice(s)")
-    batches = [entries[start:start + VOICE_BATCH] for start in range(0, len(entries), VOICE_BATCH)]
     book = {"title": source["book"]["title"], "narration": narration["mode"] or "unknown"}
+    batches = request_batches(entries, count=VOICE_BATCH, chars=request_chars(
+        requests, VOICE, {"mode": "narrator_voices", "v": PROMPT_VERSION, "book": book}))
 
     def run(batch):
         payload = {"mode": "narrator_voices", "v": PROMPT_VERSION, "book": book, "voices": batch}
@@ -2211,9 +2141,7 @@ def build_segments(source, cast, spans, labels, extras, ledger, notes=(), stats=
                     if near["chapter_id"] != block["chapter_id"]:
                         continue
                     # Models wrap a quote from the line in quotation marks, or shorten it.
-                    bare = value.strip(" \"'\u201c\u201d\u2018\u2019")
-                    found = (value if value in near["text"] else bare if bare and bare in near["text"]
-                             else exact_quote(value, near["text"]))
+                    found = exact_quote(value, near["text"], None)
                     if found:
                         return [{"block_id": near["id"], "quote": found}]
             return []

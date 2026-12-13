@@ -22,14 +22,13 @@ new chunk ID.
 """
 
 from copy import deepcopy
-import unicodedata
 
-from .contracts import readiness, validate_document
+from .contracts import SPOKEN_KINDS, readiness, validate_document
+from .names import name_key, names_of
 from .pipeline import fingerprint
 
 
 VERSION = 1
-SPOKEN_KINDS = {"dialogue", "thought", "letter"}
 _RECEIPT_FIELDS = {"version", "kept_character_id", "absorbed_character_id", "name"}
 _MERGE_FIELDS = _RECEIPT_FIELDS | {"kept_records", "into_voice_id", "into_voice_record"}
 _RECORD_FIELDS = _RECEIPT_FIELDS | {"into_voice_id", "into_voice_record", "kept_records", "kept_voice_id", "absorbed_voice_id", "absorbed_names",
@@ -37,12 +36,7 @@ _RECORD_FIELDS = _RECEIPT_FIELDS | {"into_voice_id", "into_voice_record", "kept_
                                     "cast_fingerprint_before", "cast_fingerprint_after", "basis"}
 
 
-def name_key(name):
-    return " ".join(unicodedata.normalize("NFKC", name).casefold().split())
-
-
-def _names(character):
-    return [name for name in [character["name"], *character["aliases"]] if name.strip()]
+_names = names_of
 
 
 def character_roles(document, character_id):
@@ -58,19 +52,53 @@ def segment_speakers(segment):
     return []
 
 
+def segments_by_character(document, *, kinds=SPOKEN_KINDS, simultaneous=True, role_kinds=None):
+    """``{character_id: [segment]}``, in book order: the lines each character speaks.
+
+    ``kinds``: the segment kinds that count (default the spoken kinds; None: every kind, narration included).
+    ``simultaneous``: whether a line said together with others counts for each of them. ``role_kinds``: only
+    the character's roles of these kinds (e.g. ``{"dialogue"}``; None: every role)."""
+    owners = {role["id"]: role["character_id"] for role in document["cast"]["roles"]
+              if role.get("character_id") and (role_kinds is None or role.get("kind") in role_kinds)}
+    found = {}
+    for segment in document["segments"]:
+        if kinds is not None and segment.get("kind") not in kinds:
+            continue
+        if not simultaneous and "simultaneous_speakers" in segment:
+            continue
+        for character_id in dict.fromkeys(owners[role] for role, _ in segment_speakers(segment) if role in owners):
+            found.setdefault(character_id, []).append(segment)
+    return found
+
+
+def character_segments(document, character_id, **options):
+    """The segments ``character_id`` speaks, in book order (options as ``segments_by_character``)."""
+    return segments_by_character(document, **options).get(character_id, [])
+
+
+def line_blocks(document, character_id, **options):
+    """Block IDs, in book order and each once, of the paragraphs holding ``character_id``'s lines."""
+    return list(dict.fromkeys(segment["block_id"] for segment in character_segments(document, character_id, **options)))
+
+
+def spread(values, count):
+    """Up to ``count`` of ``values`` spread evenly from the first to the last."""
+    if len(values) <= count:
+        return list(values)
+    if count <= 1:
+        return list(values[:count])
+    return [values[round(index * (len(values) - 1) / (count - 1))] for index in range(count)]
+
+
 def character_lines(document, character_id):
     """How many segments this character speaks or narrates (simultaneous passages included)."""
-    roles = {role["id"] for role in character_roles(document, character_id)}
-    return sum(1 for segment in document["segments"]
-               if any(role in roles for role, _ in segment_speakers(segment)))
+    return len(character_segments(document, character_id, kinds=None))
 
 
 def first_line(document, character_id, *, limit=80):
     """The first passage this character speaks (or narrates), shortened, to tell same-named entries apart."""
-    roles = {role["id"] for role in character_roles(document, character_id)}
-    spoken = [segment for segment in document["segments"]
-              if any(role in roles for role, _ in segment_speakers(segment))]
-    spoken.sort(key=lambda segment: segment["kind"] not in SPOKEN_KINDS)
+    spoken = sorted(character_segments(document, character_id, kinds=None),
+                    key=lambda segment: segment["kind"] not in SPOKEN_KINDS)
     for segment in spoken:
         text = " ".join(segment["text"].split())
         if text:
