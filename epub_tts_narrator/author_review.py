@@ -139,17 +139,13 @@ def ask_author(title, *, ask=None, output=print):
 def review_author(directory, config, client_factory, progress, *, recheck_cache=None, ask=None,
                   is_interactive=None):
     """``analyze``: find a missing author in the book's pages, else ask a terminal; True when one was saved."""
-    from .analysis_directory import _completed_directory
     from .analysis_progress import analysis_cache_directory
+    from .analysis_revision import read_for_revision
     from .book_details import document_book, save_details
     from .busy_retry import interactive
     from .pipeline import CachedRequests
-    from .analysis_revision import related_directories
-    import hashlib
     directory = Path(directory).resolve()
-    receipt = {str(path): hashlib.sha256((path / "manifest.json").read_bytes()).hexdigest()
-               for path in related_directories([directory])}
-    document = _completed_directory(directory)[0]
+    document, _, receipt = read_for_revision(directory)
     if not needs_author(document):
         return False
     title = document_book(document)["title"]
@@ -175,7 +171,7 @@ def review_author(directory, config, client_factory, progress, *, recheck_cache=
     if found:
         names = [name for name, _ in found]
         save_details(directory, authors=names, basis="analysis", evidence=[quote for _, quote in found],
-                     document=document, expected_manifest_hashes=receipt, progress=print)
+                     document=document, receipt=receipt, progress=print, label="author")
         print("Author: " + "; ".join(f"{name} (“{quote}”)" for name, quote in found)
               + ". review-ui changes it (b).")
         return True
@@ -187,7 +183,7 @@ def review_author(directory, config, client_factory, progress, *, recheck_cache=
     if not names:
         print("Author: left unknown. review-ui sets it (b); rerunning analyze asks again.")
         return False
-    save_details(directory, authors=names, basis="user", document=document, expected_manifest_hashes=receipt,
-                 progress=print)
+    save_details(directory, authors=names, basis="user", document=document, receipt=receipt, progress=print,
+                 label="author")
     print("Author: " + "; ".join(names) + " (as you gave it).")
     return True

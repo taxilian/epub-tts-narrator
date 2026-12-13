@@ -29,16 +29,14 @@ checked again once under new ones: the record keeps the notes' digest.
 
 from __future__ import annotations
 
-from .analysis_revision import BookBusy
 from contextlib import ExitStack
 import hashlib
 import json
 from pathlib import Path
 import sys
 
-from .analysis_directory import _completed_directory
 from .analysis_progress import analysis_cache_directory
-from .analysis_revision import related_directories, reserve_revision_scope, revise_directories
+from .analysis_revision import publish, read_for_revision, reserve_revision_scope
 from .attribution_review_prompts import REVIEW_VERSION
 from .pipeline import CachedRequests
 
@@ -154,8 +152,7 @@ def recheck_attributions(directory, config, client_factory, progress, *, notes=N
     from .attribution_review import audit_attribution
     from .attribution_verification import findings
     directory = Path(directory).resolve()
-    original_manifest_hash = hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest()
-    document, _, _ = _completed_directory(directory)
+    document, _, receipt = read_for_revision(directory)
     # The notes a full check is recorded under; kept notes alone start no full check.
     recorded_notes = notes if new_notes_recheck or recheck_cache is not None else None
     targets = unchecked_blocks(document, notes=recorded_notes, reconsider_choices=reconsider_choices,
@@ -181,7 +178,7 @@ def recheck_attributions(directory, config, client_factory, progress, *, notes=N
           + (" Your notes are given to the reviewers." if notes_digest(notes) else ""))
     with ExitStack() as stack:
         reserved = stack.enter_context(reserve_revision_scope([directory]))
-        identity = f"analyze-attribution:{VERSION}:{original_manifest_hash}"
+        identity = f"analyze-attribution:{VERSION}:{receipt[str(directory)]}"
         if notes_digest(notes) or reconsider_choices:
             identity += f":{notes_digest(notes)}:{reconsider_choices}"
         run_id = hashlib.sha256(identity.encode()).hexdigest()[:32]
@@ -203,24 +200,12 @@ def recheck_attributions(directory, config, client_factory, progress, *, notes=N
             print_finding(finding, index)
         # Every target was checked; a corrected paragraph is recorded in its corrected state.
         record_checks(audited, targets, notes=recorded_notes)
-        try:
-            directories = related_directories([directory])
-            hashes = {str(path): hashlib.sha256((path / "manifest.json").read_bytes()).hexdigest()
-                      for path in directories}
-            if hashes[str(directory)] != original_manifest_hash:
-                raise ValueError(f"Analysis changed while its attribution was being checked: {directory}")
-            result = revise_directories({directory: audited}, directories=directories,
-                                        expected_manifest_hashes=hashes, scope="attribution", progress=print,
-                                        reserved_update_locks=reserved or None)
-        except BookBusy:
-            raise
-        except (OSError, ValueError) as exc:
-            raise ValueError(f"Attribution check publication did not succeed: {exc} This run's responses "
-                             "remain; rerun analyze to publish them without new requests.") from exc
+        publish({directory: audited}, "attribution", receipt, progress=print, label="attribution check",
+                resume="This run's responses remain; rerun analyze to publish them without new requests.",
+                reserved_update_locks=reserved or None)
     review = audited["provenance"]["attribution_review"]
     flagged = sum(1 for finding in found if finding["review_only"])
     print(f"Speakers and speech splits checked in {len(targets)} paragraph(s): {review['applied_blocks']} "
           f"paragraph(s) corrected, {review['rejected_correction_blocks']} proposed correction(s) not agreed, "
-          f"{flagged} line(s) newly flagged for review. Original analysis files and revision journal: "
-          f"{result['backup_directory']}")
+          f"{flagged} line(s) newly flagged for review.")
     return True

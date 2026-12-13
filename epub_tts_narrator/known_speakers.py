@@ -426,13 +426,11 @@ def validate_known_speakers(document, candidate, registry):
 
 def review_known_speakers(directory, config, client_factory, progress, *, recheck_cache=None, notes=None):
     """``analyze BOOK``: give unassigned lines to the known characters named beside them; True when saved."""
-    from .analysis_directory import _completed_directory
     from .analysis_progress import analysis_cache_directory
-    from .analysis_revision import related_directories, revise_directories
+    from .analysis_revision import publish, read_for_revision
     from .pipeline import CachedRequests
     directory = Path(directory).resolve()
-    original_hash = hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest()
-    document, registry, _ = _completed_directory(directory)
+    document, registry, receipt = read_for_revision(directory)
     nominated = nominate(document, absent_characters(document, registry))
     if not nominated:
         return False
@@ -457,12 +455,7 @@ def review_known_speakers(directory, config, client_factory, progress, *, rechec
         return False
     candidate = apply_answers(document, answers, design=lambda rows: design_new_voices(
         document, rows, requests, client, workers=workers, progress=progress))
-    directories = related_directories([directory])
-    hashes = {str(path): hashlib.sha256((path / "manifest.json").read_bytes()).hexdigest() for path in directories}
-    if hashes[str(directory)] != original_hash:
-        raise ValueError(f"Analysis changed while its unassigned lines were being checked: {directory}")
-    result = revise_directories({directory: candidate}, directories=directories, expected_manifest_hashes=hashes,
-                                scope="known-speakers", progress=print)
+    publish({directory: candidate}, "known-speakers", receipt, progress=print, label="known speakers")
     joined = {}
     for segment_id, (row, _, quote) in answers.items():
         joined.setdefault(row["name"], (row, []))[1].append(quote)
@@ -470,5 +463,4 @@ def review_known_speakers(directory, config, client_factory, progress, *, rechec
         origin = (f"{name} from {row['records']['book']}, with that book's voice" if row["records"] is not None
                   else f"{name}, new to the cast (choose its voice in the cast screen before rendering)")
         print(f"Known speakers: {len(quotes)} line(s) given to {origin} (“{quotes[0]}”).")
-    print(f"Original analysis files and revision journal: {result['backup_directory']}")
     return True

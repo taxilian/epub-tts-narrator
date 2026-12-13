@@ -17,7 +17,6 @@ Answers are cached in the book's request cache. Publication goes through
 
 from __future__ import annotations
 
-from .analysis_revision import BookBusy
 from contextlib import ExitStack
 from copy import deepcopy
 import hashlib
@@ -155,13 +154,11 @@ def review_directions(document, requests, block_ids, *, workers=1, progress=lamb
 
 def review_book_directions(directory, config, client_factory, progress, *, recheck_cache=None, notes=None):
     """``analyze BOOK``: review the directions of every paragraph not reviewed since it changed; True when published."""
-    from .analysis_directory import _completed_directory
     from .analysis_progress import analysis_cache_directory
-    from .analysis_revision import related_directories, reserve_revision_scope, revise_directories
+    from .analysis_revision import publish, read_for_revision, reserve_revision_scope
     from .pipeline import CachedRequests
     directory = Path(directory).resolve()
-    original_manifest_hash = hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest()
-    document, _, _ = _completed_directory(directory)
+    document, _, receipt = read_for_revision(directory)
     targets = unreviewed_blocks(document, everything=recheck_cache is not None)
     if not targets:
         print("Line directions: every spoken line was already reviewed and has not changed since.")
@@ -185,20 +182,7 @@ def review_book_directions(directory, config, client_factory, progress, *, reche
         revised, changed = review_directions(document, noted_requests(requests, notes, framing=PERFORMANCE), targets,
                                              workers=min(5, settings["attribution_workers"]), progress=progress)
         record_reviews(revised, targets)
-        try:
-            directories = related_directories([directory])
-            hashes = {str(path): hashlib.sha256((path / "manifest.json").read_bytes()).hexdigest()
-                      for path in directories}
-            if hashes[str(directory)] != original_manifest_hash:
-                raise ValueError(f"Analysis changed while its directions were being reviewed: {directory}")
-            result = revise_directories({directory: revised}, directories=directories,
-                                        expected_manifest_hashes=hashes, scope="attribution", progress=print,
-                                        reserved_update_locks=reserved or None)
-        except BookBusy:
-            raise
-        except (OSError, ValueError) as exc:
-            raise ValueError(f"Direction review publication did not succeed: {exc} Its answers are cached; rerun "
-                             "analyze to publish them without new requests.") from exc
-    print(f"Line directions reviewed: {len(changed)} corrected; their audio renders again on the next render. "
-          f"Original analysis files and revision journal: {result['backup_directory']}")
+        publish({directory: revised}, "attribution", receipt, progress=print, label="direction review",
+                reserved_update_locks=reserved or None)
+    print(f"Line directions reviewed: {len(changed)} corrected; their audio renders again on the next render.")
     return True

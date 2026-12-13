@@ -114,6 +114,23 @@ class ReviewSpeakersTests(EarlierBooks, unittest.TestCase):
         self.assertEqual([(label, reason) for _, label, reason in options if label in {"Mara", "Jon"}],
                          [("Mara", ""), ("Jon", "from The Crones")])
 
+    def test_an_earlier_character_is_refused_at_once_while_this_book_renders(self):
+        # Asked when the speaker is chosen, so a render never fails the person's whole pending save later.
+        from unittest.mock import patch
+        from epub_tts_narrator.analysis_revision import related_directories
+        from epub_tts_narrator.review_tui import ReviewApp
+        document = _completed_directory(self.second)[0]
+        app = ReviewApp(self.second, document, revise_directories=revise_directories,
+                        related_directories=related_directories, player=object())
+        line = next(segment for segment in document["segments"] if segment.get("voice_id") == self.pair)
+        app.focus(segment_id=line["id"])
+        labels = {label: role_id for role_id, label, _ in app.speaker_choices()[0]}
+        with patch("epub_tts_narrator.analysis_revision._render_active", return_value=True):
+            self.assertFalse(app.set_speakers([labels["Mara"]]))
+        self.assertIn("taking in a character from an earlier book", app.notice)
+        self.assertEqual(app.unsaved_count(), 0)
+        self.assertEqual(app.taken, {})
+
     def test_the_shared_speaker_screen_offers_earlier_characters_with_their_book(self):
         from epub_tts_narrator.analysis_revision import related_directories
         from epub_tts_narrator.review_tui import ReviewApp

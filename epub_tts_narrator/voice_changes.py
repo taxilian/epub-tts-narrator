@@ -339,16 +339,14 @@ def validate_voice_changes(document, candidate, registry):
 
 def review_voice_changes(directory, config, client_factory, progress, *, notes=None, recheck_cache=None):
     """``analyze BOOK``: give the lines a person's notes describe the changed voice they ask for; True when saved."""
-    from .analysis_directory import _completed_directory
     from .analysis_progress import analysis_cache_directory
-    from .analysis_revision import related_directories, revise_directories
+    from .analysis_revision import publish, read_for_revision
     from .pipeline import CachedRequests
     notes = (notes or "").strip()
     if not notes:
         return False
     directory = Path(directory).resolve()
-    original_hash = hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest()
-    document, registry, _ = _completed_directory(directory)
+    document, registry, receipt = read_for_revision(directory)
     if not config["provider"]["model"]:
         print("Voice changes: set provider.model to give the lines your notes describe their changed voice.")
         return False
@@ -391,17 +389,11 @@ def review_voice_changes(directory, config, client_factory, progress, *, notes=N
     candidate, report = apply_states(document, registry, results)
     if candidate == document:
         return False
-    directories = related_directories([directory])
-    hashes = {str(path): hashlib.sha256((path / "manifest.json").read_bytes()).hexdigest() for path in directories}
-    if hashes[str(directory)] != original_hash:
-        raise ValueError(f"Analysis changed while its voice changes were being checked: {directory}")
-    result = revise_directories({directory: candidate}, directories=directories, expected_manifest_hashes=hashes,
-                                scope="voice-changes", progress=print)
+    publish({directory: candidate}, "voice-changes", receipt, progress=print, label="voice changes")
     for row in report:
         line = (f"Voice changes: {row['lines']} of {row['name']}'s line(s) use the changed voice {row['when']}"
                 + (f" (“{row['quote']}”)" if row["quote"] else ""))
         if row["back"]:
             line += f"; {row['back']} line(s) went back to the character's own voice"
         print(line + ".")
-    print(f"Original analysis files and revision journal: {result['backup_directory']}")
     return True

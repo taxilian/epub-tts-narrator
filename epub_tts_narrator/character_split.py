@@ -28,7 +28,6 @@ cached in the book's request cache. Stdlib only.
 from __future__ import annotations
 
 from copy import deepcopy
-import hashlib
 import json
 from pathlib import Path
 import sys
@@ -275,9 +274,8 @@ def _decide(view):
 def review_splits(directory, config, client_factory, progress, *, instructions=None, reconsider_choices=False,
                   interactive=None):
     """``analyze BOOK --instructions``: split entries the notes and the text show hold two characters; True when saved."""
-    from .analysis_directory import _completed_directory
     from .analysis_progress import analysis_cache_directory
-    from .analysis_revision import related_directories, revise_directories
+    from .analysis_revision import publish, read_for_revision
     from .pipeline import CachedRequests
     from .rerun_questions import split_view
     from .tui_support import active_screen_host
@@ -288,8 +286,7 @@ def review_splits(directory, config, client_factory, progress, *, instructions=N
     interactive = (sys.stdin.isatty() and sys.stdout.isatty()) if interactive is None else interactive
     if not config["provider"]["model"]:
         return False
-    original_manifest_hash = hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest()
-    document, _, _ = _completed_directory(directory)
+    document, _, receipt = read_for_revision(directory)
     settings = config["analysis"]
     client = client_factory(config["provider"])
     print(f"Checking whether your instructions name cast entries that hold two characters' lines, with "
@@ -322,15 +319,9 @@ def review_splits(directory, config, client_factory, progress, *, instructions=N
             keep(directory, character_id, split["blocks"], split["name"])
         if answer != "s":
             continue
-        directories = related_directories([directory])
-        hashes = {str(path): hashlib.sha256((path / "manifest.json").read_bytes()).hexdigest() for path in directories}
-        if hashes[str(directory)] != original_manifest_hash:
-            raise ValueError(f"Analysis changed while cast entries were being checked: {directory}")
-        revise_directories({directory: candidate}, directories=directories, expected_manifest_hashes=hashes,
-                           scope="character-split", progress=progress)
+        publish({directory: candidate}, "character-split", receipt, progress=progress, label="character split")
         print(f"Character split: {view['summary']}" + (" Cast the new voice with cast BOOK." if created else ""))
         changed = True
         # The next split starts from the saved book.
-        original_manifest_hash = hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest()
-        document, _, _ = _completed_directory(directory)
+        document, _, receipt = read_for_revision(directory)
     return changed

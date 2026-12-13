@@ -23,7 +23,6 @@ through ``analysis_revision`` scope ``ensembles``. Stdlib only.
 from __future__ import annotations
 
 from copy import deepcopy
-import hashlib
 from pathlib import Path
 import sys
 
@@ -300,13 +299,11 @@ def describe(candidate, added, requests, *, workers=5, progress=lambda message: 
 
 def set_up_groups(directory, config, client_factory, progress=print):
     """``analyze BOOK``: set up the saved book's proposed groups as several voices; True when saved."""
-    from .analysis_directory import _completed_directory
     from .analysis_progress import analysis_cache_directory
-    from .analysis_revision import revise_directories
+    from .analysis_revision import publish, read_for_revision
     from .pipeline import CachedRequests
     directory = Path(directory).resolve()
-    manifest_hash = hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest()
-    document, registry, _ = _completed_directory(directory)
+    document, registry, receipt = read_for_revision(directory)
     candidate, done = set_up(document, registry)
     if not done:
         return False
@@ -321,8 +318,7 @@ def set_up_groups(directory, config, client_factory, progress=print):
                                   max_request_chars=settings["max_request_chars"], progress=progress)
         candidate = describe(candidate, added, requests, workers=min(5, settings["attribution_workers"]),
                              progress=progress)
-    revise_directories({directory: candidate}, expected_manifest_hashes={str(directory): manifest_hash},
-                       scope="ensembles", progress=progress)
+    publish({directory: candidate}, "ensembles", receipt, progress=progress, label="group setup")
     for name, voices, mode, _, why in done:
         did = (f"Set up {name}" if why is None else f"Set up {name} as you did in {why[len('set up in '):]}"
                if why.startswith("set up in ") else f"Redid {name}'s setup (it had {why})")

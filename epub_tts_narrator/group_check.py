@@ -22,8 +22,6 @@ of which companions say it, never of whether "Companions" is a group.
 
 from __future__ import annotations
 
-from .analysis_revision import BookBusy
-import hashlib
 import json
 from pathlib import Path
 import sys
@@ -144,17 +142,15 @@ def review_group_tags(directory, config, client_factory, progress, *, recheck_ca
     """``analyze BOOK``: propose groups the model confirms from the book's text; True when saved.
 
     ``settled``: open lines the joint-line check found said by none of their scene's speakers (``unclear``)."""
-    from .analysis_directory import _completed_directory
     from .analysis_progress import analysis_cache_directory
-    from .analysis_revision import related_directories, revise_directories
+    from .analysis_revision import publish, read_for_revision
     from .ensembles import proposed_voices
     from .group_proposals import _scale, _size, add_line_cues
     from .pipeline import CachedRequests
     directory = Path(directory).resolve()
-    original_manifest_hash = hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest()
     from .ensembles import solo_in_earlier_books
     from .pipeline import fingerprint
-    document, registry, _ = _completed_directory(directory)
+    document, registry, receipt = read_for_revision(directory)
     candidates = unclear(document, settled, solo_in_earlier_books(registry["books"], fingerprint(document["source"])))
     if not candidates:
         return False
@@ -189,17 +185,6 @@ def review_group_tags(directory, config, client_factory, progress, *, recheck_ca
         names.append(character["name"])
     # Its lines' tags give a confirmed group's line cues: pool slots ("another added" opens a new individual).
     add_line_cues(revised, set(confirmed))
-    directories = related_directories([directory])
-    hashes = {str(path): hashlib.sha256((path / "manifest.json").read_bytes()).hexdigest() for path in directories}
-    if hashes[str(directory)] != original_manifest_hash:
-        raise ValueError(f"Analysis changed while groups were being checked: {directory}")
-    try:
-        revise_directories({directory: revised}, directories=directories, expected_manifest_hashes=hashes,
-                           scope="group-proposals", progress=progress)
-    except BookBusy:
-        raise
-    except (OSError, ValueError) as error:
-        print(f"Group check: the proposals were not saved: {error} Rerun analyze to try again; its answers are cached.")
-        return False
+    publish({directory: revised}, "group-proposals", receipt, progress=progress, label="group check")
     print(f"Group check: {', '.join(names)} proposed as group(s); set them up in the cast screen (C).")
     return True

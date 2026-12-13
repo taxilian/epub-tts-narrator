@@ -15,7 +15,6 @@ Publication is scope ``voice-pitch`` (``validate_voice_pitch``): only ``pitch`` 
 from __future__ import annotations
 
 from copy import deepcopy
-import hashlib
 import sys
 from pathlib import Path
 
@@ -101,13 +100,11 @@ def validate_voice_pitch(document, candidate):
 
 def review_voice_pitch(directory, config, client_factory, progress, *, recheck_cache=None):
     """``analyze BOOK``: decide the pitch of every changed voice without one; True when saved."""
-    from .analysis_directory import _completed_directory
     from .analysis_progress import analysis_cache_directory
-    from .analysis_revision import related_directories, revise_directories
+    from .analysis_revision import publish, read_for_revision
     from .pipeline import CachedRequests
     directory = Path(directory).resolve()
-    original_hash = hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest()
-    document, _, _ = _completed_directory(directory)
+    document, _, receipt = read_for_revision(directory)
     voices = undecided(document)
     if not voices:
         return False
@@ -123,17 +120,11 @@ def review_voice_pitch(directory, config, client_factory, progress, *, recheck_c
           f"{client.base_url}; their descriptions will be sent to this endpoint.", file=sys.stderr)
     decisions = decide(document, voices, requests.run)
     candidate = with_pitches(document, decisions)
-    directories = related_directories([directory])
-    hashes = {str(path): hashlib.sha256((path / "manifest.json").read_bytes()).hexdigest() for path in directories}
-    if hashes[str(directory)] != original_hash:
-        raise ValueError(f"Analysis changed while its voice pitch was being decided: {directory}")
-    result = revise_directories({directory: candidate}, directories=directories, expected_manifest_hashes=hashes,
-                                scope="voice-pitch", progress=print)
+    publish({directory: candidate}, "voice-pitch", receipt, progress=print, label="voice pitch")
     for voice in voices:
         semitones, reason = decisions[voice["id"]]
         words = (f"{abs(semitones)} semitone{'s' if abs(semitones) != 1 else ''} "
                  f"{'lower' if semitones < 0 else 'higher'}" if semitones else "its character's own pitch")
         print(f"Voice pitch: {voice['id']} {words}" + (f" ({reason})" if reason else "")
               + ("; audiobook-render cast BOOK clones it again with g" if semitones else "") + ".")
-    print(f"Original analysis files and revision journal: {result['backup_directory']}")
     return True

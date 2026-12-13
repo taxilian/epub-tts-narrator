@@ -3,22 +3,21 @@
 The rename (``character_rename.rename_document``) changes the book and every
 later book whose entry for the same character still has the old name; earlier
 books keep theirs. Book-local files that show the name follow in the same
-transaction: the accent groups' names and the audition scripts' cast binding.
+transaction: the accent groups' names (and, as for every cast change, the
+audition scripts' cast binding, ``analysis_revision.rebound_auditions``).
 Voices, lines and recordings stay, so nothing is rendered again. Publication
-goes through ``analysis_revision.revise_directories`` scope
+goes through ``analysis_revision.publish`` scope
 ``character-rename`` (backups, later books' series history rebased).
 """
 
 from copy import deepcopy
 from dataclasses import dataclass, field
-import hashlib
 from pathlib import Path
 import sys
 
 from ..character_merge import name_key, resolve_character
 from ..character_rename import clean_name, rename_document
-from ..pipeline import fingerprint
-from .character_merge_command import _AUDITIONS, _GROUPS, _read, _regular
+from .character_merge_command import _GROUPS, _read, _regular
 
 
 @dataclass
@@ -110,23 +109,18 @@ def _sidecars(path, original, candidate, voice_id, name):
                                   for voice, item in zip(group["voice_ids"], group["names"])]
             if updated != record:
                 records[_GROUPS] = updated
-    target = path / _AUDITIONS
-    if _regular(target):
-        record = _read(target)
-        if (isinstance(record, dict) and record.get("source_fingerprint") == fingerprint(original["source"])
-                and record.get("cast_fingerprint") == fingerprint(original["cast"])):
-            records[_AUDITIONS] = dict(record, cast_fingerprint=fingerprint(candidate["cast"]))
     return records
 
 
 def plan_rename(bundle, who, new_name, *, basis=None):
     """Work out the rename without writing anything; ``describe(plan)`` shows it (``basis``: see ``rename_document``)."""
     from ..analysis_directory import _completed_directory
-    from ..analysis_revision import related_directories
+    from ..analysis_revision import receipt, related_directories
     directory = Path(bundle["directory"] if isinstance(bundle, dict) else bundle).resolve()
     new_name = clean_name(new_name)
     paths = related_directories([directory])
-    hashes = {str(path): hashlib.sha256((path / "manifest.json").read_bytes()).hexdigest() for path in paths}
+    # Taken before the books are read; ``apply_rename`` publishes under the part naming the books it changes.
+    hashes = receipt(*paths)
     loaded = {path: _completed_directory(path) for path in paths}
     document, registry = loaded[directory][0], loaded[directory][1]
     changed = changed_voice(document, who)
@@ -210,11 +204,11 @@ def _describe_voice(plan):
 
 def apply_rename(plan, *, progress=print):
     """Publish a planned rename atomically across the books it changes; returns the revision result."""
-    from ..analysis_revision import revise_directories
-    result = revise_directories({book.path: book.candidate for book in plan.books}, directories=plan.paths,
-                                expected_manifest_hashes=plan.hashes, scope="character-rename",
-                                sidecars={book.path: book.sidecars for book in plan.books if book.sidecars},
-                                progress=progress)
+    from ..analysis_revision import publish
+    result = publish({book.path: book.candidate for book in plan.books}, "character-rename",
+                     {str(book.path): plan.hashes[str(book.path)] for book in plan.books}, progress=progress,
+                     directories=plan.paths,
+                     sidecars={book.path: book.sidecars for book in plan.books if book.sidecars})
     for book in plan.books:
         _restate_journal(book)
     return result
@@ -248,7 +242,6 @@ def run_rename_command(bundle, args, *, input_stream=None, output_stream=None):
         if (input_stream.readline().strip().casefold() or "n")[:1] != "y":
             print("Nothing was changed.", file=output_stream)
             return 0
-    result = apply_rename(plan, progress=lambda message: print(message, file=output_stream))
-    print(f"Renamed {plan.character['name']} to {plan.name}. Original files and the revision journal: "
-          f"{result['backup_directory']}", file=output_stream)
+    apply_rename(plan, progress=lambda message: print(message, file=output_stream))
+    print(f"Renamed {plan.character['name']} to {plan.name}.", file=output_stream)
     return 0

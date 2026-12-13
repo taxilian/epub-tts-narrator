@@ -24,7 +24,6 @@ from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import dataclass
-import hashlib
 from pathlib import Path
 
 from ..ensembles import MAX_VOICES, MODES, RECIPES, ensemble, voice_count
@@ -41,13 +40,10 @@ class EnsemblePlan:
 
 
 def _load(bundle, *, with_registry=False):
-    from ..analysis_revision import _completed_directory
+    from ..analysis_revision import read_for_revision
     path = Path(bundle["directory"]).resolve()
-    document, registry, _ = _completed_directory(path)
-    # Only this book's own state is bound: later books continuing it are only re-linked to its new
-    # history, worked out from their files under their locks, so their own saves (an analysis of
-    # book 4 running meanwhile) never make this book's change stale.
-    receipt = {str(path): hashlib.sha256((path / "manifest.json").read_bytes()).hexdigest()}
+    # The receipt binds only this book, taken before it is read (``analysis_revision.receipt``).
+    document, registry, receipt = read_for_revision(path)
     return (path, document, receipt, registry) if with_registry else (path, document, receipt)
 
 
@@ -238,8 +234,5 @@ def describe_new_voices(plan, session, *, config_path=None, progress=print):
 
 def apply(plan, *, progress=print):
     """Publish a planned ensemble change (backups, descendants rebound)."""
-    from ..analysis_revision import revise_directories
-    from ..voice_profile_guard import require_valid_profiles
-    require_valid_profiles(plan.path)
-    return revise_directories({plan.path: plan.candidate}, expected_manifest_hashes=plan.hashes,
-                              scope="ensembles", progress=progress)
+    from ..analysis_revision import publish
+    return publish({plan.path: plan.candidate}, "ensembles", plan.hashes, progress=progress)

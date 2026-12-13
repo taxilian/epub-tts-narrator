@@ -248,6 +248,51 @@ class AnalysisRevisionTests(unittest.TestCase):
         self.assertEqual(revised["segments"][0]["attribution"]["basis"], "explicit")
         _completed_directory(self.paths[1])  # the later book is re-linked and still loads
 
+    def test_a_receipt_is_taken_before_the_book_is_read(self):
+        # A save between taking the receipt and reading must refuse the change, not be overwritten by it.
+        from epub_tts_narrator import analysis_revision
+        from epub_tts_narrator.analysis_revision import SaveFailed, publish, read_for_revision
+        real = analysis_revision._completed_directory
+
+        def saved_meanwhile(directory):
+            loaded = real(directory)
+            manifest = Path(directory) / "manifest.json"
+            manifest.write_bytes(manifest.read_bytes() + b" ")
+            return loaded
+
+        with patch.object(analysis_revision, "_completed_directory", saved_meanwhile):
+            document, _, receipt = read_for_revision(self.paths[0])
+        self.assertEqual(set(receipt), {str(self.paths[0])})
+        with self.assertRaisesRegex(SaveFailed, "Fixture check: the changes were not saved: .*changed after"):
+            publish({self.paths[0]: self.revision()}, "attribution", receipt, progress=lambda _: None,
+                    label="fixture check")
+
+    def test_publish_lets_a_busy_book_through_and_reports_the_backup_once(self):
+        from epub_tts_narrator.analysis_revision import BookBusy, BACKUP_LINE, publish, read_for_revision
+
+        def busy(revisions, **options):
+            raise BookBusy("Rendering is active")
+
+        _, _, receipt = read_for_revision(self.paths[0])
+        with self.assertRaises(BookBusy):
+            publish({self.paths[0]: self.revision()}, "attribution", receipt, revise=busy, label="fixture check")
+        lines = []
+        result = publish({self.paths[0]: self.revision()}, "attribution", receipt, progress=lines.append,
+                         label="fixture check")
+        self.assertEqual([line for line in lines if line.startswith(BACKUP_LINE)],
+                         [BACKUP_LINE + str(result["backup_directory"])])
+
+    def test_a_cast_change_is_refused_while_a_voice_profile_refresh_is_pending(self):
+        # Every scope that changes the cast is checked inside the revision itself, not by each caller.
+        (self.paths[0] / ".voice-profile-refresh.json").write_text("{}")
+        saved = _completed_directory(self.paths[0])[0]
+        changed = deepcopy(saved)
+        changed["cast"]["voices"][0]["description"] = "A changed description"
+        with self.assertRaisesRegex(ValueError, "refresh is pending"):
+            revise_directories({self.paths[0]: changed}, scope="voice-profiles", progress=lambda _: None)
+        # A change that leaves the cast alone is not held up by it.
+        revise_directories({self.paths[0]: self.revision()}, progress=lambda _: None)
+
     def test_a_revision_waits_for_another_process_to_finish_saving_a_book_in_its_chain(self):
         import threading
         from epub_tts_narrator.renderer.run_locks import acquire_directory_lock

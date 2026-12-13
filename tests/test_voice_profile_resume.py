@@ -186,7 +186,12 @@ class VoiceProfileResumeTests(unittest.TestCase):
         from epub_tts_narrator.analysis_revision import revise_directories
         self.assertEqual(self.invoke_refresh(fixtures.DeadClient())[0], 1)
         revised = fixtures.VoiceProfileRefreshTests.revised(self)
-        revise_directories({self.paths[0]: revised}, scope='voice-profiles', progress=lambda _: None)
+        # A cast change is refused while the refresh is pending (a gender fix, say) ...
+        with self.assertRaisesRegex(ValueError, 'refresh is pending'):
+            revise_directories({self.paths[0]: revised}, scope='voice-profiles', progress=lambda _: None)
+        # ... and one that bypassed the guard is still caught by the refresh.
+        revise_directories({self.paths[0]: revised}, scope='voice-profiles', progress=lambda _: None,
+                           profile_refresh=True)
         client = fixtures.Client()
         code, _, errors = self.invoke_refresh(client)
         self.assertEqual(code, 1)

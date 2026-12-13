@@ -11,7 +11,6 @@ below (``--plain``, or without Textual) through ``handle_key``/``draw``.
 from __future__ import annotations
 
 from copy import deepcopy
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -21,7 +20,7 @@ import sys
 from typing import Any
 
 from .analysis_directory import _completed_directory
-from .analysis_revision import related_directories, revise_directories
+from .analysis_revision import read_for_revision, related_directories, revise_directories
 from . import chapter_ignores, line_ignores
 from .renderer import playback_speed
 from .renderer.terminal import play_sample
@@ -62,12 +61,15 @@ class ReviewApp:
     """Curses-independent review state machine with receipt-bound saves."""
 
     def __init__(self, directory, document, *, revise_directories, related_directories,
-                 player=None, play_sample=play_sample, list_takes=None, select_take=None, render_config=None):
+                 player=None, play_sample=play_sample, list_takes=None, select_take=None, render_config=None,
+                 receipt=None):
+        """``receipt``: taken before ``document`` was read (``analysis_revision.read_for_revision``); every save
+        is published under it. Without one it is taken now."""
         self.directory = Path(directory).resolve()
         self.document = document
         self._revise = revise_directories
         self.directories = [Path(path).resolve() for path in related_directories([self.directory])]
-        self.expected_manifest_hashes = self._manifest_hashes()
+        self.expected_manifest_hashes = dict(receipt) if receipt is not None else self._manifest_hashes()
         self.canonical_manifest_hash = self._canonical_manifest_hash()
         self.player = player if player is not None else _audio_player(["/usr/bin/afplay"])
         self._play_sample = play_sample
@@ -170,8 +172,22 @@ class ReviewApp:
         return take_in(document, [records for role_id, records in self.taken.items() if role_id in used])
 
     def _manifest_hashes(self):
-        return {str(path): hashlib.sha256((path / "manifest.json").read_bytes()).hexdigest()
-                for path in self.directories}
+        """The receipt of this book as it is now (``analysis_revision.receipt``: this book only)."""
+        from .analysis_revision import receipt
+        return receipt(self.directory)
+
+    def _publish(self, candidate, scope, messages, **options):
+        """Publish ``candidate`` under this review's receipt; the backup line goes to ``messages``."""
+        from .analysis_revision import publish
+        return publish({self.directory: candidate}, scope, self.expected_manifest_hashes,
+                       progress=messages.append, revise=self._revise, directories=self.directories, **options)
+
+    def _saved(self, document, messages):
+        """After a save: the saved ``document`` and a fresh receipt; ``messages`` join the progress lines."""
+        self.document = document
+        self.expected_manifest_hashes = self._manifest_hashes()
+        self.canonical_manifest_hash = self._canonical_manifest_hash()
+        self.progress.extend(messages)
 
     def _canonical_manifest_hash(self):
         """Canonical digest of this book's manifest (chapter_ignores' staleness key)."""
@@ -510,9 +526,15 @@ class ReviewApp:
         return list(dict.fromkeys(row["name"] for row in self.new_characters.values()))
 
     def new_character_blocked(self):
-        """Why a new character could not be saved now (a render of a book it changes), else None."""
+        """Why a new character could not be saved now (a render of this book), else None."""
         from .analysis_revision import save_blocked
-        return save_blocked(self.directories, "speaker-decisions", action="adding a character")
+        return save_blocked([self.directory], "speaker-decisions", action="adding a character")
+
+    def take_in_blocked(self):
+        """Why an earlier book's character could not join this book now (a render of it), else None."""
+        from .analysis_revision import save_blocked
+        return save_blocked([self.directory], "earlier-characters",
+                            action="taking in a character from an earlier book")
 
     def choose_speaker(self, answer):
         """Apply the shared speaker screen's answer to the focused passage (``speaker_decisions.staged_answer``).
@@ -558,6 +580,10 @@ class ReviewApp:
                                   roles, labels, candidates=self.speaker_candidates)
         except ValueError as exc:
             self.notice = str(exc)
+            return False
+        if earlier and (blocked := self.take_in_blocked()):
+            # Asked now, not when the person saves every edit of this review.
+            self.notice = blocked
             return False
         for role_id in earlier:
             self._take(role_id)
@@ -889,33 +915,22 @@ class ReviewApp:
         Saved separately from pending attribution edits, like a chapter ignore;
         the next render or assemble uses them (spoken ending, tags, file name).
         """
-        from .book_details import _UNSET, split_authors, with_details
+        from .book_details import _UNSET, save_details, split_authors
+        messages = []
         try:
             if isinstance(authors, str):
                 authors = split_authors(authors)
-            candidate = with_details(self.document, title=_UNSET if title is None else title,
-                                     authors=_UNSET if authors is None else authors, basis="user")
-        except ValueError as exc:
+            result = save_details(self.directory, title=_UNSET if title is None else title,
+                                  authors=_UNSET if authors is None else authors, basis="user",
+                                  document=self.document, receipt=self.expected_manifest_hashes,
+                                  progress=messages.append, revise=self._revise)
+        except (ValueError, OSError) as exc:
             self.notice = "Not saved: " + _flat(exc)
             return False
-        if candidate == self.document:
+        if result is None:
             self.notice = "The title and author are unchanged"
             return True
-        messages = []
-        try:
-            result = self._revise({self.directory: candidate}, directories=self.directories,
-                                  expected_manifest_hashes=self.expected_manifest_hashes,
-                                  scope="book-details", progress=messages.append)
-        except (ValueError, OSError) as exc:
-            self.notice = "Save failed: " + _flat(exc)
-            return False
-        self.document = candidate
-        self.expected_manifest_hashes = self._manifest_hashes()
-        self.canonical_manifest_hash = self._canonical_manifest_hash()
-        self.progress.extend(messages)
-        backup = result.get("backup_directory") if isinstance(result, dict) else None
-        if backup:
-            self.progress.append("Original analysis files and revision journal: " + str(backup))
+        self._saved(result["document"], messages)
         self.notice = ("Saved: " + _flat(self.book_text())
                        + ". The next render or assemble uses it (spoken ending, tags, file name).")
         return True
@@ -935,35 +950,24 @@ class ReviewApp:
         the next render or assemble retags its audio (nothing is rendered again).
         """
         from .chapter_partitions import script_partitions
-        from .chapter_titles import with_titles
+        from .chapter_titles import save_titles
         part = script_partitions(self.document)[chapter_index]
         if not part["block_ids"]:
             self.notice = "This chapter has no text to name"
             return False
-        try:
-            candidate = with_titles(self.document, {part["block_ids"][0]: (title or "").strip() or None},
-                                    basis="user")
-        except ValueError as exc:
-            self.notice = "Not saved: " + _flat(exc)
-            return False
-        if candidate == self.document:
-            self.notice = "The chapter's title is unchanged"
-            return True
         messages = []
         try:
-            result = self._revise({self.directory: candidate}, directories=self.directories,
-                                  expected_manifest_hashes=self.expected_manifest_hashes,
-                                  scope="chapter-titles", progress=messages.append)
+            result = save_titles(self.directory, {part["block_ids"][0]: (title or "").strip() or None}, basis="user",
+                                 document=self.document, receipt=self.expected_manifest_hashes,
+                                 progress=messages.append, revise=self._revise)
         except (ValueError, OSError) as exc:
-            self.notice = "Save failed: " + _flat(exc)
+            self.notice = "Not saved: " + _flat(exc)
             return False
-        self.document = candidate
-        self.expected_manifest_hashes = self._manifest_hashes()
-        self.canonical_manifest_hash = self._canonical_manifest_hash()
-        self.progress.extend(messages)
-        backup = result.get("backup_directory") if isinstance(result, dict) else None
-        if backup:
-            self.progress.append("Original analysis files and revision journal: " + str(backup))
+        if result is None:
+            self.notice = "The chapter's title is unchanged"
+            return True
+        candidate = result["document"]
+        self._saved(candidate, messages)
         self.notice = (f"Chapter {chapter_index + 1} is now “{_flat(script_partitions(candidate)[chapter_index]['title'])}”. "
                        "The next render or assemble retags its audio; nothing is rendered again.")
         return True
@@ -1376,11 +1380,8 @@ class ReviewApp:
         try:
             candidate = prompt_speaker_decisions(self.document, chooser=staged_chooser(self.new_characters),
                                                  output_stream=io.StringIO())
-            result = self._revise(
-                {self.directory: candidate}, directories=self.directories,
-                expected_manifest_hashes=self.expected_manifest_hashes, scope="speaker-decisions",
-                progress=messages.append, speaker_decision_inputs={self.directory: self.document},
-            )
+            result = self._publish(candidate, "speaker-decisions", messages,
+                                   speaker_decision_inputs={self.directory: self.document})
         except (ValueError, OSError) as exc:
             self.notice = "Adding the new character(s) failed: " + str(exc)
             return False
@@ -1390,18 +1391,12 @@ class ReviewApp:
         return True
 
     def _after_save(self, revised, result, messages):
-        self.document = revised
+        self._saved(revised, messages)
         self.pending.clear()
         self._cast_labels(revised)
         self.taken = {}
         self.earlier = self._earlier_choices()
         self.render_index.reset()
-        self.expected_manifest_hashes = self._manifest_hashes()
-        self.canonical_manifest_hash = self._canonical_manifest_hash()
-        self.progress.extend(messages)
-        backup = result.get("backup_directory") if isinstance(result, dict) else None
-        if backup:
-            self.progress.append("Original analysis files and revision journal: " + str(backup))
 
     def _save_edits(self):
         revised = apply_edits(self._with_taken(self.document, self.pending), self.pending)
@@ -1411,11 +1406,7 @@ class ReviewApp:
         messages = []
         try:
             # The edits state the person's text corrections themselves, removals included.
-            result = self._revise(
-                {self.directory: revised}, directories=self.directories,
-                expected_manifest_hashes=self.expected_manifest_hashes,
-                scope="attribution", progress=messages.append, person_text=True,
-            )
+            result = self._publish(revised, "attribution", messages, person_text=True)
         except (ValueError, OSError) as exc:
             self.notice = "Save failed: " + str(exc)
             return False
@@ -2110,10 +2101,10 @@ def run_review(directory, *, screen=None, player_command=None):
     directory = Path(directory).resolve()
     if screen is None and (not sys.stdin.isatty() or not sys.stdout.isatty() or not os.environ.get("TERM")):
         raise ValueError("review-ui requires an interactive terminal")
-    document = _completed_directory(directory)[0]
+    document, _, receipt = read_for_revision(directory)
     player = _audio_player(player_command or ["/usr/bin/afplay"])
     app = ReviewApp(directory, document, revise_directories=revise_directories,
-                    related_directories=related_directories, player=player)
+                    related_directories=related_directories, player=player, receipt=receipt)
     if screen is not None:
         return _drive(app, screen)
     import curses

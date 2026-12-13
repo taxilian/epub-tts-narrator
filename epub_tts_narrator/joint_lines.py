@@ -29,7 +29,6 @@ so the group proposal may count it (``review_joint_lines(settled=...)``).
 
 from __future__ import annotations
 
-from .analysis_revision import BookBusy
 import hashlib
 import json
 from pathlib import Path
@@ -214,16 +213,14 @@ def review_joint_lines(directory, config, client_factory, progress, *, interacti
     ``settled`` (a set) receives the IDs of lines said by none of their scene's speakers: answered "n", or
     kept by a person with their one speaker (``group_proposals.propose_groups``).
     """
-    from .analysis_directory import _completed_directory
     from .analysis_progress import analysis_cache_directory
-    from .analysis_revision import related_directories, revise_directories
+    from .analysis_revision import publish, read_for_revision
     from .pipeline import CachedRequests
     from .rerun_questions import joint_view
     from .tui_support import active_screen_host
     directory = Path(directory).resolve()
     interactive = (sys.stdin.isatty() and sys.stdout.isatty()) if interactive is None else interactive
-    original_manifest_hash = hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest()
-    document, _, _ = _completed_directory(directory)
+    document, _, receipt = read_for_revision(directory)
     kept_lines = kept(directory)
     settled = set() if settled is None else settled
     settled.update(row["id"] for row in document["segments"] if kept_lines.get(row["id"]) == _text_key(row))
@@ -269,18 +266,7 @@ def review_joint_lines(directory, config, client_factory, progress, *, interacti
     if not confirmed:
         return False
     revised = joined(document, confirmed, {row["id"]: clause for row, clause, _, _ in found}, chosen=chosen)
-    directories = related_directories([directory])
-    hashes = {str(path): hashlib.sha256((path / "manifest.json").read_bytes()).hexdigest() for path in directories}
-    if hashes[str(directory)] != original_manifest_hash:
-        raise ValueError(f"Analysis changed while joint lines were being checked: {directory}")
-    try:
-        revise_directories({directory: revised}, directories=directories, expected_manifest_hashes=hashes,
-                           scope="attribution", progress=progress)
-    except BookBusy:
-        raise
-    except (OSError, ValueError) as error:
-        print(f"Joint-line check: the changes were not saved: {error} Rerun analyze to try again; its answers are cached.")
-        return False
+    publish({directory: revised}, "attribution", receipt, progress=progress, label="joint-line check")
     names = {role["id"]: role for role in document["cast"]["roles"]}
     characters = {character["id"]: character["name"] for character in document["cast"]["characters"]}
     for segment_id, (speakers, _, _, _) in confirmed.items():

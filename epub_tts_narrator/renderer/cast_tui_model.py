@@ -840,23 +840,24 @@ class CastController:
 
     def _take_in(self, voice_id):
         """Take the earlier book's character whose voice is ``voice_id`` into this book; the book's path."""
-        import hashlib
-        from ..analysis_directory import _completed_directory
-        from ..analysis_revision import revise_directories
+        from ..analysis_revision import publish, read_for_revision
         from ..earlier_cast import by_voice, note, take_in
         path = Path(self.session.bundle["directory"]).resolve()
-        receipt = {str(path): hashlib.sha256((path / "manifest.json").read_bytes()).hexdigest()}
-        document, registry, _ = _completed_directory(path)
+        document, registry, receipt = read_for_revision(path)
         records = by_voice(document, registry).get(voice_id)
         if records is None:
             raise ValueError(f"{voice_id} is no character of an earlier book that this book lacks")
-        revise_directories({path: take_in(document, [records])}, expected_manifest_hashes=receipt,
-                           scope="earlier-characters", progress=self.log)
+        publish({path: take_in(document, [records])}, "earlier-characters", receipt, progress=self.log)
         self.log(f"Took {records['character']['name']} ({note(records)}) into this book")
         return path
 
     def _with_earlier(self, row, target, title, act):
-        """Take ``target`` (an earlier book's character) in, then ``act(session)`` on the saved book; reopens."""
+        """Take ``target`` (an earlier book's character) in, then ``act(session)`` on the saved book; reopens.
+
+        Two saves, not one candidate (as review-ui, speaker decisions and a group's setup do through
+        ``earlier_cast.take_in``): ``act`` (sharing or cloning a voice) writes the casting session's own
+        voice files, which name a voice of the saved cast, so the character is in the book first. When
+        ``act`` fails the character stays taken in (without lines), and trying again needs no second take-in."""
         reason = self.blocked("take-in")
         if reason:
             raise ValueError(reason)
@@ -1109,8 +1110,7 @@ class CastController:
         from ..analysis_revision import save_blocked
         directory = (getattr(self.session, "bundle", None) or {}).get("directory")
         directories = directories if directories is not None else ([directory] if directory else [])
-        reason = save_blocked(directories, scope, action=words)
-        return reason[:1].upper() + reason[1:] if reason else None
+        return save_blocked(directories, scope, action=words)
 
     def merge_blocked(self, plan):
         """``blocked("merge")`` for every book the planned merge rewrites."""

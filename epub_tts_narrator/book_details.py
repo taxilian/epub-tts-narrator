@@ -22,7 +22,6 @@ books' series history rebound.
 from __future__ import annotations
 
 from copy import deepcopy
-import hashlib
 from pathlib import Path
 import re
 import unicodedata
@@ -214,24 +213,15 @@ def describe(book):
 
 
 def save_details(directory, *, title=_UNSET, authors=_UNSET, basis="user", evidence=None, document=None,
-                 expected_manifest_hashes=None, progress=print, revise=None):
-    """Publish a title/author change for the book in ``directory``; returns the revision result (None: no change).
+                 receipt=None, progress=print, revise=None, label=None):
+    """Publish a title/author change for the book in ``directory``; the revision result (None: no change).
 
-    ``document`` and ``expected_manifest_hashes`` are the caller's receipt (the
-    book as it was read); without them the book is read now.
+    ``document`` and ``receipt`` are the caller's (the book as it was read, ``analysis_revision.read_for_revision``);
+    without them the book is read now. The result's ``"document"`` is the saved book. ``label``: as for
+    ``analysis_revision.publish``.
     """
-    from .analysis_directory import _completed_directory
-    from .analysis_revision import related_directories, revise_directories
-    directory = Path(directory).resolve()
-    paths = related_directories([directory])
-    if document is None:
-        document = _completed_directory(directory)[0]
-    if expected_manifest_hashes is None:
-        expected_manifest_hashes = {str(path): hashlib.sha256((path / "manifest.json").read_bytes()).hexdigest()
-                                    for path in paths}
-    candidate = with_details(document, title=title, authors=authors, basis=basis, evidence=evidence)
-    if candidate == document:
-        return None
-    return (revise or revise_directories)(
-        {directory: candidate}, directories=paths, expected_manifest_hashes=expected_manifest_hashes,
-        scope="book-details", progress=progress)
+    from .analysis_revision import publish_change
+    return publish_change(directory, lambda document: with_details(document, title=title, authors=authors, basis=basis,
+                                                                   evidence=evidence),
+                          "book-details", document=document, receipt=receipt, progress=progress, revise=revise,
+                          label=label)

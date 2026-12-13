@@ -13,7 +13,6 @@ pending speaker-decision journal is restated for the merged cast.
 
 from copy import deepcopy
 from dataclasses import dataclass, field
-import hashlib
 import json
 from pathlib import Path
 import sys
@@ -193,23 +192,12 @@ def _sidecar_changes(path, original, candidate, absorbed_voice, kept_voice):
                 group["voice_ids"], group["names"] = [voice for voice, _ in pairs], [name for _, name in pairs]
             records[_GROUPS] = updated
             dropped.append("accent group membership")
-    target = path / _AUDITIONS
-    if _regular(target):
-        record = _read(target)
-        if (isinstance(record, dict) and record.get("source_fingerprint") == fingerprint(original["source"])
-                and record.get("cast_fingerprint") == fingerprint(original["cast"])):
-            updated = deepcopy(record)
-            updated["cast_fingerprint"] = fingerprint(candidate["cast"])
-            for voice in gone:
-                if isinstance(updated.get("scripts"), dict) and updated["scripts"].pop(voice, None) is not None:
-                    dropped.append("audition script")
-                for field in ("extra_scripts", "samples"):
-                    if isinstance(updated.get(field), dict):
-                        updated[field].pop(voice, None)
-            if isinstance(updated.get("replaced_voice_ids"), list):
-                updated["replaced_voice_ids"] = [voice for voice in updated["replaced_voice_ids"]
-                                                 if voice not in gone]
-            records[_AUDITIONS] = updated
+    # The audition scripts are rebound when the merge is published, like every cast change's
+    # (``analysis_revision.rebound_auditions``); the absorbed voices' scripts leave with them.
+    from ..analysis_revision import rebound_auditions
+    if (rebound_auditions(path, original, candidate, removed=sorted(gone)) is not None
+            and gone & set((_read(path / _AUDITIONS).get("scripts") or {}))):
+        dropped.append("audition script")
     return records, list(dict.fromkeys(dropped)), warnings
 
 
@@ -351,10 +339,11 @@ def plan_merge(bundle, config, first, second, *, keep=None, name=None, store=Non
     inside Wes, into Wesley's dragon-man voice). Naming one keeps that voice's character.
     """
     from ..analysis_directory import _completed_directory
-    from ..analysis_revision import related_directories
+    from ..analysis_revision import receipt as receipt_of, related_directories
     directory = Path(bundle["directory"]).resolve()
     paths = related_directories([directory])
-    hashes = {str(path): hashlib.sha256((path / "manifest.json").read_bytes()).hexdigest() for path in paths}
+    # Taken before the books are read; ``apply_merge`` publishes under the part naming the books it changes.
+    hashes = receipt_of(*paths)
     loaded = {path: _completed_directory(path) for path in paths}
     document, registry = loaded[directory][0], loaded[directory][1]
     later_title, taken_later = "", None
@@ -561,14 +550,11 @@ def describe(plan):
 
 def apply_merge(plan, *, progress=print):
     """Publish a planned merge atomically across the books it changes; returns the revision result."""
-    from ..analysis_revision import revise_directories
-    from ..voice_profile_guard import require_valid_profiles
-    for book in plan.books:
-        require_valid_profiles(book.path)
-    result = revise_directories({book.path: book.candidate for book in plan.books}, directories=plan.paths,
-                                expected_manifest_hashes=plan.hashes, scope="character-merge",
-                                sidecars={book.path: book.sidecars for book in plan.books if book.sidecars},
-                                progress=progress)
+    from ..analysis_revision import publish
+    result = publish({book.path: book.candidate for book in plan.books}, "character-merge",
+                     {str(book.path): plan.hashes[str(book.path)] for book in plan.books}, progress=progress,
+                     directories=plan.paths,
+                     sidecars={book.path: book.sidecars for book in plan.books if book.sidecars})
     for book in plan.books:
         _restate_journal(book)
     return result
@@ -636,8 +622,7 @@ def run_merge_command(bundle, config, args, *, input_stream=None, output_stream=
             continue
         print("Nothing was changed.", file=output_stream)
         return 0
-    result = apply_merge(plan, progress=lambda message: print(message, file=output_stream))
-    print(f"Merged {plan.absorbed['name']} into {plan.name}. Original files and the revision journal: "
-          f"{result['backup_directory']}", file=output_stream)
+    apply_merge(plan, progress=lambda message: print(message, file=output_stream))
+    print(f"Merged {plan.absorbed['name']} into {plan.name}.", file=output_stream)
     print("Run render again: chapters with moved lines are rendered again with the kept voice.", file=output_stream)
     return 0

@@ -1,6 +1,5 @@
 """Publish profile-only updates while retaining the existing book and voice assets."""
 
-import hashlib
 import json
 from pathlib import Path
 import shlex
@@ -8,8 +7,7 @@ import shlex
 from .analysis_progress import analysis_cache_directory
 from .audition_scripts import FILENAME as AUDITION_SIDECAR
 from .pipeline import CachedRequests, fingerprint
-from .voice_profile_refresh import (apply_profile_updates, audition_sidecar_rebind,
-                                    profiles_changed, refresh_voice_profiles)
+from .voice_profile_refresh import apply_profile_updates, profiles_changed, refresh_voice_profiles
 from .voice_profile_guard import refresh_locks
 from .voice_profile_state import ProfileCheckpoint, clear_state, read_state
 
@@ -20,8 +18,8 @@ def refresh_book_voice_profiles(directory, config_path=None, *, workers=1, progr
 
 
 def _refresh_locked(directory, config_path=None, *, workers=1, progress=print):
-    from .analysis_directory import _completed_directory, continuation_directories
-    from .analysis_revision import related_directories, revise_directories
+    from .analysis_directory import continuation_directories
+    from .analysis_revision import publish, read_for_revision, rebound_auditions, related_directories
     from .config import load_config
     from .provider import OpenAICompatibleClient
     from .series import series_context
@@ -35,10 +33,8 @@ def _refresh_locked(directory, config_path=None, *, workers=1, progress=print):
     settings = config["analysis"]
     if not config["provider"]["model"]:
         raise ValueError("Set provider.model in epub-tts-narrator.toml, or select a TOML file with --config")
-    original, registry, _ = _completed_directory(directory)
+    original, registry, receipt = read_for_revision(directory)
     directories = related_directories([directory])
-    hashes = {str(path): hashlib.sha256((path / "manifest.json").read_bytes()).hexdigest()
-              for path in directories}
     previous = read_state(directory)
     if previous:
         source_hash, cast_hash = fingerprint(original["source"]), fingerprint(original["cast"])
@@ -88,19 +84,13 @@ def _refresh_locked(directory, config_path=None, *, workers=1, progress=print):
         return {"changed": False, "directories": [str(path) for path in directories]}
     revised = apply_profile_updates(original, result["profiles"], provider=result["provider"],
                                     guidance_fingerprint=result["guidance_fingerprint"])
-    sidecar = directory / AUDITION_SIDECAR
-    sidecars = {}
-    if sidecar.exists() or sidecar.is_symlink():
-        sidecars = {directory: {AUDITION_SIDECAR: audition_sidecar_rebind(
-            sidecar, source_fingerprint=result["source_fingerprint"],
-            cast_fingerprint_before=result["cast_fingerprint_before"],
-            cast_fingerprint_after=fingerprint(revised["cast"]),
-             voice_ids=[voice["id"] for voice in revised["cast"]["voices"]])}}
+    # The same rebinding every cast change gets (``analysis_revision.rebound_auditions``), made here so the
+    # pending refresh records it before publishing.
+    rebound = rebound_auditions(directory, original, revised)
+    sidecars = {directory: {AUDITION_SIDECAR: rebound}} if rebound is not None else {}
     checkpoint.publishing(revised, sidecars.get(directory))
-    published = revise_directories({directory: revised}, directories=directories,
-                                   expected_manifest_hashes=hashes, scope="voice-profiles",
-                                    sidecars=sidecars, progress=progress)
+    published = publish({directory: revised}, "voice-profiles", receipt, progress=progress,
+                        directories=directories, sidecars=sidecars, profile_refresh=True)
     clear_state(directory)
-    progress(f"Updated voice profiles in {directory}; original files and revision journal: "
-             f"{published['backup_directory']}")
+    progress(f"Updated voice profiles in {directory}.")
     return {"changed": True, **published}

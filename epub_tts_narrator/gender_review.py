@@ -19,8 +19,6 @@ Answers are cached in the book's request cache.
 
 from __future__ import annotations
 
-from .analysis_revision import BookBusy
-import hashlib
 import json
 from pathlib import Path
 import re
@@ -130,17 +128,15 @@ def _decide(row, description, current, wanted, why):
 def review_genders(directory, config, config_path, client_factory, progress, *, interactive=None, recheck_cache=None,
                    notes=None):
     """``analyze BOOK``: fix voice descriptions whose gender the book (or a person's notes) contradicts."""
-    from .analysis_directory import _completed_directory
     from .analysis_progress import analysis_cache_directory
-    from .analysis_revision import related_directories, revise_directories
+    from .analysis_revision import publish, read_for_revision
     from .cast_review import _renderer_context
-    from .pipeline import CachedRequests, fingerprint
+    from .pipeline import CachedRequests
     from .renderer.character_notes import _gender
     from .renderer.character_merge_command import _voice_state
     directory = Path(directory).resolve()
     interactive = (sys.stdin.isatty() and sys.stdout.isatty()) if interactive is None else interactive
-    original_manifest_hash = hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest()
-    document, _, _ = _completed_directory(directory)
+    document, _, receipt = read_for_revision(directory)
     rows = document["cast"]["characters"]
     if not rows:
         return False
@@ -196,30 +192,7 @@ def review_genders(directory, config, config_path, client_factory, progress, *, 
     for voice in revised["cast"]["voices"]:
         if voice["id"] in fixes:
             voice["description"] = fixes[voice["id"]]
-    samples = revised["provenance"].get("voice_samples")
-    if isinstance(samples, dict) and "cast_fingerprint" in samples:
-        samples["cast_fingerprint"] = fingerprint(revised["cast"])
-    sidecars = {}
-    from .voice_profile_refresh import AUDITION_SIDECAR, audition_sidecar_rebind
-    sidecar = directory / AUDITION_SIDECAR
-    if sidecar.exists() or sidecar.is_symlink():
-        sidecars = {directory: {AUDITION_SIDECAR: audition_sidecar_rebind(
-            sidecar, source_fingerprint=fingerprint(document["source"]),
-            cast_fingerprint_before=fingerprint(document["cast"]), cast_fingerprint_after=fingerprint(revised["cast"]),
-            voice_ids=[voice["id"] for voice in revised["cast"]["voices"]])}}
-    directories = related_directories([directory])
-    hashes = {str(path): hashlib.sha256((path / "manifest.json").read_bytes()).hexdigest() for path in directories}
-    if hashes[str(directory)] != original_manifest_hash:
-        raise ValueError(f"Analysis changed while its cast's genders were being checked: {directory}")
-    try:
-        result = revise_directories({directory: revised}, directories=directories, expected_manifest_hashes=hashes,
-                                    scope="voice-profiles", sidecars=sidecars, progress=print)
-    except BookBusy:
-        raise
-    except (OSError, ValueError) as error:
-        print(f"Gender check: the corrected descriptions were not saved: {error} Rerun analyze to try again; "
-              "its answers are cached.")
-        return False
-    print(f"Gender check: {len(fixes)} voice description(s) corrected. Original analysis files and revision "
-          f"journal: {result['backup_directory']}")
+    # The audition records and scripts are rebound to the corrected cast when it is published.
+    publish({directory: revised}, "voice-profiles", receipt, progress=print, label="gender check")
+    print(f"Gender check: {len(fixes)} voice description(s) corrected.")
     return True

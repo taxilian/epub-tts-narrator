@@ -232,7 +232,7 @@ def audition_sidecar_rebind(path, *, source_fingerprint, cast_fingerprint_before
     Corrupted or stale sidecars are refused rather than silently rebound; the
     saved scripts, samples, and any other records are preserved byte-for-byte
     in content, except those of ``removed`` voices (pool voices an ensemble
-    change drops), which leave with their voices.
+    change drops, a voice a merge absorbs), which leave with their voices.
     """
     path = Path(path)
     if path.is_symlink() or not path.is_file():
@@ -251,6 +251,8 @@ def audition_sidecar_rebind(path, *, source_fingerprint, cast_fingerprint_before
         for key in ("scripts", "samples", "extra_scripts"):
             if isinstance(record.get(key), dict):
                 record[key] = {voice: value for voice, value in record[key].items() if voice not in removed}
+        if isinstance(record.get("replaced_voice_ids"), list):
+            record["replaced_voice_ids"] = [voice for voice in record["replaced_voice_ids"] if voice not in removed]
     for voice, script in record["scripts"].items():
         if voice not in known or not isinstance(script, dict) or script.get("basis") != "casting":
             raise ValueError(f"Invalid saved character audition script for {voice} in {AUDITION_SIDECAR}")

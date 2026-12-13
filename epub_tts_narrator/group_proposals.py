@@ -553,14 +553,14 @@ def withdrawable(document, solo):
     return found
 
 
-def withdraw_groups(directory, document, solo, progress=print):
+def withdraw_groups(directory, document, solo, receipt, progress=print):
     """Withdraw analysis's groups for characters earlier books cast in one voice; their names when saved.
 
     A person's ensemble choice (``basis: "user"``, a decline included) is never touched. Published through
-    revision scope ``ensembles``: the group, the voice's analysis ensemble and its pool voices go.
+    revision scope ``ensembles`` under ``receipt`` (taken when ``document`` was read): the group, the voice's
+    analysis ensemble and its pool voices go.
     """
-    import hashlib
-    from .analysis_revision import related_directories, revise_directories
+    from .analysis_revision import publish
     found = withdrawable(document, solo)
     if not found:
         return []
@@ -578,10 +578,7 @@ def withdraw_groups(directory, document, solo, progress=print):
             voice.pop("ensemble", None)
         voices.append(voice)
     candidate["cast"]["voices"] = voices
-    paths = related_directories([directory])
-    hashes = {str(path): hashlib.sha256((path / "manifest.json").read_bytes()).hexdigest() for path in paths}
-    revise_directories({directory: candidate}, directories=paths, expected_manifest_hashes=hashes,
-                       scope="ensembles", progress=progress)
+    publish({directory: candidate}, "ensembles", receipt, progress=progress, label="groups")
     names = [character["name"] for character in found]
     progress("Back to one voice, as in earlier books of the series (a returning character is never several "
              "voices): " + ", ".join(names) + ".")
@@ -597,25 +594,21 @@ def review_groups(directory, progress=print, settled=()):
     accepts only new analysis groups and new line cues. Proposals change no
     rendering; ``group_setup.set_up_groups`` sets them up next, and the cast screen (``C``) changes or declines them.
     """
-    import hashlib
     from pathlib import Path
-    from .analysis_revision import _completed_directory, related_directories, revise_directories
+    from .analysis_revision import publish, read_for_revision
     from .ensembles import solo_in_earlier_books
     from .pipeline import fingerprint
     directory = Path(directory).resolve()
-    document, registry, _ = _completed_directory(directory)
+    document, registry, receipt = read_for_revision(directory)
     solo = solo_in_earlier_books(registry["books"], fingerprint(document["source"]))
-    withdrawn = withdraw_groups(directory, document, solo, progress)
+    withdrawn = withdraw_groups(directory, document, solo, receipt, progress)
     if withdrawn:
-        document, registry, _ = _completed_directory(directory)
+        document, registry, receipt = read_for_revision(directory)
     candidate, changes = propose_groups(document, settled, solo)
     groups = [change["name"] for change in changes if "character_id" in change]
     if not changes:
         return bool(withdrawn)
-    paths = related_directories([directory])
-    hashes = {str(path): hashlib.sha256((path / "manifest.json").read_bytes()).hexdigest() for path in paths}
-    revise_directories({directory: candidate}, directories=paths, expected_manifest_hashes=hashes,
-                       scope="group-proposals", progress=progress)
+    publish({directory: candidate}, "group-proposals", receipt, progress=progress, label="groups")
     shown = ", ".join(groups[:6]) + (f" and {len(groups) - 6} more" if len(groups) > 6 else "")
     if groups:
         progress(f"The book's tags show {len(groups)} group(s) that could be heard as several voices: {shown}. "

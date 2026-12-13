@@ -867,13 +867,12 @@ class ReviewTuiApp(VimKeysMixin, CapturePrintMixin, App):
 def run_review_tui(directory, *, player_command=None):
     """Open a completed book in the full-screen review; never creates voices or calls models."""
     from pathlib import Path
-    from .analysis_directory import _completed_directory
-    from .analysis_revision import related_directories, revise_directories
+    from .analysis_revision import read_for_revision, related_directories, revise_directories
     from .review_tui import ReviewApp, _audio_player
     directory = Path(directory).resolve()
-    document = _completed_directory(directory)[0]
+    document, _, receipt = read_for_revision(directory)
     controller = ReviewApp(directory, document, revise_directories=revise_directories,
-                           related_directories=related_directories,
+                           related_directories=related_directories, receipt=receipt,
                            player=_audio_player(player_command or ["/usr/bin/afplay"]))
     app = ReviewTuiApp(controller)
     app.run()

@@ -34,7 +34,6 @@ goes through the ``narrators`` revision scope (backups, later books follow).
 
 from __future__ import annotations
 
-from .analysis_revision import BookBusy
 from copy import deepcopy
 import hashlib
 import json
@@ -582,19 +581,15 @@ def repair_narration_voices(directory, progress=print):
       (a later book's analysis may refine them only where they were first
       defined, so the later book could not be linked otherwise).
     """
-    from .analysis_directory import _completed_directory
-    from .analysis_revision import related_directories, revise_directories
+    from .analysis_revision import publish, read_for_revision
     directory = Path(directory).resolve()
-    document = _completed_directory(directory)[0]
+    document, _, receipt = read_for_revision(directory)
     found = misvoiced_main(document)
     traitless = traitless_narration_voices(document)
     if found is None and not traitless:
         return False
     revised = apply_readers(document, {})
-    directories = related_directories([directory])
-    hashes = {str(path): hashlib.sha256((path / "manifest.json").read_bytes()).hexdigest() for path in directories}
-    revise_directories({directory: revised}, directories=directories, expected_manifest_hashes=hashes,
-                       scope="narrators", progress=progress)
+    publish({directory: revised}, "narrators", receipt, progress=progress, label="the narration voices' repair")
     names = {row["id"]: row["name"] for row in document["cast"]["characters"]}
     if found is not None:
         owner, narrator = (names.get(item, item) for item in found)
@@ -608,14 +603,12 @@ def repair_narration_voices(directory, progress=print):
 
 def review_narrators(directory, config, client_factory, progress, *, instructions=None, interactive=None):
     """Read each section's narration in its point-of-view character's voice; True when the book changed."""
-    from .analysis_directory import _completed_directory
     from .analysis_progress import analysis_cache_directory
-    from .analysis_revision import related_directories, revise_directories
+    from .analysis_revision import publish, read_for_revision
     from .pipeline import CachedRequests
     directory = Path(directory).resolve()
     interactive = (sys.stdin.isatty() and sys.stdout.isatty()) if interactive is None else interactive
-    original_manifest_hash = hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest()
-    document, _, _ = _completed_directory(directory)
+    document, _, receipt = read_for_revision(directory)
     saved = document["provenance"].get("narrator_review") or {}
     given = (instructions or "").strip()
     # This run's instructions (at most 2000 characters) and the narration notes in effect (series_notes.MAX_TOPIC).
@@ -740,19 +733,7 @@ def review_narrators(directory, config, client_factory, progress, *, instruction
                   "continuing it do too.")
         return False
     revised["provenance"]["narrator_review"] = record
-    directories = related_directories([directory])
-    hashes = {str(path): hashlib.sha256((path / "manifest.json").read_bytes()).hexdigest() for path in directories}
-    if hashes[str(directory)] != original_manifest_hash:
-        raise ValueError(f"Analysis changed while its narrators were being checked: {directory}")
-    try:
-        result = revise_directories({directory: revised}, directories=directories, expected_manifest_hashes=hashes,
-                                    scope="narrators", progress=print)
-    except BookBusy:
-        raise
-    except (OSError, ValueError) as error:
-        print(f"Narrator check: the narrators were not saved: {error} Rerun analyze to try again; its answers are cached.")
-        return False
+    publish({directory: revised}, "narrators", receipt, progress=print, label="narrator check")
     print(f"Narrator check: saved; {moved} narration passage(s) now read by their "
-          + ("narrator. " if first else "point-of-view character. ") +
-          f"Original analysis files and revision journal: {result['backup_directory']}")
+          + ("narrator." if first else "point-of-view character."))
     return True

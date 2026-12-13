@@ -21,7 +21,6 @@ voices had names, from the merges' own records, without a model.
 from __future__ import annotations
 
 from copy import deepcopy
-import hashlib
 from pathlib import Path
 
 from .contracts import CHANGED_VOICE_ALIASES, CHANGED_VOICE_NAME
@@ -151,17 +150,14 @@ def repair_merged_names(document):
 def repair_changed_voice_names(directory, progress=print):
     """``analyze BOOK`` (and earlier books before a later one continues the series): name changed voices
     from earlier merges into them; True when saved. No model, no question."""
-    from .analysis_directory import _completed_directory
-    from .analysis_revision import related_directories, revise_directories
+    from .analysis_revision import publish, read_for_revision
     directory = Path(directory).resolve()
-    document = _completed_directory(directory)[0]
+    document, _, receipt = read_for_revision(directory)
     revised = repair_merged_names(document)
     if revised is None:
         return False
-    directories = related_directories([directory])
-    hashes = {str(path): hashlib.sha256((path / "manifest.json").read_bytes()).hexdigest() for path in directories}
-    revise_directories({directory: revised}, directories=directories, expected_manifest_hashes=hashes,
-                       scope="character-rename", progress=progress)
+    publish({directory: revised}, "character-rename", receipt, progress=progress,
+            label="the changed voices' names")
     owners = {character["voice_id"]: character["name"] for character in document["cast"]["characters"]}
     for voice in revised["cast"]["voices"]:
         if names(voice) and not names(next(row for row in document["cast"]["voices"] if row["id"] == voice["id"])):

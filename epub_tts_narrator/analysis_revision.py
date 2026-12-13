@@ -25,7 +25,97 @@ def _read(path):
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
+def manifest_hash(directory):
+    """The sha256 of the saved book's ``manifest.json``: what a receipt records (``receipt``)."""
+    return _hash(Path(directory) / "manifest.json")
+
+
+def receipt(*directories):
+    """The receipt a change to these saved books is published under (``publish``).
+
+    Take it *before* reading the books: each book's manifest hash, so a save
+    made by anyone after the read refuses the change instead of overwriting it.
+    It names only the books the change rewrites. A later book the change only
+    relinks to the new history is taken as it is when the change is published,
+    under its lock, so a save to a later book never makes this book's change
+    stale (``_revise_directories``).
+    """
+    return {str(Path(path).resolve()): manifest_hash(path) for path in directories}
+
+
+def read_for_revision(directory):
+    """``(document, registry, receipt)``: the saved book and the receipt a change to it is published under.
+
+    The receipt is taken before the book is read (see ``receipt``).
+    """
+    directory = Path(directory).resolve()
+    taken = receipt(directory)
+    document, registry, _ = _completed_directory(directory)
+    return document, registry, taken
+
+
+BACKUP_LINE = "Original analysis files and revision journal: "
+RERUN_HINT = "Rerun analyze on the book to try again; its answers are cached."
+
+
+class SaveFailed(ValueError):
+    """A prepared change was not saved, for a reason other than a book in use (nothing changed).
+
+    ``analyze`` reports it and goes on with its other checks (``cli.resume_book``);
+    elsewhere it ends the command with its message.
+    """
+
+
+def publish(revisions, scope, receipt, *, progress=print, label=None, resume=RERUN_HINT, revise=None,
+            **options):
+    """Save ``revisions`` (``{directory: candidate}``) under ``receipt``; the result of ``revise_directories``.
+
+    Every change to a saved book goes through here: the receipt (``receipt``,
+    taken before the book was read) is checked under the books' locks, every
+    scope's own checks run (``_revise_directories``), and the backup is reported
+    in one standard line through ``progress``. A book in use raises
+    ``BookBusy`` as it is, so ``busy_retry.run_when_free`` can wait, retry or
+    skip. With ``label`` (the check's name in plain words), any other failure to
+    save is raised as ``SaveFailed`` naming it, with ``resume`` saying how to try
+    again. ``revise`` stands in for ``revise_directories`` (tests); ``options`` are
+    passed to it.
+    """
+    try:
+        result = (revise or revise_directories)(revisions, expected_manifest_hashes=receipt, scope=scope,
+                                                progress=progress, **options)
+    except BookBusy:
+        raise
+    except (OSError, ValueError) as error:
+        if label is None or isinstance(error, SaveFailed):
+            raise
+        raise SaveFailed(f"{label[:1].upper()}{label[1:]}: the changes were not saved: {error}"
+                         + (f" {resume}" if resume else "")) from error
+    backup = result.get("backup_directory") if isinstance(result, dict) else None
+    if backup:
+        progress(BACKUP_LINE + str(backup))
+    return result
+
+
+def publish_change(directory, change, scope, *, document=None, receipt=None, progress=print, revise=None,
+                   label=None):
+    """Read the book in ``directory`` (unless ``document`` and its ``receipt`` are given), apply ``change(document)``
+    and publish the result.
+
+    The revision result with the saved candidate as ``"document"``, or None when ``change`` leaves the
+    book as it is. A ``ValueError`` from ``change`` means nothing was saved."""
+    directory = Path(directory).resolve()
+    if document is None or receipt is None:
+        document, _, receipt = read_for_revision(directory)
+    candidate = change(document)
+    if candidate == document:
+        return None
+    result = publish({directory: candidate}, scope, receipt, progress=progress, revise=revise, label=label)
+    return dict(result if isinstance(result, dict) else {}, document=candidate)
+
+
 _RENDER_LOCKS = (".audio-render.lock", ("render-work", ".render.lock"))
+# Scopes a render of the book does not refuse: the running render finishes its loaded snapshot.
+RENDER_ALLOWED_SCOPES = frozenset({"attribution", "narrators", "character-rename", "book-details", "chapter-titles"})
 
 
 class BookBusy(ValueError):
@@ -64,7 +154,7 @@ def reserve_revision_scope(directories, *, scope="attribution"):
     """Hold the publication write scope before expensive revision work begins.
 
     Every book in the chain has its ``.analysis-update.lock`` acquired before
-    any costly work. For scopes other than ``attribution``, render activity is
+    any costly work. For scopes a render refuses (not in ``RENDER_ALLOWED_SCOPES``), render activity is
     probed before and after the locks so a renderer that started in between is
     refused here. Attribution revisions stay saveable while renderers are live,
     including the same book and its descendants: the running renderer finishes
@@ -84,7 +174,7 @@ def reserve_revision_scope(directories, *, scope="attribution"):
     own = [Path(path).resolve() for path in directories]
     locks = {}
     try:
-        if scope != "attribution":
+        if scope not in RENDER_ALLOWED_SCOPES:
             _require_renderers_idle(own)
         for path in paths:
             lock_path = path / ".analysis-update.lock"
@@ -94,7 +184,7 @@ def reserve_revision_scope(directories, *, scope="attribution"):
                 raise BookBusy(
                     f"Analysis revision is already active, or the lock cannot be proven stale: {lock_path}. "
                     f"A marked lock left by a crashed process is reclaimed automatically when you rerun.") from exc
-        if scope != "attribution":
+        if scope not in RENDER_ALLOWED_SCOPES:
             _require_renderers_idle(own)
         yield dict(locks)
     finally:
@@ -102,30 +192,30 @@ def reserve_revision_scope(directories, *, scope="attribution"):
             lock.rmdir()
 
 
-# Scopes a render of the book does not refuse: the running render finishes its loaded snapshot.
-RENDER_ALLOWED_SCOPES = frozenset({"attribution", "narrators", "character-rename", "book-details", "chapter-titles"})
-
-
 def save_blocked(directories, scope, *, action="this change"):
     """Why saving ``scope`` to ``directories`` would be refused right now (a render of one), else None.
 
     A read-only probe, for asking before a person is shown the dialogs whose save it would refuse; the
-    publication checks again when it saves."""
+    publication checks again when it saves. ``directories``: the books the change rewrites (a later
+    book only relinked to the new history is never refused for its render). The reason is a sentence."""
     if scope in RENDER_ALLOWED_SCOPES:
         return None
     for path in directories:
         path = Path(path).resolve()
         if _render_active(path):
-            return (f"{path.name} is being rendered, and {action} changes it: let the render finish, or stop it, "
-                    f"then try again")
+            reason = (f"{path.name} is being rendered, and {action} changes it: let the render finish, or stop "
+                      f"it, then try again")
+            return reason[:1].upper() + reason[1:]
     return None
 
 
 def refuse_before_asking(directories, scope, *, action):
-    """Raise ``BookBusy`` before a person is asked about a change a render would refuse to save."""
+    """Raise ``BookBusy`` before a person is asked about a change a render would refuse to save.
+
+    ``BookBusy``, so ``analyze`` offers to wait, retry or skip (``busy_retry.run_when_free``)."""
     reason = save_blocked(directories, scope, action=action)
     if reason:
-        raise BookBusy(reason[:1].upper() + reason[1:])
+        raise BookBusy(reason)
 
 
 def _require_renderers_idle(paths):
@@ -186,9 +276,10 @@ _REVISION_SIDECARS = {
     "voice-profiles": frozenset({"audition-scripts.json"}),
     "source-edit": frozenset({"audition-scripts.json", "pronunciations.json", "scoped-pronunciations.json",
                               "performance-plan.json", "chapter-ignores.json"}),
-    # A character merge drops the absorbed voice from every per-voice choice.
-    "character-rename": frozenset({"audition-scripts.json", "voice-accent-groups.json"}),
-    "character-merge": frozenset({"audition-scripts.json", "voice-aliases.json", "voice-traits.json",
+    # A character merge drops the absorbed voice from every per-voice choice. Their audition scripts are rebound
+    # by the publication itself (``rebound_auditions``), as every cast change's are.
+    "character-rename": frozenset({"voice-accent-groups.json"}),
+    "character-merge": frozenset({"voice-aliases.json", "voice-traits.json",
                                   "voice-accents.json", "voice-accent-assignments.json",
                                   "voice-accent-groups.json", "voice-clips.json", "character-notes.json",
                                   "voice-accent-assignment-notes.json", "voice-clones.json"}),
@@ -310,15 +401,41 @@ def _bind_voice_samples(candidate, removed):
     for field in ("scripts", "samples", "pending", "extra_scripts"):
         if isinstance(samples.get(field), dict):
             samples[field] = {voice: value for voice, value in samples[field].items() if voice not in set(removed)}
-    if "pending" in samples and not samples["pending"]:
+    if removed and "pending" in samples and not samples["pending"]:
         samples.pop("pending")
     if "cast_fingerprint" in samples:
         samples["cast_fingerprint"] = fingerprint(candidate["cast"])
     return candidate
 
 
-def _rebind_auditions(path, document, candidate, added_voices, sidecars, names, original_hashes):
-    """A changed cast (new voices, or only new roles) changes the fingerprint the book's audition scripts are bound to."""
+def rebound_auditions(path, document, candidate, *, removed=()):
+    """The book's ``audition-scripts.json`` bound to ``candidate``'s cast, or None when there is nothing to rebind.
+
+    None when the book has no sidecar, or when the sidecar is already bound to an
+    earlier cast: casting recovers that one (``audition_scripts.ensure_bundle_scripts``
+    keeps each voice's script). ``removed`` voices' scripts leave with them. A
+    corrupt sidecar bound to this cast is refused (``audition_sidecar_rebind``).
+    Every revision that changes the cast rebinds through here (``_rebind_auditions``).
+    """
+    sidecar = Path(path) / "audition-scripts.json"
+    if not (sidecar.exists() or sidecar.is_symlink()):
+        return None
+    try:
+        bound = _read(sidecar).get("cast_fingerprint") if sidecar.is_file() and not sidecar.is_symlink() else None
+    except (OSError, ValueError, AttributeError):
+        bound = None
+    if bound is not None and bound != fingerprint(document["cast"]):
+        return None
+    from .voice_profile_refresh import audition_sidecar_rebind
+    return audition_sidecar_rebind(
+        sidecar, source_fingerprint=fingerprint(document["source"]),
+        cast_fingerprint_before=fingerprint(document["cast"]),
+        cast_fingerprint_after=fingerprint(candidate["cast"]),
+        voice_ids=[voice["id"] for voice in candidate["cast"]["voices"]], removed=removed)
+
+
+def _rebind_auditions(path, document, candidate, added_voices, sidecars, names, original_hashes, removed=()):
+    """A changed cast (new voices, new roles, removed voices) changes the fingerprint the book's audition scripts are bound to."""
     sidecar = path / "audition-scripts.json"
     if not ((added_voices or candidate["cast"] != document["cast"]) and (sidecar.exists() or sidecar.is_symlink())):
         return
@@ -326,27 +443,22 @@ def _rebind_auditions(path, document, candidate, added_voices, sidecars, names, 
         if added_voices:
             raise ValueError("A revision that adds voices rebinds audition-scripts.json itself; do not supply it")
         return
-    try:
-        bound = _read(sidecar).get("cast_fingerprint") if sidecar.is_file() and not sidecar.is_symlink() else None
-    except (OSError, ValueError, AttributeError):
-        bound = None
-    if bound is not None and bound != fingerprint(document["cast"]):
-        # Already bound to an earlier cast: left for casting to recover
-        # (audition_scripts.ensure_bundle_scripts keeps each voice's script).
+    record = rebound_auditions(path, document, candidate, removed=removed)
+    if record is None:
         return
-    from .voice_profile_refresh import audition_sidecar_rebind
-    sidecars.setdefault(path, {})[sidecar.name] = audition_sidecar_rebind(
-        sidecar, source_fingerprint=fingerprint(document["source"]),
-        cast_fingerprint_before=fingerprint(document["cast"]),
-        cast_fingerprint_after=fingerprint(candidate["cast"]),
-        voice_ids=[voice["id"] for voice in candidate["cast"]["voices"]])
+    sidecars.setdefault(path, {})[sidecar.name] = record
     names[path].append(sidecar.name)
     original_hashes[path][sidecar.name] = _hash(sidecar)
 
 
+def _removed_voices(document, candidate):
+    kept = {voice["id"] for voice in candidate["cast"]["voices"]}
+    return [voice["id"] for voice in document["cast"]["voices"] if voice["id"] not in kept]
+
+
 def revise_directories(revisions, *, directories=None, expected_manifest_hashes=None, progress=print,
                        scope="attribution", sidecars=None, speaker_decision_inputs=None,
-                       reserved_update_locks=None, person_text=False):
+                       reserved_update_locks=None, person_text=False, profile_refresh=False):
     """Publish a revision, coordinating manual decisions with profile refreshes.
 
     A person's text corrections (``text_edits``) the revised books had are put back
@@ -361,6 +473,8 @@ def revise_directories(revisions, *, directories=None, expected_manifest_hashes=
                          "character-merge, narrators, character-rename, ensembles, group-proposals, "
                          "character-split, book-details, chapter-titles, known-speakers, earlier-characters, "
                          "voice-changes, or voice-pitch")
+    if profile_refresh and scope != "voice-profiles":
+        raise ValueError("profile_refresh is accepted only for voice-profiles revisions")
     if speaker_decision_inputs is not None and scope != "speaker-decisions":
         raise ValueError("speaker_decision_inputs are accepted only for speaker-decisions revisions")
     if reserved_update_locks is not None and scope == "speaker-decisions":
@@ -369,7 +483,8 @@ def revise_directories(revisions, *, directories=None, expected_manifest_hashes=
         return _revise_directories(revisions, directories=directories,
                                    expected_manifest_hashes=expected_manifest_hashes,
                                    progress=progress, scope=scope, sidecars=sidecars,
-                                   reserved_update_locks=reserved_update_locks, person_text=person_text)
+                                   reserved_update_locks=reserved_update_locks, person_text=person_text,
+                                   check_profiles=not profile_refresh)
     if speaker_decision_inputs is None:
         raise ValueError("speaker-decisions revisions require trusted pre-UI input documents")
     from .voice_profile_guard import _require_ready, refresh_locks, require_valid_profiles
@@ -389,12 +504,13 @@ def revise_directories(revisions, *, directories=None, expected_manifest_hashes=
         return _revise_directories(revisions, directories=paths,
                                    expected_manifest_hashes=expected_manifest_hashes,
                                    progress=progress, scope=scope, sidecars=sidecars,
-                                   speaker_decision_inputs=speaker_decision_inputs, person_text=person_text)
+                                   speaker_decision_inputs=speaker_decision_inputs, person_text=person_text,
+                                   check_profiles=False)
 
 
 def _revise_directories(revisions, *, directories=None, expected_manifest_hashes=None, progress=print,
                         scope="attribution", sidecars=None, speaker_decision_inputs=None,
-                        reserved_update_locks=None, person_text=False):
+                        reserved_update_locks=None, person_text=False, check_profiles=True):
     """Stage and validate all changes, back up originals, and refresh descendants.
 
     This operation revises attribution and its audit/review state. Source and book
@@ -431,8 +547,13 @@ def _revise_directories(revisions, *, directories=None, expected_manifest_hashes
     (chapter titles chosen over the EPUB's; ``chapter_titles``).
     ``"character-rename"`` accepts exactly the renames newly recorded in
     ``provenance.character_renames`` (``character_rename.validate_character_rename``)
-    with the audition and accent-group name sidecars.
-    Attribution, narrator, rename and book-details revisions never refuse live renderers (see
+    with the accent-group name sidecar.
+    Every revision that changes the cast rebinds the book's audition scripts
+    (``rebound_auditions``) and, unless ``check_profiles`` is off (a speaker-decisions
+    revision checks before its refresh locks; a voice-profile refresh publishes its
+    own pending refresh), refuses while a voice-profile refresh of the chain is pending.
+    Scopes in ``RENDER_ALLOWED_SCOPES`` (attribution, narrators, character-rename,
+    book-details, chapter-titles) never refuse live renderers (see
     ``reserve_revision_scope``); every other scope still probes render
     activity before staging and again immediately before publication.
     """
@@ -488,6 +609,11 @@ def _revise_directories(revisions, *, directories=None, expected_manifest_hashes
             revisions[path] = candidate
             for line in describe(carried):
                 progress(line)
+        if (path in revisions and check_profiles and candidate["cast"] != document["cast"]):
+            # A change to the cast during a pending voice-profile refresh would be overwritten by it, or
+            # make its proposals stale (``voice_profile_guard``).
+            from .voice_profile_guard import require_valid_profiles
+            require_valid_profiles(path)
         if scope == "attribution":
             # A line given to a character only earlier books have takes that book's records in.
             from .earlier_cast import validate_taken_in
@@ -516,10 +642,13 @@ def _revise_directories(revisions, *, directories=None, expected_manifest_hashes
                 from .character_merge import validate_character_merge
                 validate_character_merge(document, candidate, earlier_character_ids={
                     row["id"] for book in registry["books"][:-1] for row in book["cast"]["characters"]})
+                _rebind_auditions(path, document, candidate, [], sidecars, names, original_hashes,
+                                  _removed_voices(document, candidate))
         elif scope == "character-rename":
             if path in revisions:
                 from .character_rename import validate_character_rename
                 validate_character_rename(document, candidate)
+                _rebind_auditions(path, document, candidate, [], sidecars, names, original_hashes)
             elif candidate != document:
                 raise ValueError("A character rename may change only the books it names")
         elif scope == "book-details":
@@ -580,50 +709,33 @@ def _revise_directories(revisions, *, directories=None, expected_manifest_hashes
             if path in revisions:
                 from .ensembles import validate_group_proposal_revision
                 validate_group_proposal_revision(document, candidate)
-                sidecar = path / "audition-scripts.json"
-                if candidate["cast"] != document["cast"] and (sidecar.exists() or sidecar.is_symlink()):
-                    from .voice_profile_refresh import audition_sidecar_rebind
-                    sidecars.setdefault(path, {})[sidecar.name] = audition_sidecar_rebind(
-                        sidecar, source_fingerprint=fingerprint(document["source"]),
-                        cast_fingerprint_before=fingerprint(document["cast"]),
-                        cast_fingerprint_after=fingerprint(candidate["cast"]),
-                        voice_ids=[voice["id"] for voice in candidate["cast"]["voices"]])
-                    names[path].append(sidecar.name)
-                    original_hashes[path][sidecar.name] = _hash(sidecar)
+                _rebind_auditions(path, document, candidate, [], sidecars, names, original_hashes)
             elif candidate != document:
                 raise ValueError("Group proposals may change only the selected book")
         elif scope == "ensembles":
             if path in revisions:
                 from .ensembles import validate_ensemble_revision
                 validate_ensemble_revision(document, candidate, registry)
-                kept = {voice["id"] for voice in candidate["cast"]["voices"]}
-                removed = [voice["id"] for voice in document["cast"]["voices"] if voice["id"] not in kept]
+                removed = _removed_voices(document, candidate)
                 if candidate["cast"] != document["cast"]:
                     # The analysis's own audition records follow the cast too: removed pool voices' scripts
-                    # leave, and they are bound to the new cast.
+                    # leave, and they are bound to the new cast; added pool voices get theirs at casting.
                     candidate = _bind_voice_samples(candidate, removed)
                     revisions[path] = candidate
-                sidecar = path / "audition-scripts.json"
-                if candidate["cast"] != document["cast"] and (sidecar.exists() or sidecar.is_symlink()):
-                    # Audition scripts are bound to the cast; added pool voices get theirs at casting,
-                    # and removed ones' scripts leave with them.
-                    from .voice_profile_refresh import audition_sidecar_rebind
-                    sidecars.setdefault(path, {})[sidecar.name] = audition_sidecar_rebind(
-                        sidecar, source_fingerprint=fingerprint(document["source"]),
-                        cast_fingerprint_before=fingerprint(document["cast"]),
-                        cast_fingerprint_after=fingerprint(candidate["cast"]),
-                        voice_ids=[voice["id"] for voice in candidate["cast"]["voices"]],
-                        removed=removed)
-                    names[path].append(sidecar.name)
-                    original_hashes[path][sidecar.name] = _hash(sidecar)
+                _rebind_auditions(path, document, candidate, [], sidecars, names, original_hashes, removed)
             elif candidate != document:
                 raise ValueError("Ensemble revisions may change only the selected book")
         elif scope == "voice-profiles":
+            if path in revisions and candidate["cast"] != document["cast"]:
+                # The analysis's audition records are bound to the cast (as the sidecar is, below).
+                candidate = _bind_voice_samples(candidate, [])
+                revisions[path] = candidate
             differences = profile_revision_differences(document, candidate)
             if differences:
                 raise ValueError("Voice-profile revisions may change only cast voice description, traits, "
                                  "and speechTraits with their provenance bindings; rejected: "
                                  + "; ".join(differences[:6]))
+            _rebind_auditions(path, document, candidate, [], sidecars, names, original_hashes)
         elif path in revisions:
             from .manual_speaker_revision import validate_manual_speaker_revision
             added_voices = validate_manual_speaker_revision(

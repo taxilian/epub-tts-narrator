@@ -29,7 +29,6 @@ a person chose.
 from __future__ import annotations
 
 from copy import deepcopy
-import hashlib
 from pathlib import Path
 import re
 import sys
@@ -144,24 +143,15 @@ def validate_chapter_titles_revision(document, candidate):
         raise ValueError("A chapter title must name a chapter of this book by its first paragraph")
 
 
-def save_titles(directory, changes, *, basis="user", evidence=None, document=None, expected_manifest_hashes=None,
-                progress=print, revise=None):
-    """Publish chapter title choices for the book in ``directory``; returns the revision result (None: no change)."""
-    from .analysis_directory import _completed_directory
-    from .analysis_revision import related_directories, revise_directories
-    directory = Path(directory).resolve()
-    paths = related_directories([directory])
-    if document is None:
-        document = _completed_directory(directory)[0]
-    if expected_manifest_hashes is None:
-        expected_manifest_hashes = {str(path): hashlib.sha256((path / "manifest.json").read_bytes()).hexdigest()
-                                    for path in paths}
-    candidate = with_titles(document, changes, basis=basis, evidence=evidence)
-    if candidate == document:
-        return None
-    return (revise or revise_directories)(
-        {directory: candidate}, directories=paths, expected_manifest_hashes=expected_manifest_hashes,
-        scope="chapter-titles", progress=progress)
+def save_titles(directory, changes, *, basis="user", evidence=None, document=None, receipt=None,
+                progress=print, revise=None, label=None):
+    """Publish chapter title choices for the book in ``directory``; the revision result (None: no change).
+
+    ``document``, ``receipt`` and ``label`` as for ``book_details.save_details``."""
+    from .analysis_revision import publish_change
+    return publish_change(directory, lambda document: with_titles(document, changes, basis=basis, evidence=evidence),
+                          "chapter-titles", document=document, receipt=receipt, progress=progress, revise=revise,
+                          label=label)
 
 
 # The analysis's check -----------------------------------------------------------------------------------------
@@ -294,14 +284,11 @@ def name_chapters(document, run, *, batch_chars=BATCH_CHARS):
 
 def review_chapter_titles(directory, config, client_factory, progress, *, recheck_cache=None):
     """``analyze BOOK``: when some chapter's title does not name it, the model names the book's chapters; True when saved."""
-    from .analysis_directory import _completed_directory
     from .analysis_progress import analysis_cache_directory
-    from .analysis_revision import related_directories
+    from .analysis_revision import read_for_revision
     from .pipeline import CachedRequests
     directory = Path(directory).resolve()
-    receipt = {str(path): hashlib.sha256((path / "manifest.json").read_bytes()).hexdigest()
-               for path in related_directories([directory])}
-    document = _completed_directory(directory)[0]
+    document, _, receipt = read_for_revision(directory)
     nominated = unhelpful(document)
     if not nominated:
         return False
@@ -334,7 +321,7 @@ def review_chapter_titles(directory, config, client_factory, progress, *, rechec
         print("Chapter titles: the model kept every chapter's title; review-ui renames them (n).")
         return False
     save_titles(directory, changes, basis="analysis", evidence={key: found[key][1] for key in changes},
-                document=document, expected_manifest_hashes=receipt, progress=print)
+                document=document, receipt=receipt, progress=print, label="chapter titles")
     from .chapter_partitions import script_partitions
     before = {part["block_ids"][0]: part["title"] for part in script_partitions(document) if part["block_ids"]}
     for key, title in changes.items():
