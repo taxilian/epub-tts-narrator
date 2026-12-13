@@ -224,5 +224,22 @@ class StoredDigestTests(unittest.TestCase):
         self.assertEqual(verification_ids({"role_id": None}), ())
 
 
+class CheckRegistryTests(unittest.TestCase):
+    def test_every_recheck_step_and_note_route_names_a_check(self):
+        from epub_tts_narrator import recheck, series_notes
+        for step in recheck.STEPS:
+            self.assertIn(recheck.CHECK_OF.get(step, step), recheck.CHECKS)
+            self.assertEqual(recheck.NAMES[step], recheck.CHECKS[recheck.CHECK_OF.get(step, step)])
+        self.assertIs(series_notes.STEP_TOPICS, recheck.TOPICS)
+        own_commands = {"verify-attribution", "refresh-directions"}
+        for step in recheck.TOPICS:
+            self.assertTrue(step in own_commands or recheck.CHECK_OF.get(step, step) in recheck.CHECKS, step)
+        self.assertEqual(list(recheck.STEPS), [step for step in recheck.STEPS
+                                               if recheck.CHECK_OF.get(step, step) in recheck.CHECKS])
+        order = list(recheck.CHECKS)
+        positions = [order.index(recheck.CHECK_OF.get(step, step)) for step in recheck.STEPS]
+        self.assertEqual(positions, sorted(positions), "a recheck runs its steps in the rerun's order")
+
+
 if __name__ == "__main__":
     unittest.main()

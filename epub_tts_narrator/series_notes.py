@@ -29,6 +29,8 @@ from pathlib import Path
 import unicodedata
 import uuid
 
+from .recheck import TOPICS as CHECK_TOPICS
+
 FILENAME = "series-notes.json"
 LOCK = ".series-notes.lock"
 FORMAT = "audiobook-series-notes"
@@ -489,12 +491,8 @@ def print_notes(directory, write=print, *, config=None):
 # the notes digest each paragraph check last covered the whole book under.
 
 # The rerun checks and the topics of the notes each receives.
-STEP_TOPICS = {
-    "cast": ("cast",), "names": ("cast",), "character-splits": ("cast",), "genders": ("cast",),
-    "narrators": ("narration",), "group-tags": ("cast",), "joint-lines": ("speakers",),
-    "attribution": ("speakers",), "known-speakers": ("speakers",), "directions": ("delivery",),
-    "verify-attribution": ("speakers",), "refresh-directions": ("delivery",), "voice-changes": ("voices",),
-}
+# Which notes reach which check: the rerun's check registry (``recheck.TOPICS``).
+STEP_TOPICS = CHECK_TOPICS
 # Checks that look only at paragraphs not checked since they changed: notes that changed after they ran
 # reach every paragraph only when a person asks for it.
 PARAGRAPH_STEPS = {"attribution": "every paragraph's speakers", "directions": "every line's direction"}

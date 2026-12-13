@@ -590,20 +590,7 @@ def main(argv=None, *, in_shell=False):
                        "joint-lines", "groups", "attribution", "known-speakers",
                        *(["voice-changes"] if notes("voice-changes") else []),
                        *(["voice-pitch"] if notes("voice-changes") or pitch_undecided(original) else []), "directions"]
-            labels = {"author": "who wrote the book (its EPUB names no author)",
-                      "chapter-titles": "chapters whose title does not name them",
-                      "splits": "paragraphs whose speech and narration are divided wrongly",
-                      "cast": "cast entries that are one person",
-                      "names": "characters listed by a description whose name the book gives",
-                      "character-splits": "entries your notes say hold two characters' lines",
-                      "genders": "each character's gender", "narrators": "who tells each part of the narration",
-                      "groups": "characters that may be groups",
-                      "joint-lines": "lines several characters say together",
-                      "attribution": "every paragraph's speakers and speech splits",
-                      "known-speakers": "unassigned lines of characters the book already knows",
-                      "voice-changes": "lines your notes give a changed voice (a disguise)",
-                      "voice-pitch": "how far each changed voice is pitched",
-                      "directions": "every line's direction"}
+            from .recheck import CHECKS as labels   # the one list of the rerun's checks and their words
 
             def check(step):
                 number = planned.index(step) + 1

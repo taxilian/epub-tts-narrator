@@ -287,7 +287,7 @@ def review_chapter_titles(directory, config, client_factory, progress, *, rechec
         return False
     if not config["provider"]["model"]:
         print(f"Chapter titles: {len(nominated)} chapter(s) have a title that does not name them; set "
-              "provider.model to have them named, or rename them in review-ui (n).")
+              "provider.model to have them named, or rename them in review-ui (c).")
         return False
     settings = config["analysis"]
     client = client_factory(config["provider"])
@@ -311,7 +311,7 @@ def review_chapter_titles(directory, config, client_factory, progress, *, rechec
     saved = chosen(document["provenance"])
     changes = {key: title for key, (title, _) in found.items() if title != (saved.get(key) or {}).get("value")}
     if not changes:
-        print("Chapter titles: the model kept every chapter's title; review-ui renames them (n).")
+        print("Chapter titles: the model kept every chapter's title; review-ui renames them (c).")
         return False
     save_titles(directory, changes, basis="analysis", evidence={key: found[key][1] for key in changes},
                 document=document, receipt=receipt, progress=print, label="chapter titles")
@@ -319,6 +319,6 @@ def review_chapter_titles(directory, config, client_factory, progress, *, rechec
     before = {part["block_ids"][0]: part["title"] for part in script_partitions(document) if part["block_ids"]}
     for key, title in changes.items():
         print(f"Chapter titles: “{before[key]}” → “{title}” ({found[key][1]})")
-    print(f"Chapter titles: {len(changes)} chapter(s) renamed. review-ui renames any chapter (n); the next render "
+    print(f"Chapter titles: {len(changes)} chapter(s) renamed. review-ui renames any chapter (c); the next render "
           "or assemble uses the names (nothing rerenders).")
     return True

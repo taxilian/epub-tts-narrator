@@ -23,16 +23,40 @@ import uuid
 
 FILENAME = "recheck.json"
 VERSION = 1
-# The rerun's checks, in the order ``analyze BOOK`` runs them.
+# The one list of the rerun's checks (``analyze BOOK``), in the order it runs them, with the words a person
+# sees for each: ``cli.resume_book`` announces them ("Check 3 of 10: ..."), a recheck names its steps with
+# them and ``series_notes.STEP_TOPICS`` routes notes to them.
+CHECKS = {
+    "author": "who wrote the book (its EPUB names no author)",
+    "chapter-titles": "chapters whose title does not name them",
+    "splits": "paragraphs whose speech and narration are divided wrongly",
+    "cast": "cast entries that are one person",
+    "names": "characters listed by a description whose name the book gives",
+    "character-splits": "entries your notes say hold two characters' lines",
+    "genders": "each character's gender",
+    "narrators": "who tells each part of the narration",
+    "joint-lines": "lines several characters say together",
+    "groups": "characters that may be groups",
+    "attribution": "every paragraph's speakers and speech splits",
+    "known-speakers": "unassigned lines of characters the book already knows",
+    "voice-changes": "lines your notes give a changed voice (a disguise)",
+    "voice-pitch": "how far each changed voice is pitched",
+    "directions": "every line's direction",
+}
+# Steps a recheck asks again with fresh answers (its own request cache), in order; a step named apart from
+# its check (the model's group question within "groups") says which check it belongs to.
 STEPS = ("cast", "names", "genders", "joint-lines", "group-tags", "attribution", "known-speakers", "voice-changes",
          "directions")
-NAMES = {"cast": "cast entries that are one person", "names": "names the book gives characters listed by a description",
-         "genders": "each character's gender",
-         "group-tags": "characters that may be groups", "joint-lines": "lines several characters say together",
-         "attribution": "every paragraph's speakers and speech splits",
-         "known-speakers": "unassigned lines of characters the book already knows",
-         "voice-changes": "lines your notes give a changed voice",
-         "directions": "every line's direction"}
+CHECK_OF = {"group-tags": "groups"}
+NAMES = {step: CHECKS[CHECK_OF.get(step, step)] for step in STEPS}
+# The series-note topics each check reads (``series_notes.step_notes``), and those of the commands that run
+# the same checks on their own.
+TOPICS = {
+    "cast": ("cast",), "names": ("cast",), "character-splits": ("cast",), "genders": ("cast",),
+    "narrators": ("narration",), "group-tags": ("cast",), "joint-lines": ("speakers",),
+    "attribution": ("speakers",), "known-speakers": ("speakers",), "directions": ("delivery",),
+    "verify-attribution": ("speakers",), "refresh-directions": ("delivery",), "voice-changes": ("voices",),
+}
 
 
 class Recheck:
