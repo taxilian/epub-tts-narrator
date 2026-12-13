@@ -31,6 +31,38 @@ def ask_on_screen(screen_name, view):
     return show(make)
 
 
+def ask_line(question, letters, *, default="l"):
+    """One of ``letters`` typed on the line after ``question`` (asked again until it is one); ``default`` at
+    the end of input. The terminal form of every rerun question."""
+    import sys
+    letters = tuple(letters)
+    choices = ", ".join(letter.upper() for letter in letters[:-1]) + f" or {letters[-1].upper()}"
+    while True:
+        print(question, end="", flush=True)
+        try:
+            answer = sys.stdin.readline()
+        except (EOFError, KeyboardInterrupt, OSError):
+            answer = ""
+        if answer == "":
+            print()
+            return default
+        answer = answer.strip().casefold()[:1]
+        if answer in letters:
+            return answer
+        print(f"Please enter {choices}.")
+
+
+def decide(screen_name, view, question, letters, *, default="l", show=None):
+    """A rerun question's answer, one of ``letters``: on the run shell's ``screen_name`` screen when one is
+    open (anything else it returns is ``default``), else on the line after ``show()`` prints the view."""
+    answer = ask_on_screen(screen_name, view)
+    if answer is NO_SCREEN:
+        if show is not None:
+            show()
+        return ask_line(question, letters, default=default)
+    return answer if answer in letters else default
+
+
 def _capital(text):
     return text[:1].upper() + text[1:]
 

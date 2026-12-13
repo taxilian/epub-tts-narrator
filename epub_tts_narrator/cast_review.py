@@ -395,29 +395,11 @@ def keep_apart(directory, a, b, names):
     update_book_file(directory, REVIEW_FILENAME, change, default={"version": 1, "kept_apart": []})
 
 
-def _ask(question):
-    while True:
-        print(question, end="", flush=True)
-        try:
-            answer = sys.stdin.readline()
-        except (EOFError, KeyboardInterrupt, OSError):
-            answer = ""
-        if answer == "":
-            print()
-            return "l"
-        answer = answer.strip().casefold()[:1]
-        if answer in {"m", "k", "l"}:
-            return answer
-        print("Please enter M, K or L.")
-
-
 def _decide(plan, why):
     """"m", "k" or "l": on the run shell's own screen when one is open, else on the line."""
-    from .rerun_questions import NO_SCREEN, ask_on_screen, merge_view
-    answer = ask_on_screen("MergeScreen", merge_view(plan, why))
-    if answer is NO_SCREEN:
-        return _ask("[M] merge them / [K] keep them apart / [L] decide later: ")
-    return answer if answer in {"m", "k", "l"} else "l"
+    from .rerun_questions import decide, merge_view
+    return decide("MergeScreen", merge_view(plan, why), "[M] merge them / [K] keep them apart / [L] decide later: ",
+                  "mkl")
 
 
 def _renderer_context(directory, config_path):

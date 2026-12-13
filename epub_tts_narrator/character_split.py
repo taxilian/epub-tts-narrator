@@ -241,34 +241,17 @@ def keep(directory, character_id, blocks, name):
     update_book_file(directory, KEPT_FILENAME, change, default={"version": 1, "kept": []})
 
 
-def _ask(question):
-    while True:
-        print(question, end="", flush=True)
-        try:
-            answer = sys.stdin.readline()
-        except (EOFError, KeyboardInterrupt, OSError):
-            answer = ""
-        if answer == "":
-            print()
-            return "l"
-        answer = answer.strip().casefold()[:1]
-        if answer in {"s", "k", "l"}:
-            return answer
-        print("Please enter S, K or L.")
-
-
 def _decide(view):
     """"s", "k" or "l": on the run shell's own screen when one is open, else on the line."""
-    from .rerun_questions import NO_SCREEN, ask_on_screen
-    answer = ask_on_screen("SplitScreen", view)
-    if answer is NO_SCREEN:
+    from .rerun_questions import decide
+
+    def show():
         print(f"\n{view['title']}\n  {view['summary']}\n  {view['why']}")
         for line in view["lines"]:
             print(f"    {line}")
         for note in view["notes"]:
             print(f"  {note}")
-        return _ask("[S] split them / [K] keep them together / [L] decide later: ")
-    return answer if answer in {"s", "k", "l"} else "l"
+    return decide("SplitScreen", view, "[S] split them / [K] keep them together / [L] decide later: ", "skl", show=show)
 
 
 def review_splits(directory, config, client_factory, progress, *, instructions=None, reconsider_choices=False,

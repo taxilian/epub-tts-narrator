@@ -402,22 +402,6 @@ def validate_narrator_revision(document, candidate):
     return added_voices
 
 
-def _ask(question):
-    while True:
-        print(question, end="", flush=True)
-        try:
-            answer = sys.stdin.readline()
-        except (EOFError, KeyboardInterrupt, OSError):
-            answer = ""
-        if answer == "":
-            print()
-            return "l"
-        answer = answer.strip().casefold()[:1]
-        if answer in {"a", "l"}:
-            return answer
-        print("Please enter A or L.")
-
-
 def notes_ask_for_narrators(requests, notes):
     """"y", "n" or "?": whether a person's notes ask for narration read by its point-of-view characters."""
     from .rerun_review_prompts import NARRATOR_NOTES_CHECK, NARRATOR_NOTES_VERSION
@@ -437,30 +421,17 @@ def _ask_wanted(notes):
     """A person says whether unclear notes ask for point-of-view narrators; without an answer they do not."""
     print("Narrator check: your notes do not say clearly whether the narration should be read by the character "
           "whose point of view each section follows:\n  " + notes)
-    while True:
-        print("[P] read each section's narration in its point-of-view character's voice / "
-              "[K] keep the book's narrator: ", end="", flush=True)
-        try:
-            answer = sys.stdin.readline()
-        except (EOFError, KeyboardInterrupt, OSError):
-            answer = ""
-        if answer == "":
-            print()
-            return False
-        answer = answer.strip().casefold()[:1]
-        if answer in {"p", "k"}:
-            return answer == "p"
-        print("Please enter P or K.")
+    from .rerun_questions import ask_line
+    return ask_line("[P] read each section's narration in its point-of-view character's voice / "
+                    "[K] keep the book's narrator: ", "pk", default="k") == "p"
 
 
 def _decide(document, revised, rows, notes, *, first=False, main=None):
     """"a" or "l": on the run shell's own screen when one is open, else on the line."""
-    from .rerun_questions import NO_SCREEN, ask_on_screen, narrator_view
-    answer = ask_on_screen("NarratorScreen", narrator_view(document, revised, rows, notes, first=first,
-                                                           own_voices=bool(upgradable_roles(document)), main=main))
-    if answer is NO_SCREEN:
-        return _ask("[A] apply these narrators / [L] leave the narration as it is: ")
-    return answer if answer in {"a", "l"} else "l"
+    from .rerun_questions import decide, narrator_view
+    return decide("NarratorScreen", narrator_view(document, revised, rows, notes, first=first,
+                                                  own_voices=bool(upgradable_roles(document)), main=main),
+                  "[A] apply these narrators / [L] leave the narration as it is: ", "al")
 
 
 SPANS_FORMAT = "spans-1"

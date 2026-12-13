@@ -175,31 +175,12 @@ def joined(document, confirmed, clauses, *, chosen=()):
     return revised
 
 
-def _ask(question):
-    while True:
-        print(question, end="", flush=True)
-        try:
-            answer = sys.stdin.readline()
-        except (EOFError, KeyboardInterrupt, OSError):
-            answer = ""
-        if answer == "":
-            print()
-            return "l"
-        answer = answer.strip().casefold()[:1]
-        if answer in {"j", "k", "l"}:
-            return answer
-        print("Please enter J, K or L.")
-
-
 def _decide(view):
     """"j", "k" or "l": on the run shell's own screen when one is open, else on the line."""
-    from .rerun_questions import NO_SCREEN, ask_on_screen
-    answer = ask_on_screen("JointLineScreen", view)
-    if answer is NO_SCREEN:
-        print(f"\n{view['title']}\n  {view['line']}\n  {view['paragraph']}\n  Now: {view['now']}\n"
-              f"  Together: {view['together']}\n  {view['why']}")
-        return _ask("[J] say it together / [K] keep it as it is / [L] decide later: ")
-    return answer if answer in {"j", "k", "l"} else "l"
+    from .rerun_questions import decide
+    return decide("JointLineScreen", view, "[J] say it together / [K] keep it as it is / [L] decide later: ", "jkl",
+                  show=lambda: print(f"\n{view['title']}\n  {view['line']}\n  {view['paragraph']}\n  Now: {view['now']}\n"
+                                     f"  Together: {view['together']}\n  {view['why']}"))
 
 
 def review_joint_lines(directory, config, client_factory, progress, *, interactive=None, reconsider_choices=False,

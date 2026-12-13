@@ -91,30 +91,11 @@ def check_genders(document, requests, rows, *, workers=1):
     return {item["_row"]["id"]: answers[item["id"]] for item in items if answers.get(item["id"])}
 
 
-def _ask(question):
-    while True:
-        print(question, end="", flush=True)
-        try:
-            answer = sys.stdin.readline()
-        except (EOFError, KeyboardInterrupt, OSError):
-            answer = ""
-        if answer == "":
-            print()
-            return "l"
-        answer = answer.strip().casefold()[:1]
-        if answer in {"f", "l"}:
-            return answer
-        print("Please enter F or L.")
-
-
 def _decide(row, description, current, wanted, why):
     """"f" or "l": on the run shell's own screen when one is open, else on the line."""
-    from .rerun_questions import NO_SCREEN, ask_on_screen, gender_view
-    answer = ask_on_screen("GenderScreen", gender_view(row, description, current, wanted, why,
-                                                       with_gender(description, wanted)))
-    if answer is NO_SCREEN:
-        return _ask("[F] fix the description now (used when you recast) / [L] leave it: ")
-    return answer if answer in {"f", "l"} else "l"
+    from .rerun_questions import decide, gender_view
+    return decide("GenderScreen", gender_view(row, description, current, wanted, why, with_gender(description, wanted)),
+                  "[F] fix the description now (used when you recast) / [L] leave it: ", "fl")
 
 
 def review_genders(directory, config, config_path, client_factory, progress, *, interactive=None, recheck_cache=None,

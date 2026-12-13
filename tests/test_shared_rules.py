@@ -241,5 +241,26 @@ class CheckRegistryTests(unittest.TestCase):
         self.assertEqual(positions, sorted(positions), "a recheck runs its steps in the rerun's order")
 
 
+class LineQuestionTests(unittest.TestCase):
+    def test_every_rerun_question_takes_its_letters_and_ends_on_its_default(self):
+        import io
+        from contextlib import redirect_stdout
+        from unittest.mock import patch
+        from epub_tts_narrator.rerun_questions import ask_line, decide
+        out = io.StringIO()
+        with patch("sys.stdin", io.StringIO("x\nKeep\n")), redirect_stdout(out):
+            self.assertEqual(ask_line("? ", "mkl"), "k")
+        self.assertIn("Please enter M, K or L.", out.getvalue())
+        with patch("sys.stdin", io.StringIO("")), redirect_stdout(io.StringIO()):
+            self.assertEqual(ask_line("? ", "pk", default="k"), "k")
+        shown = []
+        with patch("epub_tts_narrator.tui_support.active_screen_host", return_value=None), \
+                patch("sys.stdin", io.StringIO("f\n")), redirect_stdout(io.StringIO()):
+            self.assertEqual(decide("GenderScreen", {}, "? ", "fl", show=lambda: shown.append(1)), "f")
+        self.assertEqual(shown, [1])
+        with patch("epub_tts_narrator.tui_support.active_screen_host", return_value=lambda make: "z"):
+            self.assertEqual(decide("GenderScreen", {}, "? ", "fl"), "l", "an answer it does not take is left for later")
+
+
 if __name__ == "__main__":
     unittest.main()
