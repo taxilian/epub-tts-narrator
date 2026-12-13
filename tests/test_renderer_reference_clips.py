@@ -152,6 +152,33 @@ class AddClipsTests(unittest.TestCase):
         with kept_audio.open_wave(wav) as audio:
             self.assertEqual(audio.getnframes(), 3 * 44100 + 2 * 22050)
 
+    def test_a_saved_voices_clips_kept_as_flac_give_the_same_joined_reference(self):
+        # Given a voice whose clips were joined, then its casting workspace kept as exact FLAC once saved.
+        from epub_tts_narrator.renderer.flac_migration import wavs
+        from epub_tts_narrator.renderer.stored_audio import audio_exists, store
+        wav, accepted, clips = self.add()
+        for path in wavs(self.directory):
+            store(path)
+        self.assertFalse(wav.exists())
+        self.assertTrue(audio_exists(wav))
+
+        def kept_take(text, generate, directory, request, verifier, config, *, notify, purpose):
+            return Path(directory) / "accepted-take.wav", {
+                "report": {"passed": True, "reference_text": text}, "request_hash": "h-" + text,
+                "engine_metadata": {"description_applied": True}}
+        # Then adding the clips again reads them in their kept form: the same joined reference and evidence.
+        with patch.object(reference_clips, "verified_take", kept_take):
+            again = reference_clips.add_clips(
+                self.first, self.first_accepted, self.scripts, designer=None, prompt="p", directory=self.directory,
+                request=self.request, verifier=None, config={"render": {"max_attempts": 4}}, label="Mara",
+                notify=lambda message: None)
+        self.assertEqual((again[0], again[1]["audio_sha256"], again[2]), (wav, accepted["audio_sha256"], clips))
+        # And a join made again from FLAC clips is the same recording.
+        rejoined = reference_clips.join_wavs([clip_path for clip_path in (
+            self.first, self.directory / "clip-2" / "accepted-take.wav", self.directory / "clip-3" / "accepted-take.wav")],
+            self.directory / "rejoined.wav", gains_db=accepted["report"]["gains_db"])
+        self.assertEqual(file_hash(rejoined), accepted["audio_sha256"])
+
     def test_an_extra_clip_that_fails_verification_is_left_out(self):
         self.failing.add("second words")
         _wav, accepted, clips = self.add()

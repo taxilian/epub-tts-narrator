@@ -134,7 +134,7 @@ def join_wavs(paths, output, *, pause_seconds=PAUSE_SECONDS, gains_db=None):
     """Concatenate mono PCM WAVs of one format with silence between them (stdlib only).
 
     ``gains_db``: one gain per clip (``reference_levels.clip_gains``), applied before joining."""
-    from .stored_audio import open_wave
+    from .stored_audio import open_wave, stored_path
     params = None
     frames = []
     for path in paths:
@@ -172,6 +172,7 @@ def join_wavs(paths, output, *, pause_seconds=PAUSE_SECONDS, gains_db=None):
         target.setframerate(params.framerate)
         target.writeframes(silence.join(frames))
     os.replace(staged, output)
+    stored_path(output).unlink(missing_ok=True)  # an older join kept as FLAC is replaced, never read instead
     return output
 
 
