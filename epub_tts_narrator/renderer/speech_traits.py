@@ -63,16 +63,18 @@ def speech_trait_overrides(bundle, config):
     return nearest_book_settings(_setting("speech_traits"), bundle, config)
 
 
-def effective_speech_traits(bundle, config):
+def effective_speech_traits(bundle, config, profiles=None):
     """Each cast voice's speech traits: a person's choice (nearest book first), else the analysis's.
 
     An empty choice is kept: a person cleared the traits, so the analysed ones
     are not used either. ``config=None`` (no book settings) gives the analysis's.
+    ``profiles`` are the voice profiles to look up (default: the bundle's cast voices;
+    casting passes its own, which include a person's clones).
     """
     from ..speech_traits import speech_traits
     chosen = speech_trait_overrides(bundle, config) if config is not None else {}
     return {profile["id"]: chosen[profile["id"]] if profile["id"] in chosen else speech_traits(profile)
-            for profile in bundle["cast"]["voices"]}
+            for profile in (bundle["cast"]["voices"] if profiles is None else profiles)}
 
 
 def accent_overrides(bundle, config, *, include_cleared=False):

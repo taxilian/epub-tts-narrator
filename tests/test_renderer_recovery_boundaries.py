@@ -150,12 +150,16 @@ class ChooserFormatRecoveryTests(unittest.TestCase):
         self.candidate(1, transcript='Do leave.')
         client = FormatClient([lambda _: {'candidate_id': 'unknown', 'reason': 'A choice.'}, valid_choice])
 
+        from epub_tts_narrator.renderer.chapter_records import write_signed
+
         def interrupt(path, value):
-            write_json(path, value)
+            saved = write_signed(path, value)
             if path.name == 'exhaustion-selection.json' and value['response_received']:
                 raise KeyboardInterrupt('offline interruption after response checkpoint')
+            return saved
 
-        with patch('epub_tts_narrator.renderer.exhaustion_selection.write_json', side_effect=interrupt):
+        # The selection state is sealed and saved through the shared write_signed.
+        with patch('epub_tts_narrator.renderer.exhaustion_selection.write_signed', side_effect=interrupt):
             with self.assertRaises(KeyboardInterrupt):
                 select_retained(self.directory, self.request, client)
         state = read_json(self.directory / 'exhaustion-selection.json')

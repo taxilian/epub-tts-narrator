@@ -776,7 +776,7 @@ class CastingSession:
         self._validate_paths()
         cast = self.bundle["cast"]
         character_names = {character["id"]: character["name"] for character in cast["characters"]}
-        traits = effective_speech_traits(self.bundle, self.config)
+        traits = effective_speech_traits(self.bundle, self.config, self._profiles.values())
         from .speech_traits import accent_overrides, accent_sources, suggest_accent
         # The cue a render uses and who decided it (an assignment made with other notes is still the
         # voice's accent until reassigned).
