@@ -27,7 +27,7 @@ from difflib import SequenceMatcher
 from pathlib import Path
 import re
 
-from .common import digest, read_json, regular_file, write_json
+from .common import digest, write_json
 
 
 VERSION = 1
@@ -159,13 +159,8 @@ def applied_mode(record):
 
 
 def _attempt_records(directory, request_hash):
-    records = []
-    for path in sorted(Path(directory).glob("attempt-*.json")):
-        if not re.fullmatch(r"attempt-\d+\.json", path.name):
-            continue
-        record = read_json(regular_file(path))
-        if isinstance(record, dict) and record.get("request_hash") == request_hash:
-            records.append(record)
+    from .take_selection import attempt_records
+    records = [record for _, _, record in attempt_records(directory, request_hash, strict=True)]
     return sorted(records, key=lambda record: record.get("attempt", 0))
 
 

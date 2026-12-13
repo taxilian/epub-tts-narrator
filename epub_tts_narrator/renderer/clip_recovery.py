@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from .common import digest, read_json, regular_file
+from .common import digest
 from .stored_audio import audio_exists
 from .clip_repair_contract import approved, logical_text, synthesis_request
 from .continuity import history_recovery
@@ -33,11 +33,8 @@ def _repair_resumable(directory, state):
 def _saved_failure_report(directory, request):
     """Return the latest saved failed report for this exact request, if any."""
     failures = []
-    for path in sorted(Path(directory).glob('attempt-*.json')):
-        try:
-            record = read_json(regular_file(path))
-        except (ValueError, OSError):
-            continue
+    from .take_selection import attempt_records
+    for _, _, record in attempt_records(directory):
         actual = record.get('request')
         if (not isinstance(actual, dict) or not same_span(request, actual)
                 or record.get('request_hash') != digest(actual)

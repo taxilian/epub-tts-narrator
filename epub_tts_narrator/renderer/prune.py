@@ -253,10 +253,11 @@ def _take_record(directory):
         accepted = record
         text = path.read_text(encoding="utf-8")
     else:
-        attempts = sorted(directory.glob("attempt-*.json"))
+        from .take_selection import attempt_paths
+        attempts = attempt_paths(directory)
         if not attempts:
             return None
-        request = _json(attempts[0]).get("request")
+        request = _json(attempts[0][1]).get("request")
         if not isinstance(request, dict) or digest(request) != directory.name or request.get("kind") not in _SPEECH:
             return None
     passed = accepted is not None and isinstance(accepted.get("report"), dict) and accepted["report"].get("passed") is True

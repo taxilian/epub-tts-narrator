@@ -119,14 +119,10 @@ def completion_point(report, text, *, vouched=False, at_pause=True):
 
 def completed_sources(directory):
     """Attempt numbers of takes in this take folder that a completion already finished from."""
-    from .common import read_json
+    from .take_selection import attempt_records
     sources = set()
-    for path in Path(directory).glob("attempt-*.json"):
-        try:
-            record = read_json(path)
-        except (ValueError, OSError):
-            continue
-        marker = (record.get("engine_metadata") or {}).get("completion") if isinstance(record, dict) else None
+    for _, _, record in attempt_records(directory):
+        marker = (record.get("engine_metadata") or {}).get("completion")
         if isinstance(marker, dict) and type(marker.get("source_attempt")) is int:
             sources.add(marker["source_attempt"])
     return sources

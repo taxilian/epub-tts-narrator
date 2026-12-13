@@ -169,12 +169,9 @@ def _attempts_note(directory, retained):
     import re
     reasons = {'length': 'ran to the length limit without ending', 'silence': 'went silent with nothing kept'}
     empty, why = 0, {}
-    for path in sorted(Path(directory).glob('attempt-*.json')):
-        try:
-            record = read_json(regular_file(path))
-        except (OSError, ValueError):
-            continue
-        if not isinstance(record, dict) or record.get('audio_file') is not None:
+    from .take_selection import attempt_records
+    for _, _, record in attempt_records(directory):
+        if record.get('audio_file') is not None:
             continue
         report = record.get('report') if isinstance(record.get('report'), dict) else {}
         if report.get('reasons') == ['generation_incomplete']:

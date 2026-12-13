@@ -212,14 +212,11 @@ def filtered_fallback(directory, request, text, verifier, config, *, notify=prin
     from .take_feedback import judged_bad_audio
     judged_bad = judged_bad_audio(directory)  # a take a person marked bad is never filtered and used
     tonal = []
-    for path in sorted(directory.glob("attempt-*.json")):
-        try:
-            record = read_json(path)
-        except (ValueError, OSError):
-            continue
-        report = record.get("report") if isinstance(record, dict) else None
-        name = record.get("audio_file") if isinstance(record, dict) else None
-        if (record.get("request_hash") != request_hash or not isinstance(report, dict)
+    from .take_selection import attempt_records
+    for _, _, record in attempt_records(directory, request_hash):
+        report = record.get("report")
+        name = record.get("audio_file")
+        if (not isinstance(report, dict)
                 or report.get("reasons") != [REASON] or not isinstance(name, str)
                 or not audio_present(directory / name) or record.get("audio_sha256") in judged_bad):
             continue

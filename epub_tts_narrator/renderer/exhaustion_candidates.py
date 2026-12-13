@@ -8,7 +8,8 @@ from threading import Lock
 import sys
 import wave
 
-from .common import digest, read_json, regular_file
+from .common import digest
+from .take_selection import attempt_records
 from .stored_audio import audio_hash, audio_present
 from .clip_repair_contract import logical_text
 
@@ -126,14 +127,8 @@ def _folder_spans(folder):
     if cached is not None and cached[0] == stamp:
         return cached[1]
     spans = set()
-    for path in folder.glob('attempt-*.json'):
-        if not re.fullmatch(r'attempt-\d+\.json', path.name):
-            continue
-        try:
-            record = read_json(path)
-        except (ValueError, OSError):
-            continue
-        actual = record.get('request') if isinstance(record, dict) else None
+    for _, _, record in attempt_records(folder):
+        actual = record.get('request')
         if isinstance(actual, dict):
             spans.add(_span_key(actual))
     with _SPANS_LOCK:
@@ -156,10 +151,7 @@ def retained_candidates(directory, request):
     for folder in sorted(folders):
         if folder.is_symlink():
             continue
-        for path in sorted(folder.glob('attempt-*.json')):
-            if not re.fullmatch(r'attempt-\d+\.json', path.name):
-                continue
-            record = read_json(regular_file(path))
+        for _, path, record in attempt_records(folder, strict=True):
             actual = record.get('request')
             if not isinstance(actual, dict) or not same_span(request, actual):
                 continue

@@ -291,5 +291,46 @@ class TakeSelectionTests(unittest.TestCase):
             cache._accepted(self.request_hash)
 
 
+class AttemptRecordListingTests(unittest.TestCase):
+    """Every reader of a passage's attempts lists the same records: never a generation sidecar."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.request = {"kind": "speech", "text": "One line."}
+        self.directory = Path(temporary.name) / digest(self.request)
+        self.directory.mkdir()
+
+    def record(self, name, **record):
+        write_json(self.directory / name, record)
+
+    def test_attempts_are_listed_in_attempt_order_without_sidecars(self):
+        from epub_tts_narrator.renderer import prune
+        from epub_tts_narrator.renderer.take_selection import attempt_paths, attempt_records
+        request_hash = digest(self.request)
+        # Given a hosted design's generation sidecar, which sorts before its attempt record,
+        # an attempt of another request, an unreadable record and an attempt past 999.
+        self.record("attempt-001-generation.json", generation={"id": "hosted"})
+        self.record("attempt-001.json", attempt=1, request_hash=request_hash, request=self.request)
+        self.record("attempt-002.json", attempt=2, request_hash="0" * 64, request={})
+        (self.directory / "attempt-003.json").write_text("not json")
+        self.record("attempt-1000.json", attempt=1000, request_hash=request_hash, request=self.request)
+        self.record("attempt-200.json", attempt=200, request_hash=request_hash, request=self.request)
+        self.assertEqual([number for number, _ in attempt_paths(self.directory)], [1, 2, 3, 200, 1000])
+        self.assertEqual([number for number, _, _ in attempt_records(self.directory, request_hash)], [1, 200, 1000])
+        with self.assertRaises(ValueError):
+            attempt_records(self.directory, strict=True)
+        # Then prune reads the passage's request from its first attempt, not from the sidecar.
+        self.assertEqual(prune._take_record(self.directory)["path"], self.directory)
+
+    def test_a_missing_or_symlinked_folder_has_no_attempts(self):
+        from epub_tts_narrator.renderer.take_selection import attempt_paths
+        self.assertEqual(attempt_paths(self.directory / "missing"), [])
+        link = self.directory.parent / "link"
+        link.symlink_to(self.directory)
+        self.record("attempt-001.json", attempt=1)
+        self.assertEqual(attempt_paths(link), [])
+
+
 if __name__ == "__main__":
     unittest.main()

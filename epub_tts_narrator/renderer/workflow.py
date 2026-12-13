@@ -1521,7 +1521,8 @@ def ensure_voice(store, voice_id, profile, engine, verifier, config, work, *, no
         if from_attempt:
             path = directory / "accepted.json"
             if not path.exists() and not path.is_symlink():
-                path = next(iter(sorted(directory.glob("attempt-*.json"))), path)
+                from .take_selection import attempt_paths
+                path = next((first for _, first in attempt_paths(directory)), path)
         if (candidate_root.is_symlink() or directory.is_symlink() or path.is_symlink()
                 or not path.is_file() or path.stat().st_size > 4 * 1024 * 1024):
             raise ValueError("Automatic voice recovery requires a bounded original request")

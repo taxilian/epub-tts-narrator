@@ -169,19 +169,8 @@ class TakeReview:
 
     def _records(self):
         """Every saved attempt record of this passage, oldest first, including attempts that made no audio."""
-        from .common import read_json, regular_file
-        records = []
-        if self.directory.is_symlink() or not self.directory.is_dir():
-            return records
-        for path in sorted(self.directory.glob("attempt-[0-9][0-9][0-9]*.json")):
-            if not path.name[len("attempt-"):-len(".json")].isdigit():
-                continue
-            try:
-                record = read_json(regular_file(path))
-            except (ValueError, OSError):
-                continue
-            if isinstance(record, dict) and record.get("request_hash") == self.request_hash:
-                records.append(record)
+        from .take_selection import attempt_records
+        records = [record for _, _, record in attempt_records(self.directory, self.request_hash)]
         return sorted(records, key=lambda record: record.get("attempt") if type(record.get("attempt")) is int else 0)
 
     def passage(self):

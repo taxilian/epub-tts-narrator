@@ -21,6 +21,7 @@ from ..changed_voices import names as changed_names
 from .common import digest, file_hash, read_json, write_json
 from .diagnostics import configured_secrets, safe_error_text
 from .quality import validate_audio, validation_key, text_confirmation_unavailable
+from .take_selection import attempt_paths
 from .voice_bindings import design_voice, designer_identity, require_designer
 from .voice_prompts import (MAX_PROMPT_CHARACTERS, audiobook_voice_prompt,
                            default_voice_prompt as _default_voice_prompt,
@@ -80,8 +81,8 @@ def _casting_attempts(root):
     except OSError:
         return found
     for folder in folders:
-        for path in folder.glob("attempt-*.json"):
-            if path.is_symlink() or path.name.endswith("-generation.json"):
+        for _, path in attempt_paths(folder):
+            if path.is_symlink():
                 continue
             try:
                 stat = path.stat()
@@ -1454,7 +1455,7 @@ class CastingSession:
                 request_path = directory / "casting-request.json"
                 from_attempt = not request_path.exists() and not request_path.is_symlink()
                 if from_attempt:
-                    request_path = next(iter(sorted(directory.glob("attempt-*.json"))), request_path)
+                    request_path = next((first for _, first in attempt_paths(directory)), request_path)
                 if (request_path.is_symlink() or not request_path.is_file()
                         or request_path.stat().st_size > MAX_PENDING_RECORD_BYTES):
                     raise ValueError("Gemini cleanup requires its original casting request")
@@ -1530,7 +1531,7 @@ class CastingSession:
                 # Older attempts saved the request after the first failure.
                 # New candidates persist it before sending any remote request.
                 if not request_path.exists():
-                    request_path = next(iter(sorted(previous_directory.glob("attempt-*.json"))))
+                    request_path = attempt_paths(previous_directory)[0][1]
                     if (request_path.is_symlink() or not request_path.is_file()
                             or request_path.stat().st_size > 4 * 1024 * 1024):
                         raise ValueError
@@ -1545,7 +1546,7 @@ class CastingSession:
                         or not isinstance(previous.get("voice_id"), str)
                         or not isinstance(previous.get("series_id"), str)):
                     raise ValueError
-            except (OSError, ValueError, TypeError, KeyError, StopIteration):
+            except (OSError, ValueError, TypeError, KeyError, IndexError, StopIteration):
                 raise RenderBlocked(
                     f"Cannot identify the pending Gemini creation at {pending_path}. "
                     "Inspect its casting request before generating another remote voice."
@@ -1673,10 +1674,10 @@ class CastingSession:
             accepted = directory / "accepted.json"
             if accepted.exists() or accepted.is_symlink() or directory.name in published_hashes:
                 continue
-            paths = sorted(directory.glob("attempt-*.json"))
+            paths = attempt_paths(directory)
             if not paths:
                 continue
-            path = paths[-1]
+            path = paths[-1][1]
             try:
                 record = read_record(path)
                 report = record.get("report", {})

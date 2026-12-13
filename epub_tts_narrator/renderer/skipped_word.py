@@ -21,7 +21,6 @@ from __future__ import annotations
 from copy import deepcopy
 import hashlib
 import json
-from pathlib import Path
 import unicodedata
 
 POLICY = {"name": "skipped_source_word", "version": 1, "min_takes": 2, "max_candidates": 12}
@@ -114,16 +113,12 @@ def _read(expected_text, transcript, position):
 
 def _takes(directory, request_hash, expected_text, found, audio_sha256):
     """Distinct takes of this request leaving out the same word; None if one read it."""
-    from .common import read_json
+    from .take_selection import attempt_records
     takes = {audio_sha256}
-    for path in sorted(Path(directory).glob("attempt-*.json")):
-        try:
-            record = read_json(path)
-        except (OSError, ValueError):
-            continue
-        report = record.get("report") if isinstance(record, dict) else None
-        audio = record.get("audio_sha256") if isinstance(record, dict) else None
-        if (record.get("request_hash") != request_hash or not isinstance(report, dict)
+    for _, _, record in attempt_records(directory, request_hash):
+        report = record.get("report")
+        audio = record.get("audio_sha256")
+        if (not isinstance(report, dict)
                 or not isinstance(audio, str) or audio in takes or _rewritten(record.get("engine_metadata"))):
             continue
         heard = [report.get("transcript")]

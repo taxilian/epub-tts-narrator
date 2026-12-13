@@ -18,6 +18,50 @@ _ATTEMPT = re.compile(r"attempt-(\d+)\.json")
 _EVIDENCE = re.compile(r"manual-selection-[0-9a-f]{12}\.json")
 
 
+def attempt_paths(directory):
+    """A take folder's attempt records, ``attempt-NNN.json``, in attempt order: [(number, path)].
+
+    The one listing every reader of a passage's attempts uses: never the
+    ``attempt-NNN-generation.json`` sidecars (hosted voice designs) or other
+    files beside them, which a bare ``attempt-*.json`` glob also matches and
+    sorts first; nothing for a missing or symlinked folder.
+    """
+    directory = Path(directory)
+    if directory.is_symlink() or not directory.is_dir():
+        return []
+    found = []
+    for path in directory.glob("attempt-*.json"):
+        match = _ATTEMPT.fullmatch(path.name)
+        if match is not None:
+            found.append((int(match.group(1)), path))
+    return sorted(found)
+
+
+def attempt_records(directory, request_hash=None, *, strict=False):
+    """A take folder's attempt records in attempt order: [(number, path, record)].
+
+    Each record is read as a regular file and must be a JSON object; an
+    unreadable one is skipped, or raises with ``strict``. With
+    ``request_hash`` only records bound to that request (their
+    ``request_hash``) are listed.
+    """
+    records = []
+    for number, path in attempt_paths(directory):
+        try:
+            record = read_json(regular_file(path))
+        except (ValueError, OSError):
+            if strict:
+                raise
+            continue
+        if not isinstance(record, dict):
+            if strict:
+                raise ValueError(f"attempt {number} record must be an object")
+            continue
+        if request_hash is None or record.get("request_hash") == request_hash:
+            records.append((number, path, record))
+    return records
+
+
 def _clip_directory(clips_directory, request_hash):
     if not isinstance(request_hash, str) or _HEX.fullmatch(request_hash) is None:
         raise ValueError("clip directory missing/invalid")
@@ -47,17 +91,10 @@ def _accepted(directory):
 def _attempts(directory, request_hash):
     attempts = []
     seen = set()
-    for path in sorted(directory.glob("attempt-*.json")):
-        match = _ATTEMPT.fullmatch(path.name)
-        if match is None:
-            continue
-        number = int(match.group(1))
+    for number, path, record in attempt_records(directory, strict=True):
         if number < 1 or number in seen:
             raise ValueError(f"Invalid or duplicate attempt number in {path.name}")
         seen.add(number)
-        record = read_json(regular_file(path))
-        if not isinstance(record, dict):
-            raise ValueError(f"attempt {number} record must be an object")
         request = record.get("request")
         if (not isinstance(request, dict) or record.get("request_hash") != request_hash
                 or digest(request) != request_hash):
