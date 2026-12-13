@@ -20,6 +20,20 @@ INSTALL_HINT = ("The full-screen interface needs Textual, which this environment
                 'or pip install -e ".[tui]" for the analyzer). Using the line interface.')
 
 
+def matches(text, *haystack):
+    """Whether every word typed in a filter box appears in ``haystack`` (any case, any order).
+
+    The one filter rule of every full-screen list: choice dialogs, speaker
+    and accent pickers, the cast list and the run shell's log and errors.
+    An empty filter matches everything.
+    """
+    words = str(text or "").casefold().split()
+    if not words:
+        return True
+    found = " ".join(str(part or "") for part in haystack).casefold()
+    return all(word in found for word in words)
+
+
 def textual_available():
     try:
         return importlib.util.find_spec("textual") is not None
@@ -142,6 +156,39 @@ def quit_now(app, *, code=130, cleanup=(), grace=FORCED_EXIT_GRACE_SECONDS):
         app.call_from_thread(app.exit)
     except RuntimeError:  # Already on the screen's own thread.
         app.exit()
+
+
+def quit_when_idle(app, describe, *, cleanup=(), title="Quitting…", waiting="Quitting when this finishes:",
+                   consequence="Quit now ends at once: work in progress is lost, and everything already saved stays.",
+                   on_done=None, on_now=None, on_cancel=None):
+    """Quit ``app`` once nothing runs, the same way on every screen.
+
+    ``describe()`` gives the lines saying what still runs (cheap: it is read
+    every half second). With nothing running the app quits at once
+    (``on_done``, else ``app.exit``). Otherwise a ``tui_widgets.QuitWaitScreen``
+    shows it live and quits when it is done; Quit now (``Q``) runs ``on_now``,
+    else ``quit_now(app, cleanup=cleanup)``; Escape keeps working and says so
+    (``on_cancel`` replaces the notice). Asked again while it waits, nothing
+    more opens.
+    """
+    from .tui_widgets import QuitWaitScreen
+    done = on_done or app.exit
+    if any(isinstance(screen, QuitWaitScreen) for screen in app.screen_stack):
+        return  # Already quitting; its dialog offers Quit now.
+    if not list(describe()):
+        done()
+        return
+
+    def chosen(choice):
+        if choice == "done":
+            done()
+        elif choice == "now":
+            (on_now or (lambda: quit_now(app, cleanup=cleanup)))()
+        elif on_cancel is not None:
+            on_cancel()
+        else:
+            app.notify("Not quitting; the work in progress carries on.", severity="warning")
+    app.push_screen(QuitWaitScreen(describe, title=title, waiting=waiting, consequence=consequence), chosen)
 
 
 def end_forced_quit(app):

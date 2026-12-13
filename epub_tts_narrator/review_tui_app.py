@@ -518,24 +518,11 @@ class ReviewTuiApp(VimKeysMixin, CapturePrintMixin, App):
 
     def _quit_when_idle(self):
         """Quit; while a save or take switch runs, wait for it in a dialog that offers Quit now."""
-        from .tui_widgets import QuitWaitScreen
-        self.action_stop()
-        if not self._busy_work():
-            self.exit()
-            return
-        if any(isinstance(screen, QuitWaitScreen) for screen in self.screen_stack):
-            return
-
-        def chosen(choice):
-            if choice == "done":
-                self.exit()
-            elif choice == "now":
-                from .tui_support import quit_now
-                quit_now(self, cleanup=[self.playback.stop_now])
-        self.push_screen(QuitWaitScreen(
-            self._busy_work, waiting="Quitting when this finishes:",
-            consequence="Quit now ends at once: a save in progress may not finish, so its edits may need saving "
-                        "again; everything saved before stays."), chosen)
+        from .tui_support import quit_when_idle
+        self.playback.stop(quiet=True)
+        quit_when_idle(self, self._busy_work, cleanup=[self.playback.stop_now],
+                       consequence="Quit now ends at once: a save in progress may not finish, so its edits may need "
+                                   "saving again; everything saved before stays.")
 
     def action_quit_review(self):
         if not self.controller.unsaved_count() or self._busy_work():

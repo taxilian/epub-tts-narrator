@@ -1517,18 +1517,16 @@ class RunApp(VimKeysMixin, CapturePrintMixin, App):
 
     def _wait_to_quit(self):
         """Show what the stop still waits for, with Quit now, until the command has stopped."""
-        if not self.model.running:
-            self.exit()
-            return
+        from .tui_support import quit_when_idle
         graceful = self.interrupt_scope is not raise_interrupts
-        self.push_screen(QuitWaitScreen(
-            self._still_running, title="Stopping…",
+        quit_when_idle(
+            self, self._still_running, title="Stopping…", on_now=self._quit_now, on_cancel=self._keep_running,
             waiting=("Stopping at safe boundaries: takes in progress finish verification and are saved, then "
                      "this closes." if graceful else "Stopping the command, then this closes:"),
             consequence=("Quit now ends at once: takes in progress are lost; everything verified and saved stays "
                          "and is reused when you run the same command again." if graceful else
                          "Quit now ends at once: the step in progress is lost; what it already saved stays, and "
-                         "running the same command again resumes from there.")), self._quit_choice)
+                         "running the same command again resumes from there."))
 
     def _still_running(self):
         model = self.model
@@ -1551,15 +1549,11 @@ class RunApp(VimKeysMixin, CapturePrintMixin, App):
                                                                 ("other", "in other steps")) if counts[name]]
         return ["Takes in progress: " + ", ".join(active)] if active else ["Finishing the stop"]
 
-    def _quit_choice(self, choice):
-        if choice == "now":
-            self._quit_now()
-        elif choice == "done":
-            self.exit()
-        else:
-            self.exit_when_done = False
-            self.notify("Not quitting; the run still stops at safe boundaries. R resumes it once stopped.",
-                        severity="warning", timeout=8)
+    def _keep_running(self):
+        """Escape on the stopping dialog: the run still stops, but the shell stays open."""
+        self.exit_when_done = False
+        self.notify("Not quitting; the run still stops at safe boundaries. R resumes it once stopped.",
+                    severity="warning", timeout=8)
 
     def _quit_now(self):
         """End at once: a render's own immediate stop (it ends its child processes), else the process exit."""

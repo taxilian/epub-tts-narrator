@@ -36,6 +36,7 @@ from textual.widgets import Button, DataTable, Input, Label, OptionList, RichLog
 from textual.widgets.option_list import Option
 
 from .tui_jobs import CANCELLED, DONE, FAILED, QUEUED, RUNNING
+from .tui_support import matches
 
 
 BASE_CSS = """
@@ -500,9 +501,8 @@ class ChoiceScreen(Dialog):
             yield Static(Text(self.help_text or "Enter chooses · Escape cancels"), classes="dialog-help")
 
     def _options(self, text):
-        words = text.casefold().split()
         return [Option(Text(label), id=str(index)) for index, (_, label) in enumerate(self.options)
-                if all(word in label.casefold() for word in words)]
+                if matches(text, label)]
 
     def on_mount(self):
         self.query_one("#choice-filter" if self.filterable else "#choices").focus()
@@ -623,9 +623,7 @@ class MultiChoiceScreen(Dialog):
         return Text(("[x] " if value in self.marked else "[ ] ") + label)
 
     def _fill(self, text, keep=None):
-        words = text.casefold().split()
-        self._shown = [index for index, (_, label) in enumerate(self.options)
-                       if all(word in label.casefold() for word in words)]
+        self._shown = [index for index, (_, label) in enumerate(self.options) if matches(text, label)]
         choices = self.query_one("#choices", OptionList)
         choices.clear_options()
         choices.add_options([Option(self._label(*self.options[index]), id=str(index)) for index in self._shown])
@@ -843,7 +841,7 @@ class PromptBridge:
             answered.set()
 
         self.app.call_from_thread(self.app.push_screen, PromptScreen(text), done)
-        answered.wait()
+        self._wait(answered)
         if self.on_answer is not None:
             self.on_answer(result["value"] if result["value"] is not None else "(input ended)")
         return result["value"]
@@ -858,8 +856,15 @@ class PromptBridge:
             answered.set()
 
         self.app.call_from_thread(lambda: self.app.push_screen(make_screen(), done))
-        answered.wait()
+        self._wait(answered)
         return result["value"]
+
+    def _wait(self, answered):
+        """Wait for the answer; a screen that closed meanwhile answers nothing (end of input), so a
+        worker asking a question never keeps the process from ending."""
+        while not answered.wait(0.2):
+            if not getattr(self.app, "is_running", True):
+                return
 
 
 def _cell(value):

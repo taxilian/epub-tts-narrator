@@ -311,25 +311,16 @@ class PronounceApp(VimKeysMixin, App):
 
     def request_quit(self):
         """Quit as ``q`` does; while a step runs (an audition being made or checked), wait for it with Quit now."""
-        from epub_tts_narrator.tui_widgets import QuitWaitScreen
+        from epub_tts_narrator.tui_support import quit_when_idle
         self._interrupt()
         if self.waiting:
             self.answer("q")
             return
-        if any(isinstance(screen, QuitWaitScreen) for screen in self.screen_stack):
-            return
-        self.push_screen(QuitWaitScreen(
-            lambda: [] if self.waiting else [self.status_text or "Working on the next step"],
+        quit_when_idle(
+            self, lambda: [] if self.waiting else [self.status_text or "Working on the next step"],
+            on_done=lambda: self.answer("q"), cleanup=[self.stop_playback.set, self.playback.stop_now],
             waiting="Quitting when this step finishes (choices you made are saved):",
-            consequence="Quit now ends at once: the step in progress is lost; every choice already saved stays."),
-            self._quit_choice)
-
-    def _quit_choice(self, choice):
-        if choice == "done":
-            self.answer("q")
-        elif choice == "now":
-            from epub_tts_narrator.tui_support import quit_now
-            quit_now(self, cleanup=[self.stop_playback.set, self.playback.stop_now])
+            consequence="Quit now ends at once: the step in progress is lost; every choice already saved stays.")
 
     def on_unmount(self):
         # Closing the screen ends input, which the tool treats as quitting with its draft kept.

@@ -1297,7 +1297,6 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
         self._quit_cast()
 
     def _quit_cast(self):
-        from epub_tts_narrator.tui_widgets import QuitWaitScreen
         if not self._running_work():  # every lane: generations, saves and model requests
             if isinstance(self._accents, dict) and self._accents["controller"].busy():
                 # Its plan is not kept, so its model request is not waited for either.
@@ -1305,12 +1304,16 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
             else:
                 self.exit()
             return
+        from epub_tts_narrator.tui_support import quit_when_idle
         cancelled = self.controller.jobs.cancel_queued()
-        self.push_screen(QuitWaitScreen(
-            self._running_work, waiting="Casting closes when this finishes" + (
+        quit_when_idle(
+            self, self._running_work, on_now=self._quit_now,
+            waiting="Casting closes when this finishes" + (
                 f" ({len(cancelled)} queued job(s) were cancelled):" if cancelled else ":"),
             consequence="Quit now ends at once: the running job's work is lost (a voice being generated is not "
-                        "saved); everything already saved stays."), self._quit_choice)
+                        "saved); everything already saved stays.",
+            on_cancel=lambda: self.notify("Not quitting; the running job carries on. Cancelled jobs stay cancelled "
+                                          "(R retries one)."))
 
     def _running_work(self):
         now = time.monotonic()
@@ -1318,14 +1321,6 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
         # Warming playback copies is not waited for: an interrupted copy is made again when played.
         return [f"{job.label} — {int(job.elapsed(now))} s" for job in self.controller.jobs.jobs()
                 if job.state == "running" and job.lane != PLAYBACK_LANE]
-
-    def _quit_choice(self, choice):
-        if choice == "now":
-            self._quit_now()
-        elif choice == "done":
-            self.exit()
-        else:
-            self.notify("Not quitting; the running job carries on. Cancelled jobs stay cancelled (R retries one).")
 
     def _quit_now(self):
         from epub_tts_narrator.tui_support import quit_now

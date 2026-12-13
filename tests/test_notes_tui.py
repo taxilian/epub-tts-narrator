@@ -163,6 +163,42 @@ class NotesAppTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(self.texts(self.third), ["Earth characters get real accents."])
                 self.assertEqual(app.query_one("#notes", DataTable).row_count, 1)
 
+    async def test_quitting_while_m_asks_a_question_waits_offers_quit_now_and_never_hangs(self):
+        from epub_tts_narrator import notes_from_instructions
+        from epub_tts_narrator.notes_tui import NotesApp
+        from epub_tts_narrator.renderer import accent_assignment
+        from epub_tts_narrator.tui_widgets import PromptScreen, QuitWaitScreen
+        from unittest.mock import patch
+        from test_old_notes import GUIDANCE, SORTED_GUIDANCE
+        from test_series_notes_checks import Replies, settings
+        accent_assignment.save_guidance({"directory": self.second}, GUIDANCE)
+        app = NotesApp(self.third, config=settings(), client_factory=lambda provider: None)
+        exits = []
+        app.exit_process = exits.append
+        with patch.object(notes_from_instructions, "_requests", return_value=Replies(SORTED_GUIDANCE)):
+            async with app.run_test(size=(160, 40)) as pilot:
+                await pilot.press("m")
+                for _ in range(100):
+                    if isinstance(app.screen, PromptScreen):
+                        break
+                    await pilot.pause(0.02)
+                self.assertIsInstance(app.screen, PromptScreen)
+                await pilot.press("ctrl+q")  # m still waits for an answer: quitting waits too, and says why
+                await pilot.pause()
+                self.assertIsInstance(app.screen, QuitWaitScreen)
+                self.assertTrue(app.is_running)
+                await pilot.press("Q")  # Quit now
+                for _ in range(100):
+                    if not app.is_running:
+                        break
+                    await pilot.pause(0.02)
+            self.assertEqual(app.forced_exit, 130)
+        for _ in range(100):  # the question's worker ends once the screen is gone (no hang at exit)
+            if not app.moving:
+                break
+            await asyncio.sleep(0.02)
+        self.assertFalse(app.moving)
+
 
 if __name__ == "__main__":
     unittest.main()

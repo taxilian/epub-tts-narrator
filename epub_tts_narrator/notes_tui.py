@@ -14,7 +14,7 @@ from textual.widgets import DataTable, Footer, Header, Static
 
 from . import series_notes
 from .tui_widgets import (BASE_CSS, ChoiceScreen, ConfirmScreen, KeysScreen, MultiChoiceScreen, TextEditScreen,
-                          VimKeysMixin)
+                          VimKeysMixin, sync_table)
 
 _TOPIC_OPTIONS = [(topic, f"{topic}: {about}") for topic, about in series_notes.TOPICS.items()]
 _SCOPE_OPTIONS = [("series", "This book and later books"), ("book", "This book only")]
@@ -41,8 +41,11 @@ class NotesApp(VimKeysMixin, App):
         Binding("c", "check_again", "Check again", tooltip="Have the next analyze of this book and later ones check "
                                                            "every paragraph again under the notes now in effect"),
         Binding("question_mark", "keys", "Keys", tooltip="Show every key"),
-        Binding("q", "quit", "Quit", tooltip="Quit; every change is already saved"),
+        Binding("q", "quit_notes", "Quit", tooltip="Quit; every change is already saved (waits for m to finish)"),
+        # Textual's own Ctrl-Q would close at once and leave the m worker waiting on a question.
+        Binding("ctrl+q", "quit_notes", "Quit", show=False, priority=True),
     ]
+    forced_exit = None  # Quit now's exit code (tui_support.quit_now); ``run_notes`` ends the process
 
     def __init__(self, directory, *, config=None, client_factory=None):
         super().__init__()
@@ -86,15 +89,15 @@ class NotesApp(VimKeysMixin, App):
         table = self.query_one("#notes", DataTable)
         current = keep or self.highlighted_id()
         self.notes = series_notes.in_effect(self.directory, retired_here=True)
-        table.clear()
+        rows = []
         for note in self.notes:
-            source, scope, topics, text = series_notes.row(note, self.notes)
             style = "dim" if "retired" in note else ""
-            table.add_row(Text(source, style=style), Text(scope, style=style), Text(topics, style=style),
-                          Text(text, style=style), key=note["id"])
-        index = next((index for index, note in enumerate(self.notes) if note["id"] == current), 0)
-        if self.notes:
-            table.move_cursor(row=min(index, len(self.notes) - 1))
+            rows.append((note["id"], tuple(Text(cell, style=style) for cell in series_notes.row(note, self.notes))))
+        # Rows change in place, so the list stays where the person was looking.
+        sync_table(table, rows)
+        index = next((index for index, note in enumerate(self.notes) if note["id"] == current), None)
+        if index is not None and index != table.cursor_row:
+            table.move_cursor(row=index)
         self.show_detail()
 
     def highlighted(self):
@@ -326,16 +329,36 @@ class NotesApp(VimKeysMixin, App):
             move(items, self.config, self.client_factory, lambda message: None, input_fn=ask,
                  output=lambda line: bridge.output.write(line + "\n"))
         except ValueError as error:
-            self.call_from_thread(self.notify, str(error), severity="error", timeout=10)
+            self._from_worker(self.notify, str(error), severity="error", timeout=10)
+        except EOFError:
+            pass  # The question was cancelled, or the screen closed while it was asked.
         finally:
             self.moving = False
-            self.call_from_thread(self.reload)
+            self._from_worker(self.reload)
             if not self.declined:
-                self.call_from_thread(self._offer_check, after_change=True)
+                self._from_worker(self._offer_check, after_change=True)
+
+    def _from_worker(self, function, *args, **kwargs):
+        try:
+            self.call_from_thread(function, *args, **kwargs)
+        except RuntimeError:
+            pass  # The screen has closed.
+
+    def _busy(self):
+        return ["Sorting the notes saved before series notes (m)"] if self.moving else []
+
+    def action_quit_notes(self):
+        """Quit; while m sorts old notes, wait for it in a dialog that offers Quit now."""
+        from .tui_support import quit_when_idle
+        quit_when_idle(self, self._busy, consequence="Quit now ends at once: notes not yet sorted stay where they "
+                                                     "were (m sorts them later); every note already saved stays.")
 
     def action_keys(self):
         self.push_screen(KeysScreen(self.BINDINGS, title="Series notes keys"))
 
 
 def run_notes(directory, *, config=None, client_factory=None):
-    NotesApp(directory, config=config, client_factory=client_factory).run()
+    app = NotesApp(directory, config=config, client_factory=client_factory)
+    app.run()
+    from .tui_support import end_forced_quit
+    end_forced_quit(app)  # Quit now: end here, never waiting for m's model request
