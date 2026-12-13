@@ -18,7 +18,7 @@ import wave
 from epub_tts_narrator.analysis_directory import fresh_registry, publish_directory
 from epub_tts_narrator.cli import export_bundle, main
 from epub_tts_narrator.renderer.continuity_codes import history_digest
-from epub_tts_narrator.review_tui import CursesScreen, ReviewApp, run_review
+from epub_tts_narrator.review_tui import TAKE_NOTE, CursesScreen, ReviewApp, run_review
 from epub_tts_narrator.series import link_analysis
 from tests.test_contracts import valid_document
 
@@ -524,7 +524,7 @@ class ReviewAppTests(unittest.TestCase):
         app.handle_key("y")
 
         s2_hash = next(key for key, clip in fixture["clips"].items() if clip["segment_id"] == "s2")
-        self.assertEqual([call[1] for call in takes.list_calls], [s2_hash] * 3)
+        self.assertEqual({call[1] for call in takes.list_calls}, {s2_hash})
         self.assertEqual(len(takes.select_calls), 1)
         self.assertIn("--chapters-only 2", app.notice)
         self.assertFalse(fixture["checkpoint"].exists())
@@ -760,6 +760,28 @@ class ReviewAppTests(unittest.TestCase):
         self.assertEqual(app.view, "info")
         self.assertEqual(app.notice, "Playback finished")
 
+    def test_play_and_takes_find_a_take_in_use_the_take_list_does_not_mark(self):
+        # Given a passage whose take in use is a repaired copy: no listed attempt is marked accepted.
+        app, fixture, takes, playback = self.rendered_app()
+        request_hash = next(key for key, clip in fixture["clips"].items() if clip["segment_id"] == "s2")
+        for row in takes.rows_by_hash[request_hash]:
+            row["accepted"] = False
+        clip = fixture["clips"][request_hash]["directory"]
+        write_wave(clip / "passage-s2-repaired-take.wav")
+        accepted = json.loads((clip / "accepted.json").read_text(encoding="utf-8"))
+        accepted.update(attempt=7, audio_file="passage-s2-repaired-take.wav")
+        (clip / "accepted.json").write_text(json.dumps(accepted), encoding="utf-8")
+        self.open_second_passage(app)
+
+        # When the person plays the passage and opens its takes.
+        app.handle_key("p", screen=FakeScreen())
+        app.handle_key("t")
+
+        # Then the take in use plays, and the takes list shows it as the one used (as the full-screen takes do).
+        self.assertTrue(playback.calls[-1][1].endswith("passage-s2-repaired-take.wav"))
+        self.assertEqual([(row["attempt"], row["accepted"]) for row in app.takes_rows],
+                         [(1, False), (2, False), (7, True)])
+
     def test_greater_than_switches_playback_speed_in_the_passage_and_its_takes(self):
         from types import SimpleNamespace
         from epub_tts_narrator.renderer.playback_speed import PlaybackSpeed
@@ -811,7 +833,11 @@ class ReviewAppTests(unittest.TestCase):
 
         self.assertIn("It did not pass ordinary verification.", confirmation.text)
         self.assertEqual(len(takes.select_calls), 1)
-        self.assertEqual(takes.select_calls[0][2:], (1, ""))
+        self.assertEqual(takes.select_calls[0][2:], (1, TAKE_NOTE))
+        # Choosing a take also judges it good, as in the run shell and the full-screen review.
+        from epub_tts_narrator.renderer.take_feedback import verdicts
+        request_hash = takes.select_calls[0][1]
+        self.assertEqual(verdicts(fixture["work"], request_hash), {1: "good"})
         self.assertFalse(fixture["checkpoint"].exists())
         archived = list(fixture["checkpoint"].parent.glob("chapter-0001.json.superseded-*"))
         self.assertEqual(len(archived), 1)

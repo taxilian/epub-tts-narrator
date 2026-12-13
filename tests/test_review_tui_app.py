@@ -363,11 +363,32 @@ class ReviewTuiAppTests(unittest.IsolatedAsyncioTestCase):
             await pilot.press("enter")
             await self.wait_for(pilot, lambda: self.takes.select_calls)
             await self.wait_for(pilot, lambda: "Accepted take 1" in self.logged())
-        self.assertEqual(self.takes.select_calls[0][2:], (1, ""))
+        from epub_tts_narrator.review_tui import TAKE_NOTE
+        self.assertEqual(self.takes.select_calls[0][2:], (1, TAKE_NOTE))
         self.assertFalse(self.fixture["checkpoint"].exists())
         self.assertIn("--chapters-only 1", self.logged())
         feedback = json.loads((self.fixture["work"] / "take-feedback.json").read_text())
         self.assertEqual([entry["verdict"] for entry in feedback["takes"].values()], ["good"])
+
+    async def test_using_a_take_and_teaching_the_recognizer_reaches_the_shared_take_review(self):
+        from epub_tts_narrator.renderer.take_review import TakeReview
+        from epub_tts_narrator.run_shell_screens import TakesScreen
+        app = self.make(rendered=True)
+        calls = []
+        original = TakeReview.accept
+
+        def accept(review, attempt, *, learn=False):
+            calls.append((attempt, learn))
+            return original(review, attempt, learn=learn)
+        with patch.object(TakeReview, "accept", accept):
+            async with app.run_test(size=(150, 45)) as pilot:
+                await self.open_mara(pilot)
+                await pilot.press("t")
+                self.assertIsInstance(app.screen, TakesScreen)
+                # The dialog's "Use it, and teach the recognizer…" answer.
+                app.screen.dismiss({"attempt": 1, "learn": True})
+                await self.wait_for(pilot, lambda: "Accepted take 1" in self.logged())
+        self.assertEqual(calls, [(1, True)])
 
     async def test_keys_dialog_lists_every_key(self):
         from epub_tts_narrator.tui_widgets import KeysScreen

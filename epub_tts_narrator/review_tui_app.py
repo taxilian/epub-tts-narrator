@@ -849,18 +849,15 @@ class ReviewTuiApp(VimKeysMixin, CapturePrintMixin, App):
 
         def chosen(choice):
             if choice is not None:
-                self.run_worker(lambda: self._use_take(chapter, clip, review, choice["attempt"]),
+                self.run_worker(lambda: self._use_take(chapter, clip, review, choice),
                                 thread=True, group="takes")
         self.push_screen(TakesScreen(f"Takes — chapter {number}{part}", review, controller.player,
                                      on_retired=retired), chosen)
 
-    def _use_take(self, chapter, clip, review, attempt):
-        ok = self.controller.accept_take(chapter, clip, attempt)
-        if ok:
-            try:
-                review.mark(attempt, "good")  # Choosing a take also judges it good.
-            except (ValueError, OSError):
-                pass
+    def _use_take(self, chapter, clip, review, choice):
+        # As in the run shell: the take is judged good, and the recognizer learns when the person asked.
+        ok = self.controller.use_take(chapter, clip, choice["attempt"], learn=choice.get("learn", False),
+                                      review=review)
         self.call_from_thread(self.refresh_all, ok)
 
 

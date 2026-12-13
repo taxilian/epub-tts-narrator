@@ -148,7 +148,8 @@ class TakeReview:
                 "audio_path": str(row["audio_path"]), "learnable": self._learnable(report) is not None,
                 "verdict": marks.get(row["attempt"]), "finished_from": _finished_from(record),
                 "stopped": report.get("generation_stopped"), "misread": _misread(record),
-                "tone": _tone(report),
+                "tone": _tone(report), "echo": bool(row.get("echo")),
+                "text_confirmation_method": row.get("text_confirmation_method"),
             })
         if used is not None and not any(row["accepted"] for row in rows):
             # The used take is not one of the listed attempts' audio (a repaired or
@@ -165,6 +166,7 @@ class TakeReview:
                     "transcript": report.get("transcript") or "", "expected_text": report.get("expected_text") or "",
                     "audio_path": str(self.directory / used["audio_file"]), "learnable": False,
                     "verdict": marks.get(used.get("attempt")), "finished_from": _finished_from(used),
+                    "echo": False, "text_confirmation_method": report.get("text_confirmation_method"),
                 })
                 rows.sort(key=lambda row: row["attempt"] if type(row["attempt"]) is int else 0)
         return rows

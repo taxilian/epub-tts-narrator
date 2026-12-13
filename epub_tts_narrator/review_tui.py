@@ -57,6 +57,10 @@ def _audio_player(command):
 VIM_KEYS = {"\x04": "NPAGE", "\x15": "PPAGE", "g": "HOME", "G": "END"}
 
 
+# The audit note of a take a person chose in review-ui (``take_selection``'s manual selection).
+TAKE_NOTE = "Accepted by a person listening in review-ui"
+
+
 class ReviewApp:
     """Curses-independent review state machine with receipt-bound saves."""
 
@@ -1040,6 +1044,7 @@ class ReviewApp:
             self.notice = "This passage has multiple rendered chunks; choose a chunk and take to play."
             return None
         try:
+            # The shared take review's list: a repaired, copied or finished take in use counts too.
             rows = self._clip_takes(chapter, clips[0])
         except (ValueError, OSError) as exc:
             self.notice = "Could not list takes: " + _flat(exc)
@@ -1105,20 +1110,24 @@ class ReviewApp:
             self.view = "info"
 
     def take_review(self, chapter, clip):
-        """The shared take review (``renderer/take_review``) of one rendered chunk: listen, mark."""
+        """The shared take review (``renderer/take_review``) of one rendered chunk: list, listen, use, mark."""
         from .renderer.take_review import TakeReview
         return TakeReview(chapter["work_directory"], {"casting": {}}, None, clip["request_hash"],
-                          list_takes=self._take_lister(), select_take=self._take_selector())
+                          list_takes=self._take_lister(), select_take=self._take_selector(), note=TAKE_NOTE)
 
-    def accept_take(self, chapter, clip, attempt):
-        """Use one take for a chunk; supersede the chapter checkpoint so a rerender rebuilds it."""
-        clips = chapter["work_directory"] / "clips"
+    def use_take(self, chapter, clip, attempt, *, learn=False, review=None):
+        """Use one take for a chunk, as the run shell does (``TakeReview.accept``: judged good, and with
+        ``learn`` its heard words taught to the recognizer); supersede the chapter checkpoint so a rerender
+        rebuilds it."""
+        review = review if review is not None else self.take_review(chapter, clip)
         try:
-            self._take_selector()(clips, clip["request_hash"], attempt, note="")
-        except ValueError as exc:
+            outcome = review.accept(attempt, learn=learn)
+        except (ValueError, OSError) as exc:
             self.notice = _flat(exc)
             return False
-        self.notice = f"Accepted take {attempt}. " + self.rerender_notice(chapter, attempt)
+        learned = "; ".join(f"{expected} → {heard}" for expected, heard in outcome.get("learned") or [])
+        self.notice = (f"Accepted take {attempt}" + (f"; the recognizer learned: {_flat(learned)}" if learned else "")
+                       + ". " + self.rerender_notice(chapter, attempt))
         return True
 
     def rerender_notice(self, chapter, token):
@@ -1195,8 +1204,8 @@ class ReviewApp:
         return self._select_take
 
     def _clip_takes(self, chapter: ChapterIndex, clip: ClipRef):
-        clips = chapter["work_directory"] / "clips"
-        return self._take_lister()(clips, clip["request_hash"])
+        """Every take of one chunk, as the shared take review lists them (the take in use marked)."""
+        return self.take_review(chapter, clip).takes()
 
     def _open_takes(self):
         self.takes_segment_id = self.info_segment_id
@@ -1288,7 +1297,7 @@ class ReviewApp:
         attempt = self.confirm_take_attempt
         clip = self.takes_clips[self.takes_chunk_index]
         self.view = "takes"
-        if self.accept_take(self.takes_chapter, clip, attempt):
+        if self.use_take(self.takes_chapter, clip, attempt):
             notice = self.notice
             self._load_takes()
             self.notice = notice
