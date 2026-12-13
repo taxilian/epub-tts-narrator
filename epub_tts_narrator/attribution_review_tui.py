@@ -22,7 +22,7 @@ from textual.widgets.option_list import Option
 
 from .review_tui_model import role_styles
 from .speaker_tui import NewVoiceScreen, SpeakerScreen, paragraph_text, speaker_names, speaker_styles
-from .tui_widgets import BASE_CSS, ConfirmScreen, Dialog, TextEditScreen
+from .tui_widgets import BASE_CSS, ConfirmScreen, Dialog, direction_editor
 
 
 MARKS = {"undecided": ("·", "dim"), "accept": ("✓", "green"), "leave": ("✗", "red"),
@@ -248,13 +248,8 @@ class FindingsScreen(Dialog):
             if text is not None:
                 self._attempt(lambda: self.review.set_direction(index, text))
 
-        def validate(text):
-            if len(text) > 240:
-                raise ValueError(f"Delivery direction exceeds 240 characters (received {len(text)})")
-        self.app.push_screen(TextEditScreen("How is this line spoken?", self.review.staged(index)["delivery"]["direction"],
-                                            single_line=True, validate=validate,
-                                            help_text="Enter saves · an empty direction clears it · Escape cancels"),
-                             chosen)
+        self.app.push_screen(direction_editor(self.review.staged(index)["delivery"]["direction"],
+                                              where=f"Finding {index + 1}", note="saved with the review (W)"), chosen)
 
     def action_scroll_story(self, direction):
         story = self.query_one("#review-story", VerticalScroll)

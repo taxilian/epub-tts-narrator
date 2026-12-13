@@ -78,17 +78,27 @@ def edit_speaker(segment, role_ids, roles_by_id, labels, candidates=None):
     return result
 
 
+# The longest delivery direction a person may type, on every screen and line prompt that edits one.
+DIRECTION_LIMIT = 240
+
+
+def check_direction(direction):
+    """The trimmed direction, or ``ValueError`` naming the limit (``DIRECTION_LIMIT``)."""
+    if not isinstance(direction, str):
+        raise ValueError("Delivery direction must be a string")
+    value = direction.strip()
+    if len(value) > DIRECTION_LIMIT:
+        raise ValueError(f"A delivery direction is at most {DIRECTION_LIMIT} characters (this one has {len(value)})")
+    return value
+
+
 def edit_direction(segment, direction):
     """Return a segment with bounded, whitespace-trimmed delivery direction.
 
     The direction is marked as typed by a person (``delivery.basis = "user"``),
     so direction refreshes keep it (``direction_policy.typed``).
     """
-    if not isinstance(direction, str):
-        raise ValueError("Delivery direction must be a string")
-    value = direction.strip()
-    if len(value) > 240:
-        raise ValueError(f"Delivery direction exceeds 240 characters (received {len(value)})")
+    value = check_direction(direction)
     result = deepcopy(segment)
     result["delivery"]["direction"] = value
     result["delivery"]["basis"] = "user"

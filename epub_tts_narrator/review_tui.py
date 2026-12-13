@@ -20,6 +20,7 @@ import sys
 from typing import Any
 
 from .analysis_directory import _completed_directory
+from .attribution_edits import DIRECTION_LIMIT
 from .analysis_revision import read_for_revision, related_directories, revise_directories
 from . import chapter_ignores, line_ignores
 from .renderer import playback_speed
@@ -887,7 +888,7 @@ class ReviewApp:
         return self._segment(self.info_segment_id)["delivery"]["direction"]
 
     def set_direction(self, text):
-        """Replace the focused passage's delivery direction (at most 240 characters)."""
+        """Replace the focused passage's delivery direction (at most ``DIRECTION_LIMIT`` characters)."""
         try:
             edited = edit_direction(self._segment(self.info_segment_id), text)
         except ValueError as exc:
@@ -1994,7 +1995,7 @@ class ReviewApp:
     def _draw_direction(self, screen):
         self._header(screen, "Edit delivery direction")
         screen.write(3, 0, self.direction_buffer, None)
-        screen.write(4, 0, f"{len(self.direction_buffer)}/240 characters", None)
+        screen.write(4, 0, f"{len(self.direction_buffer)}/{DIRECTION_LIMIT} characters", None)
         self._footer(screen, "Printable text  Backspace delete  Enter apply  Esc cancel")
 
     def draw(self, screen):

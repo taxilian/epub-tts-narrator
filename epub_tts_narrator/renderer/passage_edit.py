@@ -20,15 +20,12 @@ import hashlib
 from pathlib import Path
 
 
-DIRECTION_LIMIT = 240
+from ..attribution_edits import DIRECTION_LIMIT, check_direction as _check
 
 
 def check_direction(text):
-    """The trimmed direction, or ``ValueError`` naming the limit."""
-    value = str(text or "").strip()
-    if len(value) > DIRECTION_LIMIT:
-        raise ValueError(f"A direction is at most {DIRECTION_LIMIT} characters (this one has {len(value)})")
-    return value
+    """The trimmed direction, or ``ValueError`` naming the limit (``attribution_edits.check_direction``)."""
+    return _check(str(text or ""))
 
 
 def save_direction(book, segment_ids, direction, *, progress=None):

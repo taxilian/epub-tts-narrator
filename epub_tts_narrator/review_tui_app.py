@@ -22,11 +22,12 @@ from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.widgets import DataTable, Footer, Header, Static
 
+from .attribution_edits import DIRECTION_LIMIT
 from .review_tui import _KIND_BADGES, _flat
 from .review_tui_model import role_styles
 from .tui_widgets import (
     BASE_CSS, CapturePrintMixin, ChoiceScreen, VimKeysMixin, ConfirmScreen, DetailScreen, KeysScreen, MessageLog,
-    MultiChoiceScreen, Playback,
+    MultiChoiceScreen, Playback, direction_editor,
     TextEditScreen, highlighted_key, sync_table,
 )
 
@@ -65,7 +66,7 @@ class ReviewTuiApp(VimKeysMixin, CapturePrintMixin, App):
         Binding("question_mark", "keys", "Keys", tooltip="Show every key"),
         Binding("S,ctrl+s", "save", "Save", tooltip="Publish the edits (backups kept; series books rebound)"),
         Binding("e,f2", "speaker", "Speaker", tooltip="Reassign the passage to existing cast members"),
-        Binding("d,f3", "direction", "Direction", tooltip="Edit the delivery direction (at most 240 characters)"),
+        Binding("d,f3", "direction", "Direction", tooltip=f"Edit the delivery direction (at most {DIRECTION_LIMIT} characters)"),
         Binding("x,f5", "text", "Text",
                 tooltip="Correct the words read aloud for the passage (a typo); empty restores the book's words"),
         Binding("r,f4", "review", "Review flag", tooltip="Turn the passage's review flag on or off"),
@@ -377,18 +378,11 @@ class ReviewTuiApp(VimKeysMixin, CapturePrintMixin, App):
         if self._passage() is None:
             return
 
-        def check(text):
-            from .attribution_edits import edit_direction
-            edit_direction(self.controller._segment(self.controller.info_segment_id), text)
-
         def chosen(text):
             if text is not None:
                 ok = self.controller.set_direction(text)
                 self.refresh_all(ok)
-        self.push_screen(TextEditScreen("Delivery direction", self.controller.direction(), validate=check,
-                                        single_line=True,
-                                        help_text="At most 240 characters; empty means none · Enter saves · "
-                                                  "Escape cancels"), chosen)
+        self.push_screen(direction_editor(self.controller.direction(), note="saved with the other edits (S)"), chosen)
 
     def action_text(self):
         if self._passage() is None:

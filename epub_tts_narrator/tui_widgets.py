@@ -461,6 +461,22 @@ class TextEditScreen(Dialog):
         self.dismiss(None)
 
 
+def direction_editor(value, *, where="", note=""):
+    """The one dialog for typing a passage's delivery direction (review-ui, verify-attribution, the run shell).
+
+    Checked as it is saved (``attribution_edits.check_direction``): a
+    direction over the limit keeps the dialog open with the reason. Returns
+    the typed text through ``dismiss`` (``None`` when cancelled); ``where``
+    names the passage, ``note`` adds what the screen saves it to.
+    """
+    from .attribution_edits import DIRECTION_LIMIT, check_direction
+    return TextEditScreen(
+        (where + " — " if where else "") + "How is this passage spoken?", value, single_line=True,
+        validate=check_direction,
+        help_text=(f"How it is performed, for example 'quietly, tired' · at most {DIRECTION_LIMIT} characters; "
+                   "empty clears it · Enter saves · Escape cancels" + (" · " + note if note else "")))
+
+
 class ChoiceScreen(Dialog):
     """Choose one of ``options`` (``[(value, label)]``); type to filter, Escape cancels."""
 

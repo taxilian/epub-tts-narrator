@@ -77,7 +77,8 @@ def _manual_edit(document, proposal):
     while True:
         current = staged["delivery"]["direction"] or "(none)"
         print(f"Proposed delivery direction: {current}")
-        answer = _readline("New direction (240 characters max), Enter to keep, '-' to clear, or /cancel: ")
+        from .attribution_edits import DIRECTION_LIMIT
+        answer = _readline(f"New direction ({DIRECTION_LIMIT} characters max), Enter to keep, '-' to clear, or /cancel: ")
         command = answer.strip().casefold()
         if command == "/cancel":
             return None

@@ -1054,7 +1054,7 @@ class RunApp(VimKeysMixin, CapturePrintMixin, App):
         self.call_from_thread(self._retry, item, fresh=True)
 
     def _edit_direction(self, item, passage):
-        from .renderer.passage_edit import check_direction
+        from .tui_widgets import direction_editor
         review = item["repair"]
 
         def saved(text):
@@ -1063,12 +1063,9 @@ class RunApp(VimKeysMixin, CapturePrintMixin, App):
             self.run_worker(lambda: self._save_direction(item, review, passage, text), thread=True,
                             group="edit-direction")
         current = passage["directions"][0] if passage["directions"] else ""
-        self.push_screen(TextEditScreen(
-            f"Chapter {item['scope'].get('chapter')}: direction for this passage", current, single_line=True,
-            help_text="How the line is performed, for example 'quietly, tired'. At most 240 characters. "
-                      "Enter or Ctrl+S saves to the book · Escape cancels. The words themselves are the book's "
-                      "and cannot be changed here; for a word said wrong, use pronounce.",
-            validate=check_direction), saved)
+        self.push_screen(direction_editor(
+            current, where=f"Chapter {item['scope'].get('chapter')}",
+            note="saved to the book at once · the words are the book's; for a word said wrong, use pronounce"), saved)
 
     def _save_direction(self, item, review, passage, text):
         from .renderer.passage_edit import save_direction
