@@ -52,6 +52,13 @@ def segment_speakers(segment):
     return []
 
 
+def segment_role_ids(segment):
+    """The role IDs that speak ``segment``, in its order: every simultaneous speaker, its one role, or none."""
+    if segment.get("simultaneous_speakers"):
+        return [speaker["role_id"] for speaker in segment["simultaneous_speakers"]]
+    return [segment["role_id"]] if segment.get("role_id") else []
+
+
 def segments_by_character(document, *, kinds=SPOKEN_KINDS, simultaneous=True, role_kinds=None):
     """``{character_id: [segment]}``, in book order: the lines each character speaks.
 

@@ -6,13 +6,11 @@ from copy import deepcopy
 import hashlib
 
 from .speaker_decisions import _role_labels
+from .character_merge import segment_role_ids
 
 
 def _role_ids(segment):
-    if segment.get("simultaneous_speakers"):
-        return tuple(speaker["role_id"] for speaker in segment["simultaneous_speakers"])
-    role_id = segment.get("role_id")
-    return (role_id,) if role_id else ()
+    return tuple(segment_role_ids(segment))
 
 
 def risk_blocks(document):

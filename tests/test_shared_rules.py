@@ -203,5 +203,26 @@ class BatchTests(unittest.TestCase):
         self.assertLess(room, 30000)
 
 
+class StoredDigestTests(unittest.TestCase):
+    """Shared digest helpers keep every stored value, so saved books are not checked again."""
+
+    def test_each_record_keeps_its_stored_format(self):
+        import hashlib
+        from epub_tts_narrator import attribution_recheck, narration_spans, series_notes, split_check
+        from epub_tts_narrator.attribution_verification import _role_ids as verification_ids
+        text = "Mara spoke. “Wait.”"
+        full = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        self.assertEqual(split_check.text_hash(text), full)
+        self.assertEqual(narration_spans.text_hash(text), full[:16])
+        self.assertEqual(attribution_recheck.notes_digest("  notes "), hashlib.sha256(b"notes").hexdigest())
+        self.assertEqual(series_notes.digest("  notes "), attribution_recheck.notes_digest("notes"))
+        self.assertIsNone(attribution_recheck.notes_digest("  "))
+        together = {"simultaneous_speakers": [{"role_id": "b", "voice_id": "v"}, {"role_id": "a", "voice_id": "w"}]}
+        self.assertEqual(attribution_recheck._role_ids(together), ["a", "b"])
+        self.assertEqual(attribution_recheck._role_ids({"role_id": None}), [None])
+        self.assertEqual(verification_ids(together), ("b", "a"))
+        self.assertEqual(verification_ids({"role_id": None}), ())
+
+
 if __name__ == "__main__":
     unittest.main()

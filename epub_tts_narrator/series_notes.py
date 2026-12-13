@@ -517,9 +517,8 @@ def step_notes(directory, step, *, run=(), books=None):
 
 
 def digest(text):
-    import hashlib
-    text = (text or "").strip()
-    return hashlib.sha256(text.encode("utf-8")).hexdigest() if text else None
+    from .digests import notes_digest
+    return notes_digest(text)
 
 
 def _checks_path(identity):

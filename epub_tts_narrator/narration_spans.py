@@ -30,9 +30,9 @@ Stdlib only; answers go through the book's request cache.
 
 from __future__ import annotations
 
-import hashlib
 import re
 
+from .digests import text_digest
 from .names import name_pattern, names_of
 
 WINDOW_CHARS = 40000
@@ -49,7 +49,8 @@ _OWN_NAME = re.compile(r"\b(?:my name(?:'s| is| was)|I'm|I am|I was|call(?:ed)? 
 
 
 def text_hash(text):
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+    """A paragraph's text as ``provenance.narrator_review`` records it checked: ``text_digest``'s first 16."""
+    return text_digest(text)[:16]
 
 
 def names(character):

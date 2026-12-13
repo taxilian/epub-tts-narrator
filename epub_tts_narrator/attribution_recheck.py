@@ -38,14 +38,16 @@ import sys
 from .analysis_progress import analysis_cache_directory
 from .analysis_revision import publish, read_for_revision, reserve_revision_scope
 from .attribution_review_prompts import REVIEW_VERSION
+from .character_merge import segment_role_ids
 from .pipeline import CachedRequests
 
 VERSION = f"1:{REVIEW_VERSION}"
 
 
 def _role_ids(segment):
-    members = [member["role_id"] for member in segment.get("simultaneous_speakers", [])]
-    return sorted(members) if members else [segment.get("role_id")]
+    # Stored in provenance.attribution_checks block states: values must not change.
+    ids = segment_role_ids(segment)
+    return sorted(ids) if ids else [segment.get("role_id")]
 
 
 def block_states(document):
@@ -96,10 +98,7 @@ def near_new_characters(document):
     return found
 
 
-def notes_digest(notes):
-    """The digest a check under ``notes`` is recorded with (None without notes)."""
-    notes = (notes or "").strip()
-    return hashlib.sha256(notes.encode("utf-8")).hexdigest() if notes else None
+from .digests import notes_digest  # noqa: E402  (the digest a check under notes is recorded with)
 
 
 def unchecked_blocks(document, *, notes=None, reconsider_choices=False, everything=False):

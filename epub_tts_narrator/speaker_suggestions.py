@@ -11,6 +11,7 @@ import re
 
 from .jev import JevError
 from .jev_prompts import _questions
+from .character_merge import segment_role_ids
 from .names import names_in
 from .narration_identity import author_narrator_name
 
@@ -26,9 +27,7 @@ _SPEECH_VERBS = r"(?:said|asked|replied|called|shouted|whispered|answered|murmur
 
 
 def _role_ids(segment):
-    together = segment.get("simultaneous_speakers")
-    return ([row.get("role_id") for row in together if isinstance(row, dict)]
-            if isinstance(together, list) and together else [segment.get("role_id")])
+    return segment_role_ids(segment) or [segment.get("role_id")]
 
 
 def _overlaps(item, segment):

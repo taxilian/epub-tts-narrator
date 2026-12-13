@@ -27,6 +27,8 @@ import hashlib
 import sys
 from pathlib import Path
 
+from .digests import text_digest
+
 KINDS = ("condition", "age")
 MAX_INSTRUCTION = 120
 MAX_WHEN = 160
@@ -34,8 +36,7 @@ MAX_EVIDENCE = 4
 WORKERS = 5
 
 
-def _digest(value):
-    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+_digest = text_digest   # stored in provenance.voice_change_checks: values must not change
 
 
 def _short(value, limit):

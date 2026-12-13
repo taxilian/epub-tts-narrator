@@ -23,16 +23,14 @@ for the same text, whatever the second read decided.
 
 from __future__ import annotations
 
-import hashlib
-
+from .digests import text_digest
 from .direction_policy import typed
 from .quote_spans import dialogue_style, quote_spans, spans_by_block
 
 VERSION = 2  # 2: italic speech is compared too
 
 
-def text_hash(text):
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+text_hash = text_digest   # stored in provenance.split_rereads (full digest)
 
 
 def _has_words(text, start, end, ranges, *, covered):
