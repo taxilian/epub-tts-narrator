@@ -512,6 +512,15 @@ class PronunciationReviewSession:
             raise ValueError("No spoken excerpt with an existing saved voice contains this word; cast its character first")
         return candidates[0]
 
+    def _line_cue(self, voice_id):
+        """What opens every rendered line of this voice (``workflow.line_cues``), so a preview is conditioned as the render is.
+
+        The voice's accent cue and, for a changed voice, its change; never its
+        longer speech traits, which a render does not send either.
+        """
+        from .workflow import line_cues
+        return line_cues(self.bundle, self.settings, store=self._store).get(voice_id, "")
+
     def audition(self, word, pronunciation=None, *, cached_only=False):
         """Return a resumable excerpt preview; never create or modify a voice.
 
@@ -523,7 +532,6 @@ class PronunciationReviewSession:
         production mapping guards are unchanged.
         """
         from ..pronunciations import validate_pronunciation, validate_word
-        from ..speech_traits import speech_traits
         from .speech_identity import voice_conditioning_identity
         validate_word(word)
         if pronunciation is not None:
@@ -551,10 +559,7 @@ class PronunciationReviewSession:
                 text, record, spoken_start, spoken_end = plan
             else:
                 text = sample["text"][sample["start"]:sample["end"]]
-            profile = next(item for item in self.bundle["cast"]["voices"] if item["id"] == sample["voice_id"])
-            from .speech_traits import speech_trait_overrides
-            overrides = speech_trait_overrides(self.bundle, self.settings)
-            traits = overrides[sample["voice_id"]] if sample["voice_id"] in overrides else speech_traits(profile)
+            traits = self._line_cue(sample["voice_id"])
             if record is None:
                 from ..spoken_text import effective_delivery
                 direction = "; ".join(part for part in (traits, effective_delivery(sample["row"])) if part)
@@ -644,11 +649,7 @@ class PronunciationReviewSession:
         record = validate_performance({"version": PERFORMANCE_VERSION, "text_sha256": text_sha256(word),
                                        "controls": controls}, word)
         options = {"performance": record} if controls else {"direction": ""}
-        from ..speech_traits import speech_traits
-        from .speech_traits import speech_trait_overrides
-        overrides = speech_trait_overrides(self.bundle, self.settings)
-        profile = next(item for item in self.bundle["cast"]["voices"] if item["id"] == sample["voice_id"])
-        traits = overrides[sample["voice_id"]] if sample["voice_id"] in overrides else speech_traits(profile)
+        traits = self._line_cue(sample["voice_id"])
         if traits:
             options["traits" if controls else "direction"] = traits
         request = {"version": 1, "engine_sha256": digest(engine.identity), "voice": voice_conditioning_identity(voice),
@@ -693,11 +694,7 @@ class PronunciationReviewSession:
         record = validate_performance({"version": PERFORMANCE_VERSION, "text_sha256": text_sha256(text),
                                        "controls": deepcopy(list(controls))}, text)
         options = {"performance": record} if controls else {"direction": ""}
-        from ..speech_traits import speech_traits
-        from .speech_traits import speech_trait_overrides
-        overrides = speech_trait_overrides(self.bundle, self.settings)
-        profile = next(item for item in self.bundle["cast"]["voices"] if item["id"] == sample["voice_id"])
-        traits = overrides[sample["voice_id"]] if sample["voice_id"] in overrides else speech_traits(profile)
+        traits = self._line_cue(sample["voice_id"])
         if traits:
             options["traits" if controls else "direction"] = traits
         request = {"version": 1, "engine_sha256": digest(engine.identity), "voice": voice_conditioning_identity(voice),

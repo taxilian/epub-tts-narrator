@@ -168,8 +168,10 @@ class PronunciationReviewTests(unittest.TestCase):
                 self.assertEqual(self.session._drafts(), {})
         self.factory.assert_not_called()
 
-    def test_manual_traits_reach_excerpt_and_isolated_previews_and_their_cache_requests(self):
+    def test_previews_open_with_the_cue_a_render_sends_never_the_longer_speech_traits(self):
+        # Given a voice whose person-set speech traits name an accent beside other habits.
         from epub_tts_narrator.renderer.speech_traits import save_speech_traits
+        from epub_tts_narrator.renderer.workflow import line_cues
         sample = self.session._sample("Mara")
         traits = "Light Japanese-influenced English; deliberate articulation"
         for pronunciation in (None, {"alphabet": "cmu_arpabet", "value": "M AA1 R AH0"}):
@@ -182,7 +184,13 @@ class PronunciationReviewTests(unittest.TestCase):
                         save_speech_traits(self.bundle, self.resolved, sample["voice_id"], traits)
                         method("Mara", pronunciation)
                         options, request = preview.call_args.args[3:5]
-                    self.assertIn(traits, options.get("traits", "") + options.get("direction", ""))
+                    # Then the preview opens with exactly what every rendered line of the voice opens with:
+                    # its accent cue, not the traits' other habits, which a render never sends.
+                    cue = line_cues(self.bundle, self.resolved)[sample["voice_id"]]
+                    self.assertEqual(cue, "Light Japanese-influenced English accent")
+                    sent = options.get("traits", "") + options.get("direction", "")
+                    self.assertTrue(sent.startswith(cue))
+                    self.assertNotIn("deliberate articulation", sent)
                     self.assertNotEqual(before, request)
                     self.assertEqual(before["voice"], request["voice"])
 
