@@ -14,7 +14,7 @@ from epub_tts_narrator.provider import ProviderError
 
 from .bundle import load_bundle, make_plan
 from .config import load_config, select_voice_designer
-from .book_context import resolve_book_config, voice_store
+from .book_context import earlier_stores, resolve_book_config, voice_store
 from .diagnostics import configured_secrets, format_fatal
 from .runpod_api import RunpodAmbiguousOutcome
 
@@ -877,7 +877,7 @@ def _main(argv=None, *, in_shell=False):
                 "series_id": config["voices"]["series_id"],
                 "voice_directory": config["voices"]["directory"],
                 "voice_search_directories": [config["voices"]["directory"],
-                                             *[str(Path(path) / "voices") for path in config["_voice_parents"]]],
+                                             *map(str, earlier_stores(config, "voices"))],
                 "work_directory": config["render"]["work_dir"],
                 "output_directory": config["render"]["output_dir"],
                 "renderers": [{key: worker[key] for key in ("name", "type", "concurrency")}

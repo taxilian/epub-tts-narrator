@@ -302,7 +302,8 @@ class ReadingExamples:
             earlier = continuation_directories(book)
         except (ValueError, OSError, KeyError, TypeError):
             return []
-        return [work for work in (Path(directory) / "render-work" for directory in earlier)
+        from .book_context import book_store
+        return [work for work in (book_store(directory, "work_dir") for directory in earlier)
                 if (work / "clips").is_dir() and not (work / "clips").is_symlink()]
 
     def _rows(self):

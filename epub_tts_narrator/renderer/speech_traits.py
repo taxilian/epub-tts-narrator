@@ -116,13 +116,13 @@ def earlier_books(bundle, config, *, store=None):
 
     That book (the nearest one with its own recording) owns the voice's accent.
     """
-    from .book_context import resolve_book_config, voice_store
+    from .book_context import book_store, resolve_book_config, voice_store
     from .book_voice_settings import _parent_context
     config = resolve_book_config(bundle, config)
     if not config.get("_voice_parents"):
         return {}
     store = store if store is not None else voice_store(bundle, config)
-    books = {(Path(directory) / "voices").resolve(): str(directory) for directory in config["_voice_parents"]}
+    books = {book_store(directory, "voices").resolve(): str(directory) for directory in config["_voice_parents"]}
     found, contexts = {}, {}
     for voice in bundle["cast"]["voices"]:
         canonical = store.canonical_id(voice["id"])

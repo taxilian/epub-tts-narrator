@@ -815,10 +815,11 @@ def casting_command(args, bundle, config):
     if enabled and action in {"interactive", "play", "normalize-samples"}:
         from .loudness import SampleNormalizer
         render = config.get("render", {})
-        work = render.get("work_dir") or Path(bundle["directory"]) / "render-work"
+        from .book_context import book_store, earlier_stores
+        work = render.get("work_dir") or book_store(bundle["directory"], "work_dir")
         # Earlier books of the series keep their render work in their own directory; their previews are
         # reused for the voices this book inherits.
-        earlier = [Path(parent) / "render-work" / "voice-previews" for parent in config.get("_voice_parents", [])]
+        earlier = [earlier_work / "voice-previews" for earlier_work in earlier_stores(config, "work_dir")]
         normalizer = SampleNormalizer(
             Path(work) / "voice-previews", earlier_dirs=earlier,
             target_lufs=settings.get("sample_loudness_lufs", -20.0),

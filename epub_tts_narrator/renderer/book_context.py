@@ -4,6 +4,20 @@ from copy import deepcopy
 from pathlib import Path
 
 
+# Where a book-directory analysis keeps its own voices, render work and published audiobook.
+BOOK_STORES = {"voices": "voices", "work_dir": "render-work", "output_dir": "audiobook"}
+
+
+def book_store(directory, store):
+    """A book directory's own ``store`` (a ``BOOK_STORES`` key), e.g. where an earlier book of the series keeps it."""
+    return Path(directory) / BOOK_STORES[store]
+
+
+def earlier_stores(config, store):
+    """``store`` of every earlier book of the series, nearest first (``config`` resolved for this book)."""
+    return [book_store(directory, store) for directory in config.get("_voice_parents", [])]
+
+
 def resolve_book_config(bundle, config, *, output=None, work_dir=None, epub=None):
     """Bind global settings to this book; analysis outputs own their voice store."""
     result = deepcopy(config)
@@ -31,11 +45,11 @@ def resolve_book_config(bundle, config, *, output=None, work_dir=None, epub=None
             raise ValueError("Configured voices.series_id must match the analyzer's series ID")
         result["voices"]["series_id"] = series_id or configured or bundle["source"]["book"]["id"]
         result["_book_local_voices"] = result["voices"].get("directory") is None
-        for section, key, name in (("voices", "directory", "voices"),
-                                   ("render", "work_dir", "render-work"),
-                                   ("render", "output_dir", "audiobook")):
+        for section, key, store in (("voices", "directory", "voices"),
+                                    ("render", "work_dir", "work_dir"),
+                                    ("render", "output_dir", "output_dir")):
             if result[section].get(key) is None:
-                result[section][key] = str(directory / name)
+                result[section][key] = str(book_store(directory, store))
         result["_voice_parents"] = []
         if analysis_directory:
             from epub_tts_narrator.analysis_directory import continuation_directories
@@ -108,7 +122,7 @@ def validate_book_paths(bundle, config):
     # Resolving a symlink must not turn the local voice directory into a write to
     # an ancestor or a shared library, including before its first generation.
     if config.get("_book_local_voices"):
-        raw_voice = directory / "voices"
+        raw_voice = book_store(directory, "voices")
         if raw_voice.is_symlink() or stores[0] != raw_voice:
             raise ValueError("The book voice directory must not be a symlink")
 
@@ -139,7 +153,7 @@ def voice_store(bundle, config, *, local_aliases=None):
                 raise ValueError("Book voice aliases must use exact voice IDs from this book or its ancestors")
             loader = lambda: dict(overrides)
             loader.constant_aliases = True  # fixed values: the store may keep what it read
-        directory = config["voices"]["directory"] if index == 0 else Path(book["directory"]) / "voices"
+        directory = config["voices"]["directory"] if index == 0 else book_store(book["directory"], "voices")
         store = VoiceStore(directory, config["voices"]["series_id"], cast=book["cast"],
                            alias_loader=loader)
         scopes = {}
