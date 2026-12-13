@@ -94,6 +94,19 @@ class DescribeTakes(unittest.TestCase):
                                 "continuity_codes": {"file": f"{codes_name}.codes.json"}}})
         return {"name": name, "text": text, "codes": codes}
 
+    def test_a_history_turn_kept_in_a_split_passages_part_is_shown(self):
+        # Given a line whose earlier history turn is the take of one part of a split passage.
+        first = self.clip("first", text="<|speaker:0|> [Scandinavian accent][shouting] Run!", spoken="Run!",
+                          segment_id="b0:0:4")
+        (self.clips / "split-passage" / "parts").mkdir(parents=True)
+        (self.clips / "first").rename(self.clips / "split-passage" / "parts" / "first")
+        self.clip("line", text="<|speaker:0|> [Scandinavian accent][quiet] Where do we go?", spoken="Where do we go?",
+                  history=[first])
+        described = sent_prompt.describe(self.clips / "line", voice_names={"voice-milla": "Milla"})
+        # Then the turn is found where the render keeps it, not shown as unavailable.
+        self.assertEqual(described["history_heard"], 1)
+        self.assertIn('«audio: take of b0:0:4 "Run!", Milla, 1.5 s»', described["prompt"])
+
     def test_prompt_shows_reference_history_and_line_with_their_audio(self):
         first = self.clip("first", text="<|speaker:0|> [Scandinavian accent][shouting] Run!", spoken="Run!",
                           segment_id="b0:0:4")

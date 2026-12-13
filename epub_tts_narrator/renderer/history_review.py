@@ -228,11 +228,9 @@ class HistoryReview:
         request_hash, audio = identity.get("request_hash"), identity.get("audio_sha256")
         if not isinstance(request_hash, str) or len(request_hash) != 64:
             return None
-        from .reading_examples import for_work
-        index = for_work(self.work)
+        from .reading_examples import take_folders
         for work in self.works():
-            clips = Path(work) / "clips"
-            for folder in [clips / request_hash, *index._parts(Path(work)).get(request_hash, ())]:
+            for folder in take_folders(work, request_hash):
                 if not folder.is_dir() or folder.is_symlink():
                     continue
                 for path in [folder / "accepted.json", *sorted(folder.glob("*.json"))]:

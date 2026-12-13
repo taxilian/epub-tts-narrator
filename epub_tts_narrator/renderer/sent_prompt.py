@@ -150,9 +150,15 @@ def describe(clip_directory, *, voice_names=None):
         return name
 
     available = []
+    from .reading_examples import take_folders
+    # The render work holding this take: a split passage's part folder is clips/<passage>/parts/<part>.
+    work = next((folder.parent for folder in clip.parents if folder.name == "clips"), clip.parent.parent)
     for take in (request.get("continuity") or {}).get("takes") or []:
-        turn_clip = clip.parent / str(take.get("request_hash", ""))
-        codes = _codes(turn_clip, {"file": f"{take.get('codes_sha256')}.codes.json"})
+        request_hash = str(take.get("request_hash", ""))
+        marker = {"file": f"{take.get('codes_sha256')}.codes.json"}
+        found = [(folder, _codes(folder, marker)) for folder in
+                 (take_folders(work, request_hash) if Path(request_hash).name == request_hash not in ("", ".", "..") else [])]
+        turn_clip, codes = next(((folder, codes) for folder, codes in found if codes is not None), (None, None))
         if codes is None:
             available.append(None)
             continue

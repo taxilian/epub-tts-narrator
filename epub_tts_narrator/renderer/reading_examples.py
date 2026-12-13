@@ -93,6 +93,20 @@ def _part_folders(work):
         return _PARTS[key]
 
 
+def take_folders(work, request_hash):
+    """Where the take of ``request_hash`` is kept in one render work: [folder], or [] when it is not there.
+
+    Its own ``clips`` folder, else the part folder of that name a split passage
+    made (``clips/*/parts/*``). Every reader of a heard history turn finds its
+    take this way (render reading examples, the run shell's history review,
+    review-ui's sent prompt), so a split part's take is found by all of them.
+    """
+    direct = Path(work) / "clips" / request_hash
+    if direct.is_dir():
+        return [direct]
+    return list(_part_folders(work).get().get(request_hash, ()))
+
+
 def _scan_parts(clips):
     """The ``clips/*/parts/*`` folders, listing only each take folder's ``parts`` (most have none)."""
     import os
@@ -331,9 +345,7 @@ class ReadingExamples:
         if len(request_hash) != 64 or not all(c in "0123456789abcdef" for c in request_hash):
             return "gone", None
         for distance, work in enumerate(self._works()):
-            direct = work / "clips" / request_hash
-            folders = [direct] if direct.is_dir() else self._parts(work).get(request_hash, [])
-            for folder in folders:
+            for folder in take_folders(work, request_hash):
                 if not folder.is_dir() or folder.is_symlink():
                     continue
                 for path in sorted(folder.glob("*.json")):
@@ -371,15 +383,6 @@ class ReadingExamples:
                                      "speakers": list(marker["speakers"]), "request_hash": request_hash,
                                      "audio_sha256": audio}}
         return "gone", None
-
-    def _parts(self, work):
-        """``{request hash: [folder]}`` of a render work's split-passage parts (``_part_folders``).
-
-        Read from disk once per process: only the render makes take folders,
-        and it registers every part it makes (``note_part``). Globbing them
-        for every line searched every take folder of the book per line.
-        """
-        return _part_folders(work).get()
 
     def _works(self):
         series = self._series

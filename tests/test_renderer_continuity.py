@@ -916,11 +916,11 @@ class PartIndexTests(unittest.TestCase):
             old.mkdir(parents=True)
             index = reading_examples.ReadingExamples(work)
             with mock.patch.dict(reading_examples._INDEXES, {"fixture": index}):
-                self.assertEqual(index._parts(work)["b" * 64], [old])
+                self.assertEqual(reading_examples.take_folders(work, "b" * 64), [old])
                 new = work / "clips" / ("c" * 64) / "parts" / ("d" * 64)
                 with mock.patch.object(reading_examples, "_scan_parts", side_effect=AssertionError("rescanned")):
                     reading_examples.note_part(new)
-                    self.assertEqual(index._parts(work)["d" * 64], [new])
+                    self.assertEqual(reading_examples.take_folders(work, "d" * 64), [new])
 
     def test_concurrent_chapters_and_later_books_share_one_scan_of_a_book(self):
         # Every chapter thread of every book in a render queue asks for an
@@ -933,7 +933,6 @@ class PartIndexTests(unittest.TestCase):
             part = earlier / "clips" / ("a" * 64) / "parts" / ("b" * 64)
             part.mkdir(parents=True)
             (earlier / "clips" / ("e" * 64)).mkdir()  # a take without parts
-            books = [reading_examples.ReadingExamples(Path(root) / name / "render-work") for name in ("book-1", "book-2")]
             scans, scan = [], reading_examples._scan_parts
             barrier = Barrier(8)
 
@@ -943,9 +942,9 @@ class PartIndexTests(unittest.TestCase):
 
             def ask(number):
                 barrier.wait()
-                return books[number % 2]._parts(earlier)
+                return reading_examples.take_folders(earlier, "b" * 64)
             with mock.patch.object(reading_examples, "_scan_parts", side_effect=counted), \
                     ThreadPoolExecutor(8) as pool:
                 found = list(pool.map(ask, range(8)))
             self.assertEqual(scans, [earlier / "clips"])
-            self.assertTrue(all(result == {"b" * 64: [part]} for result in found), found)
+            self.assertTrue(all(result == [part] for result in found), found)
