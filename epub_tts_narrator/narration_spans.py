@@ -34,9 +34,9 @@ import re
 
 from .digests import text_digest
 from .names import name_pattern, names_of
+from .source_context import BEFORE_CHARS, before_blocks  # noqa: F401  (imported from here by callers)
 
 WINDOW_CHARS = 40000
-BEFORE_CHARS = 2000
 RECHECK_WINDOWS = 8   # windows a clue's re-read may run before it gives up following a wrong teller
 UNSURE = "?"
 
@@ -159,19 +159,6 @@ def cast_lines(document):
                        " ".join(str(row.get("description") or "").split())[:160]])
              for short, row in zip(ids, characters)]
     return lines, ids
-
-
-def before_blocks(blocks, start, *, chars=None, most=40):
-    """The paragraphs just before ``blocks[start]`` a request shows as text before (context only): up to ``most``
-    paragraphs and ``chars`` characters (default ``BEFORE_CHARS``), nearest kept first."""
-    chars = BEFORE_CHARS if chars is None else chars
-    before, size = [], 0
-    for block in reversed(blocks[max(0, start - most):start]):
-        if size + len(block["text"]) > chars:
-            break
-        before.insert(0, block)
-        size += len(block["text"])
-    return before
 
 
 def read_window(document, requests, blocks, window, numbers, *, notes="", pov=False, clue=None, cast=None):

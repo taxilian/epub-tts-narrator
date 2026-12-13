@@ -170,10 +170,8 @@ def named_in(text, row):
 
 def _window(document, segment, positions):
     """The line's paragraph and the ``BEFORE`` paragraphs before it in its chapter."""
-    blocks = document["source"]["blocks"]
-    index = positions[segment["block_id"]]
-    chapter = blocks[index]["chapter_id"]
-    return [block for block in blocks[max(0, index - BEFORE):index + 1] if block["chapter_id"] == chapter]
+    from .source_context import scene_window
+    return scene_window(document["source"]["blocks"], positions[segment["block_id"]], before=BEFORE)
 
 
 def nominate(document, absent):
@@ -270,14 +268,9 @@ def check(document, nominated, run, *, workers=1):
 
 def new_records(document, row):
     """The character, voice (pending design) and role for ``row``, a ledger character new to the series."""
-    series = document["provenance"].get("series") or {}
-    try:
-        namespace = uuid.UUID(series["series_id"]) if series.get("series_id") else uuid.NAMESPACE_URL
-    except (ValueError, TypeError):
-        namespace = uuid.NAMESPACE_URL
-    base = f"{series.get('source_fingerprint') or fingerprint(document['source'])}:known:{row['id']}"
-    character_id = "series_char_" + uuid.uuid5(namespace, base + ":character").hex
-    voice_id = "series_voice_" + uuid.uuid5(namespace, base + ":voice").hex
+    from .series import document_series_hex
+    character_id = "series_char_" + document_series_hex(document, f"known:{row['id']}:character")
+    voice_id = "series_voice_" + document_series_hex(document, f"known:{row['id']}:voice")
     blocks = {block["id"]: block["text"] for block in document["source"]["blocks"]}
     evidence = [{"block_id": item["block_id"], "quote": item["quote"]} for item in row.get("voice", [])
                 if isinstance(item, dict) and item.get("quote") and item["quote"] in blocks.get(item.get("block_id"), "")][:4]

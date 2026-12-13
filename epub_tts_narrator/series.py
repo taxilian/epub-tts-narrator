@@ -372,6 +372,23 @@ def _scanned_uncertain_candidates(cast, consensus, prior):
     return result
 
 
+def document_series_hex(document, key):
+    """A series-stable UUID hex for records a check adds to ``document`` (a voice, a character, a role):
+    uuid5 in the book's series namespace (``uuid.NAMESPACE_URL`` without a valid one) of
+    ``"{source fingerprint}:{key}"``. One rule for the narration voices, known speakers' and prompt-made
+    characters, so the same addition always gets the same, persisted ID."""
+    from .pipeline import fingerprint
+    provenance = document.get("provenance") or {}
+    series = provenance.get("series") or {}
+    try:
+        namespace = uuid.UUID(series["series_id"]) if series.get("series_id") else uuid.NAMESPACE_URL
+    except (ValueError, AttributeError, TypeError):
+        namespace = uuid.NAMESPACE_URL
+    source_hash = (series.get("source_fingerprint") or provenance.get("source_fingerprint")
+                   or fingerprint(document["source"]))
+    return uuid.uuid5(namespace, f"{source_hash}:{key}").hex
+
+
 def stable_id(registry, source, kind, local_id):
     """The series ID a new local character or voice of ``source`` gets (``kind`` "char" or "voice")."""
     return f"series_{kind}_" + uuid.uuid5(uuid.UUID(registry["series_id"]), f"{_hash(source)}:{kind}:{local_id}").hex

@@ -50,15 +50,8 @@ def narrator_role_id(character_id):
 
 def narrator_voice_id(document, role_id):
     """A series-stable voice ID for a narration role of a character (linked to its own voice by the renderer)."""
-    import uuid
-    from .pipeline import fingerprint
-    series = document["provenance"].get("series") or {}
-    try:
-        namespace = uuid.UUID(series["series_id"]) if series.get("series_id") else uuid.NAMESPACE_URL
-    except (ValueError, AttributeError, TypeError):
-        namespace = uuid.NAMESPACE_URL
-    source_hash = series.get("source_fingerprint") or fingerprint(document["source"])
-    return "series_voice_" + uuid.uuid5(namespace, f"{source_hash}:narrator:{role_id}:voice").hex
+    from .series import document_series_hex
+    return "series_voice_" + document_series_hex(document, f"narrator:{role_id}:voice")
 
 
 def sections(document):

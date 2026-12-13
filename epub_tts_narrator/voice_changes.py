@@ -137,7 +137,8 @@ def _mark(block, lines):
 
 def check_lines(document, state, lines, run, *, notes, workers=1):
     """``{segment_id: ("c", evidence) | ("n", None)}`` for ``lines`` (``[(qid, segment)]``); "?" lines left out."""
-    from .narration_spans import before_blocks, windows
+    from .narration_spans import windows
+    from .source_context import before_blocks
     from .quote_evidence import MAX_QUOTE, verify_quote
     from .narrator_read import _item_row, _numbers, _parallel, _unwrap
     from .rerun_review_prompts import VOICE_CHANGE_CHECK, VOICE_CHANGE_VERSION

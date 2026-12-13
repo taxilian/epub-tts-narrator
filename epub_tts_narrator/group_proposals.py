@@ -55,6 +55,7 @@ import re
 
 from .ensembles import MAX_VOICES, proposed_voices
 from .names import DETERMINERS, names_in, personal_name
+from .source_context import scene_window
 from .group_cues import COLLECTIVE_NOUNS, _WORD, _plural_noun, subject_kind, tag_subject
 from .speech_cues import SPOKEN, _clauses
 
@@ -214,8 +215,7 @@ def scene_speakers(document):
 
     def speakers(row, heads=()):
         index = position[row["block_id"]]
-        chapter = blocks[index]["chapter_id"]
-        scene = [block for block in blocks[max(0, index - SCENE):index + 1] if block["chapter_id"] == chapter]
+        scene = scene_window(blocks, index, before=SCENE)
         found = []
 
         def add(role_id):

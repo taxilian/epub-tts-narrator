@@ -409,19 +409,11 @@ def _mint_series_ids(document, name):
     Mirrors reconcile_series_cast: same series namespace and source hash, so
     redefining the same name on a cache replay reproduces the same records.
     """
-    provenance = document.get("provenance") or {}
-    series = provenance.get("series") or {}
-    try:
-        namespace = uuid.UUID(series["series_id"]) if series.get("series_id") else uuid.NAMESPACE_URL
-    except (ValueError, AttributeError, TypeError):
-        namespace = uuid.NAMESPACE_URL
-    source_hash = (series.get("source_fingerprint") or provenance.get("source_fingerprint")
-                   or fingerprint(document["source"]))
+    from .series import document_series_hex
     slug = re.sub(r"[^a-z0-9]+", "-", name.casefold()).strip("-") or "character"
-    base = f"{source_hash}:prompt:{slug}"
-    return ("series_char_" + uuid.uuid5(namespace, base + ":character").hex,
-            "series_voice_" + uuid.uuid5(namespace, base + ":voice").hex,
-            "role_prompt_" + uuid.uuid5(namespace, base + ":role").hex[:16])
+    return ("series_char_" + document_series_hex(document, f"prompt:{slug}:character"),
+            "series_voice_" + document_series_hex(document, f"prompt:{slug}:voice"),
+            "role_prompt_" + document_series_hex(document, f"prompt:{slug}:role")[:16])
 
 
 def person_origin(document, block_id, start, end):
