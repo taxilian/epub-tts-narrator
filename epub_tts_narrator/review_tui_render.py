@@ -90,7 +90,8 @@ def format_take(row: TakeRow) -> str:
 
 def archive_checkpoint(work_directory: str | Path, chapter_number: int, *, token: str | int = "") -> Path | None:
     """Supersede one completed-chapter checkpoint after a take selection changes."""
-    path = Path(work_directory) / "completed-chapters" / f"chapter-{chapter_number:04d}.json"
+    from .renderer.chapter_records import checkpoint_path
+    path = checkpoint_path(work_directory, chapter_number)
     if not path.exists():
         return None
     suffix = hashlib.sha256(path.read_bytes() + str(token).encode("utf-8")).hexdigest()[:12]
@@ -232,7 +233,8 @@ class RenderIndex:
         work = Path(resolved["render"]["work_dir"])
         if not work.is_dir():
             return {"status": "render_work_missing", "work_directory": work, "segments": {}}
-        checkpoint = work / "completed-chapters" / f"chapter-{chapter_number:04d}.json"
+        from .renderer.chapter_records import checkpoint_path
+        checkpoint = checkpoint_path(work, chapter_number)
         if not checkpoint.is_file():
             return {"status": "checkpoint_missing", "work_directory": work, "segments": {}}
         acceptance = _read_json(checkpoint).get("acceptance")

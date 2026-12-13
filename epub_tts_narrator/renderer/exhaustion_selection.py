@@ -7,6 +7,7 @@ import tempfile
 
 from .audio_naming import speech_take_filename
 from .common import digest, read_json, regular_file, write_json
+from .chapter_records import unsigned, write_signed
 from .stored_audio import StoredAudioError, audio_hash, audio_present, copy_audio
 from .clip_repair_contract import logical_text, plain, synthesis_request
 from .clip_repair_prompts import SELECT
@@ -281,9 +282,8 @@ def select_retained(directory, request, client, *, failure_report=None):
             archive(directory, ['exhaustion-selection.json'],
                     {'retired_candidates': sorted(offered & (set(echoes) | judged_bad | set(misread) | tonal))})
     if path.exists() or path.is_symlink():
-        saved = read_json(regular_file(path))
-        state = {key: value for key, value in saved.items() if key != 'record_sha256'}
-        if saved.get('record_sha256') != digest(state) or state['audit']['identity'] != identity:
+        state = unsigned(read_json(regular_file(path)))
+        if state is None or state['audit']['identity'] != identity:
             raise ValueError('Pending exhaustion selection inputs changed')
         responses = []
         for audit in state.get('invalid_responses', []):
@@ -294,7 +294,7 @@ def select_retained(directory, request, client, *, failure_report=None):
         if _advisory_compatible(state['audit']['payload']) != _advisory_compatible(_correction_payload(payload, responses)):
             raise ValueError('Pending exhaustion selection inputs changed')
     else:
-        write_json(path, {**state, 'record_sha256': digest(state)})
+        write_signed(path, state)
     calls = 0
     candidate_ids = [item['summary']['candidate_id'] for item in candidates]
     while True:
@@ -308,7 +308,7 @@ def select_retained(directory, request, client, *, failure_report=None):
                               'payload': _correction_payload(payload, [audit['response'] for audit in history]),
                               'response': None}
             state['response_received'] = False
-            write_json(path, {**state, 'record_sha256': digest(state)})
+            write_signed(path, state)
         if calls == 3:
             raise ClipRecoveryUnavailable('Chooser format corrections exhausted this invocation; pending choice retained')
         calls += 1
@@ -317,7 +317,7 @@ def select_retained(directory, request, client, *, failure_report=None):
         except ClipRepairRefused as exc:
             raise ValueError(f'{exc}; no best-effort take is chosen. Inspect {directory}') from exc
         state['response_received'] = True
-        write_json(path, {**state, 'record_sha256': digest(state)})
+        write_signed(path, state)
     response = state['audit']['response']
     selected = next((item for item in candidates if isinstance(response, dict)
                      and item['summary']['candidate_id'] == response.get('candidate_id')), None)

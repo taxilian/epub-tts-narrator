@@ -9,6 +9,7 @@ import tempfile
 import wave
 
 from .audio_naming import speech_take_filename, validate_audio_filename
+from .chapter_records import signed
 from .common import digest, file_hash, read_json, regular_file, write_json
 from .stored_audio import audio_hash, audio_present, open_wave, regular_audio
 from .speech_text import trim_speech_text
@@ -113,7 +114,7 @@ def _requests(text, request, config, voices_by_asset=None):
     body = {"format": "audiobook-speech-recovery", "version": _VERSION,
             "parent_request_hash": digest(request), "recovery_request_hash": digest(recovered_request),
             "recovery": recovery}
-    return recovered_request, {**body, "record_sha256": digest(body)}
+    return recovered_request, signed(body)
 
 
 def _directory(path):

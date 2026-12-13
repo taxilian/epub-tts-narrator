@@ -7,10 +7,11 @@ Its timestamps must describe the original clip, before assembly edge trimming.
 from array import array
 from collections.abc import Mapping
 import hashlib
-import json
 import math
 import re
 import sys
+
+from .common import digest
 
 
 VERSION = 1
@@ -36,7 +37,8 @@ class CensorshipAlignmentRequired(ValueError):
 
 
 def _hash(value):
-    return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+    # The renderer's one JSON digest: the same value as before for every finite input.
+    return digest(value)
 
 
 def _text_hash(text):

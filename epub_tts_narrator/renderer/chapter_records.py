@@ -19,9 +19,47 @@ VERIFICATION_FORMAT = "audiobook-renderer-chapter-verification"
 MANIFEST_FORMAT = "epub-tts-narrator-chapter-artifacts"
 
 
+SIGNATURE = "record_sha256"
+
+
 def signed_record(record):
     """The record_sha256 envelope: digest of the record without its signature."""
-    return digest({key: value for key, value in record.items() if key != "record_sha256"})
+    return digest({key: value for key, value in record.items() if key != SIGNATURE})
+
+
+def signed(record):
+    """``record`` sealed for saving: every field but an old signature, then ``record_sha256`` over them.
+
+    Every signed sidecar (chapter checkpoints and caches, mixes, repair and
+    recovery states, design jobs) is written through this, and read back
+    through ``unsigned``; the digest is ``common.digest`` of the other fields,
+    so files written before keep verifying.
+    """
+    body = {key: value for key, value in record.items() if key != SIGNATURE}
+    return {**body, SIGNATURE: digest(body)}
+
+
+def unsigned(record):
+    """The fields of a signed ``record`` without its signature, or None when it is not an object or does not verify."""
+    if not isinstance(record, dict) or SIGNATURE not in record:
+        return None
+    body = {key: value for key, value in record.items() if key != SIGNATURE}
+    return body if record[SIGNATURE] == digest(body) else None
+
+
+def checkpoint_path(work, chapter):
+    """A chapter's completed checkpoint in render work: from its plan entry (``id``) or its chapter number."""
+    from pathlib import Path
+    name = chapter["id"] if isinstance(chapter, dict) else f"chapter-{chapter:04d}"
+    return Path(work) / "completed-chapters" / (name + ".json")
+
+
+def write_signed(path, record):
+    """Save ``record`` signed; returns what was saved."""
+    from .common import write_json
+    value = signed(record)
+    write_json(path, value)
+    return value
 
 
 def audio_pointers(frames, chapter_number=None, *, audio_file=None, lossless_file=None):

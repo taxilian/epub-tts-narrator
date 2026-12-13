@@ -13,8 +13,9 @@ import re
 import stat
 
 from .audio_naming import validate_audio_filename
+from .chapter_records import unsigned
 from .common import digest, read_json
-from .stored_audio import audio_hash, audio_present, locate
+from .stored_audio import audio_hash, audio_present, locate, logical_name, stored_path
 
 
 _HASH = re.compile(r"[0-9a-f]{64}")
@@ -54,14 +55,9 @@ def _exists(path):
     return path.exists() or path.is_symlink()
 
 
-def _logical_name(name):
-    """The WAV name a record uses for a file kept as its stored FLAC."""
-    return name[:-len(".flac")] + ".wav" if name.endswith(".flac") else name
-
-
 def _kept_names(names):
     """Each recorded WAV name together with the stored-FLAC name it may be kept under."""
-    return set(names) | {name[:-len(".wav")] + ".flac" for name in names if name.endswith(".wav")}
+    return set(names) | {stored_path(name).name for name in names if name.endswith(".wav")}
 
 
 def _hash(value):
@@ -236,7 +232,7 @@ def _take(directory, plan, *, require_directory_identity=False):
             continue
         recorded_raw = owner.get("raw_file")
         if recorded_raw is not None:
-            if _logical_name(raw.name) != validate_audio_filename(recorded_raw, suffix=".wav"):
+            if logical_name(raw.name) != validate_audio_filename(recorded_raw, suffix=".wav"):
                 continue
         elif _LEGACY_RAW.fullmatch(raw.name) is None:
             continue
@@ -286,7 +282,7 @@ def finished_part_raws(folder, part):
     validate_audio_filename(raw_file, suffix=".wav")
     prefix = raw_file.rsplit("-start-", 1)[0] + "-start-"
     return [path for path in sorted(Path(folder).iterdir())
-            if _logical_name(path.name).startswith(prefix) and _logical_name(path.name).endswith("-raw.wav")]
+            if logical_name(path.name).startswith(prefix) and logical_name(path.name).endswith("-raw.wav")]
 
 
 def _repair_parts(directory, plan):
@@ -295,10 +291,9 @@ def _repair_parts(directory, plan):
     if not _exists(folder) or not _exists(state_path):
         return
     _directory(folder)
-    saved = _json(state_path)
+    body = unsigned(_json(state_path))
     plan.check_file(state_path)
-    body = {key: value for key, value in saved.items() if key != "record_sha256"}
-    if saved.get("record_sha256") != digest(body) or not isinstance(body.get("parts"), list):
+    if body is None or not isinstance(body.get("parts"), list):
         raise ValueError(f"Cleanup found an invalid clip repair record: {state_path}")
     for part in body["parts"]:
         if not isinstance(part, dict):
@@ -375,7 +370,7 @@ def discard_interrupted_raw(directory):
         record = records.get(number)
         recorded_raw = record.get("raw_file") if record is not None else None
         if recorded_raw is not None:
-            if _logical_name(raw.name) != validate_audio_filename(recorded_raw, suffix=".wav"):
+            if logical_name(raw.name) != validate_audio_filename(recorded_raw, suffix=".wav"):
                 continue
         elif _LEGACY_RAW.fullmatch(raw.name) is None:
             continue
@@ -395,10 +390,9 @@ def discard_interrupted_raw(directory):
 
 
 def _signed(path, expected_format, plan):
-    record = _json(path)
+    record = unsigned(_json(path))
     plan.check_file(path)
-    checksum = record.pop("record_sha256", None)
-    if (checksum != digest(record) or record.get("format") != expected_format
+    if (record is None or record.get("format") != expected_format
             or record.get("version") != 1):
         raise ValueError(f"Cleanup found invalid cache metadata: {path}")
     return record

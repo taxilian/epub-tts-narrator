@@ -6,6 +6,7 @@ from copy import deepcopy
 from pathlib import Path
 import re
 
+from .chapter_records import checkpoint_path, unsigned
 from .common import digest, read_json, regular_file
 
 
@@ -127,15 +128,15 @@ def completed_chunks(work, chapters):
     """
     chunks = []
     for chapter in chapters:
-        path = Path(work) / "completed-chapters" / (chapter["id"] + ".json")
+        path = checkpoint_path(work, chapter)
         if not path.exists() and not path.is_symlink():
             continue
         checkpoint = read_json(regular_file(path))
         if not isinstance(checkpoint, dict):
             raise ValueError(f"Checkpoint must be a JSON object: {path}")
-        checksum = checkpoint.pop("record_sha256", None)
-        key = checkpoint.get("cache_key")
-        if (checksum != digest(checkpoint)
+        checkpoint = unsigned(checkpoint)
+        key = checkpoint.get("cache_key") if checkpoint is not None else None
+        if (checkpoint is None
                 or checkpoint.get("format") != "audiobook-chapter-checkpoint"
                 or checkpoint.get("version") != 1
                 or not isinstance(key, str) or not re.fullmatch(r"[0-9a-f]{64}", key)):
@@ -145,12 +146,9 @@ def completed_chunks(work, chapters):
             raise ValueError(f"Chapter cache must not use symlinks: {folder}")
         if not folder.exists():
             continue
-        record = read_json(regular_file(folder / "chapter.json"))
-        if not isinstance(record, dict):
-            raise ValueError(f"Invalid chapter cache: {folder}")
-        checksum = record.pop("record_sha256", None)
-        identity = record.get("identity")
-        if (checksum != digest(record) or not isinstance(identity, dict)
+        record = unsigned(read_json(regular_file(folder / "chapter.json")))
+        identity = record.get("identity") if record is not None else None
+        if (not isinstance(identity, dict)
                 or digest(identity) != key or identity.get("context") != checkpoint.get("context")
                 or not isinstance(identity.get("clips"), list)):
             raise ValueError(f"Invalid chapter cache: {folder}")

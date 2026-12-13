@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 from html.parser import HTMLParser
 import json
 from pathlib import Path
@@ -11,6 +10,7 @@ import tempfile
 import zipfile
 
 from ..epub import MAX_ARCHIVE_BYTES, _Archive, _parse_xml, _resolve_href, _tag
+from .common import file_hash
 from .interrupts import run_tool
 
 
@@ -20,11 +20,6 @@ _SIZE = 1600
 _MAX_PIXELS = 40_000_000
 _MAX_DIMENSION = 16_384
 _STYLE = "blurred-letterbox-v1"
-
-
-def _hash(path: Path) -> str:
-    with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 class _PlainText(HTMLParser):
@@ -67,7 +62,7 @@ def read_publication_metadata(epub: str | Path, expected_book_id: str) -> dict:
     try:
         if epub.stat().st_size > MAX_ARCHIVE_BYTES:
             raise ValueError("EPUB archive exceeds safety size limit")
-        if _hash(epub) != expected_book_id:
+        if file_hash(epub) != expected_book_id:
             raise ValueError("Publication EPUB does not match the analyzed book ID")
         with zipfile.ZipFile(epub) as archive:
             resources = _Archive(archive)
@@ -230,13 +225,13 @@ def prepare_book_artwork(epub: str | Path, output_dir: str | Path, expected_book
         if square != {"width": _SIZE, "height": _SIZE, "codec": "mjpeg"}:
             raise ValueError("Generated cover did not verify as a 1600 by 1600 JPEG; publication stopped")
         artwork = {"version": 1, "style": _STYLE, "epub_sha256": expected_book_id,
-                   "source_image": {"path": original.name, "sha256": _hash(original), **info},
-                   "cover": {"path": cover.name, "sha256": _hash(cover), **square}}
+                   "source_image": {"path": original.name, "sha256": file_hash(original), **info},
+                   "cover": {"path": cover.name, "sha256": file_hash(cover), **square}}
         for source in (original, cover):
             target = destination / source.name
             if target.is_symlink() or (target.exists() and not target.is_file()):
                 raise ValueError("Publication artwork output must be a regular file")
-            if target.exists() and _hash(target) != _hash(source):
+            if target.exists() and file_hash(target) != file_hash(source):
                 raise ValueError("Artwork output already contains a different cover; choose an empty publication staging directory")
         for source in (original, cover):
             target = destination / source.name

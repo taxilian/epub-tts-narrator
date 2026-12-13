@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 
 from .audio_naming import validate_audio_filename
+from .chapter_records import unsigned, write_signed
 from .common import digest, file_hash, read_json, regular_file, write_json
 from .stored_audio import audio_hash
 from .quality import compare_words
@@ -111,8 +112,8 @@ class RecurringResolution:
             saved = read_json(regular_file(self.path))
             if not isinstance(saved, dict):
                 raise ValueError('Invalid saved speech resolution record')
-            body = {key: value for key, value in saved.items() if key != 'record_sha256'}
-            if saved.get('record_sha256') != digest(body):
+            body = unsigned(saved)
+            if body is None:
                 raise ValueError('Saved speech resolution integrity check failed')
             if (set(body) != {'binding', 'handled', 'history'}
                     or not isinstance(body['binding'], dict)
@@ -165,7 +166,7 @@ class RecurringResolution:
                 self.records[number] = record
 
     def _save(self):
-        write_json(self.path, {**self.state, 'record_sha256': digest(self.state)})
+        write_signed(self.path, self.state)
 
     def _failure(self, record):
         return failed_take_context(self.text, record)

@@ -19,6 +19,7 @@ from time import monotonic
 from .audio_naming import temporary_audio_prefix
 from .book_context import resolve_book_config, voice_store
 from .bundle import load_bundle, make_plan
+from .chapter_records import unsigned, write_signed
 from .common import digest, file_hash, read_json, regular_file, write_json
 from .diagnostics import configured_secrets, exception_detail, safe_error_text
 from .run_locks import acquire_directory_lock
@@ -102,15 +103,14 @@ def _read_state(root):
     value = read_json(regular_file(path))
     if (not isinstance(value, dict) or value.get("format") != FORMAT
             or value.get("version") != VERSION
-            or value.get("record_sha256") != digest({key: item for key, item in value.items()
-                                                     if key != "record_sha256"})):
+            or unsigned(value) is None):
         raise ValueError("Comparison manifest failed integrity checks")
     return value
 
 
 def _save_state(root, state):
     state.pop("record_sha256", None)
-    write_json(root / "comparison.json", dict(state, record_sha256=digest(state)))
+    write_signed(root / "comparison.json", state)
 
 
 def _snapshot_manifest(manifest):

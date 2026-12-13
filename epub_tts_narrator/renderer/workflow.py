@@ -18,7 +18,7 @@ from .audio_naming import descriptive_audio_filename, speech_take_filename, vali
 from .chapter_cache import (LANE_FIELDS, LANE_MIX_METHOD, LEGACY_MIX_METHOD, chapter_settings,
                             current_mixture, load_chapter, prepare_chapter,
                             mixture_identity, mixture_validation_key, prepare_mixture)
-from .chapter_records import signed_record
+from .chapter_records import checkpoint_path, unsigned, write_signed
 from .bundle import chunk_identity_fingerprint, chunk_speakers, make_plan
 from .common import digest, file_hash, read_json, regular_file, write_json
 from .stored_audio import audio_exists, audio_hash, audio_present, store_quietly
@@ -321,7 +321,7 @@ def _verification_failure_detail(report):
 
 
 def _save_elevenlabs_generation(path, payload):
-    write_json(path, {**payload, "record_sha256": digest(payload)})
+    write_signed(path, payload)
 
 
 def _load_elevenlabs_generation(path, request, attempt, seed):
@@ -329,9 +329,8 @@ def _load_elevenlabs_generation(path, request, attempt, seed):
     try:
         if regular_file(path).stat().st_size > 4 * 1024 * 1024:
             raise ValueError("oversized generation record")
-        payload = read_json(path)
-        checksum = payload.pop("record_sha256")
-        if (checksum != digest(payload) or payload.get("version") != 1
+        payload = unsigned(read_json(path))
+        if (payload is None or payload.get("version") != 1
                 or payload.get("request_hash") != digest(request)
                 or payload.get("attempt") != attempt or payload.get("seed") != seed):
             raise ValueError("generation identity")
@@ -2477,16 +2476,12 @@ def _saved_chapter_clips_present(work, record):
     return present
 
 
-def _checkpoint_path(work, chapter):
-    return Path(work) / "completed-chapters" / (chapter["id"] + ".json")
-
-
 def _saved_chapter_takes(work, chapter):
     """Chunk ID -> request hash of the take the chapter's saved checkpoint uses (``{}`` without one)."""
     if not isinstance(chapter.get("id"), str):
         return {}
     try:
-        record = read_json(regular_file(_checkpoint_path(work, chapter)))
+        record = read_json(regular_file(checkpoint_path(work, chapter)))
         return {entry["chunk_id"]: entry["request_hash"] for entry in record.get("acceptance", [])
                 if isinstance(entry, dict) and isinstance(entry.get("chunk_id"), str)
                 and isinstance(entry.get("request_hash"), str)}
@@ -2495,15 +2490,15 @@ def _saved_chapter_takes(work, chapter):
 
 
 def _read_checkpoint(work, chapter):
-    path = _checkpoint_path(work, chapter)
+    path = checkpoint_path(work, chapter)
     if not path.exists() and not path.is_symlink():
         return None
     try:
         record = read_json(regular_file(path))
         if not isinstance(record, dict):
             raise ValueError("Checkpoint must be a JSON object")
-        checksum = record.pop("record_sha256")
-        if (checksum != signed_record(record) or record.get("format") != "audiobook-chapter-checkpoint"
+        record = unsigned(record)
+        if (record is None or record.get("format") != "audiobook-chapter-checkpoint"
                 or record.get("version") != 1
                 or not isinstance(record.get("context"), dict)
                 or not isinstance(record.get("cache_key"), str)
@@ -2651,7 +2646,7 @@ def _save_checkpoint(work, chapter, composed, context, acceptance):
         "cache_key": composed["cache_key"], "context": context, "acceptance": acceptance,
         "audio_file": composed["encoded_path"],
     }
-    write_json(_checkpoint_path(work, chapter), dict(record, record_sha256=digest(record)))
+    write_signed(checkpoint_path(work, chapter), record)
 
 
 def _package(bundle, config, plan, store, voices, rendered, acceptance,
@@ -3429,7 +3424,6 @@ def _publish_work_chapter_link(config, composed, *, notify):
 def _link_completed_chapters(work, records, *, notify):
     """Backfill meaningful work filenames and chapter links from valid checkpoints."""
     from .chapter_cache import load_chapter
-    from .chapter_records import signed_record
     work = Path(work)
     for checkpoint in records:
         audio = checkpoint.get("audio_file")
@@ -3523,7 +3517,7 @@ def _render(bundle, config, engine, verifier, *, notify, chapters_only, voice_st
     from .spoken_ending import is_opening
     report_chapter_plan(notify, book_key, lambda: [
         {"number": chapter["number"], "title": chapter["title"], "blocks": len(chapter["chunks"]),
-         "saved": _checkpoint_path(work, chapter).is_file(), "first": is_opening(chapter)}
+         "saved": checkpoint_path(work, chapter).is_file(), "first": is_opening(chapter)}
         for chapter in plan["chapters"]])
     # Display counts cover chapters with speech work only: a zero-chunk chapter
     # renders nothing and stays hidden from plain output, like the M4B it never

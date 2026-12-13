@@ -36,7 +36,9 @@ import re
 import stat
 
 from .cleanup import _Plan, _chapter_staging, _directory, _file, _json, _signed, _SPEECH
+from .chapter_records import unsigned
 from .common import digest, read_json
+from .stored_audio import logical_name
 
 
 GROUPS = ("voices", "chapters", "clips")
@@ -181,13 +183,12 @@ def _chapter_versions(work, plan):
             _directory(directory)
             path = directory / "chapter.json"
             info = _file(path)
-            record = _json(path)
-            body = {key: value for key, value in record.items() if key != "record_sha256"}
-            identity = body.get("identity")
+            body = unsigned(_json(path))
+            identity = body.get("identity") if body is not None else None
             chapter = identity.get("chapter") if isinstance(identity, dict) else None
             slot = (chapter.get("id") if isinstance(chapter, dict) and isinstance(chapter.get("id"), str)
                     else chapter.get("number") if isinstance(chapter, dict) else None)
-            if (record.get("record_sha256") != digest(body) or body.get("format") != "audiobook-renderer-chapter"
+            if (body is None or body.get("format") != "audiobook-renderer-chapter"
                     or digest(identity) != directory.name or slot is None):
                 raise ValueError("not a complete chapter")
         except (ValueError, OSError):
@@ -331,7 +332,7 @@ def _prune_clips(work, plan, needed, chapter_tokens):
             continue  # Pending work and judged takes stay exactly as they are.
         raw = accepted.get("raw_file")
         for path in sorted(directory.iterdir()):
-            logical = path.name[:-len(".flac")] + ".wav" if path.name.endswith(".flac") else path.name
+            logical = logical_name(path.name)
             if path.is_symlink() or not path.is_file() or logical == accepted.get("audio_file"):
                 continue
             named = f'"{logical}"' in take["text"]

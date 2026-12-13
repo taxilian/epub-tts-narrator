@@ -7,7 +7,6 @@ an ASR prompt or used as a replacement for an absent transcription.
 from __future__ import annotations
 
 from array import array
-import hashlib
 from importlib import metadata
 import math
 from pathlib import Path
@@ -16,7 +15,7 @@ import sys
 import unicodedata
 import wave
 
-from .common import digest
+from .common import digest, file_hash
 from .ordinal_words import ordinal_words
 from .phonetic_match import phonetic_equivalence
 
@@ -1335,14 +1334,6 @@ def _checked_audio_report(path, expected_text: str, verifier,
     return report
 
 
-def _hash_file(path: Path) -> str:
-    checksum = hashlib.sha256()
-    with path.open("rb") as handle:
-        for block in iter(lambda: handle.read(1024 * 1024), b""):
-            checksum.update(block)
-    return checksum.hexdigest()
-
-
 class MlxWhisperVerifier:
     """Local-only MLX Whisper adapter; model weights are fingerprinted once.
 
@@ -1381,7 +1372,7 @@ class MlxWhisperVerifier:
             "package_version": version,
             "packages": packages,
             "model_path": str(self.model_path),
-            "model_sha256": {path.name: _hash_file(path) for path in model_files},
+            "model_sha256": {path.name: file_hash(path) for path in model_files},
             "language": language,
             "options": dict(_ASR_OPTIONS),
             "reference_options": dict(_REFERENCE_ASR_OPTIONS),

@@ -12,6 +12,7 @@ from collections.abc import Mapping
 from copy import deepcopy
 import re
 
+from .chapter_records import signed
 from .common import digest, file_hash, read_json, regular_file, write_json
 from .speech_text import trim_speech_text
 
@@ -74,7 +75,7 @@ def fragment_requests(text, child_request, config):
     body = {"format": "audiobook-fragment-recovery", "version": _VERSION,
             "parent_request_hash": digest(child_request), "fragment_request_hash": digest(fragment_request),
             "recovery": recovery}
-    return fragment_request, {**body, "record_sha256": digest(body)}
+    return fragment_request, signed(body)
 
 
 def _existing_marker(directory, marker):

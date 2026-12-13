@@ -8,6 +8,7 @@ import re
 import tempfile
 import threading
 
+from .chapter_records import signed, unsigned
 from .common import digest, read_json, regular_file, write_json
 
 
@@ -47,8 +48,7 @@ def _validate_record(record, path):
             or len(set(members)) != len(members)
             or record["paragraph_chunk_id"] != _paragraph_id(members)):
         raise ValueError(f"Invalid paragraph fallback identity: {path}")
-    body = {key: value for key, value in record.items() if key != "record_sha256"}
-    if record["record_sha256"] != digest(body):
+    if unsigned(record) is None:
         raise ValueError(f"Paragraph fallback integrity check failed: {path}")
     return record
 
@@ -82,7 +82,7 @@ def _request_record(request):
         raise ValueError("Paragraph fallback must retain one source block and its exact text")
     body = {"format": _FORMAT, "version": 1, "request_hash": digest(request),
             "paragraph_chunk_id": chunk["chunk_id"], "member_chunk_ids": members}
-    return dict(body, record_sha256=digest(body))
+    return signed(body)
 
 
 def record_paragraph_fallback(work, request):

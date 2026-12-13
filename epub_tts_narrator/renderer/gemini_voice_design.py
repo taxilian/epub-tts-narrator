@@ -10,7 +10,6 @@ from __future__ import annotations
 import base64
 import binascii
 from copy import deepcopy
-import hashlib
 import io
 import json
 import math
@@ -24,6 +23,7 @@ from urllib.parse import urlencode
 import wave
 
 from .audio_naming import temporary_audio_prefix
+from .common import digest, read_json
 from .engines import EngineError, _seed
 from .diagnostics import safe_error_text
 
@@ -54,9 +54,8 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def _fingerprint(value):
-    return hashlib.sha256(json.dumps(
-        value, sort_keys=True, ensure_ascii=False, separators=(",", ":"),
-    ).encode("utf-8")).hexdigest()
+    # The renderer's one JSON digest: the same value as before for every finite input.
+    return digest(value)
 
 
 def _write_exclusive(path, content):
@@ -84,7 +83,7 @@ def _read_state(path, fingerprint):
     try:
         if path.is_symlink() or path.stat().st_size > 8192:
             raise ValueError
-        result = json.loads(path.read_text(encoding="utf-8"))
+        result = read_json(path)
         if (not isinstance(result, dict) or result.get("version") != _STATE_VERSION
                 or result.get("request_fingerprint") != fingerprint):
             raise ValueError
@@ -294,7 +293,7 @@ class GeminiVoiceDesigner:
         try:
             if path.is_symlink() or path.stat().st_size > 8192:
                 raise ValueError
-            saved = json.loads(path.read_text(encoding="utf-8"))
+            saved = read_json(path)
             fingerprint = saved.get("request_fingerprint")
             if not isinstance(fingerprint, str) or not re.fullmatch(r"[0-9a-f]{64}", fingerprint):
                 raise ValueError

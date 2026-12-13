@@ -30,6 +30,7 @@ import time
 import urllib.parse
 
 from .audio_naming import temporary_audio_prefix
+from .chapter_records import signed, unsigned
 from .common import digest, read_json, regular_file
 from .diagnostics import safe_error_text
 from .engines import EngineError, _seed
@@ -81,7 +82,7 @@ def _publish(path, content):
 
 
 def _save_json(path, value):
-    record = {**value, "record_sha256": digest(value)}
+    record = signed(value)
     _publish(path, (json.dumps(record, ensure_ascii=False, indent=2) + "\n").encode())
 
 
@@ -89,9 +90,8 @@ def _load_json(path):
     try:
         if regular_file(path).stat().st_size > _MAX_RESPONSE:
             raise ValueError("oversized cache")
-        record = read_json(path)
-        checksum = record.pop("record_sha256")
-        if checksum != digest(record):
+        record = unsigned(read_json(path))
+        if record is None:
             raise ValueError("checksum mismatch")
         return record
     except (OSError, ValueError, KeyError, TypeError, AttributeError):

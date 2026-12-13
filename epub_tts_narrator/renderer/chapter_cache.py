@@ -13,8 +13,8 @@ import tempfile
 from .assembly import (ChapterAudioFailed, _check_encoded, _wave_info, compose_chapter, encode_chapter,
                        mix_lanes, mix_speakers)
 from .audio_naming import descriptive_audio_filename, validate_audio_filename
-from .chapter_records import signed_record
-from .common import digest, file_hash, read_json, regular_file, write_json
+from .chapter_records import unsigned, write_signed
+from .common import digest, file_hash, read_json, regular_file
 from .config import RENDER_CONTRACT
 from .loudness import check_targets, linear_filter, measuring_filter, run_pass
 from .stored_audio import StoredAudioError, audio_hash, link_audio, regular_audio, store_quietly
@@ -336,10 +336,12 @@ def prepare_mixture(lanes, directory, *, sample_rate=44100, notify=print, preser
         record = read_json(regular_file(folder / "mix.json"))
         if not isinstance(record, dict):
             raise ValueError("Simultaneous mixture metadata must be an object")
-        checksum = record.pop("record_sha256", None)
+        record = unsigned(record)
+        if record is None:
+            raise ValueError("Simultaneous mixture cache failed integrity checks")
         filename = validate_audio_filename(record.get("audio_file", "mix.wav"), suffix=".wav")
         wav = regular_audio(folder / filename)
-        if (checksum != signed_record(record) or record.get("identity") != identity
+        if (record.get("identity") != identity
                 or record.get("format") != "audiobook-renderer-mix" or record.get("version") != 1
                 or record.get("audio_sha256") != _audio_hash_or_none(wav)
                 or _wave_info(wav, sample_rate)["frames"] != frames
@@ -389,7 +391,7 @@ def prepare_mixture(lanes, directory, *, sample_rate=44100, notify=print, preser
                 # The same check the fixed average makes after mixing.
                 if audio_hash(regular_audio(lane["wav_path"])) != lane["audio_sha256"]:
                     raise ValueError("Verified simultaneous speaker audio changed before mixing")
-        write_json(stage / "mix.json", dict(record, record_sha256=digest(record)))
+        write_signed(stage / "mix.json", record)
         store_quietly(stage / filename, expected_sha256=mixed["audio_sha256"])
         try:
             os.rename(stage, folder)
@@ -408,8 +410,8 @@ def load_chapter(directory, *, ffprobe="ffprobe"):
         record = read_json(regular_file(folder / "chapter.json"))
         if not isinstance(record, dict):
             raise ValueError("Chapter cache metadata must be an object")
-        checksum = record.pop("record_sha256")
-        if (checksum != signed_record(record) or record.get("format") != "audiobook-renderer-chapter"
+        record = unsigned(record)
+        if (record is None or record.get("format") != "audiobook-renderer-chapter"
                 or record.get("version") != 1 or digest(record["identity"]) != folder.name):
             raise ValueError("Chapter cache metadata failed integrity checks")
         chapter = deepcopy(record["chapter"])
@@ -573,7 +575,7 @@ def prepare_chapter(chapter, clips, directory, *, book, render_settings, context
                   "encoded_file": Path(encoded["path"]).name if encoded else None,
                   "normalization": normalization, "pcm_sha256": file_hash(composed["wav_path"]),
                   "encoded_sha256": encoded["sha256"] if encoded else None}
-        write_json(stage / "chapter.json", dict(record, record_sha256=digest(record)))
+        write_signed(stage / "chapter.json", record)
         store_quietly(composed["wav_path"], expected_sha256=record["pcm_sha256"])
         try:
             os.rename(stage, folder)
@@ -644,7 +646,7 @@ def reencode_chapter(chapter, directory, *, book, render_settings, context, noti
                       encoded_file=Path(encoded["path"]).name if encoded else None,
                       encoded_sha256=encoded["sha256"] if encoded else None)
         record["chapter"]["title"] = identity["chapter"]["title"]
-        write_json(stage / "chapter.json", dict(record, record_sha256=digest(record)))
+        write_signed(stage / "chapter.json", record)
         store_quietly(wav, expected_sha256=record["pcm_sha256"])
         try:
             os.rename(stage, folder)

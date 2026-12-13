@@ -20,7 +20,8 @@ from .bundle import chunk_speakers
 from .chapter_cache import chapter_settings, prepare_chapter
 from .chapter_protocol import is_artifact_name
 from .chapter_records import (
-    audio_pointers, chapter_record, expected_artifact_names, manifest_record, signed_record, sync_record,
+    audio_pointers, chapter_record, expected_artifact_names, manifest_record, signed, signed_record, sync_record,
+    write_signed,
     verification_record,
 )
 from .common import digest, file_hash, pcm_sha256, read_json, regular_file, write_json, verify_flac_pcm
@@ -226,7 +227,7 @@ class ChapterExecutor:
                        config["render"], censorship_policy=config["censorship"])}
         prepared = {"version": 1, "spec_hash": digest(spec), "clips": clips,
                     "acceptance": acceptance, "context": context}
-        return dict(prepared, record_sha256=digest(prepared))
+        return signed(prepared)
 
     def assemble(self, spec, prepared, work, notify=print):
         """CPU-only stage. This method never calls the engine or verifier."""
@@ -299,7 +300,7 @@ class ChapterExecutor:
                          for path in stage.iterdir()}
             manifest = manifest_record(identity=export_identity, spec=spec, status=chapter["status"],
                                        artifacts=artifacts)
-            write_json(stage / "manifest.json", dict(manifest, record_sha256=signed_record(manifest)))
+            write_signed(stage / "manifest.json", manifest)
             try:
                 os.rename(stage, folder)
             except OSError:

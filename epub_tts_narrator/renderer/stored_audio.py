@@ -55,6 +55,11 @@ def stored_path(path: str | Path) -> Path:
     return path.with_suffix(STORED_SUFFIX)
 
 
+def logical_name(name: str) -> str:
+    """The logical WAV name a stored FLAC holds (the inverse of ``stored_path``); any other name unchanged."""
+    return name[:-len(STORED_SUFFIX)] + LOGICAL_SUFFIX if name.endswith(STORED_SUFFIX) else name
+
+
 def _logical(path: Path) -> bool:
     return path.suffix.lower() == LOGICAL_SUFFIX
 

@@ -3,7 +3,8 @@
 from copy import deepcopy
 
 from .audio_naming import validate_audio_filename
-from .common import digest, file_hash, read_json, regular_file, write_json
+from .chapter_records import unsigned, write_signed
+from .common import digest, file_hash, read_json, regular_file
 from .quality import text_confirmation_unavailable, validate_audio, validation_key
 from .recurring_resolution import accepted_report, confirm_rewritten_report, failed_take_context
 from .speech_resolver import _accept_pairs, validate_resolution
@@ -83,8 +84,8 @@ def recheck_retained_candidates(session, verifier, config, *, notify):
             memo = read_json(regular_file(path))
             if not isinstance(memo, dict):
                 raise RenderBlocked("Invalid retained candidate review")
-            checksum = memo.pop("record_sha256", None)
-            if checksum != digest(memo):
+            memo = unsigned(memo)
+            if memo is None:
                 raise RenderBlocked("Retained candidate review integrity check failed")
             if memo.get("fingerprint") == fingerprint:
                 audit = memo.get("audit")
@@ -93,7 +94,7 @@ def recheck_retained_candidates(session, verifier, config, *, notify):
             audit = session.resolver.resolve(text, [failure], can_rewrite=False, can_split=False,
                                              can_plain_delivery=False)
             memo = {"fingerprint": fingerprint, "audit": audit}
-            write_json(path, {**memo, "record_sha256": digest(memo)})
+            write_signed(path, memo)
         if audit.get("decision") == "unavailable":
             raise VerificationUnavailable("Retained candidate sound review is unavailable; its audio is preserved")
         proposal = validate_resolution(audit, text, [failure], session.resolver.identity,

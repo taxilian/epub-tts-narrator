@@ -41,7 +41,7 @@ from .chapter_protocol import (
 )
 from .chapter_records import (
     CHAPTER_FORMAT, MANIFEST_FORMAT, VERIFICATION_FORMAT, expected_artifact_names,
-    recorded_audio_pointers, signed_record, sync_record,
+    recorded_audio_pointers, signed, signed_record, sync_record, unsigned,
 )
 
 _HASH = re.compile(r"[0-9a-f]{64}\Z")
@@ -423,7 +423,7 @@ def _cache_descriptor(selection, spec, artifacts):
               "spec": deepcopy(spec),
               "artifacts": [{key: item[key] for key in ("name", "sha256", "size", "url") if key in item}
                             for item in artifacts]}
-    return dict(record, record_sha256=digest(record))
+    return signed(record)
 
 
 def _write_cache(folder, descriptor):
@@ -445,12 +445,13 @@ def _read_cache(folder, selection):
     record = read_json(regular_file(path))
     if not isinstance(record, dict):
         raise ChapterClientError("Saved remote chapter cache descriptor must be an object")
-    checksum = record.pop("record_sha256", None)
+    record = unsigned(record)
+    if record is None:
+        raise ChapterClientError("Saved remote chapter cache descriptor failed integrity checks")
     spec = record.get("spec")
     artifacts = record.get("artifacts")
     names = [item.get("name") for item in artifacts if isinstance(item, dict)] if isinstance(artifacts, list) else []
-    if (checksum != signed_record(record)
-            or record.get("format") != CACHE_FORMAT or record.get("version") != 1
+    if (record.get("format") != CACHE_FORMAT or record.get("version") != 1
             or record.get("selection") != selection or not isinstance(spec, dict)
             or {key: value for key, value in spec.items() if key != "renderer_fingerprint"} != selection
             or not artifacts or len(names) != len(artifacts) or len(set(names)) != len(names)
@@ -470,8 +471,8 @@ def _read_job(folder, selection):
     record = read_json(regular_file(path))
     if not isinstance(record, dict):
         raise ChapterClientError("Invalid saved remote chapter job")
-    checksum = record.pop("record_sha256", None)
-    if (checksum != signed_record(record) or record.get("selection") != selection
+    record = unsigned(record)
+    if (record is None or record.get("selection") != selection
             or record.get("format") != PROTOCOL or record.get("version") != 1):
         raise ChapterClientError("Saved remote chapter job failed integrity checks")
     _safe_id(record.get("id"))

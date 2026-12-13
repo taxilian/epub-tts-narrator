@@ -8,7 +8,8 @@ from pathlib import Path
 import re
 from threading import RLock
 
-from .common import digest, file_hash, read_json, regular_file, write_json
+from .chapter_records import signed, unsigned, write_signed
+from .common import digest, file_hash, read_json, regular_file
 from .stored_audio import audio_files, audio_hash, audio_present, regular_audio
 from .speech_identity import generation_compatible, generation_identity, synthesis_engine_identity
 
@@ -262,8 +263,8 @@ class SpeechCache:
         entry = read_json(regular_file(path))
         if not isinstance(entry, dict):
             raise ValueError("Invalid speech cache index record")
-        checksum = entry.pop("record_sha256", None)
-        if (checksum != digest(entry) or entry.get("version") != 1
+        entry = unsigned(entry)
+        if (entry is None or entry.get("version") != 1
                 or entry.get("format") != "audiobook-speech-cache"
                 or not isinstance(entry.get("identity"), dict)
                 or digest(entry["identity"]) != path.stem):
@@ -292,12 +293,8 @@ class SpeechCache:
         path = directory / (key + ".json")
         if path.is_symlink():
             raise ValueError("Speech cache entries must not use symlinks")
-        if not path.exists():
-            write_json(path, dict(entry, record_sha256=digest(entry)))
-        else:
-            existing = read_json(regular_file(path))
-            if existing != dict(entry, record_sha256=digest(entry)):
-                write_json(path, dict(entry, record_sha256=digest(entry)))
+        if not path.exists() or read_json(regular_file(path)) != signed(entry):
+            write_signed(path, entry)
         self._register(key, entry)
 
     def _verified_entry(self, entry, *, verify_audio=True):

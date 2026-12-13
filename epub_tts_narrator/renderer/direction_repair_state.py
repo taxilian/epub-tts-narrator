@@ -5,7 +5,8 @@ from pathlib import Path
 
 from ..provider import ProviderError
 from .audio_naming import validate_audio_filename
-from .common import digest, file_hash, read_json, regular_file, write_json
+from .common import digest, file_hash, read_json, regular_file
+from .chapter_records import unsigned, write_signed
 from .stored_audio import audio_hash
 from .direction_repair import (make_payload, policy, proposal_valid, review_payload,
                                review_valid, validate_marker)
@@ -23,9 +24,8 @@ class DirectionRepair:
         self.binding = {'request_sha256': digest(request), 'policy': policy(client.identity)}
         self.state = None
         if self.path.exists() or self.path.is_symlink():
-            saved = read_json(regular_file(self.path))
-            body = {key: value for key, value in saved.items() if key != 'record_sha256'}
-            if (saved.get('record_sha256') != digest(body) or body.get('binding') != self.binding
+            body = unsigned(read_json(regular_file(self.path)))
+            if (body is None or body.get('binding') != self.binding
                     or body.get('phase') not in {'pending', 'approved', 'generating', 'failed', 'rejected'}
                     or not isinstance(body.get('audit'), dict)):
                 raise ValueError('Saved direction repair identity or state changed; refusing to reroll it')
@@ -34,7 +34,7 @@ class DirectionRepair:
     def _save(self):
         if self.path.exists() or self.path.is_symlink():
             regular_file(self.path)
-        write_json(self.path, {**self.state, 'record_sha256': digest(self.state)})
+        write_signed(self.path, self.state)
 
     def _call(self, prompt, payload):
         self.state['pending_call'] = digest({'prompt': prompt, 'payload': payload})

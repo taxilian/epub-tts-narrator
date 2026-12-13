@@ -4,7 +4,8 @@ from pathlib import Path
 from threading import Lock
 
 from ..provider import ProviderError
-from .common import digest, read_json, regular_file, write_json
+from .common import digest, read_json, regular_file
+from .chapter_records import unsigned, write_signed
 from .clip_repair_contract import approved, parse_plan, policy, review_payload
 from .clip_repair_prompts import PLAN, REVIEW
 from .render_resource_context import current_owner
@@ -43,9 +44,8 @@ class ClipRepairState:
         self.binding = {'request_sha256': digest(request), 'policy': policy(client.identity, request)}
         self.state = {'binding': self.binding, 'phase': 'pending', 'audit': None, 'parts': []}
         if self.path.exists() or self.path.is_symlink():
-            saved = read_json(regular_file(self.path))
-            body = {key: value for key, value in saved.items() if key != 'record_sha256'}
-            if saved.get('record_sha256') != digest(body) or body.get('binding') != self.binding:
+            body = unsigned(read_json(regular_file(self.path)))
+            if body is None or body.get('binding') != self.binding:
                 raise ValueError('Saved clip repair binding changed; refusing to discard its progress')
             self.state = body
             if body.get('phase') == 'rejected' and body.get('error_code') == 'unsupported_performance_controls':
@@ -57,7 +57,7 @@ class ClipRepairState:
     def save(self):
         if self.path.exists() or self.path.is_symlink():
             regular_file(self.path)
-        write_json(self.path, {**self.state, 'record_sha256': digest(self.state)})
+        write_signed(self.path, self.state)
 
     def prepare(self, failures, remaining):
         if self.state['phase'] in {'rejected', 'evaluated', 'failed'}:
