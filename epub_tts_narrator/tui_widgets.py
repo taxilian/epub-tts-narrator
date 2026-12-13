@@ -792,6 +792,41 @@ def prompt_choices(question):
     return choices if len(choices) >= 2 else []
 
 
+class ChoiceRow(Horizontal):
+    """A question's lettered answers as a row of buttons, ``[(letter, label)]`` or ``(letter, label, variant)``.
+
+    Every button reads ``[X] label`` and answers its screen with its letter
+    (``screen.dismiss``); the letter keys are the screen's own (``QuestionScreen``
+    binds them, ``PromptScreen`` reads them). Used by every lettered question.
+    """
+
+    DEFAULT_CSS = "ChoiceRow { height: auto; margin-top: 1; } ChoiceRow Button { margin-right: 2; }"
+
+    def __init__(self, choices, **kwargs):
+        super().__init__(**kwargs)
+        self.choices = [tuple(choice) for choice in choices]
+
+    def compose(self) -> ComposeResult:
+        for letter, label, *variant in self.choices:
+            yield Button(Text(f"[{letter.upper()}] {label}"), id=f"choice-{letter}",
+                         variant=variant[0] if variant else "default")
+
+    def focus_first(self):
+        if self.choices:
+            self.query_one(f"#choice-{self.choices[0][0]}", Button).focus()
+
+    def on_button_pressed(self, event):
+        if event.button.id and event.button.id.startswith("choice-"):
+            event.stop()
+            self.screen.dismiss(event.button.id.removeprefix("choice-"))
+
+
+def letter_of(key, choices):
+    """The choice a pressed key answers, any case (``[A] …`` answers ``a`` and ``A``), else None."""
+    key = (key or "").casefold()
+    return next((choice[0] for choice in choices if key and choice[0].casefold() == key), None)
+
+
 class PromptScreen(Dialog):
     """A question the command asks on its terminal, answered in a dialog.
 
@@ -807,8 +842,6 @@ class PromptScreen(Dialog):
     PromptScreen .dialog { height: 90%; }
     PromptScreen #prompt-context { height: 1fr; border: round $primary-background; padding: 0 1; }
     PromptScreen #prompt-question { text-style: bold; margin-top: 1; }
-    PromptScreen #prompt-choices { height: auto; margin-top: 1; }
-    PromptScreen #prompt-choices Button { margin-right: 2; }
     """
     BINDINGS = [Binding("escape", "cancel", "Cancel", priority=True)]
 
@@ -829,9 +862,7 @@ class PromptScreen(Dialog):
                     yield Static(Text(self.text))
             yield Static(Text(self.question.strip() or "Answer:"), id="prompt-question")
             if self.choices:
-                with Horizontal(id="prompt-choices"):
-                    for key, label in self.choices:
-                        yield Button(Text(f"[{key}] {label}"), id=f"choice-{key}")
+                yield ChoiceRow(self.choices, id="prompt-choices")
             yield Input(id="answer", placeholder="Or type an answer and press Enter" if self.choices else
                         "Type an answer and press Enter")
             yield Static(Text(("Press a choice's letter (or its button) to answer · " if self.choices else "")
@@ -841,7 +872,7 @@ class PromptScreen(Dialog):
         if self.text.strip():
             self.query_one("#prompt-context").scroll_end(animate=False)
         if self.choices:
-            self.query_one(f"#choice-{self.choices[0][0]}", Button).focus()
+            self.query_one(ChoiceRow).focus_first()
         else:
             self.query_one("#answer", Input).focus()
 
@@ -849,15 +880,10 @@ class PromptScreen(Dialog):
         # A choice's letter answers at once, unless the person is typing in the box.
         if not self.choices or isinstance(self.focused, Input):
             return
-        key = (event.character or "").casefold()
-        match = next((choice for choice, _ in self.choices if choice.casefold() == key), None)
+        match = letter_of(event.character, self.choices)
         if match is not None:
             event.stop()
             self.dismiss(match)
-
-    def on_button_pressed(self, event):
-        if event.button.id and event.button.id.startswith("choice-"):
-            self.dismiss(event.button.id.removeprefix("choice-"))
 
     def on_input_submitted(self, event):
         self.dismiss(event.value)

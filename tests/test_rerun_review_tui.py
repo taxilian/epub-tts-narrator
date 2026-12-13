@@ -104,6 +104,9 @@ class QuestionScreenTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.answer("MergeScreen", MERGE, "escape"), ["l"])
         self.assertEqual(await self.answer("MergeScreen", MERGE, click="#choice-k"), ["k"])
         self.assertEqual(await self.answer("MergeScreen", MERGE, "enter"), ["m"])
+        # A letter answers in either case, as the run shell's line questions do.
+        self.assertEqual(await self.answer("MergeScreen", MERGE, "M"), ["m"])
+        self.assertEqual(await self.answer("GenderScreen", GENDER, "F"), ["f"])
 
     async def test_merge_shows_both_entries_and_hides_the_ids_until_asked(self):
         from textual.widgets import Static

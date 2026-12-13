@@ -25,9 +25,9 @@ from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
-from textual.widgets import Button, Label, Static
+from textual.widgets import Label, Static
 
-from .tui_widgets import BASE_CSS, Dialog
+from .tui_widgets import BASE_CSS, ChoiceRow, Dialog
 
 
 QUESTION_CSS = BASE_CSS + """
@@ -37,23 +37,33 @@ QuestionScreen { align: center middle; }
 .question-why { color: $text-muted; margin-bottom: 1; }
 .question-summary { text-style: bold; margin-top: 1; }
 .question-note { color: $text-muted; }
-.question-buttons { height: auto; margin-top: 1; }
-.question-buttons Button { margin-right: 2; }
 """
 
 
 class QuestionScreen(Dialog):
     """A question with lettered answers: each letter (or its button) answers at once, Escape answers ``later``.
 
-    Subclasses set ``CHOICES`` (``[(letter, label, variant)]``), bind each
-    letter to ``choose``, and yield their content from ``body``.
+    Subclasses set ``CHOICES`` (``[(letter, label, variant)]``) and yield their
+    content from ``body``; each letter, either case, is bound for them (before
+    the vim keys are, so a choice's letter is never taken for moving), with the
+    buttons drawn by the shared ``tui_widgets.ChoiceRow``.
     """
 
     DEFAULT_CSS = QUESTION_CSS
+    BINDINGS = [Binding("escape", "later", "Later", show=False, priority=True)]
     CHOICES = ()
     LATER = "l"
     HELP = ""
     ESCAPE = "Escape decides later"
+
+    def __init_subclass__(cls, **kwargs):
+        if "CHOICES" in cls.__dict__:
+            taken = {key for binding in cls.__dict__.get("BINDINGS", []) for key in binding.key.split(",")}
+            cls.BINDINGS = [*cls.__dict__.get("BINDINGS", []), *(
+                Binding(f"{letter},{letter.upper()}", "later" if letter == cls.LATER else f"choose('{letter}')",
+                        label, priority=True)
+                for letter, label, _ in cls.CHOICES if letter not in taken)]
+        super().__init_subclass__(**kwargs)
 
     def __init__(self, view):
         super().__init__()
@@ -64,9 +74,7 @@ class QuestionScreen(Dialog):
             yield Label(Text(self.view["title"]), classes="dialog-title")
             with VerticalScroll(classes="question-body"):
                 yield from self.body()
-            with Horizontal(classes="question-buttons"):
-                for letter, label, variant in self.CHOICES:
-                    yield Button(Text(f"[{letter.upper()}] {label}"), id=f"choice-{letter}", variant=variant)
+            yield ChoiceRow(self.CHOICES)
             yield Static(Text("Press a letter (or its button) to answer · " + (self.HELP + " · " if self.HELP else "")
                               + self.ESCAPE), classes="dialog-help")
 
@@ -74,7 +82,7 @@ class QuestionScreen(Dialog):
         return []
 
     def on_mount(self):
-        self.query_one(f"#choice-{self.CHOICES[0][0]}", Button).focus()
+        self.query_one(ChoiceRow).focus_first()
 
     def action_choose(self, letter):
         self.dismiss(letter)
@@ -82,9 +90,6 @@ class QuestionScreen(Dialog):
     def action_later(self):
         self.dismiss(self.LATER)
 
-    def on_button_pressed(self, event):
-        if event.button.id and event.button.id.startswith("choice-"):
-            self.dismiss(event.button.id.removeprefix("choice-"))
 
 
 def _card(entry):
@@ -116,10 +121,7 @@ class MergeScreen(QuestionScreen):
     """
     CHOICES = (("m", "Merge them", "primary"), ("k", "Keep them apart", "default"), ("l", "Decide later", "default"))
     HELP = "D shows or hides the details"
-    BINDINGS = [Binding("m", "choose('m')", "Merge", priority=True),
-                Binding("k", "choose('k')", "Keep apart", priority=True),
-                Binding("l,escape", "later", "Decide later", priority=True),
-                Binding("d", "details", "Details", priority=True)]
+    BINDINGS = [Binding("d", "details", "Details", priority=True)]
 
     def body(self):
         view = self.view
@@ -148,8 +150,6 @@ class GenderScreen(QuestionScreen):
     """
     CHOICES = (("f", "Fix the description", "primary"), ("l", "Leave it", "default"))
     ESCAPE = "Escape leaves it"
-    BINDINGS = [Binding("f", "choose('f')", "Fix", priority=True),
-                Binding("l,escape", "later", "Leave it", priority=True)]
 
     def body(self):
         view = self.view
@@ -179,8 +179,6 @@ class NarratorScreen(QuestionScreen):
     """
     CHOICES = (("a", "Apply these narrators", "primary"), ("l", "Leave the narration as it is", "default"))
     ESCAPE = "Escape leaves the narration as it is"
-    BINDINGS = [Binding("a", "choose('a')", "Apply", priority=True),
-                Binding("l,escape", "later", "Leave it", priority=True)]
 
     def body(self):
         view = self.view
@@ -245,9 +243,6 @@ class JointLineScreen(QuestionScreen):
     """
     CHOICES = (("j", "Say it together", "primary"), ("k", "Keep it as it is", "default"),
                ("l", "Decide later", "default"))
-    BINDINGS = [Binding("j", "choose('j')", "Together", priority=True),
-                Binding("k", "choose('k')", "Keep", priority=True),
-                Binding("l,escape", "later", "Decide later", priority=True)]
 
     def body(self):
         view = self.view
@@ -271,9 +266,6 @@ class SplitScreen(QuestionScreen):
     """
     CHOICES = (("s", "Split them", "primary"), ("k", "Keep them together", "default"),
                ("l", "Decide later", "default"))
-    BINDINGS = [Binding("s", "choose('s')", "Split", priority=True),
-                Binding("k", "choose('k')", "Keep", priority=True),
-                Binding("l,escape", "later", "Decide later", priority=True)]
 
     def body(self):
         view = self.view
