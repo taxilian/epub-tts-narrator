@@ -212,8 +212,8 @@ class AttributionVerificationCLITests(AttributionCLIHarness):
 
         self.assertEqual(code, 1)
         self.assertTrue(changed_manifest)
-        self.assertIn("Attribution publication did not succeed", errors)
-        self.assertIn(f"Analysis changed while attribution was being reviewed: {self.book}", errors)
+        self.assertIn("Attribution publication: the changes were not saved:", errors)
+        self.assertIn(f"The saved book changed after this change was prepared; reopen it and try again: {self.book}", errors)
         self.assertEqual((self.book / "manifest.json").read_bytes(), changed_manifest[0])
         self.assertEqual((self.book / "analysis.json").read_bytes(), analysis_before)
         self.assertFalse((self.book / ".analysis-revisions").exists())
@@ -472,7 +472,7 @@ class AttributionVerificationLockTests(AttributionCLIHarness):
         with patch("epub_tts_narrator.analysis_revision._install", side_effect=fail_first):
             code, _, errors, _ = self.invoke("--apply")
         self.assertEqual(code, 1)
-        self.assertIn("Attribution publication did not succeed", errors)
+        self.assertIn("Attribution publication: the changes were not saved:", errors)
         match = re.search(r"Fresh verification run: ([0-9a-f]{32})", errors)
         self.assertIsNotNone(match, errors)
         run_id = match.group(1)

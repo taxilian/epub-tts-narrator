@@ -3,15 +3,13 @@
 from __future__ import annotations
 
 from contextlib import ExitStack
-import hashlib
-import re
 import sys
-import uuid
 from typing import Literal, TypeAlias, assert_never
 
 from .analysis_directory import _completed_directory
 from .analysis_progress import analysis_cache_directory
-from .analysis_revision import related_directories, reserve_revision_scope, revise_directories
+from .analysis_revision import publish as publish_revision, read_for_revision, related_directories, reserve_revision_scope
+from .command_support import ask as ask_choice, chapter_ids as selected_chapters, model_options, run_cache, write_mode
 from .attribution_manual_review import edit_findings, print_finding
 from .attribution_review import audit_attribution
 from .attribution_verification import chapter_block_ids, findings, risk_blocks, sample_blocks
@@ -43,22 +41,13 @@ def check_splits(directory, config, client_factory, progress, *, chapter_ids=Non
               "to read them again.")
         return 0
     if ask:
-        while True:
-            print("[R] read them again now / [L] leave them unchanged: ", end="", flush=True)
-            try:
-                answer = sys.stdin.readline()
-            except (EOFError, KeyboardInterrupt, OSError):
-                answer = ""
-            if answer == "":
-                print("\nInput ended; leaving their splits unchanged.")
-                return 0
-            answer = answer.strip().casefold()
-            if answer in {"l", "q"}:
-                print("Leaving their splits unchanged.")
-                return 0
-            if answer == "r":
-                break
-            print("Please enter R or L.")
+        again = ask_choice("[R] read them again now / [L] leave them unchanged: ", {"r": True, "l": False, "q": False},
+                           ended=None, ended_message="Input ended; leaving their splits unchanged.")
+        if again is None:
+            return 0
+        if not again:
+            print("Leaving their splits unchanged.")
+            return 0
     from .cli import _speaker_judge
     return reread_misread_splits(directory, config, client_factory=client_factory,
                                  speaker_judge=_speaker_judge(config), progress=progress,
@@ -68,13 +57,7 @@ def check_splits(directory, config, client_factory, progress, *, chapter_ids=Non
 def run_attribution_verification(args, config, client_factory, progress):
     """Run one audit; parsed CLI input, configuration, and I/O factories stay at the boundary."""
     settings = config["analysis"]
-    if not config["provider"]["model"]:
-        raise ValueError("Set provider.model in epub-tts-narrator.toml, or select a TOML file with --config")
-    if type(args.workers) is not int or not 1 <= args.workers <= 5:
-        raise ValueError("workers must be an integer from 1 to 5")
-    instructions = args.instructions or ""
-    if args.instructions is not None and not 1 <= len(instructions) <= 2000:
-        raise ValueError("--instructions must contain from 1 to 2000 characters")
+    instructions = model_options(args, config)
     directory = args.directory.resolve()
     # The parts of the instructions a person keeps become series notes; the speaker notes in effect reach the
     # scanner and jurors with the rest.
@@ -83,29 +66,12 @@ def run_attribution_verification(args, config, client_factory, progress):
     run_notes = settle(directory, instructions, config, client_factory, progress,
                        save=getattr(args, "save_notes", None))
     instructions = step_notes(directory, "verify-attribution", run=run_notes)
-    write_capable = bool(args.interactive or args.apply
-                         or (sys.stdin.isatty() and sys.stdout.isatty()))
-    document, _, _ = _completed_directory(directory)
-    chapter_ids = None
-    if args.chapter is not None or args.chapters is not None:
-        try:
-            numbers = ([args.chapter] if args.chapter is not None else
-                       [int(part.strip()) for part in args.chapters.split(",")])
-        except ValueError:
-            raise ValueError("--chapters must be a comma-separated list of positive chapter numbers") from None
-        if not numbers or any(type(number) is not int or number < 1 for number in numbers):
-            raise ValueError("--chapter/--chapters must contain positive chapter numbers")
-        chapters = document["source"]["chapters"]
-        unknown = [number for number in numbers if number > len(chapters)]
-        if unknown:
-            raise ValueError("Unknown chapter number(s): " + ", ".join(str(number) for number in unknown))
-        chapter_ids = [chapters[number - 1]["id"] for number in dict.fromkeys(numbers)]
+    write_capable = write_mode(args)
+    chapter_ids = selected_chapters(args, _completed_directory(directory)[0])
     check_splits(directory, config, client_factory, progress, chapter_ids=chapter_ids,
                  fix=write_capable, ask=not (args.apply or args.interactive))
-    original_manifest_hash = hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest()
-    document, _, _ = _completed_directory(directory)
-    if hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest() != original_manifest_hash:
-        raise ValueError(f"Analysis changed while loading the saved book: {directory}")
+    # Read after the split check, which may have saved; every save of this run is bound to this receipt.
+    document, _, receipt = read_for_revision(directory)
     risk = risk_blocks(document)
     if not risk:
         print("No context-basis or flagged dialogue lines to verify.")
@@ -148,19 +114,10 @@ def run_attribution_verification(args, config, client_factory, progress):
             print("Report-only invocation: no publication ownership is taken and no changes can be applied.",
                   file=sys.stderr)
         cache_root = analysis_cache_directory(directory, settings["cache_dir"]) / "attribution-verification"
-        run_id = args.resume if args.resume is not None else uuid.uuid4().hex
-        model_cache = cache_root / run_id
+        run_id, model_cache = run_cache(cache_root, args.resume, "verification")
         if args.resume is None:
-            model_cache.mkdir(parents=True, exist_ok=False)
-            print(f"Fresh verification run: {run_id}", file=sys.stderr)
             print("No earlier verification run is reused.", file=sys.stderr)
-            print(f"To resume this run explicitly after interruption, use --resume {run_id}.", file=sys.stderr)
         else:
-            if re.fullmatch(r"[0-9a-f]{32}", run_id) is None:
-                raise ValueError("--resume must be a verification run ID printed by an earlier invocation")
-            if not model_cache.is_dir():
-                raise ValueError(f"Unknown verification run ID for this book: {run_id}")
-            print(f"Resuming verification run: {run_id}", file=sys.stderr)
             print("Only compatible completed, validated responses from this explicitly selected run are reused.",
                   file=sys.stderr)
         print(f"Verification request cache: {model_cache}", file=sys.stderr)
@@ -175,28 +132,18 @@ def run_attribution_verification(args, config, client_factory, progress):
         found = findings(document, audited)
 
         def publish(candidate, speaker_input=None):
-            try:
-                directories = related_directories([directory])
-                hashes = {str(path): hashlib.sha256((path / "manifest.json").read_bytes()).hexdigest()
-                          for path in directories}
-                if hashes[str(directory)] != original_manifest_hash:
-                    raise ValueError(f"Analysis changed while attribution was being reviewed: {directory}")
-                if speaker_input is not None:
-                    # New characters: an append-only cast revision checked against its decision receipt.
-                    reservation.close()
-                    result = revise_directories({directory: candidate}, directories=directories,
-                                                expected_manifest_hashes=hashes, scope="speaker-decisions",
-                                                progress=print, speaker_decision_inputs={directory: speaker_input})
-                else:
-                    result = revise_directories({directory: candidate}, directories=directories,
-                                                expected_manifest_hashes=hashes, scope="attribution",
-                                                progress=print, reserved_update_locks=reserved or None)
-            except (OSError, ValueError) as exc:
-                raise ValueError(
-                    f"Attribution publication did not succeed: {exc} The completed audit remains cached; "
-                    f"republish the same findings without new verification calls by rerunning this command "
-                    f"with --resume {run_id}.") from exc
-            print(f"Original analysis files and revision journal: {result['backup_directory']}")
+            directories = related_directories([directory])
+            if speaker_input is not None:
+                # New characters: an append-only cast revision checked against its decision receipt.
+                reservation.close()
+                options = {"scope": "speaker-decisions", "speaker_decision_inputs": {directory: speaker_input}}
+            else:
+                options = {"scope": "attribution", "reserved_update_locks": reserved or None}
+            publish_revision({directory: candidate}, receipt=receipt, progress=print, directories=directories,
+                             label="attribution publication", busy_resume=True,
+                             resume=("The completed audit remains cached; republish the same findings without new "
+                                     f"verification calls by rerunning this command with --resume {run_id}."),
+                             **options)
 
         def outcome(mode, applied):
             left = len(found) - applied
@@ -243,22 +190,8 @@ def run_attribution_verification(args, config, client_factory, progress):
             return 0
         else:
             actions: dict[str, VerificationAction] = {"a": "apply", "e": "edit", "l": "leave", "q": "leave"}
-            while True:
-                print("[A] accept all / [E] edit-review individual corrections / [L] leave unchanged (quit): ",
-                      end="", flush=True)
-                try:
-                    answer = sys.stdin.readline()
-                except (EOFError, KeyboardInterrupt, OSError):
-                    answer = ""
-                if answer == "":
-                    print("\nInput ended; leaving every finding unchanged.")
-                    action = "leave"
-                    break
-                answer = answer.strip().casefold()
-                if answer in actions:
-                    action = actions[answer]
-                    break
-                print("Please enter A, E, or L.")
+            action = ask_choice("[A] accept all / [E] edit-review individual corrections / [L] leave unchanged (quit): ",
+                         actions, ended="leave", ended_message="Input ended; leaving every finding unchanged.")
 
         match action:
             case "leave":

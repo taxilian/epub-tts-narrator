@@ -355,7 +355,7 @@ class AnalyzeRefreshesOutdatedDirectionsTests(unittest.TestCase):
 
     def test_an_interrupted_refresh_replays_its_answers_on_the_next_analyze(self):
         book = self.publish(refreshed=True)
-        with patch("epub_tts_narrator.direction_refresh_command.revise_directories",
+        with patch("epub_tts_narrator.analysis_revision.revise_directories",
                    side_effect=OSError("disk interrupted")):
             code, output, errors, first = self.analyze(book)
         self.assertEqual(code, 1)

@@ -5,14 +5,12 @@ from __future__ import annotations
 from contextlib import ExitStack
 import hashlib
 from pathlib import Path
-import re
 import sys
-import uuid
 
-from .analysis_directory import _completed_directory
 from .analysis_progress import analysis_cache_directory
-from .analysis_revision import related_directories, reserve_revision_scope, revise_directories
+from .analysis_revision import publish, read_for_revision, related_directories, reserve_revision_scope
 from .attribution_verification import chapter_block_ids
+from .command_support import ask, chapter_ids as selected_chapters, model_options, run_cache, write_mode
 from .direction_refresh import refresh_directions
 from .pipeline import CachedRequests
 
@@ -20,48 +18,15 @@ from .pipeline import CachedRequests
 EXAMPLES = 8
 
 
-def _chapter_ids(args, document):
-    if args.chapter is None and args.chapters is None:
-        return None
-    try:
-        numbers = [args.chapter] if args.chapter is not None else [int(part) for part in args.chapters.split(",")]
-    except ValueError:
-        raise ValueError("--chapters must be a comma-separated list of positive chapter numbers") from None
-    if not numbers or any(type(number) is not int or number < 1 for number in numbers):
-        raise ValueError("--chapter/--chapters must contain positive chapter numbers")
-    chapters = document["source"]["chapters"]
-    unknown = [number for number in numbers if number > len(chapters)]
-    if unknown:
-        raise ValueError("Unknown chapter number(s): " + ", ".join(str(number) for number in unknown))
-    return [chapters[number - 1]["id"] for number in dict.fromkeys(numbers)]
-
-
 def _ask_apply():
-    while True:
-        print("[A] apply the new directions / [L] leave the book unchanged: ", end="", flush=True)
-        try:
-            answer = sys.stdin.readline()
-        except (EOFError, KeyboardInterrupt, OSError):
-            answer = ""
-        if answer == "":
-            print("\nInput ended; leaving the book unchanged.")
-            return False
-        answer = answer.strip().casefold()
-        if answer in {"a", "l", "q"}:
-            return answer == "a"
-        print("Please enter A or L.")
+    return ask("[A] apply the new directions / [L] leave the book unchanged: ", {"a": True, "l": False, "q": False},
+               ended=False, ended_message="Input ended; leaving the book unchanged.")
 
 
 def run_direction_refresh(args, config, client_factory, progress):
     """Refresh directions; parsed CLI input, configuration and I/O factories stay at the boundary."""
     settings = config["analysis"]
-    if not config["provider"]["model"]:
-        raise ValueError("Set provider.model in epub-tts-narrator.toml, or select a TOML file with --config")
-    if type(args.workers) is not int or not 1 <= args.workers <= 5:
-        raise ValueError("workers must be an integer from 1 to 5")
-    instructions = args.instructions or ""
-    if args.instructions is not None and not 1 <= len(instructions) <= 2000:
-        raise ValueError("--instructions must contain from 1 to 2000 characters")
+    instructions = model_options(args, config)
     directory = args.directory.resolve()
     # The parts of the instructions a person keeps become series notes; the delivery notes in effect reach
     # the director with the rest.
@@ -70,17 +35,14 @@ def run_direction_refresh(args, config, client_factory, progress):
     run_notes = settle(directory, instructions, config, client_factory, progress,
                        save=getattr(args, "save_notes", None))
     instructions = step_notes(directory, "refresh-directions", run=run_notes)
-    original_manifest_hash = hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest()
-    document, _, _ = _completed_directory(directory)
-    if hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest() != original_manifest_hash:
-        raise ValueError(f"Analysis changed while loading the saved book: {directory}")
-    chapter_ids = _chapter_ids(args, document)
+    document, _, receipt = read_for_revision(directory)
+    chapter_ids = selected_chapters(args, document)
     block_ids = (None if chapter_ids is None else
                  [block_id for ids in chapter_block_ids(document, chapter_ids).values() for block_id in ids])
     chapters = len(chapter_ids) if chapter_ids is not None else len(document["source"]["chapters"])
     print(f"Direction refresh: strategy={document['provenance'].get('strategy', 'consensus')}; {chapters} "
           f"chapter(s); notes={'yes' if instructions else 'no'}. Speakers, cast and voices stay as they are.")
-    write_capable = bool(args.apply or (sys.stdin.isatty() and sys.stdout.isatty()))
+    write_capable = write_mode(args)
     with ExitStack() as stack:
         if write_capable:
             reserved = stack.enter_context(reserve_revision_scope([directory]))
@@ -94,18 +56,7 @@ def run_direction_refresh(args, config, client_factory, progress):
         # retrying. A run keeps its own responses only so an interrupted run
         # can be finished with an explicit --resume RUN_ID.
         cache_root = analysis_cache_directory(directory, settings["cache_dir"]) / "direction-refresh"
-        run_id = args.resume if args.resume is not None else uuid.uuid4().hex
-        cache = cache_root / run_id
-        if args.resume is None:
-            cache.mkdir(parents=True, exist_ok=False)
-            print(f"Fresh direction run: {run_id}", file=sys.stderr)
-            print(f"To finish this run after an interruption, use --resume {run_id}.", file=sys.stderr)
-        else:
-            if re.fullmatch(r"[0-9a-f]{32}", run_id) is None:
-                raise ValueError("--resume must be a direction run ID printed by an earlier invocation")
-            if not cache.is_dir():
-                raise ValueError(f"Unknown direction run ID for this book: {run_id}")
-            print(f"Resuming direction run: {run_id}", file=sys.stderr)
+        run_id, cache = run_cache(cache_root, args.resume, "direction")
         client = client_factory(config["provider"])
         print(f"Directing lines with {client.model} at {client.base_url}; selected book passages will be sent to "
               f"this endpoint.", file=sys.stderr)
@@ -140,27 +91,19 @@ def run_direction_refresh(args, config, client_factory, progress):
             if not _ask_apply():
                 print("No changes applied.")
                 return 0
-        _publish(directory, revised, report, client, chapter_ids, original_manifest_hash, reserved,
-                 f"rerunning with --resume {run_id}")
+        _publish(directory, revised, report, client, chapter_ids, receipt, reserved,
+                 f"rerunning with --resume {run_id}", busy_resume=True)
         return 0
 
 
-def _publish(directory, revised, report, client, chapter_ids, original_manifest_hash, reserved, retry):
+def _publish(directory, revised, report, client, chapter_ids, receipt, reserved, retry, *, busy_resume=False):
+    """Save the new directions; a book in use stays ``BookBusy`` (``analyze`` offers to wait, retry or skip)."""
     revised["provenance"].setdefault("direction_refreshes", []).append(
         {**report, "provider": client.identity, "chapters": chapter_ids})
-    try:
-        directories = related_directories([directory])
-        hashes = {str(path): hashlib.sha256((path / "manifest.json").read_bytes()).hexdigest()
-                  for path in directories}
-        if hashes[str(directory)] != original_manifest_hash:
-            raise ValueError(f"Analysis changed while directions were being refreshed: {directory}")
-        result = revise_directories({directory: revised}, directories=directories,
-                                    expected_manifest_hashes=hashes, scope="attribution", progress=print,
-                                    reserved_update_locks=reserved or None)
-    except (OSError, ValueError) as exc:
-        raise ValueError(f"Direction publication did not succeed: {exc} This run's responses remain; "
-                         f"publish them without new requests by {retry}.") from exc
-    print(f"Original analysis files and revision journal: {result['backup_directory']}")
+    publish({directory: revised}, "attribution", receipt, progress=print, label="direction publication",
+            resume=f"This run's responses remain; publish them without new requests by {retry}.",
+            busy_resume=busy_resume, directories=related_directories([directory]),
+            reserved_update_locks=reserved or None)
     print(f"Applied: {report['changed_segments']} segment(s) changed. Their audio renders again on the next "
           f"render of this book.")
 
@@ -176,8 +119,8 @@ def refresh_outdated_directions(directory, config, client_factory, progress, *, 
     """
     from .direction_policy import VERSION, consensus_only, outdated
     directory = Path(directory).resolve()
-    original_manifest_hash = hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest()
-    document, _, _ = _completed_directory(directory)
+    document, _, receipt = read_for_revision(directory)
+    original_manifest_hash = receipt[str(directory)]
     if not outdated(document):
         if consensus_only(document):
             print("Line directions come from the consensus analysis; run refresh-directions on this book to "
@@ -206,5 +149,5 @@ def refresh_outdated_directions(directory, config, client_factory, progress, *, 
               f"change(s); {report['narration_reads']} narration direction(s); {report['kept_typed_directions']} "
               f"typed direction(s) kept.")
         # Even with nothing changed, the record says these directions now follow the current rules.
-        _publish(directory, revised, report, client, None, original_manifest_hash, reserved, "rerunning analyze")
+        _publish(directory, revised, report, client, None, receipt, reserved, "rerunning analyze")
     return True

@@ -567,6 +567,38 @@ class AnalyzeResumeTests(unittest.TestCase):
                 self.assertIn(expected, error)
                 provider.assert_not_called()
 
+    def test_a_check_that_saves_without_saying_so_is_read_again_before_the_speaker_save(self):
+        # A check's return value only says whether it changed the book; the book is read again after every
+        # check whose save moved the manifest, so the final step never mistakes it for someone else's save.
+        from epub_tts_narrator.analysis_revision import revise_directories
+        _, path, _ = self.seed(missing=False)
+
+        def saves_quietly(directory, *args, **kwargs):
+            document = _completed_directory(path)[0]
+            row = next(item for item in document["segments"] if item["kind"] == "dialogue")
+            row["delivery"]["direction"] = "quietly, to herself"
+            revise_directories({path: document}, progress=lambda _: None)
+            return False
+
+        with patch("epub_tts_narrator.gender_review.review_genders", side_effect=saves_quietly):
+            status, _, error, _ = self.run_cli(path)
+        self.assertEqual(status, 0, error)
+        self.assertNotIn("Analysis changed while loading", error)
+        saved = _completed_directory(path)[0]
+        self.assertIn("quietly, to herself", [row["delivery"]["direction"] for row in saved["segments"]])
+
+    def test_a_check_whose_save_fails_is_reported_and_the_other_checks_still_run(self):
+        from epub_tts_narrator.analysis_revision import SaveFailed
+        _, path, _ = self.seed(missing=False)
+        failure = SaveFailed("Gender check: the changes were not saved: disk full. Rerun analyze on the book.")
+        with (patch("epub_tts_narrator.gender_review.review_genders", side_effect=failure),
+              patch("epub_tts_narrator.known_speakers.review_known_speakers", return_value=False) as later):
+            status, output, error, _ = self.run_cli(path)
+        self.assertEqual(status, 1)
+        later.assert_called_once()
+        self.assertIn("Gender check: the changes were not saved: disk full.", output + error)
+        self.assertIn("each character's gender (not saved)", output + error)
+
     def test_concurrent_revision_between_load_and_hash_inventory_is_not_overwritten(self):
         _, path, _ = self.seed()
         def concurrent_change(paths):

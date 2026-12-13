@@ -458,12 +458,25 @@ def main(argv=None, *, in_shell=False):
         """
         nonlocal model_cache, title_only_resume
         from .analysis_directory import _completed_directory
-        from .analysis_revision import related_directories, revise_directories
-        from .audition_scripts import prepare_document_samples, audition_preparation_pending
+        from .analysis_revision import SaveFailed, manifest_hash, read_for_revision
+        from .audition_scripts import audition_preparation_pending
         from .narration_boundaries import repair_narration_boundaries
-        from .speaker_completion import automatic_completion_targets, complete_speakers, unassigned_segments
+        from .speaker_completion import unassigned_segments
 
-        original_manifest_hash = hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest()
+        original_manifest_hash = manifest_hash(directory)
+        unsaved = []    # checks whose changes could not be saved (the reason was reported)
+
+        def reread():
+            """After every check: the book as saved now, whenever the check (or anything else) saved it.
+
+            Hashed before reading, so the receipt of the speaker save below never covers a later save."""
+            nonlocal original, original_manifest_hash
+            if manifest_hash(directory) != original_manifest_hash:
+                original, _, receipt = read_for_revision(directory)
+                original_manifest_hash = receipt[str(directory)]
+
+        def status(document):
+            return 1 if unsaved else _speaker_completion_status(document)
         if args.input.is_dir() or after_fresh:
             try:
                 original = _completed_directory(directory)[0]
@@ -483,7 +496,7 @@ def main(argv=None, *, in_shell=False):
                 else:
                     print("The supplied source does not contain every preserved source edit; those bytes remain in the "
                           "backup while the supplied source remains authoritative.")
-            if hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest() != original_manifest_hash:
+            if manifest_hash(directory) != original_manifest_hash:
                 raise ValueError(f"Analysis recovery changed the saved manifest: {directory}")
             original = _completed_directory(directory)[0]
         ancestors = continuation_directories(directory)
@@ -545,14 +558,12 @@ def main(argv=None, *, in_shell=False):
         if not args.edits:
             # Narration voices are repaired before any check reads the voices (narrator_review.repair_narration_voices).
             from .narrator_review import repair_narration_voices
-            if _when_free(lambda: repair_narration_voices(directory, progress), "the narration voices"):
-                original = _completed_directory(directory)[0]
-                original_manifest_hash = hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest()
+            _when_free(lambda: repair_narration_voices(directory, progress), "the narration voices")
+            reread()
             # Changed voices a person merged entries into are named from those merges (changed_voices).
             from .changed_voices import repair_changed_voice_names
-            if _when_free(lambda: repair_changed_voice_names(directory, progress), "the changed voices' names"):
-                original = _completed_directory(directory)[0]
-                original_manifest_hash = hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest()
+            _when_free(lambda: repair_changed_voice_names(directory, progress), "the changed voices' names")
+            reread()
             # Notes saved before series notes (accent guidance, narrator notes) are offered to move, once.
             if sys.stdin.isatty() and sys.stdout.isatty():
                 from .old_notes import offer
@@ -601,11 +612,25 @@ def main(argv=None, *, in_shell=False):
             from .busy_retry import SKIPPED, run_when_free
             skipped = []
 
-            def free(step, key):
-                """Run one check; while a book it changes is in use, wait, retry or skip it (asked in a terminal)."""
-                result = run_when_free(step, labels[key], output=progress)
+            not_done = set()
+
+            def free(step, key, record=None):
+                """Run one check; while a book it changes is in use, wait, retry or skip it (asked in a terminal).
+
+                A check whose save fails is reported and left for the next rerun; the other checks still run.
+                ``record``: the recheck step it stands for, when not ``key``."""
+                try:
+                    result = run_when_free(step, labels[key], output=progress)
+                except SaveFailed as error:
+                    progress(str(error))
+                    unsaved.append(key)
+                    not_done.add(record or key)
+                    result = False
+                finally:
+                    reread()
                 if result is SKIPPED:
                     skipped.append(key)
+                    not_done.add(record or key)
                     return False
                 return result
             if after_fresh:
@@ -614,28 +639,23 @@ def main(argv=None, *, in_shell=False):
             # An EPUB without an author: the book's own pages name it, or a terminal is asked.
             if "author" in planned:
                 check("author")
-                if free(lambda: review_author(directory, config, provider_client, progress), "author"):
-                    original = _completed_directory(directory)[0]
-                    original_manifest_hash = hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest()
+                free(lambda: review_author(directory, config, provider_client, progress), "author")
             # Chapters named by the book's title or a file name are named by the heading they open with.
             if "chapter-titles" in planned:
                 check("chapter-titles")
-                if free(lambda: review_chapter_titles(directory, config, provider_client, progress),
-                        "chapter-titles"):
-                    original = _completed_directory(directory)[0]
-                    original_manifest_hash = hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest()
+                free(lambda: review_chapter_titles(directory, config, provider_client, progress),
+                     "chapter-titles")
             # A saved split made before quotation marks were read the current way
             # (mixed curly and straight marks, a paragraph opening inside speech)
             # is read again; the model-free tag repair goes first.
             check("splits")
             from .book_update import misread_splits, reread_misread_splits
             repaired, misread = misread_splits(directory)
-            if misread and free(lambda: reread_misread_splits(
+            if misread:
+                free(lambda: reread_misread_splits(
                     directory, config, client_factory=provider_client, speaker_judge=_speaker_judge(config),
                     announce_cache=announce_cache, progress=progress, strategy=args.strategy, document=repaired,
-                    misread=misread, config_path=resolve_config_path(args.config)), "splits"):
-                original = _completed_directory(directory)[0]
-                original_manifest_hash = hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest()
+                    misread=misread, config_path=resolve_config_path(args.config)), "splits")
             # A recheck asks every check again with fresh answers (--recheck, or yes when asked).
             from . import recheck as rechecks
             recheck = rechecks.pending(directory, config["analysis"])
@@ -664,7 +684,7 @@ def main(argv=None, *, in_shell=False):
                 return recheck.cache(step) if recheck is not None else None
 
             def done(step):
-                if step in skipped:
+                if step in not_done:
                     return
                 if step in series_notes.PARAGRAPH_STEPS and (after_fresh or (recheck is not None
                                                                              and recheck.wanted(step))):
@@ -675,153 +695,115 @@ def main(argv=None, *, in_shell=False):
             # Cast entries that are one person are merged (asked first when a voice would change).
             check("cast")
             from .cast_review import review_cast
-            changed = free(lambda: review_cast(directory, config, args.config, provider_client, progress,
-                                               instructions=notes("cast"), recheck_cache=fresh("cast")), "cast")
+            free(lambda: review_cast(directory, config, args.config, provider_client, progress,
+                                     instructions=notes("cast"), recheck_cache=fresh("cast")), "cast")
             done("cast")
-            if changed:
-                original = _completed_directory(directory)[0]
-                original_manifest_hash = hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest()
             # An entry listed under a description is called by the personal name the book gives it.
             check("names")
             from .name_review import review_names
-            changed = free(lambda: review_names(directory, config, provider_client, progress,
-                                                recheck_cache=fresh("names"), notes=notes("names")), "names")
+            free(lambda: review_names(directory, config, provider_client, progress,
+                                      recheck_cache=fresh("names"), notes=notes("names")), "names")
             done("names")
-            if changed:
-                original = _completed_directory(directory)[0]
-                original_manifest_hash = hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest()
             # An entry your instructions say holds two characters' lines is split (asked first).
             if "character-splits" in planned:
                 check("character-splits")
             from .character_split import review_splits
-            if free(lambda: review_splits(directory, config, provider_client, progress,
-                                          instructions=notes("character-splits"),
-                                          reconsider_choices=args.reconsider_choices), "character-splits"):
-                original = _completed_directory(directory)[0]
-                original_manifest_hash = hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest()
+            free(lambda: review_splits(directory, config, provider_client, progress,
+                                       instructions=notes("character-splits"),
+                                       reconsider_choices=args.reconsider_choices), "character-splits")
             # A voice description whose gender the book (or a person's notes) contradicts is fixed.
             check("genders")
             from .gender_review import review_genders
-            changed = free(lambda: review_genders(directory, config, args.config, provider_client, progress,
-                                                  recheck_cache=fresh("genders"), notes=notes("genders")), "genders")
+            free(lambda: review_genders(directory, config, args.config, provider_client, progress,
+                                        recheck_cache=fresh("genders"), notes=notes("genders")), "genders")
             done("genders")
-            if changed:
-                original = _completed_directory(directory)[0]
-                original_manifest_hash = hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest()
             # Narration is read by the character whose point of view it follows, when notes ask for it.
             if "narrators" in planned:
                 check("narrators")
             from .narrator_review import review_narrators
-            if free(lambda: review_narrators(directory, config, provider_client, progress,
-                                             instructions=notes("narrators")), "narrators"):
-                original = _completed_directory(directory)[0]
-                original_manifest_hash = hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest()
+            free(lambda: review_narrators(directory, config, provider_client, progress,
+                                          instructions=notes("narrators")), "narrators")
             # A line several of the scene's characters say together ("the voices all shouted", "the companions
             # said together") is given to all of them, before any group is proposed: a chorus of the scene's own
             # characters is theirs, never a new group. Lines said by none of them are settled for the group checks.
             check("joint-lines")
             from .joint_lines import review_joint_lines
             settled = set()
-            changed = free(lambda: review_joint_lines(directory, config, provider_client, progress,
-                                                      reconsider_choices=args.reconsider_choices,
-                                                      recheck_cache=fresh("joint-lines"), notes=notes("joint-lines"),
-                                                      settled=settled),
-                           "joint-lines")
+            free(lambda: review_joint_lines(directory, config, provider_client, progress,
+                                            reconsider_choices=args.reconsider_choices,
+                                            recheck_cache=fresh("joint-lines"), notes=notes("joint-lines"),
+                                            settled=settled),
+                 "joint-lines")
             done("joint-lines")
-            if changed:
-                original = _completed_directory(directory)[0]
-                original_manifest_hash = hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest()
             # Groups the tags show (a chorus, a crowd) are proposed, then set up below (cast C changes them).
             check("groups")
             from .group_proposals import review_groups
-            if free(lambda: review_groups(directory, progress, settled), "groups"):
-                original = _completed_directory(directory)[0]
-                original_manifest_hash = hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest()
+            free(lambda: review_groups(directory, progress, settled), "groups")
             # A character the tags leave unclear (one "they said") is asked about; "y" proposes it as a group.
             from .group_check import review_group_tags
-            changed = free(lambda: review_group_tags(directory, config, provider_client, progress,
-                                                     recheck_cache=fresh("group-tags"), notes=notes("group-tags"),
-                                                     settled=settled),
-                           "groups")
+            free(lambda: review_group_tags(directory, config, provider_client, progress,
+                                           recheck_cache=fresh("group-tags"), notes=notes("group-tags"),
+                                           settled=settled),
+                 "groups", record="group-tags")
             done("group-tags")
-            if changed:
-                original = _completed_directory(directory)[0]
-                original_manifest_hash = hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest()
             # Proposed groups are set up as several voices, like the rest of the casting (cast C changes them).
             from .group_setup import set_up_groups
-            if free(lambda: set_up_groups(directory, config, provider_client, progress), "groups"):
-                original = _completed_directory(directory)[0]
-                original_manifest_hash = hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest()
+            free(lambda: set_up_groups(directory, config, provider_client, progress), "groups")
             # Every paragraph's speakers and split are checked once, and again after it changes.
             check("attribution")
             from .attribution_recheck import recheck_attributions
             # This run's instructions check every paragraph once under them; kept notes reach paragraphs
             # not yet checked, and every paragraph only when a person asks (series_notes.ask_impact).
-            changed = free(lambda: recheck_attributions(directory, config, provider_client, progress,
-                                                        notes=notes("attribution"),
-                                                        new_notes_recheck=any(
-                                                            topics is None or "speakers" in topics
-                                                            for _, topics in run_notes),
-                                                        reconsider_choices=args.reconsider_choices,
-                                                        recheck_cache=fresh("attribution")), "attribution")
+            free(lambda: recheck_attributions(directory, config, provider_client, progress,
+                                              notes=notes("attribution"),
+                                              new_notes_recheck=any(
+                                                  topics is None or "speakers" in topics
+                                                  for _, topics in run_notes),
+                                              reconsider_choices=args.reconsider_choices,
+                                              recheck_cache=fresh("attribution")), "attribution")
             done("attribution")
-            if changed:
-                original = _completed_directory(directory)[0]
-                original_manifest_hash = hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest()
             # A line nobody speaks goes to a character this book's reading or an earlier book knows, named beside it.
             check("known-speakers")
             from .known_speakers import review_known_speakers
-            changed = free(lambda: review_known_speakers(directory, config, provider_client, progress,
-                                                         recheck_cache=fresh("known-speakers"),
-                                                         notes=notes("known-speakers")), "known-speakers")
+            free(lambda: review_known_speakers(directory, config, provider_client, progress,
+                                               recheck_cache=fresh("known-speakers"),
+                                               notes=notes("known-speakers")), "known-speakers")
             done("known-speakers")
-            if changed:
-                original = _completed_directory(directory)[0]
-                original_manifest_hash = hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest()
             # A changed voice a person's notes ask for (a disguise) goes to the lines it fits.
             if "voice-changes" in planned:
                 check("voice-changes")
                 from .voice_changes import review_voice_changes
-                changed = free(lambda: review_voice_changes(directory, config, provider_client, progress,
-                                                            notes=notes("voice-changes"),
-                                                            recheck_cache=fresh("voice-changes")), "voice-changes")
+                free(lambda: review_voice_changes(directory, config, provider_client, progress,
+                                                  notes=notes("voice-changes"),
+                                                  recheck_cache=fresh("voice-changes")), "voice-changes")
                 done("voice-changes")
-                if changed:
-                    original = _completed_directory(directory)[0]
-                    original_manifest_hash = hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest()
             else:
                 done("voice-changes")   # no notes ask for one: nothing to recheck
             # Drama 3 copies pitch from the recording, so a changed voice gets a pitch shift for its clone.
             if "voice-pitch" in planned:
                 check("voice-pitch")
                 from .voice_pitch import review_voice_pitch
-                if free(lambda: review_voice_pitch(directory, config, provider_client, progress), "voice-pitch"):
-                    original = _completed_directory(directory)[0]
-                    original_manifest_hash = hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest()
+                free(lambda: review_voice_pitch(directory, config, provider_client, progress), "voice-pitch")
             # Directions made with older rules are directed again; typed ones stay.
             check("directions")
             from .direction_refresh_command import refresh_outdated_directions
-            if free(lambda: refresh_outdated_directions(directory, config, provider_client, progress,
-                                                        notes=notes("directions")), "directions"):
-                original = _completed_directory(directory)[0]
-                original_manifest_hash = hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest()
+            free(lambda: refresh_outdated_directions(directory, config, provider_client, progress,
+                                                     notes=notes("directions")), "directions")
             # Every line's direction is reviewed in its scene; only wrong ones are replaced.
             from .direction_review import review_book_directions
-            changed = free(lambda: review_book_directions(directory, config, provider_client, progress,
-                                                          recheck_cache=fresh("directions"),
-                                                          notes=notes("directions")), "directions")
+            free(lambda: review_book_directions(directory, config, provider_client, progress,
+                                                recheck_cache=fresh("directions"),
+                                                notes=notes("directions")), "directions")
             done("directions")
-            if changed:
-                original = _completed_directory(directory)[0]
-                original_manifest_hash = hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest()
             stream_console.end_checks()
-            progress(f"Checks finished ({len(planned)} of {len(planned)})." if not skipped else
-                     f"Checks finished; skipped while a book was in use: {', '.join(labels[key] for key in skipped)}. "
-                     "Rerunning analyze on the book does them.")
+            left = [*(f"{labels[key]} (skipped while a book was in use)" for key in dict.fromkeys(skipped)),
+                    *(f"{labels[key]} (not saved)" for key in dict.fromkeys(unsaved))]
+            progress(f"Checks finished ({len(planned)} of {len(planned)})." if not left else
+                     f"Checks finished; left for later: {', '.join(left)}. Rerunning analyze on the book does them.")
             if after_fresh and not unassigned_segments(original):
                 # This command completed the speakers and asked its questions a moment ago. A check
                 # that left a line without a speaker (its speaker is not in the cast) is asked below.
-                return _speaker_completion_status(original)
+                return status(original)
         revised = apply_edits(original, read_json(args.edits)) if args.edits else original
         if (revised["source"] != original["source"] or revised["cast"] != original["cast"]
                 or revised["provenance"].get("series") != original["provenance"].get("series")):
@@ -830,121 +812,106 @@ def main(argv=None, *, in_shell=False):
         remaining = unassigned_segments(revised)
         print(f"Resuming saved analysis in {directory}; {len(remaining)} unassigned spoken passage(s).")
         if not remaining and revised == original and not audition_preparation_pending(revised):
-            if hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest() != original_manifest_hash:
+            if manifest_hash(directory) != original_manifest_hash:
                 raise ValueError("Analysis changed while loading the saved book; rerun to use its latest assignments")
             print("Saved analysis is complete; no model calls or analysis changes are needed.")
-            return _speaker_completion_status(original)
-
-        directories = related_directories([directory])
-        hashes = {str(path): hashlib.sha256((path / "manifest.json").read_bytes()).hexdigest()
-                  for path in directories}
-        if hashes[str(directory)] != original_manifest_hash:
-            raise ValueError("Analysis changed while loading the saved book; rerun to use its latest assignments")
-        settings = config["analysis"]
-        decisions_cache = analysis_cache_directory(directory, settings["cache_dir"])
-        targets = automatic_completion_targets(revised, retry_exhausted=True) if remaining else []
-        requests = None
-        if targets:
-            print(f"Checking remaining speakers in {len(targets)} source block(s); "
-                  "saved assignments will be retained.", file=sys.stderr, flush=True)
-        if targets or audition_preparation_pending(revised):
-            cache = analysis_cache_directory(directory, settings["cache_dir"])
-            if not config["provider"]["model"]:
-                raise ValueError("Set provider.model in epub-tts-narrator.toml, or select a TOML file with --config")
-            model_cache = announce_cache(cache)
-            client = provider_client(config["provider"])
-            print(f"Updating analysis with {client.model} at {client.base_url}; book passages will be sent to this endpoint.", file=sys.stderr)
-            requests = CachedRequests(client, model_cache, repair_attempts=settings["repair_attempts"],
-                                      max_request_chars=settings["max_request_chars"],
-                                      progress=progress)
-        if targets:
-            revised = complete_speakers(revised, requests, workers=min(5, settings["attribution_workers"]),
-                                        target_block_ids=targets, retry_unresolved=True,
-                                        progress=progress)
-            revised = repair_narration_boundaries(revised, progress=print)
-        speaker_input = deepcopy(revised)
-        revised = prompt_speaker_decisions(revised, book_path=directory, jev_client=_speaker_judge(config),
-                                           decisions_cache=decisions_cache,
-                                           registry=_completed_directory(directory)[1])
-        if "voice_samples" in original["provenance"] or audition_preparation_pending(revised):
-            # Keep successful auditions and retry only missing ones. Optional
-            # casting text must not prevent publishing finished book analysis.
-            revised = prepare_document_samples(revised, requests,
-                workers=min(5, settings["attribution_workers"]), allow_incomplete=True,
-                progress=progress)
-        if revised != original:
-            result = revise_directories({directory: revised}, directories=directories,
-                                        expected_manifest_hashes=hashes, scope="speaker-decisions",
-                                        speaker_decision_inputs={directory: speaker_input})
-            print(f"Original analysis files and revision journal: {result['backup_directory']}")
+            return status(original)
+        finished = finish_speakers({directory: revised}, {directory: original},
+                                   {str(directory): original_manifest_hash}, config)
+        if finished[directory] != original:
             print(f"Updated saved analysis and chapter scripts in {directory}.")
         else:
             print("No analysis changes; saved files are unchanged.")
-        return _speaker_completion_status(revised)
+        return status(finished[directory])
+
+    def finish_speakers(revised, saved, receipt, config):
+        """Complete, ask and save the remaining speakers of each book; ``{directory: finished document}``.
+
+        ``revised``: each book with any edits applied; ``saved``: each book as read under ``receipt``. The
+        model completes what it can, a person is asked the rest (refused at once while a render of the
+        book would refuse the save), and audition scripts are prepared again whenever a book keeps them or
+        has some pending, so a voice made here gets its script and one an earlier run could not script is
+        retried. Every changed book is saved in one speaker-decisions revision. Shared by ``analyze BOOK``
+        and ``resolve-speakers``.
+        """
+        from .analysis_directory import _completed_directory
+        from .analysis_revision import manifest_hash, publish, refuse_before_asking, related_directories
+        from .audition_scripts import audition_preparation_pending, prepare_document_samples
+        from .narration_boundaries import repair_narration_boundaries
+        from .speaker_completion import automatic_completion_targets, complete_speakers, unassigned_segments
+        settings = config["analysis"]
+        directories = related_directories(list(revised))
+        if any(manifest_hash(path) != receipt[str(path)] for path in revised):
+            # Before any model work or question; the save checks the receipt again.
+            raise ValueError("Analysis changed while loading the saved book; rerun to use its latest assignments")
+        home = next(path for path in directories if path in revised)   # the earliest book: its cache
+        cache = analysis_cache_directory(home, settings["cache_dir"])
+        requests = None
+
+        def model():
+            nonlocal requests, model_cache
+            if requests is None:
+                if not config["provider"]["model"]:
+                    raise ValueError("Set provider.model in epub-tts-narrator.toml, or select a TOML file with --config")
+                model_cache = announce_cache(cache)
+                client = provider_client(config["provider"])
+                print(f"Resolving speakers with {client.model} at {client.base_url}; selected book passages will "
+                      f"be sent to this endpoint.", file=sys.stderr)
+                requests = CachedRequests(client, model_cache, repair_attempts=settings["repair_attempts"],
+                                          max_request_chars=settings["max_request_chars"], progress=progress)
+            return requests
+
+        def samples_wanted(directory, document):
+            return "voice_samples" in saved[directory]["provenance"] or audition_preparation_pending(document)
+        result, speaker_inputs = {}, {}
+        judge = _speaker_judge(config)
+        for directory in directories:
+            if directory not in revised:
+                continue
+            document = repair_narration_boundaries(revised[directory], progress=print)
+            targets = automatic_completion_targets(document, retry_exhausted=True)
+            if targets:
+                print(f"Checking remaining speakers in {len(targets)} source block(s): {directory}; "
+                      "saved assignments will be retained.", file=sys.stderr, flush=True)
+                document = complete_speakers(document, model(), workers=min(5, settings["attribution_workers"]),
+                                             target_block_ids=targets, retry_unresolved=True, progress=progress)
+                document = repair_narration_boundaries(document, progress=print)
+            speaker_inputs[directory] = deepcopy(document)
+            if unassigned_segments(document):
+                refuse_before_asking([directory], "speaker-decisions", action="choosing speakers")
+            document = prompt_speaker_decisions(document, book_path=directory, jev_client=judge,
+                                                decisions_cache=cache,
+                                                registry=_completed_directory(directory)[1])
+            if samples_wanted(directory, document):
+                # Keep successful auditions and retry only missing ones. Optional
+                # casting text must not prevent publishing finished book analysis.
+                document = prepare_document_samples(document, model(),
+                                                    workers=min(5, settings["attribution_workers"]),
+                                                    allow_incomplete=True, progress=progress)
+            result[directory] = document
+        changed = {path: document for path, document in result.items() if document != saved[path]}
+        if changed:
+            publish(changed, "speaker-decisions", receipt, directories=directories,
+                    speaker_decision_inputs={path: speaker_inputs[path] for path in changed})
+        return result
 
     try:
         if args.command == "resolve-speakers":
-            from .analysis_directory import _completed_directory
-            from .analysis_revision import related_directories, revise_directories
-            from .speaker_completion import automatic_completion_targets, complete_speakers, unassigned_segments
-            from .narration_boundaries import repair_narration_boundaries
+            from .analysis_revision import read_for_revision
+            from .speaker_completion import unassigned_segments
             config = load_config(args.config)
-            settings = config["analysis"]
-            selected = {path.resolve() for path in args.directories}
+            selected = sorted({path.resolve() for path in args.directories})
             from .series_notes import announce
-            for path in sorted(selected):
+            for path in selected:
                 announce(path)
-            directories = related_directories(selected)
-            hashes = {str(path): hashlib.sha256((path / "manifest.json").read_bytes()).hexdigest()
-                      for path in directories}
-            documents = {path: _completed_directory(path)[0] for path in selected}
-            revised, requests = {}, None
-            for directory in directories:
-                if directory not in selected:
-                    continue
-                revised[directory] = repair_narration_boundaries(documents[directory], progress=print)
-                targets = automatic_completion_targets(revised[directory], retry_exhausted=True)
-                if not targets:
-                    continue
-                if requests is None:
-                    if not config["provider"]["model"]:
-                        raise ValueError("Set provider.model in epub-tts-narrator.toml, or select a TOML file with --config")
-                    model_cache = announce_cache(analysis_cache_directory(directories[0], settings["cache_dir"]))
-                    client = provider_client(config["provider"])
-                    print(f"Resolving speakers with {client.model} at {client.base_url}; selected book passages will be sent to this endpoint.", file=sys.stderr)
-                    requests = CachedRequests(client, model_cache, repair_attempts=settings["repair_attempts"],
-                                              max_request_chars=settings["max_request_chars"],
-                                              progress=progress)
-                print(f"Checking remaining speakers in {len(targets)} source block(s): {directory}; "
-                      "saved assignments will be retained.", file=sys.stderr, flush=True)
-                revised[directory] = complete_speakers(
-                    revised[directory], requests, workers=min(5, settings["attribution_workers"]),
-                    target_block_ids=targets, retry_unresolved=True,
-                    progress=progress)
-                revised[directory] = repair_narration_boundaries(revised[directory], progress=print)
-            judge = _speaker_judge(config)
-            decisions_cache = analysis_cache_directory(directories[0], settings["cache_dir"])
-            speaker_inputs = {}
-            for directory in revised:
-                speaker_inputs[directory] = deepcopy(revised[directory])
-                revised[directory] = prompt_speaker_decisions(revised[directory], book_path=directory,
-                                                               jev_client=judge, decisions_cache=decisions_cache,
-                                                               registry=_completed_directory(directory)[1])
-                if (revised[directory]["cast"] != documents[directory]["cast"]
-                        and "voice_samples" in documents[directory]["provenance"]):
-                    from .audition_scripts import prepare_document_samples
-                    revised[directory] = prepare_document_samples(revised[directory], requests,
-                        workers=min(5, settings["attribution_workers"]), allow_incomplete=True,
-                        progress=progress)
-            changed = {path: document for path, document in revised.items() if document != documents[path]}
-            if changed:
-                result = revise_directories(changed, directories=directories, expected_manifest_hashes=hashes,
-                                            scope="speaker-decisions",
-                                            speaker_decision_inputs={path: speaker_inputs[path] for path in changed})
-                print(f"Original analysis files and revision journal: {result['backup_directory']}")
-            else:
+            documents, receipt = {}, {}
+            for path in selected:
+                documents[path], _, own = read_for_revision(path)
+                receipt.update(own)
+            finished = finish_speakers(documents, documents, receipt, config)
+            if all(finished[path] == documents[path] for path in selected):
                 print("No speaker decisions changed; saved files are unchanged.")
-            remaining = sum(len(unassigned_segments(document)) for document in revised.values())
+            remaining = sum(len(unassigned_segments(document)) for document in finished.values())
             print(f"Speaker completion finished: {remaining} unassigned spoken passage(s) remain.")
             return 2 if remaining else 0
         if getattr(args, "save_notes", None) and args.instructions is None:

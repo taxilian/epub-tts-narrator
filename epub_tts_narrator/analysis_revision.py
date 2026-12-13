@@ -67,7 +67,7 @@ class SaveFailed(ValueError):
 
 
 def publish(revisions, scope, receipt, *, progress=print, label=None, resume=RERUN_HINT, revise=None,
-            **options):
+            busy_resume=False, **options):
     """Save ``revisions`` (``{directory: candidate}``) under ``receipt``; the result of ``revise_directories``.
 
     Every change to a saved book goes through here: the receipt (``receipt``,
@@ -77,19 +77,24 @@ def publish(revisions, scope, receipt, *, progress=print, label=None, resume=RER
     ``BookBusy`` as it is, so ``busy_retry.run_when_free`` can wait, retry or
     skip. With ``label`` (the check's name in plain words), any other failure to
     save is raised as ``SaveFailed`` naming it, with ``resume`` saying how to try
-    again. ``revise`` stands in for ``revise_directories`` (tests); ``options`` are
-    passed to it.
+    again; ``busy_resume`` adds that to a ``BookBusy`` too (a command no
+    ``busy_retry`` wraps). ``revise`` stands in for ``revise_directories``
+    (tests); ``options`` are passed to it.
     """
+    def failed(error, kind):
+        return kind(f"{label[:1].upper()}{label[1:]}: the changes were not saved: {error}"
+                    + (f" {resume}" if resume else ""))
     try:
         result = (revise or revise_directories)(revisions, expected_manifest_hashes=receipt, scope=scope,
                                                 progress=progress, **options)
-    except BookBusy:
-        raise
+    except BookBusy as error:
+        if label is None or not busy_resume:
+            raise
+        raise failed(error, BookBusy) from error
     except (OSError, ValueError) as error:
         if label is None or isinstance(error, SaveFailed):
             raise
-        raise SaveFailed(f"{label[:1].upper()}{label[1:]}: the changes were not saved: {error}"
-                         + (f" {resume}" if resume else "")) from error
+        raise failed(error, SaveFailed) from error
     backup = result.get("backup_directory") if isinstance(result, dict) else None
     if backup:
         progress(BACKUP_LINE + str(backup))
