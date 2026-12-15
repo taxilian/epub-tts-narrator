@@ -831,6 +831,12 @@ class CastingSession:
         several_clips = designer_records_several_clips(self.config)
         attempts = self._attempts_by_voice()
         origin_of = self._origins(accent_books)
+        # Why a voice uses another's recording, for what D says: a person's link, or the cast's tie; and
+        # the voices a person gave their own recording (voice-aliases.json own_voices).
+        from .voice_bindings import linked_voices
+        own_links = dict((self.store.alias_loader() if self.store.alias_loader is not None else None) or {})
+        own_choices = self.store.own_voices()
+        cast_links = linked_voices(cast)
         rows = []
         for voice_id in (self._cast_ids if voice_ids is None else voice_ids):
             profile = self._profiles[voice_id]
@@ -877,6 +883,8 @@ class CastingSession:
                 # Who the voice it speaks with, or was cloned from, is: the list names it, never by its ID.
                 "canonical_label": self.any_voice_label(self.store.canonical_id(voice_id)),
                 "derived_label": self.any_voice_label(derived.get("voice_id")) if derived else None,
+                "own_link": voice_id in own_links, "cast_link": voice_id in cast_links,
+                "own_choice": voice_id in own_choices,
                 # Collective voices (COLLECTIVE_VOICES.md): analysis's proposal, a person's ensemble, a pool voice.
                 "group": deepcopy((own or {}).get("group")),
                 "ensemble": deepcopy(profile.get("ensemble")),
@@ -986,26 +994,48 @@ class CastingSession:
                 "affected_voice_ids": [item for item in self._profiles if before[item] != after[item]]}
 
     def stop_sharing(self, voice_id):
-        """Remove this book's own link from ``voice_id`` to another voice's recording.
+        """Give ``voice_id`` its own recording instead of another voice's.
 
-        Links saved by an earlier book or the series stay; recordings, drafts,
-        and character identities are unchanged, as with ``share_voice``.
+        A link chosen in this book (``d``) is removed. Any other tie (the cast
+        ties a character's narration to that character's voice, an earlier
+        book saved a link) stays where it is and this book records the
+        person's choice to give the voice its own recording
+        (``voice-aliases.json`` ``own_voices``; later books inherit it, ``d``
+        ties it again). Such a voice keeps the accent cue it had, saved as its
+        own choice, so ``A`` can change it apart from the other voice; an
+        accent a person already chose for it is kept. Recordings, drafts and
+        character identities are unchanged, as with ``share_voice``.
         """
         from .book_aliases import edit_book_aliases
         from ..voice_profile_guard import require_valid_profiles
 
         self._validate_paths()
         self._profile(voice_id)
-        local = dict(edit_book_aliases(self.bundle, self.config)["local"] or {})
-        if voice_id not in local:
-            raise ValueError("This voice has no sharing link chosen in this book; "
-                             "a link saved by an earlier book stays in that book")
-        require_valid_profiles(self.bundle["directory"])
         before = {item: self.store.canonical_id(item) for item in self._profiles}
-        result = edit_book_aliases(self.bundle, self.config, removals=(voice_id,))
+        if before[voice_id] == voice_id:
+            raise ValueError("This voice already has its own recording; d makes it share another's")
+        require_valid_profiles(self.bundle["directory"])
+        local = dict(edit_book_aliases(self.bundle, self.config)["local"] or {})
+        if voice_id in local:
+            result = edit_book_aliases(self.bundle, self.config, removals=(voice_id,))
+            accent = {}
+        else:
+            from .speech_traits import accent_cues, accent_overrides, earlier_book, save_accent
+            chosen = accent_overrides(self.bundle, self.config, include_cleared=True)
+            cue = accent_cues(self.bundle, self.config, store=self.store).get(voice_id) or ""
+            if voice_id not in chosen and earlier_book(self.bundle, self.config, voice_id, store=self.store) is not None:
+                chosen[voice_id] = cue   # an earlier book's voice keeps that book's accent: never this book's choice
+            result = edit_book_aliases(self.bundle, self.config, own=(voice_id,))
+            if voice_id in chosen:
+                accent = {"accent": chosen[voice_id], "accent_kept": True}
+            else:
+                # Until now it took the other voice's accent; it keeps that cue as its own.
+                save_accent(self.bundle, self.config, voice_id, cue)
+                accent = {"accent": cue, "accent_kept": False}
         self._samples.clear()
         after = {item: self.store.canonical_id(item) for item in self._profiles}
-        return {**result, "voice_id": voice_id, "canonical_voice_id": after[voice_id],
+        return {**result, **accent, "voice_id": voice_id, "canonical_voice_id": after[voice_id],
+                "own": voice_id not in local,
                 "affected_voice_ids": [item for item in self._profiles if before[item] != after[item]]}
 
     def clone_voice(self, voice_id, base_voice_id, instruction):

@@ -40,7 +40,7 @@ class VoiceStore:
     LEGACY_CANDIDATE = "legacy"
 
     def __init__(self, directory, series_id, *, aliases=None, cast=None, explicit_aliases=None,
-                 parents=(), alias_loader=None, automatic_alias_loader=None):
+                 parents=(), alias_loader=None, automatic_alias_loader=None, own_voice_loader=None):
         from .voice_bindings import canonical_aliases, cast_voice_owners, validate_aliases
         self.series_id = series_id
         self.directory = Path(directory) / digest(series_id)[:24]
@@ -53,6 +53,9 @@ class VoiceStore:
             raise ValueError("An automatic voice alias loader must be callable")
         self._alias_loader = alias_loader
         self._automatic_alias_loader = automatic_alias_loader
+        if own_voice_loader is not None and not callable(own_voice_loader):
+            raise ValueError("A book own-voice loader must be callable")
+        self._own_voice_loader = own_voice_loader
         self._explicit_aliases = validate_aliases(explicit_aliases or {})
         self._aliases = validate_aliases({
             **(aliases or {}),
@@ -60,7 +63,8 @@ class VoiceStore:
                else self._explicit_aliases),
         })
         self._owners = cast_voice_owners(cast) if cast is not None else {}
-        if cast is not None or self.parents or alias_loader is not None or automatic_alias_loader is not None:
+        if (cast is not None or self.parents or alias_loader is not None or automatic_alias_loader is not None
+                or own_voice_loader is not None):
             self._alias_state()
 
     @property
@@ -103,14 +107,37 @@ class VoiceStore:
         looks up tens of thousands of voices; rereading and checking the same
         unchanged alias files each time took most of the cast screen's opening.
         """
+        return self._local_state()[:3]
+
+    def _local_state(self):
+        """``_local_alias_state`` and this book's own voices (``own_voices``), read together."""
         key = self._alias_files_key()
         saved = getattr(self, "_saved_alias_state", None)
         if key is not None and saved is not None and saved[0] == key:
             return saved[1]
-        state = self._read_local_alias_state()
+        own = frozenset(self._own_voice_loader()) if self._own_voice_loader is not None else frozenset()
+        state = (*self._read_local_alias_state(), own)
         if key is not None and self._alias_files_key() == key:
             self._saved_alias_state = (key, state)
         return state
+
+    def own_voices(self, *, local=False):
+        """The voices a person gave their own recording although something tied them to another voice.
+
+        ``local``: only this book's choices; otherwise the chain's, a later
+        book's link (``d``) undoing an earlier book's choice for that voice.
+        """
+        if local:
+            return self._local_state()[3]
+        return self._chain_own()
+
+    def _chain_own(self):
+        own = set()
+        for store in (*reversed(self.parents), self):
+            _, explicit, _, local_own = store._local_state()
+            own -= set(explicit)
+            own |= local_own
+        return frozenset(own)
 
     def _read_local_alias_state(self):
         from .voice_bindings import validate_aliases, validate_alias_ownership
@@ -176,9 +203,14 @@ class VoiceStore:
         aliases, explicit, owners = {}, {}, {}
         for _, local_explicit, _ in states:
             explicit.update(local_explicit)
+        # A person's own-recording choice (cast D) unties a voice from whatever tied it: the cast, an
+        # earlier book's link, an older author voice. The nearest book's choice wins (_chain_own).
+        own = self._chain_own()
+        for voice_id in own:
+            explicit.pop(voice_id, None)
         for local_aliases, local_explicit, local_owners in states:
             for key, value in local_aliases.items():
-                if key not in explicit and key in aliases and aliases[key] != value:
+                if key not in explicit and key not in own and key in aliases and aliases[key] != value:
                     raise ValueError("An inherited voice alias has a different canonical identity")
             for voice_id, character_id in local_owners.items():
                 if (voice_id in owners and owners[voice_id] != character_id
@@ -195,6 +227,8 @@ class VoiceStore:
             # policy, so inference never freezes or overrides a user's choice.
             derived = validate_aliases(self._automatic_alias_loader(dict(aliases)))
             aliases = validate_aliases({**derived, **aliases})
+        for voice_id in own:
+            aliases.pop(voice_id, None)
         validate_alias_ownership(aliases, explicit, owners)
         return aliases, explicit, owners
 

@@ -108,7 +108,7 @@ Retry never touches lock or lease artifacts, never skips verification, and stays
 - Compare: mark two candidates (or the accepted take and one candidate) and alternate them with `Tab`; `a` accepts the highlighted one through `session.accept`.
 - Generate/regenerate: `g`/`G`/`E` per voice; `M` generates every missing voice. Jobs run on a background worker, so the list stays live and shows progress and failures; several jobs queue up (Gemini runs in parallel up to `gemini_concurrency`). Regenerating a shared or inherited voice, or all voices, asks for confirmation first: today `regenerate-all` does not ask.
 - Edit (a multi-line editor dialog, saved through `session.update_prompt`): description/prompt (clone direction for derived voices), audition script, speech traits (`voice-traits.json`; empty clears, `-` restores the inherited value). Validation errors from the session appear inline.
-- Aliases: `d` share another voice (`share_voice`), `D` stop sharing (`edit_book_aliases(removals=…)`).
+- Aliases: `d` share another voice (`share_voice`), `D` gives the voice its own recording (`edit_book_aliases(removals=…)` for this book's link, else `own=…`).
 - Refresh: `R` refreshes this voice's description and script with the analysis model (`refresh_prompts(voice_ids=[…])`) after confirmation.
 - Recover: open a saved attempt file (`recover_attempt`).
 - Reference clip count: see question 3.

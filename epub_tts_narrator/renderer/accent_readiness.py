@@ -39,7 +39,8 @@ def undecided(bundle, config, voice_ids=None):
     decided = set(accent_decisions(bundle, config))
     from ..ensembles import unheard_lead
     from .voice_bindings import linked_voices
-    linked = linked_voices(bundle["cast"])
+    from .book_aliases import book_own_voices
+    linked = linked_voices(bundle["cast"], book_own_voices(bundle, config))
     from .voice_clones import cast_voices  # a voice a person cloned follows its base voice
     profiles = {profile["id"]: profile for profile in cast_voices(bundle, config)}
     result = []

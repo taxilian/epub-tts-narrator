@@ -155,6 +155,25 @@ class ControllerTests(unittest.TestCase):
         derived = {title: value for title, value, _ in controller.details(controller.row("v-older"))}
         self.assertEqual(derived["Derived from"], "Wit (from Oathbringer) (series_voice_9e0c)")
 
+    def test_unsharing_says_what_tied_the_voice_and_what_follows(self):
+        session = FakeSession([
+            voice_row("v-isaac", "Isaac Stewart"),
+            voice_row("v-narration", "Isaac Stewart (narration)", canonical="v-isaac") | {"cast_link": True},
+            voice_row("v-fay", "Fay", canonical="v-isaac") | {"own_link": True},
+            voice_row("v-own", "Wit (narration)") | {"own_choice": True},
+        ])
+        controller = CastController(session, FakePlayer(), config_path="config.toml", describe_error=str)
+        self.addCleanup(controller.close)
+        controller.refresh()
+        question = controller.unshare_question(controller.row("v-narration"))
+        self.assertIn("uses Isaac Stewart's voice. The book ties it to that voice", question)
+        self.assertIn("needs a voice of its own (g)", question)
+        self.assertIn("You chose this link", controller.unshare_question(controller.row("v-fay")))
+        with self.assertRaisesRegex(ValueError, "already has its own recording"):
+            controller.unshare_question(controller.row("v-isaac"))
+        shown = {title: value for title, value, _ in controller.details(controller.row("v-own"))}
+        self.assertTrue(shown["Shared"].startswith("Its own recording: your choice"))
+
     def test_takes_list_marks_the_accepted_one_and_counts_joined_clips(self):
         takes = candidate_rows(self.row("v-ava"))
         self.assertEqual([(item["candidate_id"], item["accepted"], item["clips"]) for item in takes],

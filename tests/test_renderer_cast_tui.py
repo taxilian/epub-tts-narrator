@@ -328,6 +328,9 @@ class CastAppTests(unittest.IsolatedAsyncioTestCase):
             await self.select(pilot, "v-fay")
             await pilot.press("D")
             await self.settle(pilot)
+            self.assertIn("uses Ava's voice", self.app.screen.message, "D says what it unties before doing it")
+            await pilot.press("y")
+            await self.settle(pilot)
             self.assertEqual(self.session.calls, [
                 ("set_reference_clips", ("v-ben", 2), {}),
                 ("set_reference_clips", ("v-ben", None), {}),

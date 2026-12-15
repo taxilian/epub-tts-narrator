@@ -429,7 +429,8 @@ def accent_sources(bundle, config, *, store=None):
         store = voice_store(bundle, config)
     # Without a voice directory there are no saved recordings: descriptions are the profiles'.
     from .voice_bindings import linked_voices
-    linked = linked_voices(bundle["cast"])
+    from .book_aliases import book_own_voices
+    linked = linked_voices(bundle["cast"], book_own_voices(bundle, config))
     sources = {}
     derived = {}
     from .voice_clones import cast_voices

@@ -51,18 +51,21 @@ def canonical_aliases(cast, explicit=None):
     return validate_aliases(aliases)
 
 
-def linked_voices(cast):
+def linked_voices(cast, own=()):
     """``{voice_id: character voice}`` for role voices that share a character's recording.
 
     A role attached to a character on a voice of its own that is not
     ``derived_from`` the character's voice (a point-of-view narrator's voice,
     for instance) is linked to that character's voice: it uses the same
     recording and, unless a person chooses otherwise, the same accent.
+    ``own``: voices a person gave their own recording (cast ``D``,
+    ``book_aliases.own_voices``), which are not linked.
     """
     try:
-        return canonical_aliases(cast)
+        linked = canonical_aliases(cast)
     except ValueError:
         return {}
+    return {voice_id: target for voice_id, target in linked.items() if voice_id not in own}
 
 
 def cast_voice_owners(cast):

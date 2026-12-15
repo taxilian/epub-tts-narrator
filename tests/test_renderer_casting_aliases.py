@@ -14,9 +14,9 @@ from test_series import fixture, propose
 
 
 class CastingAliasesTests(book_fixtures.BookFixture):
-    def publish(self, number, parent=None, *, same_character=True):
+    def publish(self, number, parent=None, *, same_character=True, narrator_character=False):
         directory = self.root / f"book-{number:02}"
-        document = fixture(sequel=parent is not None)
+        document = fixture(sequel=parent is not None, narrator_character=narrator_character)
         document["source"]["book"].update(id=f"book-{number}", title=f"Journey {number}")
         document["cast"]["voices"].append({
             "id": "alternate-voice", "description": "An independent alternate narrator.", "traits": [],
@@ -182,6 +182,77 @@ class CastingAliasesTests(book_fixtures.BookFixture):
         _, character, _ = self.ids(second)
         self.assertEqual(child.any_voice_label(character), "Mara Vale", "this book's own voice, as the list names it")
         self.assertEqual(child.any_voice_label("voice-no-book-has"), "voice-no-book-has")
+
+    def test_a_voice_the_cast_ties_to_its_characters_voice_can_be_given_its_own_recording_and_tied_again(self):
+        # Mara narrates: her narration voice uses her own voice's recording, a tie the cast makes, not a link.
+        book = self.publish(1, narrator_character=True)
+        narrator, character, _ = self.ids(book)
+        session = self.open_session(book)
+        target = self.save_reference(session, character)
+        self.assertEqual(session.store.canonical_id(narrator), character)
+        row = {row["voice_id"]: row for row in session.rows()}[narrator]
+        self.assertTrue(row["cast_link"])
+        self.assertFalse(row["own_link"])
+        from epub_tts_narrator.renderer.speech_traits import accent_cues, save_accent
+        save_accent(session.bundle, session.config, character, "Soft Cornish accent")
+
+        result = session.stop_sharing(narrator)
+
+        self.assertTrue(result["own"])
+        self.assertEqual(result["affected_voice_ids"], [narrator])
+        self.assertEqual(session.store.canonical_id(narrator), narrator)
+        self.assertIsNone(session.store.load(narrator), "it now needs a recording of its own")
+        self.assertEqual(session.store.load(character)["asset_hash"], target["asset_hash"])
+        saved = read_json(Path(book["directory"]) / "voice-aliases.json")
+        self.assertEqual((saved["version"], saved["aliases"], saved["own_voices"]), (2, {}, [narrator]))
+        self.assertEqual(accent_cues(session.bundle, session.config, store=session.store)[narrator],
+                         "Soft Cornish accent", "it keeps the accent it had, now its own choice")
+        row = {row["voice_id"]: row for row in session.rows()}[narrator]
+        self.assertTrue(row["own_choice"])
+        self.assertEqual(row["canonical_voice_id"], narrator)
+        reopened = self.open_session(load_bundle(book["directory"]))
+        self.assertEqual(reopened.store.canonical_id(narrator), narrator, "the choice is saved")
+        with self.assertRaisesRegex(ValueError, "already has its own recording"):
+            session.stop_sharing(narrator)
+
+        session.share_voice(narrator, character)
+
+        self.assertEqual(session.store.canonical_id(narrator), character)
+        saved = read_json(Path(book["directory"]) / "voice-aliases.json")
+        self.assertEqual((saved["version"], saved["aliases"]), (1, {narrator: character}))
+        self.assertNotIn("own_voices", saved)
+
+    def test_a_voice_both_shared_and_given_its_own_recording_is_refused(self):
+        from epub_tts_narrator.renderer.book_aliases import alias_record, read_book_own_voices
+        from epub_tts_narrator.renderer.common import write_json
+        book = self.publish(1, narrator_character=True)
+        narrator, character, alternate = self.ids(book)
+        session = self.open_session(book)
+        path = Path(book["directory"]) / "voice-aliases.json"
+        record = alias_record(book, session.config, {narrator: alternate})
+        write_json(path, {**record, "version": 2, "own_voices": [narrator]})
+        ids = (session.config["voices"]["series_id"], book["source"]["book"]["id"], {narrator, character, alternate})
+        with self.assertRaisesRegex(ValueError, "own_voices must list distinct voice IDs that share no recording"):
+            read_book_own_voices(path, *ids)
+        write_json(path, {**record, "aliases": {}, "version": 2, "own_voices": []})
+        with self.assertRaisesRegex(ValueError, "own_voices"):
+            read_book_own_voices(path, *ids)
+
+    def test_a_later_book_inherits_the_own_recording_choice_and_may_tie_the_voice_again(self):
+        first = self.publish(1, narrator_character=True)
+        second = self.publish(2, first, narrator_character=True)
+        narrator, character, _ = self.ids(first)
+        self.assertEqual(self.ids(second)[:2], (narrator, character), "the same narrating character and voices")
+        parent = self.open_session(first)
+        parent.stop_sharing(narrator)
+        child = self.open_session(second)
+        self.assertEqual(child.store.canonical_id(narrator), narrator)
+        self.assertIn(narrator, child.store.own_voices())
+        self.assertFalse((Path(second["directory"]) / "voice-aliases.json").exists())
+        child.share_voice(narrator, character)
+        self.assertEqual(child.store.canonical_id(narrator), character)
+        self.assertNotIn(narrator, child.store.own_voices(), "the nearest book's choice wins")
+        self.assertEqual(parent.store.canonical_id(narrator), narrator, "the earlier book keeps its choice")
 
     def test_inherited_reverse_edge_is_rejected_before_writing_local_policy(self):
         first = self.publish(1)

@@ -239,9 +239,11 @@ def detail_sections(row, rows, status, note):
     if canonical(row) != row["voice_id"]:
         target = by_id.get(canonical(row))
         sharing = ("Uses the voice of " + (label(target) if target else display(row.get("canonical_label") or canonical(row)))
-                   + ": its takes are that voice's (D stops sharing)")
+                   + ": its takes are that voice's (D gives it its own)")
     elif users:
         sharing = "Also the voice of " + "; ".join(users) + ": a new accepted take changes theirs too"
+    elif row.get("own_choice"):
+        sharing = "Its own recording: your choice, though the book ties it to another voice (d shares one again)"
     else:
         sharing = "Not shared"
     shared = sharing != "Not shared"
@@ -840,9 +842,21 @@ class CastController(LoggedJobs):
         return self._submit(title, lambda: self.session.share_voice(voice_id, target_id), row,
                             voices=[canonical(row), target.get("canonical_voice_id", target_id)])
 
+    def unshare_question(self, row):
+        """What ``D`` asks before giving ``row`` its own recording; ``ValueError`` when it has one."""
+        if canonical(row) == row["voice_id"]:
+            raise ValueError(f"{label(row)} already has its own recording; d makes it share another voice's")
+        target = next((other for other in self._rows if other["voice_id"] == canonical(row)), None)
+        other = label(target) if target else display(row.get("canonical_label") or canonical(row))
+        why = ("You chose this link" if row.get("own_link")
+               else "The book ties it to that voice (a character's narration uses the character's own voice)"
+               if row.get("cast_link") else "An earlier book of the series linked it")
+        return (f"{label(row)} uses {other}'s voice. {why}.\n\nGive {label(row)} its own recording? It keeps its "
+                f"accent cue, then needs a voice of its own (g); {other}'s voice is unchanged, and d shares it again.")
+
     def stop_sharing(self, row):
         voice_id = row["voice_id"]
-        return self._submit(f"Stop sharing for {label(row)}",
+        return self._submit(f"Give {label(row)} its own recording",
                             lambda: self.session.stop_sharing(voice_id), row)
 
     # Cloning one voice from another (voice_clones.py) ---------------------------

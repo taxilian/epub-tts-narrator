@@ -98,7 +98,7 @@ class ClipCountTests(unittest.TestCase):
         self.assertTrue(planned())
 
     def test_stop_sharing_removes_only_this_book_s_link(self):
-        with self.assertRaisesRegex(ValueError, "no sharing link chosen in this book"):
+        with self.assertRaisesRegex(ValueError, "already has its own recording"):
             self.session.stop_sharing(self.other_id)
         self.session.share_voice(self.other_id, self.voice_id)
         self.assertEqual(self.row(self.other_id)["canonical_voice_id"], self.voice_id)

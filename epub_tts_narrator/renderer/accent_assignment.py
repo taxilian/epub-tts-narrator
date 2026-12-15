@@ -342,8 +342,11 @@ def voice_entries(bundle, parents=(), known=None):
     known = known or {}
     cast = bundle["cast"]
     from .voice_bindings import linked_voices
+    from .book_aliases import own_voices
     derived = {voice["id"] for voice in cast["voices"] if isinstance(voice.get("derived_from"), dict)}
-    derived |= set(linked_voices(cast))  # a linked voice takes its character's accent
+    # A linked voice takes its character's accent, unless a person gave it its own recording (cast D).
+    own = own_voices([path for path in [bundle.get("directory"), *(parent.get("directory") for parent in parents)] if path])
+    derived |= set(linked_voices(cast, own))
     used, spoken = set(), {}
     for chapter in bundle.get("chapters", []):
         for row in chapter.get("rows", []):

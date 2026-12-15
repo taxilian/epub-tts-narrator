@@ -194,7 +194,7 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
         Binding("v", "accents", "Accents",
                 tooltip="Switch to the book's accent plan (as accents BOOK shows it); v there switches back"),
         Binding("d", "share", "Share", tooltip="Use another voice's recording for this voice"),
-        Binding("D", "stop_sharing", "Unshare", show=False, tooltip="Stop sharing (this book's own link only)"),
+        Binding("D", "stop_sharing", "Unshare", show=False, tooltip="Give this voice its own recording"),
         Binding("F", "from_book", "From book", show=False,
                 tooltip="This entry is a character another book of the series has (e.g. a disguised "
                         "character a later book names): one character, in that book's voice, which moves here"),
@@ -967,8 +967,15 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
 
     def action_stop_sharing(self):
         row = self._require_row()
-        if row is not None:
-            self._attempt(lambda: self.controller.stop_sharing(row))
+        if row is None:
+            return
+        try:
+            question = self.controller.unshare_question(row)
+        except ValueError as exc:
+            self.notify(str(exc), severity="warning", timeout=8)
+            return
+        confirm(self, question, lambda: self._attempt(lambda: self.controller.stop_sharing(row)),
+                title="Its own recording")
 
     def action_clips(self):
         row = self._require_row()

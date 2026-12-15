@@ -127,10 +127,10 @@ def validate_book_paths(bundle, config):
             raise ValueError("The book voice directory must not be a symlink")
 
 
-def voice_store(bundle, config, *, local_aliases=None):
+def voice_store(bundle, config, *, local_aliases=None, local_own=None):
     """Construct current-first lookup; every writable operation stays local."""
     from .bundle import load_earlier_bundle
-    from .book_aliases import read_book_aliases
+    from .book_aliases import read_book_aliases, read_book_own_voices
     from .voice_bindings import validate_aliases
     from .voices import VoiceStore
     from epub_tts_narrator.narration_identity import author_name_key, author_narrator_name
@@ -147,15 +147,21 @@ def voice_store(bundle, config, *, local_aliases=None):
         allowed_ids.update(voice["id"] for voice in book["cast"]["voices"])
         loader = partial(read_book_aliases, Path(book["directory"]) / "voice-aliases.json",
                          config["voices"]["series_id"], book["source"]["book"]["id"], set(allowed_ids))
+        # Voices a person gave their own recording in this book (cast D), read from the same file.
+        own_loader = partial(read_book_own_voices, *loader.args)
         if index == 0 and local_aliases is not None:
             overrides = validate_aliases(local_aliases)
             if (set(overrides) | set(overrides.values())) - allowed_ids:
                 raise ValueError("Book voice aliases must use exact voice IDs from this book or its ancestors")
             loader = lambda: dict(overrides)
             loader.constant_aliases = True  # fixed values: the store may keep what it read
+            own_fixed = frozenset(local_own or ())
+            if own_fixed - allowed_ids:
+                raise ValueError("Book voice aliases must use exact voice IDs from this book or its ancestors")
+            own_loader = lambda: own_fixed
         directory = config["voices"]["directory"] if index == 0 else book_store(book["directory"], "voices")
         store = VoiceStore(directory, config["voices"]["series_id"], cast=book["cast"],
-                           alias_loader=loader)
+                           alias_loader=loader, own_voice_loader=own_loader)
         scopes = {}
         for role in book["cast"]["roles"]:
             name = author_narrator_name(role, book["source"]["book"])
@@ -163,7 +169,7 @@ def voice_store(bundle, config, *, local_aliases=None):
                 scopes.setdefault(author_name_key(name), set()).add(role["voice_id"])
         for identities in scopes.values():
             identities.difference_update(protected_ids)
-        entries.append((index, book, directory, loader, store, scopes))
+        entries.append((index, book, directory, (loader, own_loader), store, scopes))
 
     # Old analyses used different IDs for the same author's afterword. Derive
     # aliases at lookup time so these saved books can inherit without rewriting
@@ -211,7 +217,7 @@ def voice_store(bundle, config, *, local_aliases=None):
     for index, book, directory, loader, store, _ in entries:
         if index == 0:
             store = VoiceStore(directory, config["voices"]["series_id"], cast=book["cast"],
-                               alias_loader=loader, parents=list(reversed(stores)),
+                               alias_loader=loader[0], own_voice_loader=loader[1], parents=list(reversed(stores)),
                                automatic_alias_loader=author_aliases if author_ids else None)
         stores.append(store)
     store.book_voice_ids = set(allowed_ids)
