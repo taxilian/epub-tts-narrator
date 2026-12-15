@@ -14,7 +14,7 @@ from test_series import fixture, propose
 
 
 class CastingAliasesTests(book_fixtures.BookFixture):
-    def publish(self, number, parent=None):
+    def publish(self, number, parent=None, *, same_character=True):
         directory = self.root / f"book-{number:02}"
         document = fixture(sequel=parent is not None)
         document["source"]["book"].update(id=f"book-{number}", title=f"Journey {number}")
@@ -29,7 +29,8 @@ class CastingAliasesTests(book_fixtures.BookFixture):
             registry = fresh_registry(directory)
         else:
             registry = continuation_registry(parent["directory"], document["source"])
-            propose(document, parent["cast"]["characters"][0]["id"])
+            if same_character:
+                propose(document, parent["cast"]["characters"][0]["id"])
         document = link_analysis(document, registry)
         publish_directory(document, registry, directory, export_bundle,
                           continue_from=parent["directory"] if parent else None)
@@ -74,6 +75,9 @@ class CastingAliasesTests(book_fixtures.BookFixture):
         self.assertEqual(session._samples, {})
         rows = {row["voice_id"]: row for row in session.rows()}
         self.assertEqual(rows[narrator]["canonical_voice_id"], character)
+        self.assertEqual(rows[narrator]["canonical_label"], session.voice_label(character),
+                         "the cast list names the voice it uses, never by its ID")
+        self.assertNotEqual(rows[narrator]["canonical_label"], character)
         self.assertEqual(rows[narrator]["selected"]["asset_hash"], target["asset_hash"])
         self.assertEqual(session.bundle["cast"], cast_before)
         after = self.snapshot(session.store.directory)
@@ -167,6 +171,17 @@ class CastingAliasesTests(book_fixtures.BookFixture):
         self.assertEqual(read_json(Path(second["directory"]) / "voice-aliases.json")["aliases"],
                          {narrator: alternate})
         self.assertFalse((Path(third["directory"]) / "voice-aliases.json").exists())
+
+    def test_a_voice_only_another_book_has_is_named_by_its_character_and_that_book(self):
+        first = self.publish(1)
+        second = self.publish(2, first, same_character=False)   # its Mara Vale is not the first book's Mara
+        child = self.open_session(second)
+        _, earlier, _ = self.ids(first)
+        self.assertNotIn(earlier, {voice["id"] for voice in second["cast"]["voices"]})
+        self.assertEqual(child.any_voice_label(earlier), "Mara (from Journey 1)")
+        _, character, _ = self.ids(second)
+        self.assertEqual(child.any_voice_label(character), "Mara Vale", "this book's own voice, as the list names it")
+        self.assertEqual(child.any_voice_label("voice-no-book-has"), "voice-no-book-has")
 
     def test_inherited_reverse_edge_is_rejected_before_writing_local_policy(self):
         first = self.publish(1)

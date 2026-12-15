@@ -120,14 +120,14 @@ def voice_status(row, active=None):
     if row.get("derived_from"):
         base = row["derived_from"].get("voice_id")
         if row.get("clone_pending"):
-            return "derived", f"to be cloned from {base}; g clones it (its own recording is used until then)"
+            return "derived", f"to be cloned from {row.get('derived_label') or base}; g clones it (its own recording is used until then)"
         stale = "; its main voice changed since cloning" if row.get("clone_stale") else ""
         if row.get("pitch_stale"):
             stale += (f"; cloned at another pitch or with an older pitch transform than the one set now "
                       f"({pitch_words(row.get('pitch') or 0)}): g clones it again")
-        return "derived", f"cloned from {base}{stale}"
+        return "derived", f"cloned from {row.get('derived_label') or base}{stale}"
     if canonical(row) != row["voice_id"]:
-        return "shared", f"uses {canonical(row)}"
+        return "shared", f"uses {row.get('canonical_label') or canonical(row)}'s voice"
     if row.get("earlier_book"):
         return "inherited", (f"from {row['earlier_book']}, not in this book; d, K or C on a voice here can use it")
     if selected.get("inherited"):
@@ -152,7 +152,8 @@ def share_note(row, rows):
     """What the list says about a shared voice: whose recording it uses, or who else uses its own; else ''."""
     if canonical(row) != row["voice_id"]:
         target = next((other for other in rows if other["voice_id"] == canonical(row)), None)
-        return f"uses {label(target) if target else canonical(row)}'s voice"
+        name = label(target) if target else display(row.get("canonical_label") or canonical(row))
+        return f"uses {name}'s voice"
     users = voice_users(row, rows)
     return f"also voices {', '.join(label(other) for other in users)}" if users else ""
 
@@ -237,7 +238,7 @@ def detail_sections(row, rows, status, note):
     users = [label(other) for other in voice_users(row, rows)]
     if canonical(row) != row["voice_id"]:
         target = by_id.get(canonical(row))
-        sharing = ("Uses the voice of " + (label(target) if target else canonical(row))
+        sharing = ("Uses the voice of " + (label(target) if target else display(row.get("canonical_label") or canonical(row)))
                    + ": its takes are that voice's (D stops sharing)")
     elif users:
         sharing = "Also the voice of " + "; ".join(users) + ": a new accepted take changes theirs too"
@@ -310,7 +311,7 @@ def detail_sections(row, rows, status, note):
     ]
     if derived:
         base_id = row["derived_from"].get("voice_id")
-        base = label(by_id[base_id]) + f" ({base_id})" if base_id in by_id else str(base_id)
+        base = (label(by_id[base_id]) if base_id in by_id else display(row.get("derived_label") or str(base_id))) + f" ({base_id})"
         sections.insert(3, ("Derived from", base + ("; your choice (K changes or stops it)" if chosen_clone else ""),
                             "K" if chosen_clone else ""))
     return sections

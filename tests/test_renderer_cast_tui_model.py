@@ -6,7 +6,7 @@ from epub_tts_narrator.renderer.cast_tui_model import (
     STATUS_FILTERS, CastController, candidate_rows, next_status_filter, voice_status,
 )
 from epub_tts_narrator.tui_jobs import FAILED, QUEUED, RUNNING
-from cast_tui_fixtures import FakePlayer, FakeSession, cast_rows, voice_row
+from cast_tui_fixtures import FakePlayer, FakeSession, cast_rows, take, voice_row
 
 
 class StatusTests(unittest.TestCase):
@@ -132,6 +132,28 @@ class ControllerTests(unittest.TestCase):
         notes = {row["voice_id"]: (status, note) for row, status, note in controller.visible()}
         self.assertEqual(notes["v-fay"][0], "missing")
         self.assertTrue(notes["v-fay"][1].startswith("uses Ava's voice"))
+
+    def test_a_voice_using_one_the_list_does_not_show_names_it_never_by_its_id(self):
+        # Isaac Stewart's narration shares the voice of his own dialogue, which has no lines so is not
+        # listed; a clone is made from a voice only an earlier book has.
+        session = FakeSession([
+            voice_row("v-narration", "Isaac Stewart (narration)", canonical="series_voice_1fabd4")
+            | {"canonical_label": "Isaac Stewart"},
+            voice_row("v-older", "Wit (older)", selected=take("c-old", selected=True),
+                      derived={"voice_id": "series_voice_9e0c", "kind": "aging", "instruction": "older"})
+            | {"derived_label": "Wit (from Oathbringer)"},
+        ])
+        controller = CastController(session, FakePlayer(), config_path="config.toml", describe_error=str)
+        self.addCleanup(controller.close)
+        controller.refresh()
+        notes = {row["voice_id"]: note for row, _, note in controller.visible()}
+        self.assertTrue(notes["v-narration"].startswith("uses Isaac Stewart's voice"), notes["v-narration"])
+        self.assertIn("cloned from Wit (from Oathbringer)", notes["v-older"])
+        self.assertNotIn("series_voice", notes["v-narration"] + notes["v-older"])
+        shared = {title: value for title, value, _ in controller.details(controller.row("v-narration"))}
+        self.assertTrue(shared["Shared"].startswith("Uses the voice of Isaac Stewart:"), shared["Shared"])
+        derived = {title: value for title, value, _ in controller.details(controller.row("v-older"))}
+        self.assertEqual(derived["Derived from"], "Wit (from Oathbringer) (series_voice_9e0c)")
 
     def test_takes_list_marks_the_accepted_one_and_counts_joined_clips(self):
         takes = candidate_rows(self.row("v-ava"))

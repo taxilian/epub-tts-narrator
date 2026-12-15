@@ -303,6 +303,7 @@ class CastingSession:
         speaking = None if self._passages is None else set(self._passages)
         # Voices casting offers: those with lines in this book (profiles keep every voice for shared recordings).
         self._cast_ids = [voice_id for voice_id in self._profiles if speaking is None or voice_id in speaking]
+        self._series_names = None   # names of other books' voices (any_voice_label), read once when needed
         self._validate_paths()
 
     @property
@@ -674,6 +675,40 @@ class CastingSession:
         finally:
             self._notice.label = None
 
+    def any_voice_label(self, voice_id):
+        """``voice_label`` for any voice of the series: a voice only another book has is named by its
+        characters (or the roles on it) there, with that book's title; its ID only when no book names it."""
+        if voice_id in self._profiles or not isinstance(voice_id, str):
+            return self.voice_label(voice_id)
+        if self._series_names is None:
+            self._series_names = self._other_books_voice_names()
+        return self._series_names.get(voice_id, voice_id)
+
+    def _other_books_voice_names(self):
+        """``{voice_id: "Name (from Title)"}`` for the voices of the series' other books, nearest book first."""
+        from ..analysis_directory import _completed_directory
+        try:
+            _, registry, _ = _completed_directory(Path(self.bundle["directory"]).resolve())
+        except (OSError, ValueError, KeyError):
+            return {}
+        names = {}
+        for book in reversed((registry or {}).get("books") or []):
+            cast = book.get("cast") or {}
+            people = {row["id"]: row["name"] for row in cast.get("characters", [])}
+            title = (book.get("book") or {}).get("title") or ""
+            for voice in cast.get("voices", []):
+                if voice["id"] in names:
+                    continue
+                characters = [row["name"] for row in cast.get("characters", []) if row.get("voice_id") == voice["id"]]
+                narrators = [people[role["character_id"]] for role in cast.get("roles", [])
+                             if role.get("voice_id") == voice["id"] and role.get("kind") == "narration"
+                             and role.get("character_id") in people]
+                name = (", ".join(dict.fromkeys(characters))
+                        or (", ".join(dict.fromkeys(narrators)) + " (narration)" if narrators else ""))
+                if name:
+                    names[voice["id"]] = f"{name} (from {title})" if title else name
+        return names
+
     def voice_label(self, voice_id):
         """Who a voice is for, as the cast list names it ("Mara", "Mara (age: …)", "Echo (narration)")."""
         from epub_tts_narrator.narration_identity import author_narrator_name
@@ -839,6 +874,9 @@ class CastingSession:
                 "passages": (self._passages or {}).get(voice_id, 0),
                 "canonical_voice_id": self.store.canonical_id(voice_id),
                 "label": label,
+                # Who the voice it speaks with, or was cloned from, is: the list names it, never by its ID.
+                "canonical_label": self.any_voice_label(self.store.canonical_id(voice_id)),
+                "derived_label": self.any_voice_label(derived.get("voice_id")) if derived else None,
                 # Collective voices (COLLECTIVE_VOICES.md): analysis's proposal, a person's ensemble, a pool voice.
                 "group": deepcopy((own or {}).get("group")),
                 "ensemble": deepcopy(profile.get("ensemble")),
