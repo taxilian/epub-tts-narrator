@@ -99,6 +99,32 @@ class FirstPersonClient:
         return tellers(payload, ids.get, unsure=self.unsure)
 
 
+class AuthorNoteClient:
+    """Tom is the "I" of a paragraph naming him (his note); no character tells the rest; designs the narrator's voice."""
+
+    def __init__(self):
+        self.model, self.base_url = "test-model", "https://example.invalid"
+        self.identity = {"model": self.model, "base_url": self.base_url}
+        self.calls, self.lock = [], Lock()
+
+    def complete(self, system, payload):
+        with self.lock:
+            self.calls.append(deepcopy(payload))
+        if payload["mode"] == "narrator_voices":
+            return {"v": [[row[0], "Male, sounds about sixty, calm low storyteller's voice.", "measured pace", ""]
+                          for row in payload["voices"]]}
+        assert payload["mode"] == "narration_spans", payload["mode"]
+        ids = {line.split("|")[1]: line.split("|")[0] for line in payload["cast"]}
+        rows, current = [], None
+        for line in payload["text"].splitlines():
+            number, text = line.split("|", 1)
+            who = [ids["Tom"], int(number), "Tom"] if "Tom" in text else ["-"]
+            if who[0] != current:
+                rows.append([int(number), *who])
+                current = who[0]
+        return {"r": rows}
+
+
 def told_by_tom(document):
     """A first-person book whose main narration was wrongly given to Tom, who tells only the last scene."""
     two_scenes(document)
@@ -360,6 +386,45 @@ class NarratorReviewTests(AttributionCLIHarness):
         self.assertFalse(self.review(again, instructions=None)[0])
         self.assertEqual(again.calls, [])
 
+    def test_an_authors_note_around_a_story_no_character_tells_leaves_the_main_narration_to_a_narrator(self):
+        # Most of the narration is told by no "I"; Tom's short note is his, but it does not make him the narrator.
+        self.make_book(risk=False, prepare=self.reworded("I, Tom, wrote this note."))
+        before = self.analysis()
+        old_voice = next(role["voice_id"] for role in before["cast"]["roles"] if role["id"] == "narrator_main")
+        client = AuthorNoteClient()
+        changed, output = self.review(client, instructions=None)
+        self.assertTrue(changed, output)
+        self.assertIn("told by none of its characters", output)
+        analysis = self.analysis()
+        cast = {row["name"]: row for row in analysis["cast"]["characters"]}
+        roles = {role["id"]: role for role in analysis["cast"]["roles"]}
+        main_role = roles["narrator_main"]
+        self.assertIsNone(main_role["character_id"])
+        self.assertEqual(main_role["description"], narrator_review.UNTOLD)
+        # A narrator voice of its own, designed, never any character's.
+        self.assertEqual(main_role["voice_id"], narrator_review.narrator_voice_id(analysis, "narrator_main"))
+        voice = next(row for row in analysis["cast"]["voices"] if row["id"] == main_role["voice_id"])
+        self.assertTrue(voice["description"].startswith("Male, sounds about sixty"))
+        self.assertNotIn(main_role["voice_id"], linked_voices(analysis["cast"]))
+        self.assertEqual([call["mode"] for call in client.calls].count("narrator_voices"), 1)
+        # Tom reads his own note, in the voice the main narration had when it was his.
+        tom = roles[f"narrator_{cast['Tom']['id']}"]
+        self.assertEqual(tom["voice_id"], old_voice)
+        readers = self.readers()
+        self.assertEqual((readers["b1:0:18"], readers["b2:0:10"], readers["b4:0:24"]),
+                         ("narrator_main", "narrator_main", tom["id"]))
+        self.assertEqual({row["voice_id"] for row in analysis["segments"] if row.get("role_id") == "narrator_main"},
+                         {main_role["voice_id"]})
+        # A book whose read found an "I" telling part of it is checked on every rerun, main narrator or not.
+        told = deepcopy(analysis)
+        told["provenance"]["narrator_read"] = {"ledger": {"narration": {
+            "mode": "third", "narrator": None, "claims": [["b1", "third", None, []], ["b4", "first", "2", []]]}}}
+        self.assertEqual((narrator_review.first_person(analysis), narrator_review.first_person(told)), (False, True))
+        # A later rerun keeps it and asks nothing.
+        again = AuthorNoteClient()
+        self.assertFalse(self.review(again, instructions=None)[0])
+        self.assertEqual(again.calls, [])
+
     def reworded(self, text):
         """``told_by_tom`` with Tom's paragraph (b4) replaced by ``text``."""
         def prepare(document):
@@ -515,6 +580,12 @@ class NarratorReviewTests(AttributionCLIHarness):
         # Wes from the start, Chris for the last two paragraphs (the model never says Wes is back).
         ledger = {"narration": {"mode": "first", "narrator": "10",
                                 "claims": [["b1", "first", "1"], ["b9", "first", "10"]]}}
+        self.assertEqual(main_narrator(ledger, blocks), "1")
+        # An author's "I" opening and closing a story no "I" tells is not the book's narrator.
+        ledger["narration"]["claims"] = [["b1", "first", "1"], ["b2", "third", None], ["b10", "first", "1"]]
+        self.assertIsNone(main_narrator(ledger, blocks))
+        # A first-person stretch whose "I" is unknown counts for no one.
+        ledger["narration"]["claims"] = [["b1", "first", "1"], ["b3", "first", None], ["b9", "third", None]]
         self.assertEqual(main_narrator(ledger, blocks), "1")
         ledger["narration"]["claims"] = []
         self.assertEqual(main_narrator(ledger, blocks), "10", "without claims the latest stays")

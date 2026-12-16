@@ -2358,8 +2358,10 @@ def narrated_analyze(source, client, cache_dir, *, series_registry=None, policy=
         ledger, alias_outcomes = stage("identity_check", 0.37, lambda: check_aliases(
             source, requests, meter, ledger, workers=workers, progress=progress))
         if any(claim[1] == "first" for claim in ledger["narration"].get("claims") or []):
-            # The "I" telling most of the book, not the last one the read named (another character's chapter).
-            ledger["narration"].update(mode="first", narrator=main_narrator(ledger, source["blocks"]))
+            # The "I" telling most of the book, not the last one the read named (another character's chapter);
+            # none when most of it is told by no "I" (an author's notes around a third-person story).
+            main = main_narrator(ledger, source["blocks"])
+            ledger["narration"].update(mode="first" if main is not None else "third", narrator=main)
         labels, extras, notes, dropped_markup, groups = stage("markup", 0.4, lambda: markup(
             source, requests, meter, ledger, spans, policy=policy, workers=workers,
             group_chars=markup_chars, progress=progress))

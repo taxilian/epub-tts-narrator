@@ -14,6 +14,11 @@ Narration is attributed like speech, stretch by stretch with evidence
   (``main_voice_id``; a voice ID's character never changes in the voice
   store, ``main_voice_owner``). Other tellers' parts get their narration role
   ``narrator_<character id>``, a voice linked to the character's recording.
+  When narration no character tells is longer (a third-person story between
+  an author's first-person notes), the main narration is nobody's: it leaves
+  its character for a designed narrator voice of its own
+  (``narrator_voice_id(document, MAIN)``, ``design_narrator_voice``), and the
+  voice it had goes to that character's own parts.
 * A third-person book keeps one narrator unless a person's notes
   (``--instructions``) ask for point-of-view narration
   (``rerun_review_prompts.NARRATOR_NOTES_CHECK``; "?" asks P/K): then the
@@ -124,10 +129,12 @@ def inherits_point_of_view(directory, document):
 
 
 def first_person(document):
-    """True for a book told by a character's "I": its main narration is that character's (narrator read)."""
+    """True for a book with a character's "I" in its narration: its main narration is that character's, or the read found an "I" telling part of it (an author's note)."""
     main = next((role for role in document["cast"]["roles"] if role["id"] == MAIN), None)
     ledger = ((document["provenance"].get("narrator_read") or {}).get("ledger") or {}).get("narration") or {}
-    return bool(main and main.get("character_id")) or ledger.get("mode") == "first"
+    told = any(isinstance(claim, list) and len(claim) > 2 and claim[1] == "first" and claim[2] is not None
+               for claim in ledger.get("claims") or [])
+    return bool(main and main.get("character_id")) or ledger.get("mode") == "first" or told
 
 
 def main_voice_owner(document):
@@ -160,6 +167,25 @@ def main_voice_id(document, character_id):
     return narrator_voice_id(document, f"{MAIN}:{character_id}")
 
 
+UNTOLD = "The book's narrator, who is none of its characters."
+
+
+def design_narrator_voice(document, requests, client, progress=lambda message: None):
+    """The main narration's own voice when no character tells it (``narrator_voice_id(document, MAIN)``), designed like the narrator read's narrator."""
+    from .narrator_read import Meter, design_voices
+    record = {"id": narrator_voice_id(document, MAIN), "description": "Voice pending design.", "traits": []}
+    ledger = {"characters": [], "narration": {"mode": "third", "narrator": None}, "questions": []}
+    cast = {"characters": [], "voices": [record],
+            "roles": [{"id": MAIN, "kind": "narration", "character_id": None, "voice_id": record["id"],
+                       "description": UNTOLD}]}
+    meter = Meter(client)
+    try:
+        designed, _, _ = design_voices(document["source"], requests, meter, ledger, cast, {}, progress=progress)
+    finally:
+        meter.close()
+    return next(voice for voice in designed["voices"] if voice["id"] == record["id"])
+
+
 def apply_narrators(document, chosen, main=None):
     """``document`` with each section's narration read by ``chosen[section key]`` (a character ID, or None for the main narrator)."""
     readers = {}
@@ -169,12 +195,14 @@ def apply_narrators(document, chosen, main=None):
     return apply_readers(document, readers, main=main)
 
 
-def apply_readers(document, readers, main=None):
+def apply_readers(document, readers, main=None, narrator_voice=None):
     """``document`` with each paragraph's narration read by ``readers[block_id]`` (a character, or None for the main narration).
 
     ``main``: a first-person book's main narrator, when the main narration is that character's; it
-    then moves to a voice of its own for that character (``main_voice_id``). Headings, paragraphs
-    not in ``readers`` and narration a person chose keep their reader.
+    then moves to a voice of its own for that character (``main_voice_id``). ``narrator_voice``: the
+    main narration's own voice record when no character tells it (``design_narrator_voice``); a main
+    narration that was a character's moves to it, and the voice it had goes to that character's own
+    parts. Headings, paragraphs not in ``readers`` and narration a person chose keep their reader.
     """
     from .narrator_read import HEADING_TAGS
     revised = deepcopy(document)
@@ -185,6 +213,18 @@ def apply_readers(document, readers, main=None):
     if MAIN not in roles:
         raise ValueError("The book has no main narrator role (narrator_main)")
     owner = main_voice_owner(document)
+    freed = {}
+    if narrator_voice is not None and roles[MAIN].get("character_id") is not None:
+        # Most of the narration is told by no character: the main narration is nobody's, on a voice of its own.
+        own_voices = {row["voice_id"] for row in characters.values()}
+        if owner is not None and roles[MAIN]["voice_id"] not in own_voices:
+            freed[owner] = roles[MAIN]["voice_id"]
+        if all(voice["id"] != narrator_voice["id"] for voice in cast["voices"]):
+            cast["voices"].append(deepcopy(narrator_voice))
+        roles[MAIN].update(character_id=None, voice_id=narrator_voice["id"], description=UNTOLD)
+        for segment in revised["segments"]:
+            if segment.get("role_id") == MAIN:
+                segment["voice_id"] = narrator_voice["id"]
     if main is not None and roles[MAIN].get("character_id") != main:
         if main not in characters:
             raise ValueError(f"The main narrator {main} is not a character of the cast")
@@ -234,8 +274,9 @@ def apply_readers(document, readers, main=None):
         # keeps its own continuity, and may later take its own accent or recording.
         role_id = narrator_role_id(character_id)
         character = characters[character_id]
+        # The voice the main narration had when it was this character's stays this character's.
         roles[role_id] = {"id": role_id, "kind": "narration", "character_id": character_id,
-                          "voice_id": linked_voice(character, role_id),
+                          "voice_id": freed.pop(character_id, None) or linked_voice(character, role_id),
                           "description": f"Narration of the sections told from {character['name']}'s point of view."}
         cast["roles"].append(roles[role_id])
         narration_roles.add(role_id)
@@ -332,18 +373,27 @@ def validate_narrator_revision(document, candidate):
     # A first-person book's main narration may move to another character (its own voice stays).
     main_before = next((role for role in before_cast["roles"] if role["id"] == MAIN), None)
     main_after = next((role for role in candidate["cast"]["roles"] if role["id"] == MAIN), None)
+    # Or, told by no character, it leaves its character for a narrator voice of its own (``UNTOLD``),
+    # and the voice it had may narrate that character's own parts.
+    untold = (main_before is not None and main_after is not None and main_before.get("character_id") is not None
+              and main_after.get("character_id") is None)
+    freed = main_before["voice_id"] if untold else None
     if (main_before is not None and main_after is not None and main_after != main_before
             and {key: value for key, value in main_after.items() if key not in {"character_id", "description", "voice_id"}}
             == {key: value for key, value in main_before.items() if key not in {"character_id", "description", "voice_id"}}):
         own_voices = {row["voice_id"] for row in document["cast"]["characters"]}
-        if (main_after.get("character_id") not in {row["id"] for row in document["cast"]["characters"]}
+        if untold:
+            if main_after["description"] != UNTOLD or main_after["voice_id"] != narrator_voice_id(document, MAIN):
+                raise ValueError("A main narration no character tells must be the book's narrator, on its own "
+                                 "narrator voice")
+        elif (main_after.get("character_id") not in {row["id"] for row in document["cast"]["characters"]}
                 or main_before["voice_id"] in own_voices):
             raise ValueError("A narrator revision may give the main narration only to a cast character, on its own voice")
         main_before.update(character_id=main_after["character_id"], description=main_after["description"])
     upgraded = {}
     if (main_before is not None and main_after is not None and main_after["voice_id"] != main_before["voice_id"]):
-        if (main_after.get("character_id") is None
-                or main_after["voice_id"] != main_voice_id(document, main_after["character_id"])):
+        if not untold and (main_after.get("character_id") is None
+                           or main_after["voice_id"] != main_voice_id(document, main_after["character_id"])):
             raise ValueError("A narrator revision may move the main narration only to its own voice for its character")
         main_before["voice_id"] = upgraded[MAIN] = main_after["voice_id"]
     for role in before_cast["roles"]:
@@ -354,8 +404,12 @@ def validate_narrator_revision(document, candidate):
         raise ValueError("Narrator revisions may only add narration roles and their voices")
     characters = {row["id"]: row for row in candidate["cast"]["characters"]}
     new_roles = candidate["cast"]["roles"][len(document["cast"]["roles"]):]
+    reused = [role for role in new_roles if freed is not None and role.get("voice_id") == freed
+              and role.get("character_id") == main_voice_owner(document)]
     for role in new_roles:
         character = characters.get(role.get("character_id"))
+        if role in reused and role.get("kind") == "narration" and len(reused) == 1:
+            continue
         if (role.get("kind") != "narration" or character is None or role.get("voice_id") not in added_voices
                 or role["voice_id"] != narrator_voice_id(document, role["id"])):
             raise ValueError("A narrator revision's new role must narrate in a new voice linked to an existing "
@@ -368,10 +422,14 @@ def validate_narrator_revision(document, candidate):
         own = voices.get((character or {}).get("voice_id"))
         if role["kind"] == "narration" and own is not None:
             traits_of[role["voice_id"]] = own.get("speechTraits")
-    if sorted(added_voices) != sorted([*upgraded.values(), *(role["voice_id"] for role in new_roles)]) or any(
+    designed = upgraded.get(MAIN) if untold else None
+    expected = [voice_id for voice_id in [*upgraded.values(), *(role["voice_id"] for role in new_roles if role not in reused)]
+                if voice_id not in {voice["id"] for voice in document["cast"]["voices"]}]
+    if sorted(added_voices) != sorted(expected) or any(
             not {"id", "description", "traits"} <= set(voices[voice_id]) <= {"id", "description", "traits", "speechTraits",
                                                                               "origin"}
-            or voices[voice_id]["traits"] or voices[voice_id].get("speechTraits") != traits_of.get(voice_id)
+            or (voice_id != designed and (voices[voice_id]["traits"]
+                                          or voices[voice_id].get("speechTraits") != traits_of.get(voice_id)))
             for voice_id in added_voices):
         raise ValueError("A narrator revision may add only one plain linked voice per new narration role")
     narration = {role["id"] for role in candidate["cast"]["roles"] if role["kind"] == "narration"}
@@ -584,10 +642,10 @@ def review_narrators(directory, config, client_factory, progress, *, instruction
     if not document["cast"]["characters"]:
         print("Narrator check: the book has no cast characters to narrate.")
         return False
-    requests = None
+    requests = client = None
 
     def model_requests():
-        nonlocal requests
+        nonlocal requests, client
         if requests is None:
             if not config["provider"]["model"]:
                 raise ValueError("The narrator check needs a model; set provider.model in epub-tts-narrator.toml, "
@@ -651,10 +709,21 @@ def review_narrators(directory, config, client_factory, progress, *, instruction
                                              notes=notes, pov=not first)
     answered = owners != before
     main = main_teller(blocks, owners, headings) if first else None
-    if first and main is None:
+    told = any(owners.get(block["id"]) is not None for block in blocks if block["id"] not in headings)
+    # A character tells part of it, but narration no character tells is longer: the main narration is nobody's.
+    untold = first and main is None and current is not None and told
+    if first and main is None and not untold:
         main = current
+    narrator_voice = None
+    if untold:
+        made = narrator_voice_id(document, MAIN)
+        narrator_voice = next((voice for voice in document["cast"]["voices"] if voice["id"] == made), None)
+        if narrator_voice is None:
+            print("Narrator check: designing a narrator voice for the narration no character tells.", file=sys.stderr)
+            design_requests = model_requests()
+            narrator_voice = design_narrator_voice(document, design_requests, client, progress)
     readers = {block["id"]: (None if owners.get(block["id"]) == main else owners.get(block["id"])) for block in blocks}
-    revised = apply_readers(document, readers, main=main)
+    revised = apply_readers(document, readers, main=main, narrator_voice=narrator_voice)
     record = {"version": SPANS_FORMAT, "kind": kind, "notes": notes,
               "spans": spans_from_owners(blocks, owners, evidence, basis),
               "checked": {block["id"]: text_hash(block["text"]) for block in blocks}}
@@ -667,7 +736,11 @@ def review_narrators(directory, config, client_factory, progress, *, instruction
     if not changes and saved == record:
         print("Narrator check: every part's narration already has its narrator.")
         return False
-    if first and main != current:
+    if untold:
+        print(f"Narrator check: most of the book's narration is told by none of its characters, so the main "
+              f"narration is no longer {names.get(current, current)}'s; it gets a narrator voice of its own, and "
+              f"{names.get(current, current)} reads only the parts {names.get(current, current)} tells.")
+    elif first and main != current:
         print(f"Narrator check: the book's main narrator is {names.get(main, main)}, not "
               f"{names.get(current, 'the narration voice')}: most of its narration is {names.get(main, main)}'s.")
     rows = span_rows(document, revised, record["spans"], main)

@@ -547,7 +547,8 @@ def main_narrator(ledger, blocks):
     """The first-person narrator whose claims cover the most text (``blocks`` in book order), else the latest claim.
 
     A claim covers its window's start up to the next claim's; the model names the narrator only
-    when it is first known or changes.
+    when it is first known or changes. None when narration told by no "I" covers more text than
+    any narrator's (a third-person story between an author's first-person notes).
     """
     claims = ledger["narration"].get("claims") or []
     place = {block["id"]: index for index, block in enumerate(blocks)}
@@ -556,11 +557,19 @@ def main_narrator(ledger, blocks):
     for index, (start, mode, narrator, *_) in enumerate(ordered):
         end = place[ordered[index + 1][0]] if index + 1 < len(ordered) else len(blocks)
         if mode == "first" and narrator is not None:
-            sizes[narrator] = sizes.get(narrator, 0) + sum(len(block["text"]) for block in blocks[place[start]:end])
+            teller = narrator
+        elif mode == "third":
+            teller = None   # told by no "I"
+        else:
+            continue   # a first-person stretch whose "I" is unknown counts for no one
+        sizes[teller] = sizes.get(teller, 0) + sum(len(block["text"]) for block in blocks[place[start]:end])
+    untold = sizes.pop(None, 0)
     if not sizes:
         return ledger["narration"]["narrator"]
     best = max(sizes.values())
-    return next(claim[2] for claim in ordered if sizes.get(claim[2]) == best)
+    if untold > best:
+        return None
+    return next(claim[2] for claim in ordered if claim[1] == "first" and sizes.get(claim[2]) == best)
 
 
 def narration_owners(ledger, blocks, character_id=lambda ledger_id: f"char_{ledger_id}"):

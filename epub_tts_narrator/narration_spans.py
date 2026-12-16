@@ -316,10 +316,17 @@ def recheck(document, requests, owners, evidence, basis, found_clues, *, notes="
 
 
 def main_teller(blocks, owners, heading_ids=()):
-    """The character whose narration is longest, else None."""
+    """The character whose narration is longest, else None.
+
+    Narration no character tells counts too: a third-person story between an
+    author's first-person notes is longer than the notes, so its narration is
+    nobody's (None), not the author's.
+    """
     told = {}
     for block in blocks:
-        teller = owners.get(block["id"])
-        if teller is not None and block["id"] not in heading_ids:
+        if block["id"] not in heading_ids:
+            teller = owners.get(block["id"])
             told[teller] = told.get(teller, 0) + len(block["text"])
-    return max(told, key=told.get) if told else None
+    untold = told.pop(None, 0)
+    best = max(told, key=told.get) if told else None
+    return best if best is not None and told[best] >= untold else None

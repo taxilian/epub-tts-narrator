@@ -129,12 +129,15 @@ def narrator_view(document, revised, rows, notes, *, own_voices, first=False, ma
     """The narrator check's question: who reads each stretch of narration, and what changes.
 
     ``rows`` are ``narrator_review.span_rows``; ``main`` is ``(old name, new name)`` when a
-    first-person book's main narrator changes.
+    first-person book's main narrator changes (new name None: no character tells most of it).
     """
     moved = sum(row["changed"] for row in rows)
     summary = (f"{moved} narration passage(s) would be read in a different voice and rendered again."
                if moved else "No narration passage changes voice.")
-    if main is not None:
+    if main is not None and main[1] is None:
+        summary = (f"The main narration is no longer {main[0]}'s: most of the book's narration is told by none of "
+                   f"its characters, so it gets a narrator voice of its own. " + summary)
+    elif main is not None:
         summary = (f"The main narrator becomes {main[1]} (was {main[0] or 'the narration voice'}): most of the "
                    "book's narration is theirs. " + summary)
     if own_voices:
