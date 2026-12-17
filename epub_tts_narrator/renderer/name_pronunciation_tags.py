@@ -33,6 +33,32 @@ def named_pronunciation_snapshot(bundle, *, ignored=frozenset(), lines=frozenset
     return render_snapshot(bundle["directory"], included_source(bundle, ignored), skip=skipped_ranges(bundle, lines))
 
 
+def credit_snapshot(directory, row_id, text):
+    """Tagged spans for a line the book does not hold (the spoken opening and ending), or None.
+
+    That line names the book's title and authors, so every use in it of a
+    confirmed or inherited word a person allows as a proper noun takes the
+    word's reading, with no per-use labels: a title or an author is a name.
+    """
+    from ..name_pronunciations import effective_definitions, occurrences, reading_of, word_pronunciation
+    items = []
+    for key, definition in sorted(effective_definitions(directory).items()):
+        if "proper_noun" not in definition["parts_of_speech"]:
+            continue
+        reading = reading_of(definition)
+        for item in occurrences(text, definition["name"]):
+            pronunciation = word_pronunciation(definition["name"], reading, item["word"])
+            field = "phonemes" if pronunciation["alphabet"] == "cmu_arpabet" else "say_as"
+            items.append({"start": item["start"], "end": item["end"], "word": item["word"],
+                          field: pronunciation["value"], "name": key})
+    if not items:
+        return None
+    items.sort(key=lambda item: item["start"])
+    if any(a["end"] > b["start"] for a, b in zip(items, items[1:])):
+        raise ValueError(f"Two defined pronunciations claim overlapping words in {row_id}")
+    return {"spans": {row_id: items}}
+
+
 def with_tagged_names(row, legacy, matches, snapshot):
     """Add tagged spans to a row's pronunciation matches; tags win overlaps.
 

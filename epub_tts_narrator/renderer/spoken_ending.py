@@ -164,22 +164,39 @@ def enabled(config, kind=None):
     return any(render.get(name, SETTINGS[name]) is True for name in ((kind,) if kind else KINDS))
 
 
-def ending_chapter(bundle, plan, render):
+def ending_chapter(bundle, plan, config):
     """The plan chapter that speaks the ending, or None when there is nothing to end.
 
     Only a whole-book plan with speech gets one: a partial render, a book
     whose chapters are all ignored, or a book whose narrator voice speaks no
     line (or that has no narrator) has none.
     """
-    return _credit_chapter(bundle, plan, render, "ending")
+    return _credit_chapter(bundle, plan, config, "ending")
 
 
-def opening_chapter(bundle, plan, render):
+def opening_chapter(bundle, plan, config):
     """The plan chapter that speaks the opening, or None (as for ``ending_chapter``)."""
-    return _credit_chapter(bundle, plan, render, "opening")
+    return _credit_chapter(bundle, plan, config, "opening")
 
 
-def _credit_chapter(bundle, plan, render, kind):
+def _pronunciations(bundle, row, config):
+    """The line's pronunciation controls, as a passage's are made (``bundle.make_plan``), or None.
+
+    Chosen readings of the book's words (``name-pronunciations.json``, also
+    inherited) and confirmed registry choices reach the title and authors too.
+    """
+    from .pronunciation_runtime import confirmed_pronunciations, merge_row_pronunciations
+    from .name_pronunciation_tags import credit_snapshot, with_tagged_names
+    pronunciations = config.get("_pronunciation_snapshot")
+    if pronunciations is None:
+        pronunciations = confirmed_pronunciations(bundle["directory"])
+    named = credit_snapshot(bundle["directory"], row["block_id"], row["text"])
+    return merge_row_pronunciations(row, None, pronunciations,
+                                    matches=with_tagged_names(row, pronunciations, None, named))
+
+
+def _credit_chapter(bundle, plan, config, kind):
+    render = config["render"]
     if plan["partial_book"] or not any(chapter["chunks"] for chapter in plan["chapters"]
                                        if not is_credits(chapter)):
         return None
@@ -195,13 +212,21 @@ def _credit_chapter(bundle, plan, render, kind):
            "start": 0, "end": len(text), "text": text, "kind": "narration",
            "role_id": role["id"], "voice_id": role["voice_id"],
            "delivery": {"direction": "", "evidence": []}, "break_after": "paragraph"}
+    performance = _pronunciations(bundle, row, config)
+    from .performance_runtime import bind_chunk_performance, protected_spans
+    max_chars = render.get("max_chunk_chars", 320)
+    spans = split_text(text, max_chars)
+    if performance is not None:
+        spans = protected_spans(text, list(spans), performance, max_chars)
     chunks = []
-    for start, end in split_text(text, render.get("max_chunk_chars", 320)):
+    for start, end in spans:
         chunk = {"segment": row, "spoken_text": text[start:end], "spoken_start": start, "spoken_end": end,
                  "source_ranges": [{"start": start, "end": end}], "silent_control": False,
                  "chunk_id": digest({f"spoken_{kind}": VERSION, "role_id": role["id"],
                                      "voice_id": role["voice_id"], "start": start, "end": end,
                                      "spoken_text": text[start:end]})[:32]}
+        # Sparse: a line without a chosen pronunciation stays byte-identical to before.
+        bind_chunk_performance(chunk, performance, sparse=True)
         chunks.append(chunk)
     # The ending keeps the number it always had; the opening takes the next.
     number = len(bundle["chapters"]) + (2 if kind == "opening" else 1)

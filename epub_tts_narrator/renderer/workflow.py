@@ -1945,9 +1945,9 @@ def make_render_plan(bundle, config, *, capabilities=None, ending=True, read_onl
         # Added before and after every source chapter, so no existing chapter,
         # chunk or checkpoint identity changes; their narrator lines take the
         # voice's accent cue below like any other line.
-        opening = (spoken_ending.opening_chapter(bundle, plan, config["render"])
+        opening = (spoken_ending.opening_chapter(bundle, plan, config)
                    if spoken_ending.enabled(config, "opening") else None)
-        closing = (spoken_ending.ending_chapter(bundle, plan, config["render"])
+        closing = (spoken_ending.ending_chapter(bundle, plan, config)
                    if spoken_ending.enabled(config, "ending") else None)
         credits = [chapter for chapter in (opening, closing) if chapter is not None]
         if credits:

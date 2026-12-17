@@ -386,3 +386,86 @@ class OpeningRenderTests(EndingBookFixture, unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CreditPronunciationTests(EndingBookFixture, unittest.TestCase):
+    """A person's chosen reading of a word reaches the title and authors in the spoken opening and ending."""
+
+    def credits(self):
+        self.config["render"]["opening"] = True
+        plan = make_render_plan(self.bundle, self.config)
+        return [chunk for chapter in plan["chapters"] if spoken_ending.is_credits(chapter)
+                for chunk in chapter["chunks"]]
+
+    def controls(self, chunk):
+        return [(control["text"], control["replacement"])
+                for control in chunk.get("expressive_performance", {}).get("controls", [])]
+
+    def test_every_use_a_person_allows_as_a_name_takes_its_reading_and_nothing_else_changes(self):
+        from epub_tts_narrator.name_pronunciations import save_definition
+        before = self.credits()
+        # Without a chosen reading the lines are exactly as before.
+        self.assertFalse(any("expressive_performance" in chunk for chunk in before))
+        save_definition(self.bundle_dir, "Harbor", None, status="confirmed", source="manual", say_as="har-bore")
+        # A word allowed only as a common noun is no name, so the author "Park" keeps the ordinary reading.
+        save_definition(self.bundle_dir, "Park", None, status="confirmed", source="manual", say_as="pork",
+                        parts_of_speech=["common_noun"])
+
+        after = self.credits()
+
+        self.assertEqual([self.controls(chunk) for chunk in after],
+                         [[("Harbor", "har-bore"), ("Harbor", "har-bore")]] * 2)
+        self.assertEqual([chunk["spoken_text"] for chunk in after], [chunk["spoken_text"] for chunk in before])
+        self.assertEqual([chunk["chunk_id"] for chunk in after], [chunk["chunk_id"] for chunk in before])
+
+    def test_an_inflected_use_keeps_its_ending(self):
+        from epub_tts_narrator.name_pronunciations import save_definition
+        self.document["source"]["book"]["title"] = "Harbor's Night"
+        self.save_revision()
+        save_definition(self.bundle_dir, "Harbor", None, status="confirmed", source="manual", say_as="har-bore")
+        self.assertEqual([self.controls(chunk) for chunk in self.credits()], [[("Harbor's", "har-bore's")]] * 2)
+
+
+@unittest.skipUnless(FFMPEG and FFPROBE, "FFmpeg and ffprobe are required")
+class CreditPronunciationRenderTests(EndingBookFixture, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        from epub_tts_narrator.renderer.engines import prepare_synthesis
+
+        class StructuredFixtureEngine(FixtureEngine):
+            capabilities = {**FixtureEngine.capabilities, "structured_performance": True}
+            identity = {"engine": "drama3_mlx", "model": "fixture-model-v1",
+                        "checkpoint_files_sha256": {"weights.safetensors": "fixture-weights"},
+                        "temperature": 1.0, "top_p": .9, "top_k": 30}
+            voice_binding_identity = FixtureEngine.identity
+
+            def synthesize(self, text, voice, path, *, seed, direction="", performance=None, traits=""):
+                prepared, compiled, metadata = prepare_synthesis(text, direction, performance=performance,
+                                                                 traits=traits)
+                self.compiled.append(compiled)
+                return {**super().synthesize(prepared, voice, path, seed=seed, direction=direction),
+                        **metadata, "synthesis_text": compiled}
+
+        self.engine = StructuredFixtureEngine({})
+        self.engine.compiled = []
+        self.verifier = FixtureVerifier(self.engine.fixture_transcripts)
+
+    def test_choosing_a_reading_renders_only_the_credits_again(self):
+        from epub_tts_narrator.name_pronunciations import save_definition
+        self.run_render()
+        saved = {number: self.checkpoint(f"chapter-{number:04d}").read_bytes() for number in (1, 2)}
+        spoken = len(self.engine.speech_calls)
+
+        save_definition(self.bundle_dir, "Harbor", None, status="confirmed", source="manual", say_as="har-bore")
+        result = self.run_render()
+
+        [call] = self.engine.speech_calls[spoken:]
+        self.assertEqual(call["text"], LINE)
+        # Drama 3 is given the chosen spelling in place of both uses of the word.
+        self.assertEqual(self.engine.compiled[-1].count("har-bore"), 2)
+        self.assertNotIn("har-bore", " ".join(self.engine.compiled[:-1]))
+        self.assertEqual({number: self.checkpoint(f"chapter-{number:04d}").read_bytes() for number in (1, 2)},
+                         saved)
+        self.assertEqual(self.m4b_chapters(result), ["CHAPTER ONE", "CHAPTER TWO", "End Credits"])
+        [accepted] = read_json(self.checkpoint("spoken-ending"))["acceptance"]
+        self.assertIs(accepted["report"]["passed"], True)
