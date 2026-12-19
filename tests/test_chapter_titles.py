@@ -173,7 +173,7 @@ class ChapterTitleTests(unittest.TestCase):
 
 
 class ReviewUiChapterTitleTests(unittest.TestCase):
-    def test_a_person_renames_a_chapter_at_once_and_empty_restores_its_files_title(self):
+    def test_a_person_renames_a_chapter_at_once_and_empty_keeps_its_files_title_as_their_choice(self):
         with tempfile.TemporaryDirectory() as temporary:
             directory, document = publish(Path(temporary).resolve(), split_book())
             app = ReviewApp(directory, document, revise_directories=revise_directories,
@@ -187,7 +187,13 @@ class ReviewUiChapterTitleTests(unittest.TestCase):
             from epub_tts_narrator.review_tui_model import toc
             self.assertEqual([row["title"] for row in toc(app.document)], [SPLIT_TITLE, "Embers"])
             self.assertTrue(app.set_chapter_title(1, ""), app.notice)
-            self.assertNotIn("chapter_titles", _completed_directory(directory)[0]["provenance"])
+            saved = _completed_directory(directory)[0]
+            # The person chose the file's title, so the title check never renames the chapter again.
+            self.assertEqual(saved["provenance"]["chapter_titles"]["chapters"]["h2a"],
+                             {"value": SPLIT_TITLE, "basis": "user"})
+            self.assertEqual([row["title"] for row in toc(saved)], [SPLIT_TITLE, SPLIT_TITLE])
+            from epub_tts_narrator.chapter_titles import unhelpful
+            self.assertNotIn("h2a", {row["key"] for row in unhelpful(saved)})
 
 
 class ReviewTuiChapterTitleTests(unittest.IsolatedAsyncioTestCase):

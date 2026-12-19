@@ -88,8 +88,9 @@ def chosen(provenance):
 def with_titles(document, changes, *, basis="user", evidence=None):
     """``document`` with ``changes`` (``{block_id: title}``; ``None`` clears a choice) recorded.
 
-    The analysis never replaces a person's title. A person's title equal to the
-    one the book would otherwise show clears their choice.
+    The analysis never replaces a person's title. A person who clears a title or
+    gives the one the book would otherwise show keeps that title as their
+    choice, so a later rerun never renames the chapter again.
     """
     if basis not in BASES:
         raise ValueError("basis must be user or analysis")
@@ -105,13 +106,12 @@ def with_titles(document, changes, *, basis="user", evidence=None):
         current = record["chapters"].get(key)
         if basis == "analysis" and current is not None and current["basis"] == "user":
             continue
+        if title is None and basis == "user":
+            title = plain[key]  # back to its file's title, as a person chose
         if title is None:
             record["chapters"].pop(key, None)
             continue
         title = check_title(title)
-        if basis == "user" and title == plain[key]:
-            record["chapters"].pop(key, None)
-            continue
         entry = {"value": title, "basis": basis}
         if basis == "analysis" and (evidence or {}).get(key):
             entry["evidence"] = evidence[key]
