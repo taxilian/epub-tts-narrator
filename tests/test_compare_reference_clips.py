@@ -13,6 +13,7 @@ SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 try:
     import compare_reference_clips as experiment
+    import accent_experiment  # noqa: F401  (the script imports its shared helpers where used)
 finally:
     sys.path.remove(str(SCRIPTS))
 
