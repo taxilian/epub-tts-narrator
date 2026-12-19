@@ -292,6 +292,9 @@ def detail_sections(row, rows, status, note):
         *([(FIELDS["pitch"], "not decided: g asks first, and an analyze BOOK rerun decides it" if row.get("pitch") is None
             else pitch_words(row["pitch"]) + " (the base recording is shifted before cloning; P changes it, g clones "
                                              "again)", "P")] if derived else []),
+        *([("Recording pitch", pitch_words(row["recording_pitch"]) + " (its recording was shifted; E changes it)",
+            "E")] if row.get("recording_pitch") else []),
+        ("Effects", _sound_text(row), "E"),
         ("Analysis description", row.get("description", ""), ""),
         (FIELDS["reference_text"], row.get("reference_text", ""), "s"),
         ("Script source", script_source, ""),
@@ -317,6 +320,15 @@ def detail_sections(row, rows, status, note):
         sections.insert(3, ("Derived from", base + ("; your choice (K changes or stops it)" if chosen_clone else ""),
                             "K" if chosen_clone else ""))
     return sections
+
+
+def _sound_text(row):
+    """How the voice sounds once recorded (``voice_sound``), and whose choice it is."""
+    from .voice_sound import words
+    if not row.get("sound"):
+        return ("none (an earlier book's effect is cleared here)" if row.get("sound_source") == "this book"
+                else "none: E adds an effect or a space")
+    return words(row["sound"]) + (" (from an earlier book)" if row.get("sound_source") == "earlier book" else "")
 
 
 def _count(row, chosen):
@@ -424,6 +436,150 @@ def pronounce_command(session, row, word, config_path=None, *, plain=False):
     if config_path:
         argv += ["--config", str(config_path)]
     return argv + (["--plain"] if plain else [])
+
+
+class EffectsDraft:
+    """One voice's pitch and sound as the effects dialog (cast ``E``) edits them, before anything is saved.
+
+    ``pitch`` is semitones: a changed voice's clone pitch (``derived_from.pitch``,
+    cloned again on save), else how far its own recording is shifted
+    (``CastingSession.shift_pitch``); both need new takes of every line. The
+    sound (``voice_sound``: effect, strength, space) only puts chapters together
+    again. ``pitch_reason`` says why pitch cannot be changed here, else None.
+    """
+
+    FIELDS = ("pitch", "effect", "strength", "space")
+    LABELS = {"pitch": "Pitch", "effect": "Effect", "strength": "Strength", "space": "Space"}
+
+    def __init__(self, row):
+        from .voice_sound import DEFAULT_STRENGTH, normalized
+        self.row = row
+        sound = normalized(row.get("sound") or {})
+        self.derived = bool(row.get("derived_from"))
+        self.original_pitch = (row.get("pitch") or 0) if self.derived else (row.get("recording_pitch") or 0)
+        self.original_sound = sound
+        self.pitch = self.original_pitch
+        self.effect = sound.get("effect")
+        self.strength = sound.get("strength", DEFAULT_STRENGTH)
+        self.space = sound.get("space")
+        self.pitch_reason = self._pitch_reason(row)
+
+    @staticmethod
+    def _pitch_reason(row):
+        if row.get("derived_from"):
+            return None
+        if row.get("canonical_voice_id") not in (None, row["voice_id"]):
+            return (f"it uses {row.get('canonical_label') or 'another voice'}'s recording: give it its own "
+                    "recording first (D)")
+        if row.get("selected") is None:
+            return "it has no accepted take yet: its recording is shifted, so accept one first"
+        if (row.get("selected") or {}).get("inherited") and row.get("recording_pitch"):
+            return "its recording is an earlier book's, shifted in that book: change its pitch there"
+        return None
+
+    def options(self, field):
+        """``[(value, label)]`` the field can take, in order."""
+        from .pitch_shift import PITCH_LIMIT, pitch_words
+        from .voice_sound import EFFECTS, SPACES, STRENGTHS
+        if field == "pitch":
+            return [(value, pitch_words(value)) for value in range(-PITCH_LIMIT, PITCH_LIMIT + 1)]
+        if field == "effect":
+            return [(None, "None")] + [(name, entry[0]) for name, entry in EFFECTS.items()]
+        if field == "strength":
+            return [(name, name.capitalize()) for name in STRENGTHS]
+        if field == "space":
+            return [(None, "None")] + [(name, entry[0]) for name, entry in SPACES.items()]
+        raise ValueError("Unknown effects field")
+
+    def editable(self, field):
+        if field == "pitch":
+            return self.pitch_reason is None
+        if field == "strength":
+            return self.effect is not None
+        return field in self.FIELDS
+
+    def value(self, field):
+        return getattr(self, field)
+
+    def step(self, field, delta):
+        """Move ``field`` ``delta`` options along (no wrap for pitch, wrapping for the lists); False if it cannot."""
+        if not self.editable(field):
+            return False
+        values = [value for value, _ in self.options(field)]
+        index = values.index(self.value(field)) if self.value(field) in values else 0
+        if field == "pitch":
+            index = max(0, min(len(values) - 1, index + delta))
+        else:
+            index = (index + delta) % len(values)
+        if values[index] == self.value(field):
+            return False
+        setattr(self, field, values[index])
+        return True
+
+    def value_text(self, field):
+        if field == "pitch" and self.pitch_reason is not None:
+            from .pitch_shift import pitch_words
+            return f"{pitch_words(self.pitch)} (cannot change: {self.pitch_reason})"
+        if field == "strength" and self.effect is None:
+            return "—"
+        return dict(self.options(field)).get(self.value(field), str(self.value(field)))
+
+    def help_text(self, field):
+        """What the highlighted value does."""
+        from .voice_sound import EFFECTS, SPACES
+        if field == "pitch":
+            return ("Drama 3 copies pitch from the recording, so "
+                    + ("this changed voice is cloned again from its base recording shifted this far"
+                       if self.derived else "this voice's recording is shifted this far and becomes its "
+                       "accepted take") + "; the formants move a third as far and a lowered voice's intonation "
+                    "flattens. Every line of the voice is rendered again (new takes).")
+        if field == "effect":
+            return EFFECTS[self.effect][1] if self.effect else "No effect: the voice as recorded."
+        if field == "strength":
+            return "How much of the effect is heard over the voice itself."
+        return SPACES[self.space][1] if self.space else "No space: no reverb is added."
+
+    def sound(self):
+        from .voice_sound import normalized
+        value = {}
+        if self.effect:
+            value.update(effect=self.effect, strength=self.strength)
+        if self.space:
+            value["space"] = self.space
+        return normalized(value)
+
+    @property
+    def pitch_changed(self):
+        return self.pitch != self.original_pitch
+
+    @property
+    def sound_changed(self):
+        return self.sound() != self.original_sound
+
+    @property
+    def changed(self):
+        return self.pitch_changed or self.sound_changed
+
+    def reset(self):
+        """No effect and no space, strength back to its default (pitch is left as it is)."""
+        from .voice_sound import DEFAULT_STRENGTH
+        self.effect, self.strength, self.space = None, DEFAULT_STRENGTH, None
+
+    def summary(self):
+        """What saving does, one line per change, or a line saying nothing changed."""
+        from .pitch_shift import pitch_words
+        from .voice_sound import words
+        lines = []
+        if self.sound_changed:
+            lines.append(f"Sound: {words(self.original_sound)} → {words(self.sound())}. The chapters this voice "
+                         "speaks in are put together again from their takes at the next render; nothing is "
+                         "rendered again. Later books of the series inherit it.")
+        if self.pitch_changed:
+            lines.append(f"Pitch: {pitch_words(self.original_pitch)} → {pitch_words(self.pitch)}. "
+                         + ("The changed voice is cloned again (a job, as g does)" if self.derived else
+                            "Its recording is shifted, checked and accepted (a job)")
+                         + ": every line of this voice gets new takes at the next render.")
+        return lines or ["Nothing changed."]
 
 
 class CastController(LoggedJobs):
@@ -691,6 +847,45 @@ class CastController(LoggedJobs):
             value = parse_pitch(value)
         return self._submit_save(f"Save {FIELDS[field].lower()} for {label(row)}",
                                  lambda: self.session.update_prompt(voice_id, **{field: value}), row)
+
+    # A voice's pitch and sound (the effects dialog, E) -------------------------
+
+    def effects_draft(self, row):
+        """The effects dialog's draft for ``row`` (``EffectsDraft``)."""
+        if row.get("earlier_book"):
+            raise ValueError(f"{label(row)} is not in this book")
+        return EffectsDraft(row)
+
+    def effect_preview(self, row, draft):
+        """The path to play for Listen: one of the voice's takes (else its recording) as the draft would sound.
+
+        Called on a playback worker (``Playback.play`` with a function)."""
+        from .voice_sound import words
+        path, what = self.session.effect_preview(row["voice_id"], draft.sound(),
+                                                 pitch=draft.pitch - draft.original_pitch)
+        pitch = (f", shifted {pitch_words(draft.pitch - draft.original_pitch)} as a rough preview (a render "
+                 "clones new takes from the shifted recording)" if draft.pitch_changed else "")
+        self.log(f"Listening to {label(row)}: {what}{pitch}, {words(draft.sound()).lower()}")
+        return path
+
+    def save_effects(self, row, draft):
+        """Save what the draft changed: the sound at once, the pitch as a job (it makes a recording)."""
+        jobs = []
+        voice_id = row["voice_id"]
+        if draft.sound_changed:
+            sound = draft.sound()
+            jobs.append(self._submit_save(f"Save the sound of {label(row)}",
+                                          lambda: self.session.set_voice_sound(voice_id, sound), row))
+        if draft.pitch_changed:
+            if draft.pitch_reason is not None:
+                raise ValueError(f"Its pitch cannot be changed: {draft.pitch_reason}")
+            if draft.derived:
+                jobs.append(self.regenerate(row, "local", pitch=str(draft.pitch)))
+            else:
+                semitones = draft.pitch
+                jobs.append(self._submit(f"Shift {label(row)}'s recording {pitch_words(semitones)}",
+                                         lambda: self.session.shift_pitch(voice_id, semitones), row))
+        return jobs
 
     # The book's accent plan, reviewed over the cast screen ---------------------
 

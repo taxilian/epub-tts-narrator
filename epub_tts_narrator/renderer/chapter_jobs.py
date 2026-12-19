@@ -203,7 +203,9 @@ class ChapterJobs:
                 "warm_activation": 1,
                 "maintenance": self._maintenance,
                 "voice_format": "flac", "chapter_format": "m4a",
-                "timing_precision": "paragraph_or_chunk"}
+                "timing_precision": "paragraph_or_chunk",
+                # Chapters carrying ``voice_effects`` (voice_sound) are composed with them.
+                "voice_effects": 1}
 
     def open_session(self, session_id):
         self.sessions.open(session_id)

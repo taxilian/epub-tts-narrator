@@ -134,6 +134,22 @@ class FakeSession:
         row = next(row for row in self._rows if row["voice_id"] == voice_id)
         row["derived_from"] = None
 
+    def set_voice_sound(self, voice_id, value):
+        self._call("set_voice_sound", voice_id, deepcopy(value))
+        row = next(row for row in self._rows if row["voice_id"] == voice_id)
+        row["sound"] = deepcopy(value) or {}
+        return value
+
+    def shift_pitch(self, voice_id, semitones):
+        self._call("shift_pitch", voice_id, semitones)
+        row = next(row for row in self._rows if row["voice_id"] == voice_id)
+        row["recording_pitch"] = semitones or None
+        return {"voice_id": voice_id, "pitch": semitones}
+
+    def effect_preview(self, voice_id, setting, *, pitch=0):
+        self._call("effect_preview", voice_id, deepcopy(setting), pitch=pitch)
+        return f"/previews/voice-effect-preview-{voice_id}.flac", "one of its takes in the book"
+
     def set_reference_clips(self, voice_id, count):
         self._call("set_reference_clips", voice_id, count)
 

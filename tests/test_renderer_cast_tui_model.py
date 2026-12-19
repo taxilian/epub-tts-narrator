@@ -513,3 +513,82 @@ class ParallelAndImmediateTests(unittest.TestCase):
         gate.set()
         self.assertTrue(controller.jobs.wait_idle(5))
         self.assertEqual(own.state, "done")
+
+
+class EffectsTests(unittest.TestCase):
+    """Cast E: a voice's pitch and sound edited as a draft, heard, then saved (the sound at once, pitch as a job)."""
+
+    def setUp(self):
+        self.session = FakeSession()
+        self.controller = CastController(self.session, FakePlayer(), describe_error=str)
+        self.addCleanup(self.controller.close)
+        self.controller.refresh()
+
+    def row(self, voice_id):
+        return self.controller.row(voice_id)
+
+    def calls(self, name):
+        return [call for call in self.session.calls if call[0] == name]
+
+    def test_a_draft_starts_from_the_saved_sound_and_strength_belongs_to_an_effect(self):
+        self.session._rows[0]["sound"] = {"effect": "radio", "strength": "light", "space": "hall"}
+        self.controller.refresh()
+        draft = self.controller.effects_draft(self.row("v-ava"))
+        self.assertEqual((draft.effect, draft.strength, draft.space), ("radio", "light", "hall"))
+        self.assertFalse(draft.changed)
+        draft.reset()
+        self.assertEqual(draft.sound(), {})
+        self.assertFalse(draft.editable("strength"), "no effect, no strength")
+        self.assertFalse(draft.step("strength", 1))
+        self.assertTrue(draft.step("effect", 1))
+        self.assertEqual(draft.sound(), {"effect": "digital"}, "the default strength is not stored")
+        self.assertTrue(draft.step("space", -1))
+        self.assertEqual(draft.space, "vast", "the lists wrap around")
+        self.assertIn("put together again from their takes", " ".join(draft.summary()))
+
+    def test_pitch_is_refused_where_the_voice_has_no_recording_of_its_own(self):
+        reasons = {voice_id: self.controller.effects_draft(self.row(voice_id)).pitch_reason
+                   for voice_id in ("v-ava", "v-ben", "v-fay", "v-ava-old")}
+        self.assertIsNone(reasons["v-ava"])
+        self.assertIn("accept one first", reasons["v-ben"])
+        self.assertIn("give it its own recording first", reasons["v-fay"])
+        self.assertIsNone(reasons["v-ava-old"], "a changed voice is cloned again at its pitch")
+        self.session._rows[3]["recording_pitch"] = -2
+        self.controller.refresh()
+        draft = self.controller.effects_draft(self.row("v-dee"))
+        self.assertIn("change its pitch there", draft.pitch_reason)
+        self.assertFalse(draft.step("pitch", 1))
+        draft = self.controller.effects_draft(self.row("v-ava"))
+        for _ in range(30):
+            draft.step("pitch", -1)
+        self.assertEqual(draft.pitch, -12, "pitch stops at an octave")
+
+    def test_listening_plays_a_preview_of_the_draft_with_the_pitch_it_would_move(self):
+        draft = self.controller.effects_draft(self.row("v-ava"))
+        draft.step("effect", 1)
+        draft.step("pitch", -1)
+        path = self.controller.effect_preview(self.row("v-ava"), draft)
+        self.assertTrue(path.endswith("voice-effect-preview-v-ava.flac"))
+        self.assertEqual(self.calls("effect_preview"), [("effect_preview", ("v-ava", {"effect": "digital"}),
+                                                         {"pitch": -1})])
+        self.assertIn("shifted 1 semitone lower", self.controller.messages[-1][2])
+
+    def test_saving_saves_the_sound_and_shifts_an_own_recording_or_clones_a_changed_voice(self):
+        draft = self.controller.effects_draft(self.row("v-ava"))
+        self.assertEqual(self.controller.save_effects(self.row("v-ava"), draft), [], "nothing changed")
+        draft.step("space", 1)
+        draft.step("pitch", 2)
+        self.controller.save_effects(self.row("v-ava"), draft)
+        self.assertTrue(self.controller.jobs.wait_idle(5))
+        self.assertEqual(self.calls("set_voice_sound"), [("set_voice_sound", ("v-ava", {"space": "small_room"}), {})])
+        self.assertEqual(self.calls("shift_pitch"), [("shift_pitch", ("v-ava", 2), {})])
+        old = self.controller.effects_draft(self.row("v-ava-old"))
+        old.step("pitch", -3)
+        self.controller.save_effects(self.row("v-ava-old"), old)
+        self.assertTrue(self.controller.jobs.wait_idle(5))
+        self.assertIn(("update_prompt", ("v-ava-old",), {"pitch": -3}), self.session.calls)
+        self.assertEqual(self.calls("regenerate")[-1][1], ("v-ava-old",))
+
+    def test_an_earlier_books_voice_is_not_given_effects_here(self):
+        with self.assertRaisesRegex(ValueError, "not in this book"):
+            self.controller.effects_draft({**self.row("v-ava"), "earlier_book": "Book 1"})

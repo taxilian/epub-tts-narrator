@@ -7,7 +7,7 @@ from textual.widgets import DataTable, Input, TextArea
 
 from epub_tts_narrator.renderer.cast_tui import CastApp
 from epub_tts_narrator.renderer.cast_tui_model import CastController
-from epub_tts_narrator.tui_widgets import ChoiceScreen, ConfirmScreen, TextEditScreen
+from epub_tts_narrator.tui_widgets import ChoiceScreen, ConfirmScreen, TextEditScreen, UnsavedChangesScreen
 from cast_tui_fixtures import FakePlayer, FakeSession
 
 
@@ -421,6 +421,45 @@ class CastAppTests(unittest.IsolatedAsyncioTestCase):
             # Once a pitch is set, g clones without asking again.
             await pilot.press("g")
             self.assertIsInstance(self.app.screen, ChoiceScreen)
+
+    async def test_E_edits_a_voices_sound_listens_to_it_and_saves_it_without_new_takes(self):
+        from epub_tts_narrator.renderer.voice_effects_tui import EffectsScreen
+        async with self.app.run_test(size=(160, 45)) as pilot:
+            await self.select(pilot, "v-ava")
+            await pilot.press("E")
+            self.assertIsInstance(self.app.screen, EffectsScreen)
+            await pilot.press("down", "right")            # effect: digital
+            await pilot.press("down", "down", "right")    # space: small room
+            await pilot.press("p")
+            for _ in range(40):
+                if self.player.started:
+                    break
+                await pilot.pause(0.05)
+            self.assertEqual(self.player.started, ["/previews/voice-effect-preview-v-ava.flac"],
+                             "Listen plays one of its takes with the effect, nothing synthesized")
+            await pilot.press("space")
+            await pilot.press("escape")
+            self.assertIsInstance(self.app.screen, UnsavedChangesScreen, "unsaved effects are asked about")
+            await pilot.press("escape")                   # stay
+            await pilot.press("enter")
+            await self.settle(pilot)
+            self.assertNotIsInstance(self.app.screen, EffectsScreen)
+            self.assertIn(("set_voice_sound", ("v-ava", {"effect": "digital", "space": "small_room"}), {}),
+                          self.session.calls)
+            self.assertFalse([call for call in self.session.calls if call[0] in {"shift_pitch", "regenerate"}])
+
+    async def test_E_asks_before_a_pitch_change_that_needs_new_takes(self):
+        from epub_tts_narrator.renderer.voice_effects_tui import EffectsScreen
+        async with self.app.run_test(size=(160, 45)) as pilot:
+            await self.select(pilot, "v-ava")
+            await pilot.press("E", "left", "enter")
+            self.assertIsInstance(self.app.screen, ConfirmScreen, "every line gets new takes")
+            await pilot.press("n")
+            self.assertIsInstance(self.app.screen, EffectsScreen)
+            await pilot.press("enter")
+            await pilot.press("y")
+            await self.settle(pilot)
+            self.assertIn(("shift_pitch", ("v-ava", -1), {}), self.session.calls)
 
     async def test_a_failed_job_is_retried_with_r_while_the_screen_stays_open(self):
         async with self.app.run_test(size=(160, 45)) as pilot:

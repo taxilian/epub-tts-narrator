@@ -530,13 +530,15 @@ class VoiceStore:
         self._write_selection(voice_id, pointer)
         return self.load(voice_id)
 
-    def withdraw(self, voice_id, expected_asset_hash):
+    def withdraw(self, voice_id, expected_asset_hash, *, recording_sha256=None):
         """Give up this book's own choice so the nearest earlier book's applies again, under the caller's lock.
 
         Only a selected candidate's pointer is removed (``expected_asset_hash`` must be the one
         selected); every candidate stays, so selecting one brings it back. A voice an earlier
         book must answer for has to resolve there with the same recording (cast F moves a
-        later book's recording into an earlier book, which the later one then inherits).
+        later book's recording into an earlier book, which the later one then inherits), or
+        with ``recording_sha256`` when given (a pitch shift going back to the earlier
+        book's unshifted recording it was made from).
         """
         voice_id = self.canonical_id(voice_id)
         pointer = self._read_selection(voice_id)
@@ -550,7 +552,8 @@ class VoiceStore:
             if marker is not None or binding is not None:
                 inherited = binding
                 break
-        if inherited is None or inherited.get("reference_sha256") != local.get("reference_sha256"):
+        expected = local.get("reference_sha256") if recording_sha256 is None else recording_sha256
+        if inherited is None or inherited.get("reference_sha256") != expected:
             raise ValueError("No earlier book has this recording; this book keeps its own choice")
         self._selection_path(voice_id).unlink()
         return self.load(voice_id)

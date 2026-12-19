@@ -1925,6 +1925,10 @@ def make_render_plan(bundle, config, *, capabilities=None, ending=True, read_onl
     ``ending = false``, or ``ending=False`` (remote chapter services, which
     cannot speak a line that is not in the bundle: neither is added).
     """
+    from .voice_sound import SNAPSHOT_KEY as SOUNDS_KEY, attach as attach_sounds, snapshot as voice_sound_snapshot
+    # A voice's sound (``voice_sound``) joins the chapters that use the voice, after every other change:
+    # chunks and paragraph groups are never changed by it, so no take is rendered again for it.
+    sounds = config[SOUNDS_KEY] if SOUNDS_KEY in config else voice_sound_snapshot(bundle, config)
     plan = make_plan(bundle, config)
     work = config["render"].get("work_dir")
     saved_takes = []
@@ -1976,7 +1980,7 @@ def make_render_plan(bundle, config, *, capabilities=None, ending=True, read_onl
     multi_speaker = capabilities.get("multi_speaker") is True
     if (not (multi_speaker or capabilities.get("single_speaker_paragraph") is True)
             or not config["render"].get("paragraph_synthesis", True)):
-        return plan
+        return attach_sounds(plan, sounds)
     from .paragraphs import group_paragraphs
     preserved, preserved_groups = set(), []
     # A saved boundary is kept only while its audio can still be reused: once
@@ -2009,8 +2013,9 @@ def make_render_plan(bundle, config, *, capabilities=None, ending=True, read_onl
                 # the currently selected voices.
                 if not fallback_members.intersection(members) and all(unchanged(*turn) for turn in row["paragraph"]):
                     preserved_groups.append(members)
-    return group_paragraphs(plan, max_chars=config["render"].get("max_paragraph_chars", 1000),
-                           preserved_chunk_ids=preserved, preserved_groups=preserved_groups)
+    return attach_sounds(group_paragraphs(plan, max_chars=config["render"].get("max_paragraph_chars", 1000),
+                                          preserved_chunk_ids=preserved, preserved_groups=preserved_groups),
+                         sounds)
 
 
 def _preflight(bundle, config, *, chapters_only=False, capabilities=None, voice_store_override=None, ending=True):
@@ -2054,6 +2059,9 @@ def _preflight(bundle, config, *, chapters_only=False, capabilities=None, voice_
         raise RenderBlocked(str(exc)) from exc
     from .speech_traits import accent_cues, speech_trait_overrides
     config["_speech_traits_snapshot"] = speech_trait_overrides(bundle, config)
+    from .voice_sound import SNAPSHOT_KEY as SOUNDS_KEY, snapshot as voice_sound_snapshot
+    # Each voice's sound (effect, space): applied while chapters are composed (make_render_plan attaches it).
+    config[SOUNDS_KEY] = voice_sound_snapshot(bundle, config)
     store = voice_store(bundle, config) if voice_store_override is None else voice_store_override
     # Accent cues, and a derived voice's change after its cue, bind into every line of their voice (make_render_plan).
     config["_accent_snapshot"] = line_cues(bundle, config, store=store)

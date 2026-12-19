@@ -374,7 +374,7 @@ def compose_chapter(clips: Sequence[dict], output_wav: str | Path, *,
                     clause_pause_ms: float = 120, censorship_policy=None,
                     ffmpeg: str | None = None, normalize_take_pauses: bool = False,
                     take_timings=None, level_takes: bool = False,
-                    take_level_tolerance_db: float = 3.0) -> dict:
+                    take_level_tolerance_db: float = 3.0, voice_sounds=None) -> dict:
     """Join verified PCM clips, retaining exact source and sample-frame ranges.
 
     ``wav_path=None`` is reserved for deliberate no-speech controls (for
@@ -383,6 +383,9 @@ def compose_chapter(clips: Sequence[dict], output_wav: str | Path, *,
     A segment's ``voice_effect`` is applied to a same-length copy of its clip
     (``voice_effects.apply_effect``, which needs ``ffmpeg``); trims and
     censorship masks are still computed from the untouched take.
+    ``voice_sounds`` (clip index -> ``voice_sound.clip_spans`` spans) gives
+    a voice's own sound to its frames of a take the same way, before the
+    line's equipment effect (``voice_sound.apply_spans``).
 
     With ``normalize_take_pauses`` the sentence/clause targets also apply to
     boundaries inside a take, located from ``take_timings`` (chunk ID ->
@@ -538,7 +541,8 @@ def compose_chapter(clips: Sequence[dict], output_wav: str | Path, *,
                         read_path = gained_copy(source, Path(temporary) / f"leveled-{len(timings)}.wav",
                                                 take_gains[clip_index])
                     preset = (row.get("voice_effect") or {}).get("preset")
-                    if preset:
+                    spans = (voice_sounds or {}).get(clip_index)
+                    if preset or spans:
                         if not ffmpeg:
                             raise ValueError("FFmpeg is required to apply voice effects")
                         from .voice_effects import apply_effect
@@ -550,8 +554,14 @@ def compose_chapter(clips: Sequence[dict], output_wav: str | Path, *,
                                 masked.setparams((1, 2, sample_rate, 0, "NONE", "not compressed"))
                                 for data in _masked_pcm(masked_lanes, 0, info["frames"]):
                                     masked.writeframesraw(data)
-                        read_path = apply_effect(effect_input, Path(temporary) / f"effect-{len(timings)}.wav",
-                                                 preset, ffmpeg=ffmpeg, sample_rate=sample_rate)
+                        effected = Path(temporary) / f"effect-{len(timings)}.wav"
+                        if spans:
+                            from .voice_sound import apply_spans
+                            read_path = apply_spans(effect_input, effected, spans, preset, ffmpeg=ffmpeg,
+                                                    sample_rate=sample_rate, directory=temporary)
+                        else:
+                            read_path = apply_effect(effect_input, effected, preset, ffmpeg=ffmpeg,
+                                                     sample_rate=sample_rate)
                         write_masks = None
                     if write_masks is not None:
                         for data in _masked_pcm(write_masks, edges["start"], edges["end"]):

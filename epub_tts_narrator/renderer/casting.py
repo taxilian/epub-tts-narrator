@@ -831,6 +831,10 @@ class CastingSession:
         several_clips = designer_records_several_clips(self.config)
         attempts = self._attempts_by_voice()
         origin_of = self._origins(accent_books)
+        from .pitch_shift import recording_pitch
+        from .voice_sound import own_voice_sounds, voice_sounds
+        sounds = voice_sounds(self.bundle, self.config, include_cleared=True)
+        own_sounds = own_voice_sounds(self.bundle, self.config)
         # Why a voice uses another's recording, for what D says: a person's link, or the cast's tie; and
         # the voices a person gave their own recording (voice-aliases.json own_voices).
         from .voice_bindings import linked_voices
@@ -894,6 +898,12 @@ class CastingSession:
                 "pitch": draft.get("pitch") if derived else None,
                 "clone_stale": clone_stale,
                 "pitch_stale": pitch_stale,
+                # A voice of its own whose recording a person shifted (shift_pitch); a changed voice's is "pitch".
+                "recording_pitch": None if derived else recording_pitch(selected),
+                # How it sounds once recorded (voice_sound): effect, strength, space; "" source when none is chosen.
+                "sound": deepcopy(sounds.get(voice_id) or {}),
+                "sound_source": ("" if voice_id not in sounds else "this book" if voice_id in own_sounds
+                                 else "earlier book"),
                 "clone_pending": clone_pending,
                 "characters": characters,
                 "roles": [role["id"] for role in roles],
@@ -1146,6 +1156,131 @@ class CastingSession:
             voice_id, profile, binding["reference_audio"], binding["reference_text"],
             deepcopy(binding["created_with"]), deepcopy(binding["verification"]),
             copied_creation(source, directory, source_voice_id), candidate_id=uuid.uuid4().hex)
+
+    @_about_voice
+    def shift_pitch(self, voice_id, semitones):
+        """Make a voice of its own lower or higher: its recording shifted ``semitones`` becomes its accepted take.
+
+        Drama 3 copies pitch from the recording, so any voice's pitch is moved
+        there (``pitch_shift``: pitch, formants a third as far, a lowered voice's
+        intonation flattened). The shift is always made from the unshifted
+        recording (the one an earlier shift was made from), verified again and
+        accepted like any take; 0 accepts the unshifted recording again (an
+        earlier book's, by giving up this book's own choice). Every line of the
+        voice is rendered again with it; the old take stays among its takes.
+        A changed voice is cloned from its shifted base instead (P), and a
+        voice using another voice's recording stops sharing first.
+        """
+        from .pitch_shift import METHOD, PITCH_LIMIT, pitch_words, recording_pitch, shifted_reference, valid_pitch
+        from .reference_clips import recheck
+        from .speech_traits import accent_cues, earlier_book, save_accent
+        from .stored_audio import materialize
+        self._validate_paths()
+        profile = self._copyable(voice_id)
+        if semitones != 0 and not valid_pitch(semitones):
+            raise ValueError(f"A pitch shift is a whole number of semitones up to {PITCH_LIMIT} either way")
+        with self._locked():
+            selected = self.store.load(voice_id)
+            if selected is None:
+                raise ValueError(f"{self.voice_label(voice_id)} has no accepted take yet: its pitch is shifted "
+                                 "from its accepted recording, so accept one first")
+            if selected.get("inherited") and recording_pitch(selected):
+                raise ValueError("Its recording is an earlier book's, shifted in that book: change its pitch there")
+            if recording_pitch(selected) == semitones:
+                raise ValueError(f"Its recording is already {pitch_words(semitones)}")
+            source = self._unshifted(voice_id, selected)
+            if semitones == 0:
+                if source.get("inherited"):
+                    self.store.withdraw(voice_id, selected["asset_hash"],
+                                        recording_sha256=source["reference_sha256"])
+                else:
+                    self._accept_locked(voice_id, source["candidate_id"])
+                self._samples.clear()
+                return {"voice_id": voice_id, "pitch": 0}
+            # An earlier book's voice becomes this book's own: it keeps the accent it has now.
+            accent = (accent_cues(self.bundle, self.config, store=self.store).get(voice_id) or ""
+                      if earlier_book(self.bundle, self.config, voice_id, store=self.store) is not None else None)
+            self.notify(f"Shifting {self.voice_label(voice_id)}'s recording {pitch_words(semitones)}")
+            shifted = shifted_reference(source, semitones, self.store.directory / "pitch-shifted-references")
+            verifier = self._get_verifier()
+            self.notify("Checking the shifted recording")
+            with materialize(shifted["reference_audio"]) as recording:
+                report = recheck(recording, source["reference_text"], source.get("verification"), verifier,
+                                 self.config["quality"])
+            if not report.get("passed"):
+                _require_available_confirmation(report)
+                raise RenderBlocked(f"The recording shifted {pitch_words(semitones)} failed verification: "
+                                    + ", ".join(report.get("reasons") or ["unknown"]))
+            reference_text = report.get("reference_text", source["reference_text"])
+            creation = {key: deepcopy(value) for key, value in (source.get("creation") or {}).items()
+                        if key not in {"manual_acceptance", "pitch_shift", "copied_from_book"}}
+            creation.update({
+                "pitch_shift": {"semitones": semitones, "method": METHOD, "source": {
+                    "candidate_id": None if source.get("inherited") else source.get("candidate_id"),
+                    "inherited": bool(source.get("inherited")), "asset_hash": source["asset_hash"],
+                    "reference_sha256": source["reference_sha256"]}},
+                "validation_key": validation_key(reference_text, verifier, self.config["quality"],
+                                                 purpose="reference"),
+                "verifier": verifier.identity, "quality": deepcopy(self.config["quality"]),
+                "created_at": datetime.now(timezone.utc).isoformat()})
+            candidate = self.store.publish_candidate(
+                voice_id, deepcopy(profile), shifted["reference_audio"], reference_text,
+                deepcopy(source["created_with"]), report, creation, candidate_id=uuid.uuid4().hex)
+            self._accept_locked(voice_id, candidate["candidate_id"])
+            if accent is not None and earlier_book(self.bundle, self.config, voice_id, store=self.store) is None:
+                save_accent(self.bundle, self.config, voice_id, accent)
+            self._samples.clear()
+        return {"voice_id": voice_id, "pitch": semitones, "candidate_id": candidate["candidate_id"]}
+
+    def set_voice_sound(self, voice_id, value):
+        """Save a voice's sound (``voice_sound``: effect, strength, space) for this book; ``None`` inherits again.
+
+        Nothing is generated or rendered again: the chapters this voice speaks in
+        are put together again from their takes at the next render.
+        """
+        from .voice_sound import save_voice_sound
+        self._profile(voice_id)
+        with self._locked():
+            save_voice_sound(self.bundle, self.config, voice_id, value)
+        return value
+
+    def effect_preview(self, voice_id, setting, *, pitch=0):
+        """A listening copy of one of the voice's accepted book takes (else its recording) with ``setting``.
+
+        ``pitch`` shifts that audio itself for a rough idea (a render clones new
+        takes from the shifted recording instead). Returns ``(path, what)``,
+        ``what`` saying which audio it is. Nothing is synthesized or kept for rendering.
+        """
+        from .voice_sound import listening_take, preview
+        self._profile(voice_id)
+        source = listening_take(self.config["render"].get("work_dir"), voice_id)
+        what = "one of its takes in the book"
+        if source is None:
+            selected = self.store.load(voice_id)
+            if selected is None:
+                raise ValueError(f"{self.voice_label(voice_id)} has no take in the book and no accepted recording "
+                                 "to listen to yet")
+            source, what = selected["reference_audio"], "its recording (no take of it in the book yet)"
+        path = preview(source, self.store.directory / "voice-effect-previews", voice_id, setting or None,
+                       pitch=pitch, ffmpeg=self.config["render"].get("ffmpeg", "ffmpeg"),
+                       sample_rate=self.config["render"]["sample_rate"])
+        return path, what
+
+    def _unshifted(self, voice_id, selected):
+        """The recording ``selected`` was shifted from (``shift_pitch``), or ``selected`` itself when it is not shifted."""
+        shift = (selected.get("creation") or {}).get("pitch_shift")
+        if not isinstance(shift, dict):
+            return selected
+        source = shift.get("source") or {}
+        if source.get("inherited"):
+            canonical = self.store.canonical_id(voice_id)
+            for parent in self.store.parents:
+                binding = parent._load_local(canonical)
+                if binding is not None:
+                    return dict(binding, inherited=True)
+            raise ValueError("The earlier book's recording this voice was shifted from is no longer there; "
+                             "generate the voice again (g)")
+        return self.store.load_candidate(voice_id, source["candidate_id"])
 
     def take_book_recording(self, directory, voice_id):
         """Make a later book's own recording of ``voice_id`` this book's accepted take of the same voice ID.

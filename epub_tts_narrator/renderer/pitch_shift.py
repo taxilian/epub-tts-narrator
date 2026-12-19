@@ -43,6 +43,12 @@ def pitch_words(semitones):
     return f"{count} semitone{'s' if count != 1 else ''} {'lower' if semitones < 0 else 'higher'}"
 
 
+def recording_pitch(binding):
+    """How far a voice's own recording was shifted from the one it was made with (``CastingSession.shift_pitch``), 0 if not."""
+    shift = ((binding or {}).get("creation") or {}).get("pitch_shift")
+    return shift.get("semitones", 0) if isinstance(shift, dict) and type(shift.get("semitones")) is int else 0
+
+
 METHOD = "praat-change-gender-1"   # formants a third of the pitch shift, lowered intonation at 60%
 FORMANT_SHARE = 1 / 3
 LOWERED_INTONATION = 0.6

@@ -186,6 +186,9 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
                 tooltip="A changed voice's pitch shift in semitones (e.g. -5 lower), applied to the base recording "
                         "before cloning"),
         Binding("t", "edit('speech_traits')", "Traits", tooltip="Edit speech traits"),
+        Binding("E", "effects", "Effects",
+                tooltip="This voice's pitch and sound: an effect (robot, ghostly, radio…) with a strength, and a "
+                        "space (room, hall); listen to one of its takes with them before saving"),
         Binding("A", "edit('accent')", "Accent",
                 tooltip="Edit the accent cue said before every line in this voice (empty means none)"),
         Binding("n", "notes", "Notes",
@@ -631,6 +634,22 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
                                         help_text=help_text, single_line=field in {"accent", "pitch"},
                                         validate=lambda value: self.controller.validate_field(row, field, value)),
                          saved)
+
+    def action_effects(self):
+        row = self._require_row()
+        if row is None:
+            return
+        from .voice_effects_tui import EffectsScreen
+        try:
+            screen = EffectsScreen(self.controller, row, self.playback)
+        except ValueError as exc:
+            self.notify(str(exc), severity="warning")
+            return
+
+        def saved(draft):
+            if draft is not None and self._attempt(lambda: self.controller.save_effects(row, draft)) is not None:
+                self.render_all()
+        self.push_screen(screen, saved)
 
     def action_notes(self):
         row = self._require_row()

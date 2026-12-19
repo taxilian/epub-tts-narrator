@@ -497,8 +497,13 @@ def prepare_chapter(chapter, clips, directory, *, book, render_settings, context
     for candidate in (directory, directory.parent):
         if candidate.is_symlink():
             raise ValueError("Chapter cache directories must not be symlinks")
+    from .voice_sound import clip_spans, spans_identity, validate_chapter_sounds
+    sounds = validate_chapter_sounds(chapter.get("voice_effects"))
+    # A voice's own sound (``voice_sound``): where in each take it applies; word timings place a turn change.
+    sound_timings = take_pause_timings(acceptance, clips) if sounds else {}
+    sound_spans, unapplied = {}, {}
     clip_identity = []
-    for clip in clips:
+    for clip_index, clip in enumerate(clips):
         item = {key: deepcopy(value) for key, value in clip.items()
                 if key not in {"wav_path", "censorship", "censorship_lanes", "pause_alignment"}}
         if "censorship" in settings:
@@ -517,6 +522,15 @@ def prepare_chapter(chapter, clips, directory, *, book, render_settings, context
             # Only effected clips carry the recipe, so other chapters keep their identity.
             from .voice_effects import recipe
             item["voice_effect_recipe"] = recipe(preset)
+        spans, problem = clip_spans(clip, sounds, sound_timings)
+        if spans:
+            # Only clips with a voice sound carry it, so other clips (and chapters) keep their identity.
+            sound_spans[clip_index] = spans
+            item["voice_sound"] = spans_identity(spans)
+        elif problem:
+            unapplied.setdefault(problem, 0)
+            unapplied[problem] += 1
+            item["voice_sound_unapplied"] = problem
         clip_identity.append(item)
     ordinal = chapter.get("_ordinal", chapter.get("number", 1))
     total = chapter.get("_total_chapters", context.get("total_chapters", ordinal))
@@ -541,6 +555,9 @@ def prepare_chapter(chapter, clips, directory, *, book, render_settings, context
         stage.mkdir()
         if clips:
             notify(f"Assembling chapter {chapter_label}: {metadata['title']}")
+        for problem, count in unapplied.items():
+            notify(f"{count} passage(s) of chapter {chapter_label} keep their recorded sound without their "
+                   f"voices' effects: {problem}")
         composed = compose_chapter(
             clips, stage / f"{chapter_audio_stem(metadata)}.wav", sample_rate=settings["sample_rate"],
             paragraph_pause_ms=settings["paragraph_pause_ms"],
@@ -549,7 +566,8 @@ def prepare_chapter(chapter, clips, directory, *, book, render_settings, context
             sentence_pause_ms=settings["sentence_pause_ms"], clause_pause_ms=settings["clause_pause_ms"],
             censorship_policy=censorship_policy, ffmpeg=settings["ffmpeg"],
             normalize_take_pauses=settings["normalize_take_pauses"], take_timings=take_timings,
-            level_takes=settings["level_takes"], take_level_tolerance_db=settings["take_level_tolerance_db"])
+            level_takes=settings["level_takes"], take_level_tolerance_db=settings["take_level_tolerance_db"],
+            voice_sounds=sound_spans)
         composed.update(metadata)
         if chapter.get("murmurs") and composed["frames"]:
             from .murmur import apply_beds

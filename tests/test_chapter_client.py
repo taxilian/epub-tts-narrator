@@ -792,6 +792,20 @@ class ChapterOrchestrationTests(unittest.TestCase):
                                       notify=lambda _: None, chapters_only=True)
         self.assertFalse(any(path == "v1/jobs" for _, path, _ in client.calls))
 
+    def test_a_service_that_does_not_apply_voice_effects_is_never_sent_an_effected_chapter(self):
+        from epub_tts_narrator.renderer.bundle import chunk_speakers
+        from epub_tts_narrator.renderer.voice_sound import attach
+        voice_id = next(speaker["voice_id"] for chunk in self.plan["chapters"][0]["chunks"]
+                        for speaker in chunk_speakers(chunk))
+        plan = attach(self.plan, {voice_id: {"effect": "radio"}})
+        self.assertTrue(plan["chapters"][0]["voice_effects"])
+        client = self.fake_client()(self.config["remote_chapters"])
+        with patch("epub_tts_narrator.renderer.chapter_client.ChapterClient", return_value=client):
+            with self.assertRaisesRegex(ChapterClientError, "does not apply voices' effects"):
+                _render_remote_locked(self.bundle, self.config, plan, self.store,
+                                      notify=lambda _: None, chapters_only=True)
+        self.assertFalse(any(path == "v1/jobs" for _, path, _ in client.calls))
+
     def test_http_errors_carry_status_and_transport_failures_do_not(self):
         from urllib.error import HTTPError, URLError
         cases = ((HTTPError("https://worker.example/v1/jobs", 404, "missing", None, BytesIO(b"")), 404),

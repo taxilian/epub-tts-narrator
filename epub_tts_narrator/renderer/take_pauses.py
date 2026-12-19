@@ -335,6 +335,53 @@ def boundary_edits(wav_path, text, words, *, sentence_frames, clause_frames,
     return edits, summary
 
 
+def turn_cuts(wav_path, text, words, offsets):
+    """For each character offset in ``text``, a frame in the pause there (the middle of its quiet stretch), else None.
+
+    Located as ``boundary_edits`` locates a boundary: the verifier's word
+    timings must align exactly with the expected words on both sides, and
+    the quiet stretch is measured in the audio between them. Used to cut a
+    paragraph take where one voice's turn ends and the next one's begins
+    (``voice_sound.clip_spans``); anything uncertain is None.
+    """
+    from .quality import normalize_words
+    expected = normalize_words(text)
+    timed = _timed_tokens(words) if isinstance(words, list) and words else None
+    if not timed or not expected:
+        return [None] * len(offsets)
+    rate, frames, window, audible = quiet_windows(wav_path)
+    runs = _quiet_runs(audible)
+    timed_word = {}
+    matcher = SequenceMatcher(None, expected, [token for token, _ in timed], autojunk=False)
+    for block in matcher.get_matching_blocks():
+        for offset in range(block.size):
+            timed_word[block.a + offset] = timed[block.b + offset][1]
+    minimum = max(1, -(-round(rate * _MIN_QUIET_MS / 1000) // window))
+    cuts, used = [], set()
+    for offset in offsets:
+        before = normalize_words(text[:offset])
+        count = len(before)
+        left, right = timed_word.get(count - 1), timed_word.get(count)
+        if (not 0 < count < len(expected) or before + normalize_words(text[offset:]) != expected
+                or left is None or right is None or left >= right):
+            cuts.append(None)
+            continue
+        first, second = words[left], words[right]
+        low = first["start"] + min(_WORD_EDGE_SECONDS, (first["end"] - first["start"]) / 2)
+        high = second["end"] - min(_WORD_EDGE_SECONDS, (second["end"] - second["start"]) / 2)
+        low_window, high_window = int(low * rate // window), int(-(-high * rate // window))
+        candidates = [run for run in runs if run not in used and run[0] < high_window and run[1] > low_window
+                      and run[1] - run[0] >= minimum]
+        if not candidates:
+            cuts.append(None)
+            continue
+        run = max(candidates, key=lambda item: (item[1] - item[0], -item[0]))
+        used.add(run)
+        start, end = run[0] * window, min(frames, run[1] * window)
+        cuts.append(start + (end - start) // 2)
+    return cuts
+
+
 def edited_length(edits):
     """Net frame change of a validated edit list."""
     return sum(edit.get("insert_frames", 0) - edit.get("remove_frames", 0) for edit in edits)
