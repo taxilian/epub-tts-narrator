@@ -811,6 +811,39 @@ class ReviewApp:
         self._store_edit(edited)
         return True
 
+    # A line said over the one before it (line_overlaps) -------------------------
+
+    OVERLAP_WORDS = {"text": "As the text says", "interrupt": "Cuts in before the line before it ends",
+                     "together": "Starts with the line before it (different words at once)",
+                     "none": "After the line before it, as usual"}
+
+    def can_overlap(self):
+        """True when the focused line is one speaker's spoken line, so it may be said over the line before it."""
+        segment = self._segment(self.info_segment_id)
+        return segment.get("kind") == "dialogue" and not segment.get("simultaneous_speakers")
+
+    def overlap_choice(self):
+        """``(choice, words)``: the focused line's overlap (``text`` when the text's rule decides) and how it sounds."""
+        overlap = self._segment(self.info_segment_id).get("overlap") or {}
+        if overlap.get("basis") != "user":
+            mode = overlap.get("mode", "none")
+            return "text", f"{mode}, as the text says" if overlap else "after the line before it, as usual"
+        return overlap["mode"], f"{overlap['mode']} (your choice)"
+
+    def set_overlap(self, choice):
+        """A person's choice for the focused line: ``interrupt``, ``together``, ``none``, or ``text`` (the rule)."""
+        from .line_overlaps import set_overlap
+        try:
+            if not self.can_overlap():
+                raise ValueError("Only one speaker's spoken line can be said over the line before it")
+            revised = set_overlap(self._effective_document(), self.info_segment_id,
+                                  None if choice == "text" else choice)
+        except ValueError as exc:
+            self.notice = str(exc)
+            return False
+        self._store_edit(next(row for row in revised["segments"] if row["id"] == self.info_segment_id))
+        return True
+
     # Crowd murmur --------------------------------------------------------------
 
     def murmur_here(self):
@@ -862,7 +895,9 @@ class ReviewApp:
         if kind == "simultaneous":
             return "Said together: " + segment.get("simultaneous_mode", "unison")
         if kind != "group":
-            return ""
+            # Shown only for a line heard over the one before it (or a person's choice): most lines are not.
+            said_over = self.can_overlap() and segment.get("overlap")
+            return "Said over the line before: " + self.overlap_choice()[1] if said_over else ""
         choice = self.group_choices()
         override = choice["override"]
         mode = override.get("mode", choice["mode"])

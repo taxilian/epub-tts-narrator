@@ -25,6 +25,8 @@ VOICE_CHANGE_KINDS = ("age", "condition")
 VOICE_EFFECT_PRESETS = ("helmet", "radio", "vocoder", "pa", "phone", "underwater")
 # The space a line is heard in when the narration says its voice rings there (``speech_cues.line_space``).
 LINE_SPACES = ("small_room", "hall", "vast")
+# How a line meets the spoken line before it when different words are said at once (``line_overlaps``).
+LINE_OVERLAPS = ("together", "interrupt")
 # A changed voice's optional name and other names (``derived_from.name``/``aliases``).
 CHANGED_VOICE_NAME = 80
 CHANGED_VOICE_ALIASES = 20
@@ -327,6 +329,16 @@ class _Validator:
                 self.evidence(space.get("evidence"), f"{path}.voice_space.evidence", required=True)
                 if segment.get("kind") != "dialogue":
                     self.error(f"{path}.voice_space", "applies only to dialogue segments")
+            if "overlap" in segment:
+                overlap = self.object(segment["overlap"], f"{path}.overlap")
+                self.choice(overlap.get("basis"), {"analysis", "user"}, f"{path}.overlap.basis")
+                # A person may keep two lines apart ("none"); the text's rule only ever finds an overlap.
+                self.choice(overlap.get("mode"), set(LINE_OVERLAPS) | ({"none"} if overlap.get("basis") == "user" else set()),
+                            f"{path}.overlap.mode")
+                self.evidence(overlap.get("evidence"), f"{path}.overlap.evidence",
+                              required=overlap.get("basis") == "analysis")
+                if segment.get("kind") != "dialogue":
+                    self.error(f"{path}.overlap", "applies only to dialogue segments")
             delivery = self.object(segment.get("delivery"), f"{path}.delivery")
             self.string(delivery.get("direction"), f"{path}.delivery.direction", nonempty=False)
             self.evidence(delivery.get("evidence"), f"{path}.delivery.evidence")

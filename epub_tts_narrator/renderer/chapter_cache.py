@@ -504,6 +504,10 @@ def prepare_chapter(chapter, clips, directory, *, book, render_settings, context
     # timings place a turn change.
     sound_timings = take_pause_timings(acceptance, clips) if sounds or line_spaces else {}
     sound_spans, unapplied = {}, {}
+    # Lines different characters say at once are mixed over the line before them (line_overlap).
+    from .line_overlap import joins, validate as validate_line_overlaps
+    clips, overlap_problems = joins(clips, validate_line_overlaps(chapter.get("line_overlaps")),
+                                    settings["sample_rate"])
     clip_identity = []
     for clip_index, clip in enumerate(clips):
         item = {key: deepcopy(value) for key, value in clip.items()
@@ -557,6 +561,9 @@ def prepare_chapter(chapter, clips, directory, *, book, render_settings, context
         stage.mkdir()
         if clips:
             notify(f"Assembling chapter {chapter_label}: {metadata['title']}")
+        for problem, count in overlap_problems.items():
+            notify(f"{count} line(s) of chapter {chapter_label} the text says are said over the line before "
+                   f"them follow it instead: {problem}")
         for problem, count in unapplied.items():
             notify(f"{count} passage(s) of chapter {chapter_label} keep their recorded sound without their "
                    f"voices' effects: {problem}")

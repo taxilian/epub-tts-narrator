@@ -338,7 +338,9 @@ class ReviewTuiApp(VimKeysMixin, CapturePrintMixin, App):
             return
         options = [("speaker", "Change the speaker (existing cast only)"), ("direction", "Edit the delivery direction"),
                    ("text", "Correct the text read aloud (a typo)"),
-                   *([("voices", "How this line's several voices speak")] if self.controller.voices_kind() else []),
+                   *([("voices", "How this line's several voices speak")] if self.controller.voices_kind() else
+                     [("voices", "Said over the line before it (cuts in, or at the same moment)")]
+                     if self.controller.can_overlap() else []),
                    ("review", "Turn the review flag on or off"),
                 ("ignore_line", "Restore this line" if self.controller.line_ignored()
                  else "Leave this line out of the audiobook (ignore it)"),
@@ -409,6 +411,18 @@ class ReviewTuiApp(VimKeysMixin, CapturePrintMixin, App):
             return
         controller = self.controller
         kind = controller.voices_kind()
+        if kind is None and controller.can_overlap():
+            words = controller.OVERLAP_WORDS
+            current = controller.overlap_choice()[0]
+            options = [(choice, words[choice] + ("  (now)" if choice == current else ""))
+                       for choice in ("text", "interrupt", "together", "none")]
+
+            def overlapped(choice):
+                if choice is not None:
+                    self.refresh_all(controller.set_overlap(choice))
+            self.push_screen(ChoiceScreen("How is this line heard against the line before it?", options,
+                                          filterable=False), overlapped)
+            return
         if kind is None:
             self._log("This line has one voice. A group's voices are set up in the cast screen (C); "
                       "Speaker (e) marks named characters saying it together.", "warning")

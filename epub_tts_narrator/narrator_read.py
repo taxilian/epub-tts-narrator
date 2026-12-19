@@ -2461,6 +2461,12 @@ def narrated_analyze(source, client, cache_dir, *, series_registry=None, policy=
         proposed, group_changes = propose_groups({"source": source, "cast": cast, "segments": segments},
                                                  solo=solo)
         cast, segments = proposed["cast"], proposed["segments"]
+        # Different words said at the same moment are heard over each other, as the text shows (line_overlaps).
+        from .line_overlaps import with_overlaps
+        overlapped, segment_stats["overlap_lines"], _ = with_overlaps({"source": source, "cast": cast,
+                                                                       "segments": segments})
+        if overlapped is not None:
+            segments = overlapped["segments"]
         # Plural speakers are guarded by their tags (flags only; COLLECTIVE_VOICES.md §6.1).
         from .group_cues import group_warnings
         group_flags = group_warnings({"source": source, "cast": cast, "segments": segments})

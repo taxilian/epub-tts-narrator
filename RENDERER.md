@@ -1604,6 +1604,8 @@ Every line of the voice then gets new takes, so saving a pitch change asks first
 
 **A line's space from the text.** A line the analysis puts in a space (`voice_space`, from narration saying its voice echoes or rings out somewhere) is heard in that space instead of the voice's own, with the voice's effect kept, and before any equipment effect on the line. The plan keeps it on the chapter (`line_spaces`), not the line, so the line's chunk, take and paragraph grouping are untouched: adding, changing or removing one only puts its chapter together again from its takes, with its tail ringing on like any space.
 
+**Lines said over each other.** A line the analysis or a person marks as said over the line before it (`overlap`) is mixed over that line while the chapter is put together (`renderer/line_overlap.py`): `together` starts with it, `interrupt` starts before it ends, half of it at most and never more than half a second, so its last words are heard under the cut-in. The plan keeps the marks on the chapter (`line_overlaps`), so no take is rendered again; only that chapter recomposes. A line whose previous passage is not another spoken line, or a crowd's piece, follows it as usual, and the log says so. Chapter services must advertise `line_overlaps` (1).
+
 Pitch cannot be changed for:
 
 - a voice sharing another's recording (`D` gives it its own first);

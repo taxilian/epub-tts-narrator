@@ -815,6 +815,10 @@ def main(argv=None, *, in_shell=False):
             from .line_spaces import review_line_spaces
             _when_free(lambda: review_line_spaces(directory, progress), "the lines' spaces")
             reread()
+            # Different words said at the same moment are heard over each other (line_overlaps; no model).
+            from .line_overlaps import review_line_overlaps
+            _when_free(lambda: review_line_overlaps(directory, progress), "the lines said over each other")
+            reread()
             stream_console.end_checks()
             left = [f"{why}: {', '.join(labels[key] for key in dict.fromkeys(keys))}"
                     for why, keys in (("skipped while a book was in use", skipped), ("not saved", unsaved)) if keys]

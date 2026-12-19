@@ -209,7 +209,9 @@ class ChapterJobs:
                 "timing_precision": "paragraph_or_chunk",
                 # Chapters carrying ``voice_effects`` (voice_sound) are composed with them
                 # (2: their reverb tails run on past each line; 3: and ``line_spaces``).
-                "voice_effects": VOICE_EFFECTS_VERSION}
+                "voice_effects": VOICE_EFFECTS_VERSION,
+                # Chapters carrying ``line_overlaps`` (line_overlap) are mixed with them.
+                "line_overlaps": 1}
 
     def open_session(self, session_id):
         self.sessions.open(session_id)

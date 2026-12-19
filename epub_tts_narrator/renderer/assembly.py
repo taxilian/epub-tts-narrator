@@ -362,9 +362,17 @@ def _overlay(mix, data, offset):
 
 
 def _piece(clip):
-    """A split line's piece (``ensemble.piece``: index, count, overlap), else None."""
+    """A split line's piece (``ensemble.piece``: index, count, overlap), or a line said over the one before it
+    (``overlap_join``, ``line_overlap``: also ``run`` and optional ``max_frames``), else None."""
     value = (clip.get("ensemble") or {}).get("piece") if isinstance(clip.get("ensemble"), dict) else None
+    if not isinstance(value, dict):
+        value = clip.get("overlap_join")
     return value if isinstance(value, dict) else None
+
+
+def _mix_key(piece, row):
+    """What a mixed run is keyed by: a crowd line's own segment, or the run of lines said over each other."""
+    return piece.get("run", row["id"])
 
 
 def compose_chapter(clips: Sequence[dict], output_wav: str | Path, *,
@@ -402,7 +410,10 @@ def compose_chapter(clips: Sequence[dict], output_wav: str | Path, *,
     starts its ``overlap`` fraction of the previous piece before that one
     ends, with no pause between them, and they are summed (clipped to 16
     bits) before the line is written. Its timing says so in
-    ``overlaps_previous`` (frames).
+    ``overlaps_previous`` (frames). Lines different characters say at once
+    (``overlap_join``, ``line_overlap``) are mixed the same way, a run of
+    lines in place of one line's pieces, an interruption reaching back at
+    most ``max_frames``.
     """
     _rate(sample_rate)
     paragraph_frames = _pause_frames(paragraph_pause_ms, sample_rate)
@@ -458,7 +469,7 @@ def compose_chapter(clips: Sequence[dict], output_wav: str | Path, *,
             for clip_index, clip in enumerate(clips):
                 row = clip["segment"]
                 piece = _piece(clip) if clip.get("wav_path") is not None else None
-                overlapping = (piece is not None and group is not None and group["segment"] == row["id"]
+                overlapping = (piece is not None and group is not None and group["segment"] == _mix_key(piece, row)
                                and piece["index"] == group["next"])
                 if group is not None and not overlapping:
                     flush()
@@ -533,6 +544,8 @@ def compose_chapter(clips: Sequence[dict], output_wav: str | Path, *,
                 if overlapping:
                     # It starts its overlap of the previous piece before that piece ends.
                     reach = round(piece["overlap"] * (group["end"] - group["start"]))
+                    if "max_frames" in piece:
+                        reach = min(reach, piece["max_frames"])
                     first_frame = group["end"] - reach
                 if piece is not None and (overlapping or piece["index"] == 0):
                     real, destination = destination, _Frames()
@@ -585,7 +598,7 @@ def compose_chapter(clips: Sequence[dict], output_wav: str | Path, *,
                     if piece is not None and (overlapping or piece["index"] == 0):
                         frames, destination = destination, real
                         if group is None:
-                            group = {"segment": row["id"], "origin": first_frame, "mix": array("h"),
+                            group = {"segment": _mix_key(piece, row), "origin": first_frame, "mix": array("h"),
                                      "count": piece["count"], "tail": 0}
                         _overlay(group["mix"], frames.data, first_frame - group["origin"])
                         group.update(next=piece["index"] + 1, start=first_frame, end=first_frame + count)
