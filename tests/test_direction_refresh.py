@@ -249,7 +249,8 @@ class DirectionRefreshCLITests(unittest.TestCase):
               patch("epub_tts_narrator.cli.OpenAICompatibleClient", return_value=client),
               patch("sys.stdin", stdin),
               contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors)):
-            code = main(["refresh-directions", str(self.book), *map(str, arguments)])
+            # A fake terminal tests the line prompts: --plain, or a real TERM would open the run shell.
+            code = main(["refresh-directions", str(self.book), *map(str, arguments), *(["--plain"] if tty else [])])
         return code, output.getvalue(), errors.getvalue(), client
 
     def test_report_only_leaves_the_book_and_every_run_asks_afresh(self):
