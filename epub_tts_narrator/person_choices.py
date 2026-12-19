@@ -17,7 +17,9 @@ shape is reported by paragraph ID, never silently dropped.
 
 from copy import deepcopy
 
-FIELDS = ("delivery", "overlap", "voice_space", "ensemble", "murmur", "simultaneous_mode")
+FIELDS = ("delivery", "overlap", "voice_space", "ensemble", "murmur", "simultaneous_mode", "speaker")
+# "speaker" marks a line a person took its speaker away from: only a person gives it one again.
+_SPEAKER_KEYS = ("role_id", "voice_id", "simultaneous_speakers", "attribution")
 MARK = "person_choices"
 
 
@@ -30,8 +32,13 @@ def chosen(segment, field):
 
 
 def speaker_chosen(segment):
-    """True when a person chose who speaks the line (its attribution's basis is the person's)."""
-    return segment.get("attribution", {}).get("basis") == "user"
+    """True when a person chose who speaks the line, or that nobody does until they choose (``unassigned``)."""
+    return segment.get("attribution", {}).get("basis") == "user" or unassigned(segment)
+
+
+def unassigned(segment):
+    """True when a person took the line's speaker away: no check gives it one; the speaker question asks them."""
+    return "speaker" in segment.get(MARK, ()) and segment.get("attribution", {}).get("basis") != "user"
 
 
 def mark(segment, field):
@@ -62,7 +69,8 @@ def carry(before, after):
     old_texts = {block["id"]: block["text"] for block in before["source"]["blocks"]}
     new_texts = {block["id"]: block["text"] for block in after["source"]["blocks"]}
     report = {"restored": 0, "lost": []}
-    people = [(row, [field for field in FIELDS if chosen(row, field)]) for row in before.get("segments", [])]
+    people = [(row, [field for field in FIELDS if (unassigned(row) if field == "speaker" else chosen(row, field))])
+              for row in before.get("segments", [])]
     people = [(row, fields) for row, fields in people if fields]
     if not people:
         return after, report
@@ -75,6 +83,16 @@ def carry(before, after):
             report["lost"].append(old["block_id"])
             continue
         for field in fields:
+            if field == "speaker":
+                if unassigned(old) and not speaker_chosen(new):
+                    for key in _SPEAKER_KEYS:
+                        if key in old:
+                            new[key] = deepcopy(old[key])
+                        else:
+                            new.pop(key, None)
+                    mark(new, "speaker")
+                    report["restored"] += 1
+                continue
             if chosen(new, field) or not _still_fits(field, old, new):
                 continue
             if field in old:

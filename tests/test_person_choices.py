@@ -58,8 +58,32 @@ class PersonChoiceTests(unittest.TestCase):
         self.assertTrue(chosen(removed, "murmur"))
 
     def test_the_contract_takes_only_known_choice_names(self):
-        self.document["segments"][0]["person_choices"] = ["speaker"]
+        self.document["segments"][0]["person_choices"] = ["role"]
         self.assertTrue(any("person_choices" in error for error in validate_document(self.document)))
+
+    def test_a_line_a_person_unassigned_stays_theirs_to_give_a_speaker(self):
+        from epub_tts_narrator.attribution_edits import edit_speaker
+        from epub_tts_narrator.person_choices import speaker_chosen, unassigned
+        from epub_tts_narrator.speaker_completion import automatic_completion_targets
+        roles = {role["id"]: role for role in self.document["cast"]["roles"]}
+        labels = {role_id: role_id for role_id in roles}
+        before = deepcopy(self.document)
+        before["segments"][1] = edit_speaker(before["segments"][1], [], roles, labels)
+        self.assertTrue(unassigned(before["segments"][1]) and speaker_chosen(before["segments"][1]))
+        self.assertEqual(validate_document(before), [])
+        self.assertEqual(automatic_completion_targets(before), [], "no check is asked to fill it")
+        filled = deepcopy(before)
+        filled["segments"][1].update(role_id="mara", voice_id="v1")
+        filled["segments"][1]["attribution"].update(basis="context", review_required=False)
+        filled["segments"][1].pop("person_choices")
+        again, report = carry(before, filled)
+        self.assertIsNone(again["segments"][1]["role_id"], "a check that filled it is undone on saving")
+        self.assertTrue(unassigned(again["segments"][1]))
+        chosen_again = edit_speaker(before["segments"][1], ["mara"], roles, labels)
+        self.assertFalse(unassigned(chosen_again))
+        self.assertNotIn("person_choices", chosen_again)
+        kept, _ = carry(before, dict(before, segments=[before["segments"][0], chosen_again, before["segments"][2]]))
+        self.assertEqual(kept["segments"][1]["role_id"], "mara", "the person's own choice later stands")
 
 
 if __name__ == "__main__":

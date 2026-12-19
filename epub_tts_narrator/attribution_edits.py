@@ -47,7 +47,9 @@ def edit_speaker(segment, role_ids, roles_by_id, labels, candidates=None):
         if candidates is not None:
             attribution["candidates"] = deepcopy(list(candidates))
         result["attribution"] = attribution
-        return result
+        # A person took the speaker away: no check gives it one again; the speaker question asks them.
+        from .person_choices import mark
+        return mark(result, "speaker")
     try:
         roles = [roles_by_id[role_id] for role_id in selected_ids]
     except KeyError as exc:
@@ -75,7 +77,8 @@ def edit_speaker(segment, role_ids, roles_by_id, labels, candidates=None):
         "evidence": deepcopy(segment["attribution"]["evidence"]),
         "candidates": [], "review_required": False,
     }
-    return result
+    from .person_choices import unmark
+    return unmark(result, "speaker")
 
 
 # The longest delivery direction a person may type, on every screen and line prompt that edits one.

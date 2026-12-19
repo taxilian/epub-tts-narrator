@@ -149,7 +149,9 @@ def automatic_completion_targets(document, *, retry_exhausted=False):
     """Select unfinished blocks; explicit retries include previously exhausted juries."""
     if type(retry_exhausted) is not bool:
         raise ValueError("retry_exhausted must be a boolean")
-    missing = {item["block_id"] for item in unassigned_segments(document)}
+    from .person_choices import unassigned
+    # A line a person took the speaker away from is theirs to give one (person_choices).
+    missing = {item["block_id"] for item in unassigned_segments(document) if not unassigned(item)}
     exhausted = set() if retry_exhausted else set(_completed_unresolved_cases(document))
     return [block["id"] for block in document["source"]["blocks"]
             if block["id"] in missing - exhausted]

@@ -184,8 +184,9 @@ def nominate(document, absent):
                 if role["kind"] == "dialogue" and role.get("character_id")}
     cast = [row for row in document["cast"]["characters"] if row["id"] in speaking]
     found = []
+    from .person_choices import unassigned
     for segment in unassigned_segments(document):
-        if segment["kind"] not in SPOKEN_KINDS or "simultaneous_speakers" in segment:
+        if segment["kind"] not in SPOKEN_KINDS or "simultaneous_speakers" in segment or unassigned(segment):
             continue
         shown = _window(document, segment, positions)
         text = "\n".join(block["text"] for block in shown)
