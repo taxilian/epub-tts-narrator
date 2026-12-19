@@ -41,20 +41,14 @@ def _kept_key(voice_id, description, wanted):
 
 def kept(directory):
     """The answers a person gave "leave it" to: kept keys (``_kept_key``)."""
-    file = Path(directory) / KEPT_FILENAME
-    if not file.is_file() or file.is_symlink():
-        return set()
-    return {key for key in json.loads(file.read_text(encoding="utf-8")).get("left", []) if isinstance(key, str)}
+    from .left_answers import left
+    return left(directory, KEPT_FILENAME)
 
 
 def keep(directory, voice_id, description, wanted):
     """Remember that a person left this voice's description as it is."""
-    from .analysis_revision import update_book_file
-    key = _kept_key(voice_id, description, wanted)
-
-    def change(record):
-        return dict(record, left=sorted(set(record.get("left", [])) | {key}))
-    update_book_file(directory, KEPT_FILENAME, change, default={"version": 1, "left": []})
+    from .left_answers import leave
+    leave(directory, KEPT_FILENAME, _kept_key(voice_id, description, wanted))
 
 
 given_gender = voice_gender

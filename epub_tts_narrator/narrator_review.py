@@ -83,6 +83,12 @@ def sections(document):
 
 STYLE_FILENAME = "narration-style.json"
 STYLE_FORMAT = "audiobook-narration-style"
+# Narrator proposals a person left as they are ([L]), by digest of what was proposed (``left_answers``).
+LEFT_FILENAME = "narrator-review.json"
+
+
+def _proposal_key(record, main):
+    return hashlib.sha256(json.dumps([record["spans"], main], ensure_ascii=False, sort_keys=True).encode()).hexdigest()
 
 
 def kept_one_narrator(directory):
@@ -682,6 +688,12 @@ def review_narrators(directory, config, client_factory, progress, *, instruction
     if answered and changes and not interactive:
         print("Narrator check: nothing was saved; rerun analyze in a terminal to apply these narrators.")
         return False
+    from .left_answers import leave, left
+    key = _proposal_key(record, main)
+    if answered and changes and key in left(directory, LEFT_FILENAME):
+        print("Narrator check: you left these narrators as they are before; the narration stays as it is "
+              f"(delete {LEFT_FILENAME} beside the book to be asked again).")
+        return False
     changed_main = (names.get(current), names.get(main)) if main != current else None
     answer = _decide(document, revised, rows, notes, main=changed_main) if answered and changes else "a"
     if answer == "k":
@@ -690,7 +702,9 @@ def review_narrators(directory, config, client_factory, progress, *, instruction
               f"(delete {STYLE_FILENAME} beside it to have its tellers read it).")
         return False
     if answer != "a":
-        print("Narrator check: the narration was left as it is.")
+        leave(directory, LEFT_FILENAME, key)
+        print("Narrator check: the narration was left as it is; not asked again unless the proposal changes "
+              f"(delete {LEFT_FILENAME} beside the book to be asked again).")
         return False
     revised["provenance"]["narrator_review"] = record
     publish({directory: revised}, "narrators", receipt, progress=print, label="narrator check")

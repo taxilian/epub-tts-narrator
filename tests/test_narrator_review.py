@@ -250,6 +250,12 @@ class NarratorReviewTests(AttributionCLIHarness):
         changed, _ = self.review(PointOfViewClient(), answer="l\n")
         self.assertFalse(changed)
         self.assertEqual((self.book / "manifest.json").read_bytes(), manifest)
+        # Remembered: the next rerun proposes the same narrators and does not ask again.
+        changed, output = self.review(PointOfViewClient(), answer="a\n")
+        self.assertFalse(changed, output)
+        self.assertIn("you left these narrators as they are before", output)
+        self.assertNotIn("[A] apply these narrators", output)
+        self.assertEqual((self.book / "manifest.json").read_bytes(), manifest)
 
     def test_a_book_a_person_keeps_to_one_narrator_keeps_it(self):
         # An Eddings-style book a person wants read by one storyteller: [K] is remembered, nothing asked again.
@@ -292,6 +298,8 @@ class NarratorReviewTests(AttributionCLIHarness):
             self.assertEqual(bool(row["example"]), bool(row["changed"]))
         moved = next(row for row in view["sections"] if row["changed"])
         self.assertIn("narration voice", moved["changes"][0][0] + moved["changes"][0][1])
+        # Left as it is, so asked again only once the person deletes the kept answer.
+        (self.book / narrator_review.LEFT_FILENAME).unlink()
         with screen_host(ScreenHost("a")):
             changed, output = self.review(PointOfViewClient(), answer="")
         self.assertTrue(changed, output)
