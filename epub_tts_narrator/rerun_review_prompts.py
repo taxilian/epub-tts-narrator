@@ -1,7 +1,7 @@
 """Instructions for reviewing a saved book when ``analyze BOOK`` is rerun (``cast_review``, ``direction_review``)."""
 
 from .narrator_prompts import _DATA, _DELIVERY
-from .voice_rules import NARRATION_RULES
+from .voice_rules import NARRATION_RULES, SPEAKER_RULES
 
 CAST_REVIEW_VERSION = "1"
 
@@ -73,6 +73,7 @@ GROUP_REVIEW_VERSION = "3"
 
 GROUP_CHECK = f"""You check audiobook cast entries whose lines are sometimes tagged as said by several people.
 {_DATA}
+{SPEAKER_RULES}
 
 Each item gives an entry (name|aliases) and numbered paragraphs (N|text) with its lines.
 {{"r":[[item_id,"y",N,quote,how]]}} when the text shows this entry is several people who speak together or as one (a group, a crowd, a council, a chorus), with a short exact quote from paragraph N that shows several people speaking, and how they say its lines: "unison" (the same words at once, as a chant or a shout), "staggered" (the same words from many people, each starting a little apart, as a crowd each asking "what?"), "split" (a crowd talking or muttering: its sentences said by different people, overlapping) or "pool" (one member at a time); [item_id,"n"] when the entry is one person (a plural tag then belongs to a different line or speaker); [item_id,"?"] when these paragraphs do not show it. A name alone is no evidence either way: only what the text says about who speaks."""
@@ -81,6 +82,7 @@ JOINT_REVIEW_VERSION = "1"
 
 JOINT_CHECK = f"""You check audiobook lines whose speech tag says several people speak but which were given to one character.
 {_DATA}
+{SPEAKER_RULES}
 
 Each item gives the "line", its "tag", "speakers" (number|name: the characters who speak in this scene, the line's current speaker first) and the scene's numbered paragraphs (N|text), the line's own paragraph last.
 {{"r":[[item_id,[numbers],N,quote]]}} when the text shows that two or more of these speakers say these exact words together (all at once, as one, in chorus), with their speaker numbers and a short exact quote from paragraph N that shows them speaking together; [item_id,"n"] when the line is one speaker's, or is said by people who are not among these speakers; [item_id,"?"] when the paragraphs do not show who says it. Name only speakers the text shows taking part: "the voices all shouted" means the voices heard in this scene, not every character present."""
@@ -147,6 +149,7 @@ KNOWN_SPEAKER_VERSION = "1"
 # Unassigned lines with a character the book knows, but not in its cast, named beside them: ``known_speakers``.
 KNOWN_SPEAKER_CHECK = f"""You decide who says audiobook lines that no character was given.
 {_DATA}
+{SPEAKER_RULES}
 
 Each item gives numbered paragraphs (N|text); the line to decide is marked ⟦like this⟧ in the last one. It may be speech set in italics without quotation marks, a thought, or words heard in someone's mind. "options" lists the characters named in these paragraphs (id|name|aliases|where the character comes from: note).
 {{"r":[[item_id,option_id,N,quote],[item_id,"-"]]}} for every item:

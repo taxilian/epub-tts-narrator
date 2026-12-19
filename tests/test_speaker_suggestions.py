@@ -200,7 +200,8 @@ class SpeakerSuggestionTests(unittest.TestCase):
         self.assertEqual(confirmed[0]["basis"], "user")
         instructions = questions["candidate_0"]["instructions"]
         self.assertIn("explicitly describes distinct voices", instructions)
-        self.assertIn("Do not mechanically alternate", instructions)
+        # The ranking follows the shared speaker rules: turns alternate unless the text shows the same person going on.
+        self.assertIn("unless the text shows the same person going on", instructions)
 
     def test_confirmed_neighbor_does_not_force_alternation(self):
         document, _ = scene(["“One more thing.”", "“Follow me.”"], assigned={0: "mara"})

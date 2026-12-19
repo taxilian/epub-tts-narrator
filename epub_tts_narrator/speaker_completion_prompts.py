@@ -1,6 +1,7 @@
 """Speaker completion jury request instructions and reviewer lenses."""
 
 from .prompts import COMMON, PERFORMANCE_POLICY_GUIDANCE
+from .voice_rules import SPEAKER_RULES
 
 
 REVIEWERS = (
@@ -20,9 +21,10 @@ from the source before selecting a performer. Ordinary first-person narration,
 reported actions, and narrative responses belong to the narrative frame even
 when near dialogue. Examine exact wording, surrounding actions, quotation marks,
 and available inline_spans (such as emphasis) together; typography is evidence,
-not a conclusive rule on its own. Trace who actually communicates words rather
-than choosing the nearest name or alternating speakers. A listener, addressee,
+not a conclusive rule on its own. Trace who actually communicates words by the
+speaker rules below rather than choosing the nearest name. A listener, addressee,
 or person mentioned is not thereby the speaker.
+""" + SPEAKER_RULES + """
 An existing unassigned segment may incorrectly combine several speakers and
 narration. Split it wherever the source changes performer or kind; old unassigned
 boundaries are not constraints. Separate speech tags/actions from communicated

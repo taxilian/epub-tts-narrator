@@ -1,5 +1,7 @@
 """Versioned application instructions. Book text is always untrusted data."""
 
+from .voice_rules import SPEAKER_RULES
+
 PROMPT_VERSION = "7"
 
 COMMON = """You analyze a book to prepare an unabridged, multi-voice audiobook.
@@ -368,7 +370,9 @@ For example, in '“Go,” Mara said.', Mara's quoted words and the narrator's s
 tag are separate spans. A surrounding narrative frame does not turn that direct
 speech into narration; narrative actions between utterances remain narration.
 Use book-wide cast identity, chapter scope, local context, and actual speech
-attribution, not mechanical turn alternation. A first-person character's narration
+attribution by the speaker rules:
+""" + SPEAKER_RULES + """
+A first-person character's narration
 and dialogue may use separate roles that share the same voice.
 A silent reaction, glance, gesture, or narrative mention of another character
 does not transfer the speaking turn. Track the current speaker through these

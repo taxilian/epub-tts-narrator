@@ -283,5 +283,26 @@ class NarrationRulesTests(unittest.TestCase):
                          "a heading or an ignored chapter does not count")
 
 
+class SpeakerRulesTests(unittest.TestCase):
+    """One rule text for who speaks each line, in every request that decides or checks it."""
+
+    def test_every_speaker_request_carries_the_same_speaker_rules(self):
+        from epub_tts_narrator import (attribution_compact_prompts, attribution_review_prompts, narrator_prompts,
+                                       prompts, rerun_review_prompts, speaker_completion_prompts)
+        from epub_tts_narrator.voice_rules import SPEAKER_RULES
+        for name, prompt in (("markup", narrator_prompts.MARKUP), ("verify", narrator_prompts.VERIFY),
+                             ("tie-break", narrator_prompts.VERIFY_TIEBREAK),
+                             ("scan", attribution_review_prompts.SCAN), ("vote", attribution_review_prompts.VOTE),
+                             ("scan with notes", attribution_review_prompts.SCAN_WITH_NOTES),
+                             ("vote with notes", attribution_review_prompts.VOTE_WITH_NOTES),
+                             ("completion", speaker_completion_prompts.SYSTEM),
+                             ("consensus", prompts.ATTRIBUTE), ("compact", attribution_compact_prompts.ATTRIBUTE_COMPACT),
+                             ("joint lines", rerun_review_prompts.JOINT_CHECK),
+                             ("groups", rerun_review_prompts.GROUP_CHECK),
+                             ("known speakers", rerun_review_prompts.KNOWN_SPEAKER_CHECK)):
+            with self.subTest(name):
+                self.assertIn(SPEAKER_RULES, prompt)
+
+
 if __name__ == "__main__":
     unittest.main()
