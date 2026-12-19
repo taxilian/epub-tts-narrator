@@ -1,7 +1,12 @@
 """Rank a small speaker shortlist for a person's decision, never assign voices.
 
-The scores only order suggestions; they are not calibrated confidence values.
-Existing source-bound reviewers remain responsible for automatic assignments.
+The text decides who is on the list and in what order, by the speaker rules
+(``voice_rules.SPEAKER_RULES``): tags, the read's and reviewers' likely
+speakers, the turns of the exchange, who is present. The optional JEV service
+is only a backup: it orders choices the text supports equally, and never adds
+or removes one. The scores only order suggestions; they are not calibrated
+confidence values. Existing source-bound reviewers remain responsible for
+automatic assignments.
 """
 
 from __future__ import annotations
@@ -96,6 +101,33 @@ def _author_section(document, segment, distances):
             return bool(_AUTHOR_SECTION.search(block["text"]))
     return False
 
+def _turn(document, segment, distances, roles):
+    """``(last, other)``: the speaker of the spoken line just before ``segment`` in an earlier paragraph, and
+    the other speaker of a two-person exchange it belongs to (None when three or more speak in it, or none).
+
+    By the speaker rules untagged lines between two people alternate: the line is ``other``'s turn, and
+    ``last`` has just spoken. Lines in the target's own paragraph are its own speaker's habit, not a turn.
+    """
+    positions = {block["id"]: index for index, block in enumerate(document["source"]["blocks"])}
+    here = positions.get(segment["block_id"])
+    spoken = sorted((item for item in document["segments"]
+                     if item["block_id"] in distances and item.get("kind") == "dialogue"
+                     and not item.get("simultaneous_speakers") and item.get("role_id") in roles
+                     and roles[item["role_id"]]["kind"] == "dialogue"
+                     and (positions[item["block_id"]], item["start"]) < (here, segment["start"])),
+                    key=lambda item: (positions[item["block_id"]], item["start"]))
+    if not spoken or spoken[-1]["block_id"] == segment["block_id"]:
+        return None, None
+    last = spoken[-1]["role_id"]
+    exchange = []
+    for item in reversed(spoken[-6:]):
+        if item["role_id"] not in exchange:
+            exchange.append(item["role_id"])
+    if len(exchange) != 2:
+        return last, None
+    return last, exchange[1]
+
+
 def _local_candidates(document, segment, scene, distances):
     roles = {role["id"]: role for role in document["cast"]["roles"]}
     characters = {character["id"]: character for character in document["cast"]["characters"]}
@@ -122,11 +154,18 @@ def _local_candidates(document, segment, scene, distances):
             for role_id in proposed.get("attribution", {}).get("candidates", []):
                 signal(role_id, "vote:" + reviewer, 2)
 
+    # Follow the turns: the one who just spoke is not more likely for being near; the other one of a
+    # two-person exchange has the turn.
+    just_spoke, turn = _turn(document, segment, distances, roles)
+    if turn is not None:
+        signal(turn, "turn", 3)
     nearby_narrators = {}
     for item in document["segments"]:
         if item["block_id"] not in distances or _overlaps(item, segment):
             continue
         for role_id in _role_ids(item):
+            if role_id == just_spoke:
+                continue
             if role_id in roles and roles[role_id]["kind"] == "dialogue":
                 signal(role_id, "nearby", 2 / (1 + distances[item["block_id"]] / 3))
             elif (role_id in roles and roles[role_id]["kind"] == "narration"
@@ -175,7 +214,9 @@ def _local_candidates(document, segment, scene, distances):
                     signal(role_id, "mentioned", .8 / (1 + distances[block_id] / 6))
                     if block_id == segment["block_id"]:
                         name_pattern = r"(?<!\w)" + re.escape(name) + r"(?!\w)"
-                        if re.search(name_pattern + r"\s+" + _SPEECH_VERBS + r"\b|\b" + _SPEECH_VERBS + r"\s+" + name_pattern,
+                        # "Mara said", "said Mara", and each name of a joint subject ("Mara and Lena shouted").
+                        joint = r"(?:\s*(?:,|\band\b|&)\s*[A-Z][\w'’-]*)*"
+                        if re.search(name_pattern + joint + r"\s+" + _SPEECH_VERBS + r"\b|\b" + _SPEECH_VERBS + r"\s+" + name_pattern,
                                      text, re.IGNORECASE):
                             signal(role_id, "tag", 5)
     result = []
@@ -188,6 +229,8 @@ def _local_candidates(document, segment, scene, distances):
             reasons.append(f"Suggested by {reviewers} reviewer{'s' if reviewers != 1 else ''}")
         if "earlier" in parts and not reviewers:
             reasons.append("Earlier candidate")
+        if "turn" in parts:
+            reasons.append("their turn in the exchange")
         if "nearby" in parts:
             reasons.append("speaks nearby")
         if "author_section" in parts:
@@ -198,7 +241,8 @@ def _local_candidates(document, segment, scene, distances):
             reasons.append("possible narrative reading")
         if not reasons:
             reasons.append("Mentioned in nearby narration")
-        result.append({"role_id": role_id, "score": sum(parts.values()), "reason": "; ".join(reasons) + "."})
+        result.append({"role_id": role_id, "score": sum(parts.values()), "reason": "; ".join(reasons) + ".",
+                       **({"tag": True} if "tag" in parts else {})})
     order = {role_id: i for i, role_id in enumerate(roles)}
     return sorted(result, key=lambda row: (-row["score"], order[row["role_id"]]))[:_MAX_CANDIDATES]
 
@@ -212,7 +256,8 @@ def _shortlist(candidates):
     return [dict(row) for row in candidates if row["score"] >= floor][:3]
 
 
-def _jev_rank(document, segment, candidates, scene, distances, client):
+def _jev_scores(document, segment, candidates, scene, distances, client):
+    """JEV's score for each of ``candidates``, in their order."""
     roles = {role["id"]: role for role in document["cast"]["roles"]}
     characters = {row["id"]: row for row in document["cast"]["characters"]}
     state = {"task": "Suggest likely voices for a reader to confirm; do not assign or edit the book.",
@@ -250,38 +295,65 @@ def _jev_rank(document, segment, candidates, scene, distances, client):
     answers = result.get("answers") if isinstance(result, dict) else None
     if not isinstance(answers, dict) or set(answers) != set(questions):
         raise ValueError("Invalid suggestion answers")
-    ranked = []
+    scores = []
     for index, row in enumerate(candidates):
         answer = answers[f"candidate_{index}"]
         score = answer.get("noul") if isinstance(answer, dict) and answer.get("type") == "noul" else None
         if type(score) not in {float, int} or not 0 <= score <= 1 or not math.isfinite(score):
             raise ValueError("Invalid suggestion score")
-        ranked.append({**row, "score": float(score), "reason": "JEV contextual suggestion; " + row["reason"]})
-    ranked.sort(key=lambda row: -row["score"])
-    if len(ranked) > 1 and ranked[0]["score"] - ranked[1]["score"] <= .10:
-        for row in ranked:
-            if ranked[0]["score"] - row["score"] <= .10:
-                row["reason"] = "Similar support to another choice; " + row["reason"]
-    # Scores rank alternatives rather than calibrated certainty. Keep a
-    # plausible runner-up while excluding candidates with little scene support.
-    return [row for row in ranked if row["score"] >= .10 and row["score"] >= ranked[0]["score"] * .25][:3]
+        scores.append(float(score))
+    return scores
+
+
+def _tiers(rows):
+    """``rows`` (best first) grouped into runs whose text support is about the same."""
+    tiers = []
+    for row in rows:
+        if tiers and tiers[-1][-1]["score"] - row["score"] <= max(.5, tiers[-1][-1]["score"] * .2):
+            tiers[-1].append(row)
+        else:
+            tiers.append([row])
+    return tiers
+
+
+def _jev_order(document, segment, shortlist, scene, distances, client):
+    """``shortlist`` with JEV ordering only the choices the text supports about equally."""
+    tiers = _tiers(shortlist)
+    if all(len(tier) == 1 for tier in tiers):
+        return shortlist
+    scores = dict(zip((row["role_id"] for row in shortlist),
+                      _jev_scores(document, segment, shortlist, scene, distances, client)))
+    ordered = []
+    for tier in tiers:
+        if len(tier) == 1:
+            ordered.extend(tier)
+            continue
+        tier = sorted(tier, key=lambda row: -scores[row["role_id"]])
+        close = len(tier) > 1 and scores[tier[0]["role_id"]] - scores[tier[1]["role_id"]] <= .10
+        for row in tier:
+            reason = "Equal support in the text, ordered by JEV; " + row["reason"]
+            if close and scores[tier[0]["role_id"]] - scores[row["role_id"]] <= .10:
+                reason = "Similar support to another choice; " + reason
+            ordered.append({**row, "reason": reason})
+    return ordered
 
 
 def rank_speakers(document, segment, *, jev_client=None):
     """Return up to three plausible ``role_id``, ``reason``, ``score`` records.
 
     This is a non-mutating menu aid, not an automatic attribution decision.
-    Optional JEV failures or invalid responses retain the source-based shortlist.
+    The text chooses and orders the list; JEV only orders choices of equal text
+    support. Optional JEV failures or invalid responses keep the text's order.
     An empty list means no supported suggestion; the full cast remains available.
     """
     if segment.get("role_id") is not None or segment.get("simultaneous_speakers"):
         return []
     scene, distances = _scene(document, segment)
     candidates = _local_candidates(document, segment, scene, distances)
-    fallback = _shortlist(candidates)
-    if jev_client is None or not candidates or len(segment["text"]) > _CONTEXT_CHARS:
-        return fallback
+    shortlist = _shortlist(candidates)
+    if jev_client is None or len(shortlist) < 2 or len(segment["text"]) > _CONTEXT_CHARS:
+        return shortlist
     try:
-        return _jev_rank(document, segment, candidates, scene, distances, jev_client)
+        return _jev_order(document, segment, shortlist, scene, distances, jev_client)
     except (JevError, OSError, ValueError, TypeError, KeyError, OverflowError):
-        return fallback
+        return shortlist

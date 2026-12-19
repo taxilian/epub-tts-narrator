@@ -150,6 +150,28 @@ def chapter_groups(document, item, roles):
     return groups
 
 
+def offered_groups(document, item, roles, suggestions):
+    """``(groups, first)``: the groups a chooser offers for ``item`` and whether they come before the single
+    likely speakers.
+
+    By the speaker rules the likely speakers may include several speaking together when the text shows it:
+    when the line's own tag says several people speak it (``group_cues.several_speak``), the likely speakers
+    that tag names are offered together first (``since`` 0, ``named``), then the groups heard together earlier
+    in the chapter (``chapter_groups``), and all of them come first. Otherwise only the chapter's groups are
+    offered, after the single likely speakers.
+    """
+    from .group_cues import several_speak
+    groups = chapter_groups(document, item, roles)
+    if not several_speak(document, item):
+        return groups, False
+    by_id = {role["id"]: role for role in roles}
+    named = [row["role_id"] for row in suggestions if row.get("tag") and by_id.get(row["role_id"], {}).get("kind") == "dialogue"]
+    if len(named) >= 2 and len({by_id[role_id]["voice_id"] for role_id in named}) == len(named):
+        groups = [{"roles": named, "since": 0, "named": True},
+                  *(group for group in groups if frozenset(group["roles"]) != frozenset(named))]
+    return groups, bool(groups)
+
+
 def passage_view(document, item, *, number, total, labels, suggestions, roles, paragraphs=VIEW_PARAGRAPHS,
                  previous=None):
     """What a full-screen chooser shows for one passage, as plain data.
@@ -165,11 +187,15 @@ def passage_view(document, item, *, number, total, labels, suggestions, roles, p
     Each role carries ``since``: how many paragraphs back its voice last spoke
     (``paragraphs_since``; None when it has not), which orders the list of
     every voice; ``roles`` itself stays in cast order, which fixes each voice's colour.
-    ``groups`` are the speaker groups heard together earlier in the chapter
-    (``chapter_groups``), nearest first, each with its members' ``label``s
-    joined by " & ": choosing one assigns those roles together.
+    ``groups`` are the speaker groups offered (``offered_groups``: the ones heard
+    together earlier in the chapter, nearest first, and, when the line's tag
+    says several speak, the likely speakers it names together, ``named``), each
+    with its members' ``label``s joined by " & ": choosing one assigns those
+    roles together. ``together_first``: the groups come before the single
+    likely speakers, since the tag says several speak.
     """
     since = paragraphs_since(document, item)
+    groups, together_first = offered_groups(document, item, roles, suggestions)
     blocks = document["source"]["blocks"]
     characters = {row["id"]: row for row in document["cast"]["characters"]}
     position = next(index for index, block in enumerate(blocks) if block["id"] == item["block_id"])
@@ -199,9 +225,10 @@ def passage_view(document, item, *, number, total, labels, suggestions, roles, p
                              "reason": _display(row.get("reason") or "")} for row in suggestions],
             "roles": [{"role_id": role["id"], "label": _display(labels[role["id"]]), "kind": role["kind"],
                        "voice_id": role["voice_id"], "since": since.get(role["voice_id"])} for role in roles],
-            "groups": [{"roles": group["roles"], "since": group["since"],
+            "groups": [{"roles": group["roles"], "since": group["since"], **({"named": True} if group.get("named") else {}),
                         "label": " & ".join(_display(labels.get(role_id, role_id)) for role_id in group["roles"])}
-                       for group in chapter_groups(document, item, roles)],
+                       for group in groups],
+            "together_first": together_first,
             "labels": {role_id: _display(label) for role_id, label in labels.items()},
             "names": {role["id"]: _display(_role_label(role, characters, document["source"]["book"],
                                                        document["cast"]["voices"]))
@@ -937,10 +964,12 @@ def prompt_speaker_decisions(document, *, book_path=None, input_stream=None, out
         # Every voice, the ones that spoke most recently before this passage first.
         since = paragraphs_since(result, item)
         everyone = by_recency(all_roles(), since)
-        # Groups heard together earlier in the chapter, numbered after the likely speakers.
-        heard_together = chapter_groups(result, item, all_roles())
+        # Groups heard together earlier in the chapter, numbered after the likely speakers; numbered first
+        # when the line's tag says several speak (``offered_groups``).
+        heard_together, together_first = offered_groups(result, item, all_roles(), suggestions)
         groups = [[choosable(role_id) for role_id in group["roles"]] for group in heard_together]
         group_since = [group["since"] for group in heard_together]
+        group_named = [bool(group.get("named")) for group in heard_together]
 
         def show_menu():
             say()
@@ -952,21 +981,31 @@ def prompt_speaker_decisions(document, *, book_path=None, input_stream=None, out
                              else f" — {back} paragraph{'s' if back != 1 else ''} back")
                     prose(f"{choice}. {labels[role['id']]}{heard}", indent="  ")
                 say("  B. Back to likely speakers")
-            elif shortlist:
-                say("Most likely speakers")
-                for choice, (role, suggestion) in enumerate(zip(shortlist, suggestions), 1):
-                    best = " — best guess (Enter)" if choice == 1 else ""
-                    prose(f"{choice}. {labels[role['id']]}{best}", indent="  ")
-                    if suggestion.get("reason"):
-                        prose(suggestion["reason"], indent="     ")
             else:
-                say("No likely speaker found. Choose O to see all voices.")
-            if groups and not expanded:
-                say("Heard together earlier in this chapter")
-                for choice, (group, back) in enumerate(zip(groups, group_since), len(shortlist) + 1):
-                    heard = "this paragraph" if back == 0 else f"{back} paragraph{'s' if back != 1 else ''} back"
-                    prose(f"{choice}. {' & '.join(labels[role['id']] for role in group)} — together, {heard}",
-                          indent="  ")
+                def show_groups(first_number):
+                    say("The tag says several speak — together" if together_first
+                        else "Heard together earlier in this chapter")
+                    for choice, (group, back, named) in enumerate(zip(groups, group_since, group_named), first_number):
+                        heard = ("named in its tag" if named else "this paragraph" if back == 0
+                                 else f"{back} paragraph{'s' if back != 1 else ''} back")
+                        best = " — best guess (Enter)" if choice == 1 else ""
+                        prose(f"{choice}. {' & '.join(labels[role['id']] for role in group)} — together, {heard}{best}",
+                              indent="  ")
+
+                if groups and together_first:
+                    show_groups(1)
+                if shortlist:
+                    say("Most likely speakers")
+                    offset = len(groups) if together_first else 0
+                    for choice, (role, suggestion) in enumerate(zip(shortlist, suggestions), offset + 1):
+                        best = " — best guess (Enter)" if choice == 1 else ""
+                        prose(f"{choice}. {labels[role['id']]}{best}", indent="  ")
+                        if suggestion.get("reason"):
+                            prose(suggestion["reason"], indent="     ")
+                elif not groups:
+                    say("No likely speaker found. Choose O to see all voices.")
+                if groups and not together_first:
+                    show_groups(len(shortlist) + 1)
             if not expanded:
                 say(f"  O. Other — show all {len(all_roles())} voices")
             say("  N. New voice — define a new character")
@@ -979,7 +1018,8 @@ def prompt_speaker_decisions(document, *, book_path=None, input_stream=None, out
         while True:
             back = "" if previous is None else ", B = previous passage"
             controls = "B = back, N = new voice, M = more context, Q = save and stop" if expanded else (
-                f"Enter = 1, O = Other, N = new voice, M = more context{back}, Q = save and stop" if shortlist
+                f"Enter = 1, O = Other, N = new voice, M = more context{back}, Q = save and stop"
+                if shortlist or (together_first and groups)
                 else f"O = Other, N = new voice, M = more context{back}, Q = save and stop")
             print(f"Speaker number(s), {controls}: ", end="", file=output_stream, flush=True)
             try:
@@ -1026,8 +1066,10 @@ def prompt_speaker_decisions(document, *, book_path=None, input_stream=None, out
                 save_journal("running")
                 return "done"
             # Each number is one voice, or a group heard earlier (its voices together).
-            visible_roles = [[role] for role in everyone] if expanded else [[role] for role in shortlist] + groups
-            if answer == "" and not expanded and shortlist:
+            visible_roles = ([[role] for role in everyone] if expanded
+                             else groups + [[role] for role in shortlist] if together_first
+                             else [[role] for role in shortlist] + groups)
+            if answer == "" and not expanded and (shortlist or (together_first and groups)):
                 answer = "1"
             parts = [part.strip() for part in answer.split(",")]
             if (not all(part.isdecimal() and len(part) <= 8 for part in parts)

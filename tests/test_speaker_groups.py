@@ -46,6 +46,23 @@ def in_second_chapter(document, number):
     return document
 
 
+def said_together(document, number, tag="Mara and Lena shouted together."):
+    """Line ``number`` becomes “Run!” with ``tag`` after it in its paragraph."""
+    line = next(row for row in document["segments"] if row["id"] == f"line{number}")
+    block = next(row for row in document["source"]["blocks"] if row["id"] == line["block_id"])
+    block["text"] = "“Run!” " + tag
+    line.update(text="“Run!”", end=len("“Run!”"))
+    narrator = next(role for role in document["cast"]["roles"] if role["kind"] == "narration")
+    rest = block["text"][line["end"]:]
+    document["segments"].insert(document["segments"].index(line) + 1, {
+        "id": f"tag{number}", "block_id": block["id"], "start": line["end"], "end": len(block["text"]), "text": rest,
+        "kind": "narration", "role_id": narrator["id"], "voice_id": narrator["voice_id"],
+        "delivery": {"direction": "", "evidence": []},
+        "attribution": {"basis": "explicit", "reason": "Narration.", "evidence": [], "candidates": [],
+                        "review_required": False}})
+    return document
+
+
 def group_of(result, number):
     line = next(row for row in result["segments"] if row["id"] == f"line{number}")
     return [speaker["role_id"] for speaker in line.get("simultaneous_speakers") or []]
@@ -109,6 +126,20 @@ class ChooserGroupTests(unittest.TestCase):
         self.assertEqual(views[0]["groups"], [])
 
 
+    def test_a_line_its_tag_says_several_speak_offers_the_named_speakers_together_first(self):
+        # The speaker rules: the likely speakers may include several speaking together when the text shows it.
+        document = said_together(book(1), 0)
+        result, views = self.decide(document, [lambda view: {"action": "assign", "roles": view["groups"][0]["roles"]}])
+        self.assertTrue(views[0]["together_first"])
+        self.assertEqual(views[0]["groups"][0], {"roles": ["mara", "lena"], "since": 0, "named": True,
+                                                 "label": "Mara & Lena"})
+        self.assertEqual(group_of(result, 0), ["mara", "lena"])
+        # One speaker in the tag: no group comes first.
+        _, views = self.decide(said_together(book(1), 0, "Mara shouted."), [{"action": "skip"}])
+        self.assertFalse(views[0]["together_first"])
+        self.assertEqual(views[0]["groups"], [])
+
+
 class LinePromptGroupTests(unittest.TestCase):
     def decide(self, document, answers):
         output = StringIO()
@@ -136,6 +167,14 @@ class LinePromptGroupTests(unittest.TestCase):
         listing = shown.split("All voices, most recently heard first")[1]
         names = {"lena": "Lena", "mara": "Mara", "orrin": "Orrin"}
         return [int(re.search(rf"(\d+)\. {names[role_id]}\b", listing)[1]) for role_id in role_ids]
+
+    def test_when_the_tag_says_several_speak_the_group_is_number_one_and_enter_chooses_it(self):
+        document = said_together(book(1), 0)
+        result, shown = self.decide(document, "\n")
+        self.assertIn("The tag says several speak — together", shown)
+        self.assertIn("1. Mara & Lena — together, named in its tag — best guess (Enter)", shown)
+        self.assertIn("2. Mara", shown)
+        self.assertEqual(group_of(result, 0), ["mara", "lena"])
 
     def test_no_group_is_listed_when_the_chapter_has_none(self):
         _, shown = self.decide(book(2), "q\n")
@@ -166,6 +205,30 @@ class SpeakerScreenGroupTests(unittest.IsolatedAsyncioTestCase):
                 await pilot.press(key)
                 await pilot.pause()
         return answers
+
+    async def test_a_group_its_tag_names_comes_first(self):
+        from textual.app import App
+        from epub_tts_narrator.speaker_decisions import _role_labels, passage_view
+        from epub_tts_narrator.speaker_tui import SpeakerScreen
+        document = said_together(book(1), 0)
+        characters = {row["id"]: row for row in document["cast"]["characters"]}
+        labels = _role_labels(document["cast"]["roles"], characters, document["source"]["book"])
+        line = next(row for row in document["segments"] if row["id"] == "line0")
+        view = passage_view(document, line, number=1, total=1, labels=labels,
+                            suggestions=[{"role_id": "mara", "reason": "Named in the tag.", "tag": True},
+                                         {"role_id": "lena", "reason": "Named in the tag.", "tag": True}],
+                            roles=document["cast"]["roles"])
+        answers = []
+
+        class Host(App):
+            def on_mount(self):
+                self.push_screen(SpeakerScreen(view), answers.append)
+
+        async with Host().run_test(size=(140, 40)) as pilot:
+            await pilot.pause()
+            await pilot.press("enter")
+            await pilot.pause()
+        self.assertEqual(answers, [{"action": "assign", "roles": ["mara", "lena"]}])
 
     async def test_a_group_heard_earlier_is_one_choice_below_the_likely_speakers(self):
         self.assertEqual(await self.answer("down", "enter"), [{"action": "assign", "roles": ["orrin", "lena"]}])

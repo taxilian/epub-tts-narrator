@@ -160,6 +160,17 @@ def _content(words):
     return [word for word in words if word not in _ARTICLES]
 
 
+def several_speak(document, segment):
+    """The narration beside ``segment`` (its tag or beat) says several people speak it ("they answered as one")."""
+    text = next((block["text"] for block in document["source"]["blocks"] if block["id"] == segment["block_id"]), None)
+    rows = sorted((row for row in document["segments"] if row["block_id"] == segment["block_id"]),
+                  key=lambda row: row["start"])
+    target = next((row for row in rows if row["id"] == segment["id"]), None)
+    if text is None or target is None or target.get("kind") not in SPOKEN:
+        return False
+    return any(subject_kind(clause) == "plural" for clause, _ in _clauses(text, rows).get(id(target), []))
+
+
 def group_warnings(document):
     """``[{segment_id, block_id, kind, clause, reason}]`` for lines whose tag contradicts their speaker."""
     cast = document["cast"]

@@ -257,6 +257,9 @@ class SpeakerScreen(Dialog):
             return matches(text, label)
 
         options, suggested = [], set()
+        together_first = bool(self.view.get("together_first"))
+        if together_first:
+            self._group_options(options, words, fits)
         likely = [row for row in self.view["suggestions"] if fits(row["label"])]
         if likely and not words:
             options.append(Option(Text("Likely speakers", style="bold"), disabled=True))
@@ -266,26 +269,13 @@ class SpeakerScreen(Dialog):
                 continue
             label = Text(f"{number}. ")
             label.append_text(self._voice_label(row["role_id"], row["label"]))
-            if number == 1:
+            if number == 1 and not together_first:
                 label.append("  best guess", style="dim")
             if row["reason"]:
                 label.append("\n   " + row["reason"], style="dim")
             options.append(Option(label, id=f"role:{row['role_id']}"))
-        # Groups heard together earlier in the chapter, nearest first: one choice assigns them all.
-        groups = [(index, group) for index, group in enumerate(self.view.get("groups") or [])
-                  if fits(group["label"])]
-        if groups and not words:
-            options.append(Option(Text("Heard together earlier in this chapter", style="bold"), disabled=True))
-        for index, group in groups:
-            label = Text()
-            for position, role_id in enumerate(group["roles"]):
-                if position:
-                    label.append(" & ")
-                label.append_text(self._voice_label(role_id, (self.view.get("names") or {}).get(role_id, role_id)))
-            since = group["since"]
-            label.append("  together, " + ("this paragraph" if since == 0
-                                           else f"{since} paragraph{'s' if since != 1 else ''} back"), style="dim")
-            options.append(Option(label, id=f"group:{index}"))
+        if not together_first:
+            self._group_options(options, words, fits)
         # Every other voice, the ones heard most recently before the passage first (``since``).
         others = sorted((role for role in self.view["roles"] if role["role_id"] not in suggested
                          and fits(role["label"])),
@@ -310,6 +300,28 @@ class SpeakerScreen(Dialog):
                     label.append("\n   " + previous["text"], style="dim")
                 options.append(Option(label, id="action:previous"))
         return options
+
+    def _group_options(self, options, words, fits):
+        """Groups offered together (``offered_groups``), nearest first: one choice assigns them all. First, with
+        the best guess, when the line's tag says several speak."""
+        first = bool(self.view.get("together_first"))
+        groups = [(index, group) for index, group in enumerate(self.view.get("groups") or [])
+                  if fits(group["label"])]
+        if groups and not words:
+            options.append(Option(Text("The tag says several speak — together" if first
+                                       else "Heard together earlier in this chapter", style="bold"), disabled=True))
+        for position_in_list, (index, group) in enumerate(groups):
+            label = Text()
+            for position, role_id in enumerate(group["roles"]):
+                if position:
+                    label.append(" & ")
+                label.append_text(self._voice_label(role_id, (self.view.get("names") or {}).get(role_id, role_id)))
+            since = group["since"]
+            label.append("  together, " + ("named in its tag" if group.get("named") else "this paragraph" if since == 0
+                                           else f"{since} paragraph{'s' if since != 1 else ''} back"), style="dim")
+            if first and position_in_list == 0:
+                label.append("  best guess", style="dim")
+            options.append(Option(label, id=f"group:{index}"))
 
     def _voice_label(self, role_id, label):
         """The short name in the voice's colour; the rest of a disambiguated label dimmed after it."""

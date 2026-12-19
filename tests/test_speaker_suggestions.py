@@ -132,9 +132,8 @@ class SpeakerSuggestionTests(unittest.TestCase):
                 judge = Judge({"author": .95})
                 result = rank_speakers(document, target, jev_client=judge)
                 self.assertEqual([row["role_id"] for row in result], ["author"])
-                state, _ = judge.calls[0]
-                self.assertEqual(state["chapter"]["title"], title)
-                self.assertEqual(state["candidates"][0]["name"], "A. Writer")
+                # A list of one is the text's decision: JEV is not asked.
+                self.assertEqual(judge.calls, [])
 
     def test_single_generic_narrator_still_covers_afterword_without_dedicated_author_role(self):
         document, target = scene(["Thank you for reading."])
@@ -190,7 +189,9 @@ class SpeakerSuggestionTests(unittest.TestCase):
         document["segments"][0]["attribution"]["basis"] = "user"
         judge = Judge({"nova": .2, "vessa": .9})
         result = rank_speakers(document, target, jev_client=judge)
-        self.assertEqual([row["role_id"] for row in result], ["vessa"])
+        # Nova has just spoken, so being near is no support; the text supports both equally and JEV orders them.
+        self.assertEqual([row["role_id"] for row in result], ["vessa", "nova"])
+        self.assertTrue(all("ordered by JEV" in row["reason"] for row in result))
         state, questions = judge.calls[0]
         confirmed = state["nearby_confirmed_choices"]
         self.assertEqual(len(confirmed), 1)
@@ -209,7 +210,7 @@ class SpeakerSuggestionTests(unittest.TestCase):
         target = document["segments"][1]
         target["attribution"]["candidates"] = ["mara", "lena"]
         judge = Judge({"mara": .95, "lena": .1})
-        self.assertEqual([row["role_id"] for row in rank_speakers(document, target, jev_client=judge)], ["mara"])
+        self.assertEqual([row["role_id"] for row in rank_speakers(document, target, jev_client=judge)], ["mara", "lena"])
 
     def test_judge_can_rerank_plausible_choices_and_receives_source_not_only_words(self):
         document, target = scene(["“Come here.”", "Lena waved. Mara stayed near the door."], candidates=["mara", "lena"], assigned={1: "narrator"})
@@ -225,14 +226,33 @@ class SpeakerSuggestionTests(unittest.TestCase):
         self.assertIn("not itself the speaker", questions["candidate_0"]["instructions"])
         self.assertEqual(document, before)
 
-    def test_judge_can_exclude_merely_mentioned_candidate(self):
+    def test_the_judge_orders_but_never_removes_a_choice_the_text_gives(self):
         document, target = scene(["“Hello.”"], candidates=["mara", "lena"])
-        self.assertEqual([row["role_id"] for row in rank_speakers(document, target, jev_client=Judge({"mara": .9, "lena": .01}))], ["mara"])
-
-    def test_plausible_runner_up_survives_moderate_best_choice_score(self):
+        self.assertEqual([row["role_id"] for row in rank_speakers(document, target, jev_client=Judge({"mara": .01, "lena": .9}))], ["lena", "mara"])
         document, target = scene(["“Hello.”"], candidates=["mara", "lena", "stranger"])
         result = rank_speakers(document, target, jev_client=Judge({"mara": .41, "lena": .18, "stranger": .05}))
-        self.assertEqual([row["role_id"] for row in result], ["mara", "lena"])
+        self.assertEqual([row["role_id"] for row in result], ["mara", "lena", "stranger"])
+
+    def test_the_judge_never_reorders_what_the_text_settles(self):
+        # Mara is named in the line's speech tag; Lena is only the read's other guess.
+        document, target = scene(["“Hello,” Mara said."], candidates=["lena"])
+        target.update(end=len("“Hello,”"), text="“Hello,”", id=f"b0:0:{len('“Hello,”')}")
+        judge = Judge({"mara": .01, "lena": .99})
+        self.assertEqual([row["role_id"] for row in rank_speakers(document, target, jev_client=judge)], ["mara", "lena"])
+        self.assertEqual(judge.calls, [])
+
+    def test_untagged_lines_between_two_people_follow_the_turns(self):
+        document, target = scene(["“Where were you?”", "“Out.”", "“Out where?”", "“Just out.”"],
+                                 people=("Mara", "Lena"), assigned={0: "mara", 1: "lena", 2: "mara"})
+        target = document["segments"][3]
+        result = rank_speakers(document, target)
+        self.assertEqual(result[0]["role_id"], "lena")
+        self.assertIn("their turn in the exchange", result[0]["reason"])
+        # With three people speaking in the exchange, the count decides nothing.
+        document, _ = scene(["“Where were you?”", "“Out.”", "“Out where?”", "“Just out.”"],
+                            people=("Mara", "Lena", "Jasper"), assigned={0: "jasper", 1: "lena", 2: "mara"})
+        result = rank_speakers(document, document["segments"][3])
+        self.assertFalse(any("their turn" in row["reason"] for row in result))
 
     def test_close_judge_scores_make_ambiguity_visible(self):
         document, target = scene(["“Hello.”"], candidates=["mara", "lena"])
@@ -240,9 +260,10 @@ class SpeakerSuggestionTests(unittest.TestCase):
         self.assertEqual(len(result), 2)
         self.assertTrue(all("Similar support to another choice" in row["reason"] for row in result))
 
-    def test_all_rejected_suggestions_offer_no_false_best_guess(self):
+    def test_low_judge_scores_leave_the_texts_choices_for_the_person(self):
         document, target = scene(["“Hello.”"], candidates=["mara", "lena"])
-        self.assertEqual(rank_speakers(document, target, jev_client=Judge({"mara": .02, "lena": .05})), [])
+        self.assertEqual([row["role_id"] for row in rank_speakers(document, target, jev_client=Judge({"mara": .02, "lena": .05}))],
+                         ["lena", "mara"])
 
     def test_judge_error_falls_back_without_changing_assignments(self):
         document, target = scene(["“Hello.”"], candidates=["mara", "lena"])
@@ -266,11 +287,12 @@ class SpeakerSuggestionTests(unittest.TestCase):
     def test_more_than_three_plausible_candidates_yields_top_three(self):
         document, target = scene(["“Hello.”"], candidates=["mara", "lena", "jasper", "stranger"])
         judge = Judge({"mara": .5, "lena": .6, "jasper": .7, "stranger": .8})
-        self.assertEqual([row["role_id"] for row in rank_speakers(document, target, jev_client=judge)], ["stranger", "jasper", "lena"])
+        # The text gives the three; JEV only orders them.
+        self.assertEqual([row["role_id"] for row in rank_speakers(document, target, jev_client=judge)], ["jasper", "lena", "mara"])
 
     def test_remote_context_is_bounded_even_with_many_long_blocks(self):
-        document, target = scene(["“Hello.”", *["Mara walked. " * 500 for _ in range(80)]], candidates=["mara"])
-        judge = Judge({"mara": .9})
+        document, target = scene(["“Hello.”", *["Mara walked. " * 500 for _ in range(80)]], candidates=["mara", "lena"])
+        judge = Judge({"mara": .9, "lena": .9})
         rank_speakers(document, target, jev_client=judge)
         state, questions = judge.calls[0]
         self.assertLessEqual(sum(len(row["text"]) for row in state["surrounding_source"]), 20000)
