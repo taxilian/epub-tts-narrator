@@ -102,6 +102,14 @@ class CharacterSplitTests(unittest.TestCase):
         new = next(row for row in document["cast"]["characters"] if row["name"] == "Third Voice")
         self.assertTrue(new["description"].startswith("Male"))
         self.assertIn("Cast the new voice", output)
+        # The person split them, so the moved lines are their choice and the cast review never merges them back.
+        moved = [row for row in document["segments"] if row.get("role_id") in
+                 {role["id"] for role in document["cast"]["roles"] if role.get("character_id") == new["id"]}]
+        self.assertEqual({row["attribution"]["basis"] for row in moved}, {"user"})
+        from epub_tts_narrator.cast_review import kept_apart_records
+        old = next(row for row in document["cast"]["characters"] if row["name"] == "Third Eaterling")
+        self.assertEqual(kept_apart_records(self.path),
+                         [{"pair": sorted((old["id"], new["id"])), "names": ["Third Eaterling", "Third Voice"]}])
 
     def test_nothing_happens_without_instructions_or_when_the_text_does_not_show_it(self):
         self.publish()

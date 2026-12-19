@@ -168,7 +168,8 @@ def split_document(document, character_id, found, *, reconsider_choices=False):
         if row["attribution"].get("basis") == "user" and not reconsider_choices:
             kept.append(row["id"])
             continue
-        reason = f"The book shows {target['name']}, not {source['name']}, says this."
+        # Only a person's [S] publishes a split, so the moved lines are their choice: no check moves them back.
+        reason = f"A person split these lines from {source['name']}: the book shows {target['name']} says this."
         if row.get("simultaneous_speakers"):
             members = [dict(item, role_id=role["id"], voice_id=role["voice_id"]) if item["role_id"] in old_roles
                        else item for item in row["simultaneous_speakers"]]
@@ -180,7 +181,7 @@ def split_document(document, character_id, found, *, reconsider_choices=False):
             row["role_id"], row["voice_id"] = role["id"], role["voice_id"]
             for key in ("voice_effect",):
                 row.pop(key, None)
-        row["attribution"] = {"basis": "context", "reason": reason, "evidence": [deepcopy(found["evidence"])],
+        row["attribution"] = {"basis": "user", "reason": reason, "evidence": [deepcopy(found["evidence"])],
                               "candidates": [], "review_required": False}
         moved.append(row["id"])
     return candidate, moved, kept, target, created
@@ -303,6 +304,10 @@ def review_splits(directory, config, client_factory, progress, *, instructions=N
         if answer != "s":
             continue
         publish({directory: candidate}, "character-split", receipt, progress=progress, label="character split")
+        # Split apart by a person: the cast review never merges them again (cast_review.keep_apart).
+        from .cast_review import keep_apart
+        source_name = next(row["name"] for row in document["cast"]["characters"] if row["id"] == character_id)
+        keep_apart(directory, character_id, target["id"], [source_name, target["name"]])
         print(f"Character split: {view['summary']}" + (" Cast the new voice with cast BOOK." if created else ""))
         changed = True
         # The next split starts from the saved book.
