@@ -52,7 +52,7 @@ GENDER_CHECK = f"""You check the gender of characters in an audiobook cast again
 Each item gives an entry (name|aliases|the gender its voice was given) and numbered paragraphs (N|text) that mention it.
 {{"r":[[item_id,gender,N,quote]]}} for every item: gender "Male", "Female" or "Androgynous" as the text shows it for this character (pronouns that refer to them, words like woman or man, titles), with a short exact quote from paragraph N that shows it; or [item_id,"?"] when these paragraphs do not show it. Only the text counts; the given gender may be wrong."""
 
-NARRATION_SPANS_VERSION = "3"
+NARRATION_SPANS_VERSION = "4"
 
 _SPANS_INPUT = """"notes": a listener's notes about the book, if any: fallible leads to check against the text; the text wins.
 "cast": one line per entry: id|name|aliases|description.
@@ -66,8 +66,8 @@ NARRATION_SPANS = f"""You mark who reads each stretch of an audiobook's narratio
 {_DATA}
 
 {_SPANS_INPUT}
-Return {{"r":[[N,who,M,quote]]}}. who is the cast id of the entry that reads the narration from paragraph N on, and quote a short exact quote from paragraph M (any paragraph of that stretch in "text") that shows it; [N,"-"] when from paragraph N the book's narrator reads it; [N,"?"] when the reader goes on from before or cannot be told.
-Rows are in paragraph order: one for the first paragraph of "text", then one for each paragraph where the reader changes (only there). A window that continues the stretch before it starts with [first N,"?"]."""
+Return {{"r":[[N,who,M,quote,where]]}}. who is the cast id of the entry that reads the narration from paragraph N on, and quote a short exact quote from paragraph M (any paragraph of that stretch in "text") that shows it; where is "s" when that "I" (or "we", "you") tells the story itself, "o" when it is outside the story told (an author's note, a letter, a document, a message). [N,"-",follows] when from paragraph N the book's narrator reads it (third person): follows is the cast id of the one character the stretch follows from the inside (whose thoughts and perceptions it gives: a limited, point-of-view stretch), or "" when it follows no one (told from outside or from everywhere, or its point of view moves between characters). [N,"?"] when the reader goes on from before or cannot be told.
+Rows are in paragraph order: one for the first paragraph of "text", then one for each paragraph where the reader or the character followed changes (only there). A window that continues the stretch before it starts with [first N,"?"]."""
 
 GROUP_REVIEW_VERSION = "3"
 

@@ -485,13 +485,17 @@ def apply_delta(ledger, delta, blocks, window_numbers):
     starts = sorted(window_numbers)
     for row in nar or []:
         if (not isinstance(row, list) or not row or not isinstance(row[0], str)
-                or row[0] not in {"teller", "narrator", "third", "first", "mixed"}):
+                or row[0] not in {"teller", "other", "narrator", "third", "first", "mixed"}):
             _drop(ledger, "nar")
             continue
         # "teller": a character reads the narration from here (an "I", a "we" group, a "you" guide);
-        # "narrator": the book's narrator (all third person). Kept as the claims' "first"/"third".
-        row = [{"teller": "first", "narrator": "third"}.get(row[0], row[0]), *row[1:]]
+        # "other": an "I" outside the story told (an author's note, a letter); "narrator": the book's
+        # narrator (all third person), with the character a limited stretch follows. Kept as the
+        # claims' "first"/"third".
+        outside = row[0] == "other"
+        row = [{"teller": "first", "other": "first", "narrator": "third"}.get(row[0], row[0]), *row[1:]]
         narrator = resolve(row[1]) if len(row) > 1 and row[0] == "first" else None
+        follows = resolve(row[1]) if len(row) > 1 and row[0] == "third" and row[1] not in ("", None) else None
         # Each claim keeps where it starts (its paragraph, else the window's first) and what shows it,
         # so another "I" telling one chapter never becomes the whole book's (main_narrator).
         number = row[2] if len(row) > 2 and type(row[2]) is int and row[2] in window_numbers else (starts[0] if starts else None)
@@ -503,9 +507,13 @@ def apply_delta(ledger, delta, blocks, window_numbers):
                     evidence = [{"block_id": window_numbers[later], "quote": quote}]
                     break
         claims = ledger["narration"].get("claims", [])
+        # A claim's fifth item: the character a third-person stretch follows, or an "I" outside the story.
+        view = ({"outside": True} if outside and narrator is not None
+                else {"follows": follows["id"]} if follows is not None else None)
         ledger["narration"] = {"mode": row[0], "narrator": narrator["id"] if narrator else None,
                                "claims": [*claims, [window_numbers.get(number), row[0],
-                                                    narrator["id"] if narrator else None, evidence]]}
+                                                    narrator["id"] if narrator else None, evidence,
+                                                    *([view] if view else [])]]}
     for row in _rows(delta.get("ask"), "ask", 2, ledger):
         block_id = window_numbers.get(row[0]) if type(row[0]) is int else None
         text = _clean(row[1], 160)
@@ -543,6 +551,8 @@ def merge(ledger, source_id, target_id, evidence):
     for claim in ledger["narration"].get("claims", []):
         if claim[2] == source_id:
             claim[2] = target_id
+        if len(claim) > 4 and isinstance(claim[4], dict) and claim[4].get("follows") == source_id:
+            claim[4]["follows"] = target_id
     ledger["merges"].append({"from": source_id, "into": target_id, "evidence": evidence, "status": "applied"})
 
 
@@ -600,6 +610,33 @@ def narration_owners(ledger, blocks, character_id=lambda ledger_id: f"char_{ledg
             evidence[block["id"]] = list(claim[3]) if len(claim) > 3 else []
         owners[block["id"]] = current
     return owners, evidence
+
+
+def narration_views(ledger, blocks, character_id=lambda ledger_id: f"char_{ledger_id}"):
+    """``{block_id: view}`` from the read's claims, like ``narration_owners``: the character a third-person
+    stretch follows (``character_id`` of its ledger ID), ``narration_spans.OUTSIDE`` for an "I" outside the
+    story, else None."""
+    from .narration_spans import OUTSIDE
+    place = {block["id"]: index for index, block in enumerate(blocks)}
+    claims = sorted((claim for claim in ledger["narration"].get("claims") or [] if claim[0] in place),
+                    key=lambda claim: place[claim[0]])
+    if not claims:
+        return {}
+
+    def view(claim):
+        extra = claim[4] if len(claim) > 4 and isinstance(claim[4], dict) else {}
+        if extra.get("outside") and claim[1] == "first":
+            return OUTSIDE
+        if extra.get("follows") is not None and claim[1] == "third":
+            return character_id(extra["follows"])
+        return None
+    starts = {claim[0]: claim for claim in claims}
+    current, views = view(claims[0]), {}
+    for block in blocks:
+        if block["id"] in starts:
+            current = view(starts[block["id"]])
+        views[block["id"]] = current
+    return views
 
 
 def undo_merge(ledger, source_id, target_id):

@@ -79,3 +79,55 @@ class SpanTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StyleTests(unittest.TestCase):
+    """One narrator for all third person, or a narrator voice per viewpoint (``narration_style``)."""
+
+    def style(self, stretches):
+        """``stretches``: [(teller, view, length)], one paragraph each."""
+        blocks, owners, views = [], {}, {}
+        for index, (teller, view, length) in enumerate(stretches):
+            block_id = f"b{index}"
+            blocks.append({"id": block_id, "text": "x" * length})
+            owners[block_id], views[block_id] = teller, view
+        return narration_spans.narration_style(blocks, owners, views)
+
+    def test_two_viewpoints_of_near_equal_billing_each_get_a_narrator_voice_minor_ones_too(self):
+        style = self.style([(None, "mara", 500), (None, "tom", 420), (None, "guard", 40), (None, None, 30)])
+        self.assertEqual(style["mode"], "viewpoints")
+        self.assertEqual(style["viewpoints"], ["mara", "tom", "guard"])
+        self.assertAlmostEqual(sum(style["shares"].values()), 1.0)
+
+    def test_one_viewpoint_with_more_than_three_times_any_others_share_keeps_one_narrator(self):
+        style = self.style([(None, "mara", 700), (None, "tom", 200), (None, "guard", 100)])
+        self.assertEqual((style["mode"], style["reason"]), ("single", "one main viewpoint"))
+        # A third of the largest share is enough to be a main viewpoint.
+        self.assertEqual(self.style([(None, "mara", 600), (None, "tom", 200)])["mode"], "viewpoints")
+
+    def test_the_books_own_narrator_takes_part_so_small_side_threads_keep_one_narrator(self):
+        style = self.style([(None, None, 900), (None, "pul", 60), (None, "rezlar", 30)])
+        self.assertEqual((style["mode"], style["reason"]), ("single", "no main viewpoint"))
+
+    def test_any_first_person_telling_in_the_story_keeps_one_narrator_for_all_third_person(self):
+        style = self.style([("thedeim", None, 100), (None, "pul", 500), (None, "rezlar", 450)])
+        self.assertEqual((style["mode"], style["reason"]), ("single", "first person"))
+        # An "I" outside the story (an author's note, a letter) is no first-person viewpoint.
+        style = self.style([("author", narration_spans.OUTSIDE, 100), (None, "pul", 500), (None, "rezlar", 450)])
+        self.assertEqual(style["mode"], "viewpoints")
+
+    def test_reads_name_the_character_a_third_person_stretch_follows_and_an_i_outside_the_story(self):
+        document = book(["Wes ran.", "Chris sat.", "I wrote this note."])
+        blocks = document["source"]["blocks"]
+        numbers = {block["id"]: index for index, block in enumerate(blocks, 1)}
+        answers = Answers(lambda numbers, payload: [[1, "-", "c1"], [2, "-", "c2"], [3, "c1", 3, "I wrote", "o"]])
+        found = narration_spans.read_window(document, answers, blocks, (0, 3), numbers)
+        self.assertEqual([(index, teller, view) for index, teller, _, view in found],
+                         [(0, None, "wes"), (1, None, "chris"), (2, "wes", narration_spans.OUTSIDE)])
+        views = {}
+        owners, _, _ = apply_found(blocks, {}, {index: (teller, evidence, view) for index, teller, evidence, view in found},
+                                   {}, [(0, 3)], {}, views)
+        spans = spans_from_owners(blocks, owners, views=views)
+        self.assertEqual([(span["narrator"], span.get("view")) for span in spans],
+                         [(None, "wes"), (None, "chris"), ("wes", narration_spans.OUTSIDE)])
+        self.assertEqual(narration_spans.views_from_spans(blocks, spans), views)

@@ -26,7 +26,7 @@ import re
 import threading
 import time
 
-from .narrator_ledger import (EFFECT_PRESETS, IDENTITY_CHANGES, apply_delta, character, contextual_series_evidence, exact_quote, ledger_id, main_narrator, merge, merge_refused, narration_owners,
+from .narrator_ledger import (EFFECT_PRESETS, IDENTITY_CHANGES, apply_delta, character, contextual_series_evidence, exact_quote, ledger_id, main_narrator, merge, merge_refused, narration_owners, narration_views,
                               name_index, new_ledger, recheck_aliases, render, tag_character, undo_merge, _clean, _norm)
 from .direction_policy import VERSION as DIRECTION_POLICY
 from .narrator_prompts import (HINTS, MARKUP, MERGE_CHECK, PREP, SERIES_CHECK, SERIES_NAME_CHECK, VERIFY, VERIFY_TIEBREAK, VOICE,
@@ -2513,16 +2513,17 @@ def narrated_analyze(source, client, cache_dir, *, series_registry=None, policy=
         # saved book's narrator check applies it and checks it against the text's own signs).
         id_map = (series_provenance or {}).get("character_id_map") or {}
         cast_ids = {row["id"] for row in cast["characters"]}
-        owners, evidence = narration_owners(
-            ledger, source["blocks"],
-            lambda ledger_id: (lambda found: found if found in cast_ids else None)(
-                id_map.get(f"char_{ledger_id}", f"char_{ledger_id}")))
+        cast_id = lambda ledger_id: (lambda found: found if found in cast_ids else None)(
+            id_map.get(f"char_{ledger_id}", f"char_{ledger_id}"))
+        owners, evidence = narration_owners(ledger, source["blocks"], cast_id)
+        # The character each third-person stretch follows (narration_spans.narration_style decides from it).
+        views = narration_views(ledger, source["blocks"], cast_id)
         # Saved whether or not a character tells any of it: the read applied the narration rules to every paragraph.
         from .narration_spans import spans_from_owners, text_hash
         from .narrator_review import KIND, SPANS_FORMAT
         provenance["narrator_review"] = {
             "version": SPANS_FORMAT, "kind": KIND, "notes": "",
-            "spans": spans_from_owners(source["blocks"], owners, evidence),
+            "spans": spans_from_owners(source["blocks"], owners, evidence, views=views),
             "checked": {block["id"]: text_hash(block["text"]) for block in source["blocks"]}}
         document = base_document(source, cast, segments, issues, provenance)
         if any("inline_proposals" in row for row in document["segments"]):

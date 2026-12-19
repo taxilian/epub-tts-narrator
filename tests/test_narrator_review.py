@@ -141,6 +141,44 @@ def told_by_tom(document):
     next(role for role in document["cast"]["roles"] if role["id"] == "narrator_main")["character_id"] = "c2"
 
 
+class ViewpointClient:
+    """Third person throughout: a paragraph naming Mara or Tom follows that character; designs narrator voices."""
+
+    def __init__(self):
+        self.model, self.base_url = "test-model", "https://example.invalid"
+        self.identity = {"model": self.model, "base_url": self.base_url}
+        self.calls, self.lock = [], Lock()
+
+    def complete(self, system, payload):
+        with self.lock:
+            self.calls.append(deepcopy(payload))
+        if payload["mode"] == "narrator_voices":
+            words = {"f": "Female", "m": "Male"}
+            return {"v": [[row[0], f"{words[row[2]]}, a warm, even storyteller's voice.", "measured pace", ""]
+                          for row in payload["voices"]]}
+        assert payload["mode"] == "narration_spans", payload["mode"]
+        ids = {line.split("|")[1]: line.split("|")[0] for line in payload["cast"]}
+        rows = []
+        for line in payload["text"].splitlines():
+            number, text = line.split("|", 1)
+            name = next((name for name in ("Tom", "Mara") if name in text), None)
+            if name:
+                rows.append([int(number), "-", ids[name]])
+        first = int(payload["text"].splitlines()[0].split("|", 1)[0])
+        if not rows or rows[0][0] != first:
+            rows.insert(0, [first, "?"])
+        return {"r": rows}
+
+
+def gendered(document):
+    """``two_scenes`` with Mara's voice a woman's and Tom's a man's."""
+    two_scenes(document)
+    voices = {voice["id"]: voice for voice in document["cast"]["voices"]}
+    for row in document["cast"]["characters"]:
+        voices[row["voice_id"]]["description"] = ("Female, bright and quick." if row["name"] == "Mara"
+                                                  else "Male, low and slow.")
+
+
 class NarratorReviewTests(AttributionCLIHarness):
     def review(self, client, *, instructions=NOTES, interactive=True, answer="a\n"):
         config = {"analysis": deepcopy(DEFAULTS["analysis"]),
@@ -428,6 +466,51 @@ class NarratorReviewTests(AttributionCLIHarness):
         self.assertTrue(any("names Mara as someone else" in clue for clue in clued), clued)
         cast = {row["name"]: row for row in self.analysis()["cast"]["characters"]}
         self.assertEqual(self.readers()["b4:0:13"], f"narrator_{cast['Tom']['id']}")
+
+    def test_a_third_person_book_with_two_main_viewpoints_reads_each_in_a_narrator_voice_of_its_gender(self):
+        self.make_book(risk=False, prepare=gendered)
+        client = ViewpointClient()
+        changed, output = self.review(client, instructions=None)
+        self.assertTrue(changed, output)
+        self.assertIn("several main viewpoints", output)
+        analysis = self.analysis()
+        cast = {row["name"]: row for row in analysis["cast"]["characters"]}
+        roles = {role["id"]: role for role in analysis["cast"]["roles"]}
+        voices = {voice["id"]: voice for voice in analysis["cast"]["voices"]}
+        mara, tom = (narrator_review.viewpoint_role_id(cast[name]["id"]) for name in ("Mara", "Tom"))
+        # Separate narrator voices, never the characters' own, matching each character's gender.
+        self.assertEqual((roles[mara]["character_id"], roles[tom]["character_id"]), (None, None))
+        self.assertNotIn(roles[mara]["voice_id"], {row["voice_id"] for row in cast.values()})
+        self.assertTrue(voices[roles[mara]["voice_id"]]["description"].startswith("Female"))
+        self.assertTrue(voices[roles[tom]["voice_id"]]["description"].startswith("Male"))
+        designed = next(call for call in client.calls if call["mode"] == "narrator_voices")
+        self.assertEqual(sorted(row[2] for row in designed["voices"]), ["f", "m"])
+        self.assertTrue(all("Mara" not in json.dumps(row) and "Tom" not in json.dumps(row)
+                            for row in designed["voices"]), "the designer never sees a book's names")
+        readers = self.readers()
+        self.assertEqual((readers["b2:0:10"], readers["b4:0:34"]), (mara, tom))
+        # Mara's own line stays in her own voice.
+        self.assertEqual(readers["b1:18:26"], "mara")
+        self.assertIsNone(roles["narrator_main"]["character_id"])
+        # A rerun asks nothing and designs nothing again.
+        again = ViewpointClient()
+        self.assertFalse(self.review(again, instructions=None)[0])
+        self.assertEqual(again.calls, [])
+
+    def test_one_viewpoint_carrying_most_of_the_book_keeps_one_narrator(self):
+        def prepare(document):
+            gendered(document)
+            text = "Mara " + "walked on and on. " * 20
+            next(block for block in document["source"]["blocks"] if block["id"] == "b2")["text"] = text
+            [segment] = [segment for segment in document["segments"] if segment["block_id"] == "b2"]
+            segment.update(text=text, end=len(text), id=f"b2:0:{len(text)}")
+        self.make_book(risk=False, prepare=prepare)
+        client = ViewpointClient()
+        changed, output = self.review(client, instructions=None)
+        self.assertIn("one viewpoint carries the third-person narration", output)
+        self.assertFalse(any(call["mode"] == "narrator_voices" for call in client.calls))
+        self.assertFalse(any(role["id"].startswith(narrator_review.VIEWPOINT)
+                             for role in self.analysis()["cast"]["roles"]))
 
     def read_says_mara_tells_it_all(self):
         """A book whose fresh read saved Mara as the teller of every paragraph (b4 wrongly), not yet applied."""

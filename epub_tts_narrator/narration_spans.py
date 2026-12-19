@@ -8,8 +8,11 @@ character closely), a document with no known writer or the book's framing. The f
 section's opening.
 
 * ``owners``: one reader per paragraph (a character ID, or None for the
-  book's narrator), saved compactly as
-  ``spans`` (``{"start", "narrator", "evidence", "basis"}``) with the hash of
+  book's narrator), and ``views``: for a third-person paragraph the
+  character it follows from the inside (limited point of view), for a
+  teller's paragraph ``OUTSIDE`` when that "I" is outside the story told,
+  else None. Saved compactly as
+  ``spans`` (``{"start", "narrator", "view"?, "evidence", "basis"}``) with the hash of
   every paragraph they cover (``checked``), so a later rerun reads only
   changed text.
 * ``read_runs``: the model reads runs of paragraphs in order, in windows of
@@ -17,6 +20,9 @@ section's opening.
   (``rerun_review_prompts.NARRATION_SPANS``) and names where each teller starts, with an exact
   quote that shows who it is. "?" keeps the teller from before; windows are
   read in parallel and joined in book order.
+* ``narration_style``: one narrator for all third person, or a narrator
+  voice of its own per viewpoint, decided from ``owners`` and ``views``
+  with no model.
 * ``clues``: structural signs in the text that a saved teller is wrong, with
   no model: a label paragraph naming another character above first-person
   narration ("Chris's Perspective"; above third person it names whom the
@@ -37,6 +43,8 @@ from .names import name_pattern, names_of
 from .source_context import BEFORE_CHARS, before_blocks  # noqa: F401  (imported from here by callers)
 
 WINDOW_CHARS = 40000
+OUTSIDE = "~outside"   # a ``views`` value: the "I" of this stretch is outside the story told (an author's note, a letter)
+SHARE_RATIO = 3        # a viewpoint carrying more than this many times another's share leaves that one minor
 RECHECK_WINDOWS = 8   # windows a clue's re-read may run before it gives up following a wrong teller
 UNSURE = "?"
 
@@ -95,26 +103,34 @@ def names_as_another(pattern, text):
 
 # Saved spans <-> one teller per paragraph -----------------------------------------------
 
-def owners_from_spans(blocks, spans, default=None):
-    """``{block_id: teller}`` from spans (each runs until the next one starts)."""
+def owners_from_spans(blocks, spans, default=None, key="narrator"):
+    """``{block_id: teller}`` from spans (each runs until the next one starts); ``key="view"`` gives ``views``."""
     starts = {span["start"]: span for span in spans}
     current, result = default, {}
     for block in blocks:
         if block["id"] in starts:
-            current = starts[block["id"]]["narrator"]
+            current = starts[block["id"]].get(key)
         result[block["id"]] = current
     return result
 
 
-def spans_from_owners(blocks, owners, evidence=None, basis=None):
-    """The compact spans of ``owners``: one where the teller changes, with its evidence and basis."""
-    evidence, basis = evidence or {}, basis or {}
+def views_from_spans(blocks, spans):
+    """``{block_id: view}`` from spans: the viewpoint a third-person stretch follows, ``OUTSIDE``, or None."""
+    return owners_from_spans(blocks, spans, key="view")
+
+
+def spans_from_owners(blocks, owners, evidence=None, basis=None, views=None):
+    """The compact spans of ``owners`` and ``views``: one where either changes, with its evidence and basis."""
+    evidence, basis, views = evidence or {}, basis or {}, views or {}
     spans, current = [], object()
     for block in blocks:
-        teller = owners.get(block["id"])
+        teller = (owners.get(block["id"]), views.get(block["id"]))
         if teller != current:
-            spans.append({"start": block["id"], "narrator": teller,
-                          "evidence": list(evidence.get(block["id"], [])), "basis": basis.get(block["id"], "analysis")})
+            span = {"start": block["id"], "narrator": teller[0]}
+            if teller[1] is not None:
+                span["view"] = teller[1]
+            span.update(evidence=list(evidence.get(block["id"], [])), basis=basis.get(block["id"], "analysis"))
+            spans.append(span)
             current = teller
     return spans
 
@@ -162,7 +178,7 @@ def cast_lines(document):
 
 
 def read_window(document, requests, blocks, window, numbers, *, notes="", clue=None, cast=None):
-    """``[(block index, teller or UNSURE, evidence)]``: where each teller starts in one window."""
+    """``[(block index, teller or UNSURE, evidence, view)]``: where each teller starts in one window."""
     from .narrator_read import _render_blocks, _unwrap
     from .quote_evidence import verify_quote
     from .rerun_review_prompts import NARRATION_SPANS, NARRATION_SPANS_VERSION
@@ -180,7 +196,7 @@ def read_window(document, requests, blocks, window, numbers, *, notes="", clue=N
     def validate(response):
         rows = _unwrap(response.get("r")) if isinstance(response, dict) else None
         if not isinstance(rows, list) or not rows:
-            raise ValueError('response must be {"r":[[N,who,M,quote]]} with at least one row')
+            raise ValueError('response must be {"r":[[N,who,M,quote,where]]} with at least one row')
         result, previous = [], None
         for row in rows:
             if not (isinstance(row, list) and len(row) >= 2 and type(row[0]) is int and row[0] in by_number):
@@ -189,21 +205,30 @@ def read_window(document, requests, blocks, window, numbers, *, notes="", clue=N
                 raise ValueError("rows must be in paragraph order, one per change of teller")
             previous = row[0]
             who = row[1]
-            if who in ("-", UNSURE):
-                result.append((by_number[row[0]], None if who == "-" else UNSURE, []))
+            if who == UNSURE:
+                result.append((by_number[row[0]], UNSURE, [], None))
+                continue
+            if who == "-":
+                follows = row[2] if len(row) > 2 else ""
+                if follows not in ("", None) and follows not in ids:
+                    raise ValueError(f'paragraph {row[0]}: give [N,"-",cast_id] with the id of the character the '
+                                     'stretch follows, or [N,"-",""] when it follows no one')
+                result.append((by_number[row[0]], None, [], ids.get(follows)))
                 continue
             if who not in ids or len(row) < 4:
-                raise ValueError(f'paragraph {row[0]}: give [N,cast_id,M,quote], [N,"-"] or [N,"?"]')
+                raise ValueError(f'paragraph {row[0]}: give [N,cast_id,M,quote,where], [N,"-",cast_id or ""] or [N,"?"]')
             found = verify_quote(row[3], quoted, prefer=row[2])
             if found is None:
                 raise ValueError(f"paragraph {row[0]}: the quote must be exact text from a paragraph of the text")
-            result.append((by_number[row[0]], ids[who], [{"block_id": found["block_id"], "quote": found["quote"]}]))
+            outside = len(row) > 4 and row[4] == "o"
+            result.append((by_number[row[0]], ids[who], [{"block_id": found["block_id"], "quote": found["quote"]}],
+                           OUTSIDE if outside else None))
         return result
     return requests.run(NARRATION_SPANS, payload, validate)
 
 
 def read_runs(document, requests, runs, *, notes="", workers=1):
-    """``{block index: (teller or UNSURE, evidence)}`` for every window over ``runs`` (read in parallel)."""
+    """``{block index: (teller or UNSURE, evidence, view)}`` for every window over ``runs`` (read in parallel)."""
     from .narrator_read import _numbers, _parallel
     blocks = document["source"]["blocks"]
     numbers = _numbers(document["source"])
@@ -212,26 +237,31 @@ def read_runs(document, requests, runs, *, notes="", workers=1):
     found = {}
     for result in _parallel(lambda window: read_window(document, requests, blocks, window, numbers, notes=notes,
                                                        cast=cast), jobs, workers):
-        for index, teller, evidence in result:
-            found[index] = (teller, evidence)
+        for index, teller, evidence, view in result:
+            found[index] = (teller, evidence, view)
     return found
 
 
-def apply_found(blocks, owners, found, evidence, runs, basis):
-    """``owners`` with the found starts applied inside ``runs``: each teller holds until the next start."""
+def apply_found(blocks, owners, found, evidence, runs, basis, views=None):
+    """``owners`` with the found starts applied inside ``runs``: each teller holds until the next start.
+
+    ``views`` (a dict, updated in place) takes each start's view the same way."""
     owners, evidence, basis = dict(owners), dict(evidence), dict(basis)
+    views = {} if views is None else views
     for first, last in runs:
-        current = owners.get(blocks[first - 1]["id"]) if first else owners.get(blocks[first]["id"])
+        before = blocks[first - 1]["id"] if first else blocks[first]["id"]
+        current, view = owners.get(before), views.get(before)
         for index in range(first, last):
             block_id = blocks[index]["id"]
             # A paragraph with no words (a scene break) tells nothing: the teller carries through it.
             if index in found and re.search(r"\w", blocks[index]["text"]):
-                teller, quotes = found[index]
+                teller, quotes, *rest = found[index]
                 if teller != UNSURE:
-                    current = teller
+                    current, view = teller, (rest[0] if rest else None)
                     evidence[block_id] = quotes
                     basis[block_id] = "analysis"
             owners[block_id] = current
+            views[block_id] = view
     return owners, evidence, basis
 
 
@@ -288,7 +318,7 @@ def clues(document, owners):
     return found
 
 
-def recheck(document, requests, owners, evidence, basis, found_clues, *, notes=""):
+def recheck(document, requests, owners, evidence, basis, found_clues, *, notes="", views=None):
     """Read each clue's chapter again from its start, following a changed teller until it matches the saved one."""
     from .narrator_read import _numbers
     blocks = document["source"]["blocks"]
@@ -306,8 +336,8 @@ def recheck(document, requests, owners, evidence, basis, found_clues, *, notes="
         for _ in range(RECHECK_WINDOWS):
             window = windows(blocks, start, len(blocks))[0]
             result = read_window(document, requests, blocks, window, numbers, notes=notes, clue=hint, cast=cast)
-            found = {position: (teller, quotes) for position, teller, quotes in result}
-            owners, evidence, basis = apply_found(blocks, owners, found, evidence, [window], basis)
+            found = {position: (teller, quotes, view) for position, teller, quotes, view in result}
+            owners, evidence, basis = apply_found(blocks, owners, found, evidence, [window], basis, views)
             end = window[1]
             # The teller found at the window's end agrees with the saved text after it: that text stands.
             if end >= len(blocks) or owners[blocks[end - 1]["id"]] == saved[blocks[end]["id"]]:
@@ -335,3 +365,37 @@ def main_teller(blocks, owners, skip=()):
     if not told or None in told:
         return None
     return max(told, key=told.get)
+
+
+def narration_style(blocks, owners, views, skip=()):
+    """``{"mode", "viewpoints", "shares", "reason"}``: who reads the book's third-person narration.
+
+    A story with any part told by an "I" inside it (``owners`` names a teller whose view is not
+    ``OUTSIDE``) has one narrator for all its third person: mode ``"single"``. Otherwise each
+    stretch's share is its text's length (dialogue included; ``skip``: headings, ignored chapters);
+    the book's narrator's own stretches (no viewpoint) take part too. Every viewpoint with at least
+    a ``SHARE_RATIO``-th of the largest share is a main one, and two or more main viewpoints give
+    each viewpoint, however small, a narrator voice of its own: mode ``"viewpoints"``, with
+    ``viewpoints`` the characters by share. ``shares``: character (None for the book's narrator)
+    -> fraction of the third-person text.
+    """
+    lengths, first_person = {}, False
+    for block in blocks:
+        if block["id"] in skip or not re.search(r"\w", block["text"]):
+            continue
+        teller, view = owners.get(block["id"]), views.get(block["id"])
+        if teller is not None:
+            first_person = first_person or view != OUTSIDE
+            continue
+        lengths[view] = lengths.get(view, 0) + len(block["text"])
+    total = sum(lengths.values()) or 1
+    shares = {key: value / total for key, value in sorted(lengths.items(), key=lambda item: -item[1])}
+    if first_person:
+        return {"mode": "single", "viewpoints": [], "shares": shares, "reason": "first person"}
+    largest = max(lengths.values(), default=0)
+    main = [key for key, value in lengths.items() if key is not None and value * SHARE_RATIO >= largest]
+    if len(main) < 2:
+        return {"mode": "single", "viewpoints": [], "shares": shares,
+                "reason": "one main viewpoint" if main else "no main viewpoint"}
+    return {"mode": "viewpoints", "viewpoints": [key for key in shares if key is not None], "shares": shares,
+            "reason": "several main viewpoints"}

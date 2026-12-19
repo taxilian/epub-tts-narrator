@@ -2,13 +2,13 @@
 
 Narration is attributed like speech, stretch by stretch with evidence
 (``narration_spans``), and saved in ``provenance.narrator_review``
-(``{"version": "spans-3", "kind": "tellers", "notes", "spans", "checked", "main_voices"}``).
+(``{"version": "spans-4", "kind": "tellers", "notes", "spans", "checked", "main_voices"}``).
 
 Every book is checked on every ``analyze BOOK`` and after a fresh read, notes
 or not: paragraphs whose text the saved readers do not cover are read in order
 (the fresh read's own readers cover a new book; a book saved under
-earlier rules, ``spans-1`` or ``spans-2`` (when a third-person stretch was
-read by the character it follows), is read again once), the text's own signs
+earlier rules, ``spans-1`` to ``spans-3`` (before which a third-person stretch was
+read by the character it follows, or its viewpoint was not recorded), is read again once), the text's own signs
 of a wrong teller are read again, and each stretch is read by its teller: an
 "I", a "we" group, a "you" guide, or the book's narrator for all third person. A person's notes are leads to check, never a switch.
 
@@ -24,6 +24,13 @@ character for a designed narrator voice of its own
 (``narrator_voice_id(document, MAIN)``, ``design_narrator_voice``), and the
 voice it had goes to that character's own parts. Ignored chapters and
 headings do not count.
+
+Third person is the book's narrator's, unless it has several main viewpoints
+(``narration_spans.narration_style``: no first person inside the story, and
+two or more characters each followed for at least a third of the largest
+share): then each viewpoint character's stretches are read by a narrator voice
+of its own (``viewpoint_<character id>``, ``character_id`` null), designed in
+that character's gender (``design_viewpoint_voices``).
 
 Headings and narration a person chose keep their reader. A person who kept one
 narrator for a book (``[K]`` on the question, remembered in
@@ -46,8 +53,23 @@ import sys
 MAIN = "narrator_main"
 
 
+VIEWPOINT = "viewpoint_"
+
+
 def narrator_role_id(character_id):
     return f"narrator_{character_id}"
+
+
+def viewpoint_role_id(character_id):
+    """The role of the narrator voice that reads the third-person stretches following ``character_id``."""
+    return f"{VIEWPOINT}{character_id}"
+
+
+def viewpoint_of(role):
+    """The character a viewpoint narrator's role follows, else None."""
+    if role.get("kind") == "narration" and role.get("character_id") is None and role["id"].startswith(VIEWPOINT):
+        return role["id"][len(VIEWPOINT):]
+    return None
 
 
 def narrator_voice_id(document, role_id):
@@ -158,6 +180,42 @@ def design_narrator_voice(document, requests, client, progress=lambda message: N
     return next(voice for voice in designed["voices"] if voice["id"] == record["id"])
 
 
+def design_viewpoint_voices(document, requests, client, character_ids, progress=lambda message: None):
+    """``{character_id: voice record without id}``: a narrator voice for each viewpoint, of its character's gender.
+
+    Designed together, so each sounds unlike the others; each is told the character's own voice to
+    sound unlike it (the character's lines keep that voice). The designer never sees a book's name.
+    """
+    from .narrator_read import Meter, design_voices
+    from .voice_gender import voice_gender
+    characters = {row["id"]: row for row in document["cast"]["characters"]}
+    voices = {voice["id"]: voice for voice in document["cast"]["voices"]}
+    rows, cast_characters, cast_voices, by_row = [], [], [], {}
+    for number, character_id in enumerate(character_ids, 1):
+        own = " ".join(str(voices.get(characters[character_id]["voice_id"], {}).get("description", "")).split())
+        gender = voice_gender(own)
+        row_id = f"vp{number}"
+        by_row[f"pending_{row_id}"] = character_id
+        rows.append({"id": row_id, "name": "viewpoint narrator", "aliases": [], "series": None, "voice": [],
+                     "changes": [], "sex": {"Male": "m", "Female": "f"}.get(gender, "?"),
+                     "note": (f"A {gender.lower() or 'storyteller'} narrator who reads the third-person chapters "
+                              f"that follow one {('man' if gender == 'Male' else 'woman' if gender == 'Female' else 'character')}"
+                              "; a storyteller's voice of the same gender, clearly unlike that character's own voice"
+                              + (f" ({own[:200]})" if own else "") + " and unlike the other narrators.")})
+        cast_characters.append({"id": f"char_{row_id}", "voice_id": f"pending_{row_id}"})
+        cast_voices.append({"id": f"pending_{row_id}", "description": "Voice pending design.", "traits": []})
+    ledger = {"characters": rows, "narration": {"mode": "third", "narrator": None}, "questions": []}
+    cast = {"characters": cast_characters, "voices": cast_voices,
+            "roles": [{"id": MAIN, "kind": "narration", "character_id": None, "voice_id": "", "description": UNTOLD}]}
+    meter = Meter(client)
+    try:
+        designed, _, _ = design_voices(document["source"], requests, meter, ledger, cast, {}, progress=progress)
+    finally:
+        meter.close()
+    return {by_row[voice["id"]]: {key: value for key, value in voice.items() if key != "id"}
+            for voice in designed["voices"] if voice["id"] in by_row}
+
+
 def apply_narrators(document, chosen, main=None):
     """``document`` with each section's narration read by ``chosen[section key]`` (a character ID, or None for the main narrator)."""
     readers = {}
@@ -167,8 +225,12 @@ def apply_narrators(document, chosen, main=None):
     return apply_readers(document, readers, main=main)
 
 
-def apply_readers(document, readers, main=None, narrator_voice=None):
+def apply_readers(document, readers, main=None, narrator_voice=None, viewpoints=None, viewpoint_voices=None):
     """``document`` with each paragraph's narration read by ``readers[block_id]`` (a character, or None for the main narration).
+
+    ``viewpoints``: for paragraphs the book's narrator reads, the character whose viewpoint narrator
+    voice reads them instead (``viewpoint_role_id``; ``viewpoint_voices`` gives each new one's
+    designed voice record).
 
     ``main``: a first-person book's main narrator, when the main narration is that character's; it
     then moves to a voice of its own for that character (``main_voice_id``). ``narrator_voice``: the
@@ -254,13 +316,36 @@ def apply_readers(document, readers, main=None, narrator_voice=None):
         cast["roles"].append(roles[role_id])
         narration_roles.add(role_id)
         return roles[role_id]
+    def viewpoint_role(character_id):
+        """The narrator voice of the third-person stretches that follow ``character_id``: one it has, else a new one."""
+        role_id = viewpoint_role_id(character_id)
+        if role_id in roles:
+            return roles[role_id]
+        if character_id not in characters:
+            raise ValueError(f"The viewpoint {character_id} is not a character of the cast")
+        voice_id = narrator_voice_id(document, role_id)
+        if all(voice["id"] != voice_id for voice in cast["voices"]):
+            record = (viewpoint_voices or {}).get(character_id)
+            if record is None:
+                raise ValueError(f"No narrator voice was designed for {characters[character_id]['name']}'s viewpoint")
+            cast["voices"].append({"id": voice_id, **deepcopy(record)})
+        roles[role_id] = {"id": role_id, "kind": "narration", "character_id": None, "voice_id": voice_id,
+                          "description": f"The narrator of the third-person stretches that follow "
+                                         f"{characters[character_id]['name']}."}
+        cast["roles"].append(roles[role_id])
+        narration_roles.add(role_id)
+        return roles[role_id]
     headings = {block["id"] for block in revised["source"]["blocks"] if block["source"].get("tag") in HEADING_TAGS}
+    viewpoints = viewpoints or {}
     narrator_of = {}
     for block_id, character_id in readers.items():
         if block_id in headings:
             continue
         if character_id is not None and character_id not in characters:
             raise ValueError(f"The narrator {character_id} is not a character of the cast")
+        if character_id is None and viewpoints.get(block_id) is not None:
+            narrator_of[block_id] = viewpoint_role(viewpoints[block_id])
+            continue
         narrator_of[block_id] = (roles[MAIN] if character_id is None or character_id == roles[MAIN].get("character_id")
                                  else narration_role(character_id))
     for segment in revised["segments"]:
@@ -379,9 +464,17 @@ def validate_narrator_revision(document, candidate):
     new_roles = candidate["cast"]["roles"][len(document["cast"]["roles"]):]
     reused = [role for role in new_roles if freed is not None and role.get("voice_id") == freed
               and role.get("character_id") == main_voice_owner(document)]
+    viewpoint_voices = set()
     for role in new_roles:
         character = characters.get(role.get("character_id"))
         if role in reused and role.get("kind") == "narration" and len(reused) == 1:
+            continue
+        followed = viewpoint_of(role)
+        if followed is not None:
+            if (followed not in characters or role.get("voice_id") not in added_voices
+                    or role["voice_id"] != narrator_voice_id(document, role["id"])):
+                raise ValueError("A viewpoint narrator's role must follow a cast character, in a new voice of its own")
+            viewpoint_voices.add(role["voice_id"])
             continue
         if (role.get("kind") != "narration" or character is None or role.get("voice_id") not in added_voices
                 or role["voice_id"] != narrator_voice_id(document, role["id"])):
@@ -395,13 +488,14 @@ def validate_narrator_revision(document, candidate):
         own = voices.get((character or {}).get("voice_id"))
         if role["kind"] == "narration" and own is not None:
             traits_of[role["voice_id"]] = own.get("speechTraits")
-    designed = upgraded.get(MAIN) if untold else None
+    designed = {upgraded.get(MAIN)} if untold else set()
+    designed |= viewpoint_voices
     expected = [voice_id for voice_id in [*upgraded.values(), *(role["voice_id"] for role in new_roles if role not in reused)]
                 if voice_id not in {voice["id"] for voice in document["cast"]["voices"]}]
     if sorted(added_voices) != sorted(expected) or any(
             not {"id", "description", "traits"} <= set(voices[voice_id]) <= {"id", "description", "traits", "speechTraits",
                                                                               "origin"}
-            or (voice_id != designed and (voices[voice_id]["traits"]
+            or (voice_id not in designed and (voices[voice_id]["traits"]
                                           or voices[voice_id].get("speechTraits") != traits_of.get(voice_id)))
             for voice_id in added_voices):
         raise ValueError("A narrator revision may add only one plain linked voice per new narration role")
@@ -442,7 +536,7 @@ def _decide(document, revised, rows, notes, *, main=None):
                   "[K] keep one narrator for this book: ", "alk")
 
 
-SPANS_FORMAT = "spans-3"
+SPANS_FORMAT = "spans-4"
 KIND = "tellers"
 
 
@@ -462,6 +556,16 @@ def current_tellers(document):
     return owners
 
 
+def current_views(document):
+    """``{block_id: character}``: paragraphs a viewpoint narrator reads now, by the character it follows."""
+    roles = {role["id"]: role for role in document["cast"]["roles"]}
+    views = {}
+    for segment in document["segments"]:
+        if segment["kind"] == "narration" and segment["block_id"] not in views:
+            views[segment["block_id"]] = viewpoint_of(roles.get(segment.get("role_id"), {"id": "", "kind": ""}))
+    return {block_id: view for block_id, view in views.items() if view is not None}
+
+
 def _where(block, document, partitions=None):
     """"Chapter 1: Leaving Scent, paragraph 12": the chapter as the audiobook names it, and the paragraph in it."""
     from .chapter_partitions import script_partitions
@@ -479,6 +583,9 @@ def reader_label(document, segment):
     who = names.get(role.get("character_id"))
     if role.get("id") == MAIN:
         return f"{who} (main narration voice)" if who else "the main narration voice"
+    followed = viewpoint_of(role) if role else None
+    if followed is not None:
+        return f"the narrator voice of {names.get(followed, followed)}'s viewpoint"
     if role.get("kind") == "narration":
         return f"{who} (own narration voice)" if who else "a narration voice"
     if who:
@@ -518,6 +625,8 @@ def span_rows(document, revised, spans, main):
         block = next(item for item in blocks if item["id"] == span["start"])
         teller = span["narrator"]
         reader = names.get(teller if teller is not None else main, "main narrator")
+        if teller is None and span.get("view") in names:
+            reader += f", following {names[span['view']]}"
         quote = next((item["quote"] for item in span.get("evidence", [])), "")
         counts = {}
         for now, later, _ in moves:
@@ -608,8 +717,8 @@ def review_narrators(directory, config, client_factory, progress, *, instruction
                                       repair_attempts=settings["repair_attempts"],
                                       max_request_chars=settings["max_request_chars"], progress=progress)
         return requests
-    from .narration_spans import (apply_found, clues, main_teller, owners_from_spans, read_runs, recheck,
-                                  spans_from_owners, text_hash, unchecked_runs)
+    from .narration_spans import (apply_found, clues, main_teller, narration_style, owners_from_spans, read_runs,
+                                  recheck, spans_from_owners, text_hash, unchecked_runs, views_from_spans)
     from .narrator_read import HEADING_TAGS
     blocks = document["source"]["blocks"]
     headings = {block["id"] for block in blocks if block["source"].get("tag") in HEADING_TAGS}
@@ -622,9 +731,11 @@ def review_narrators(directory, config, client_factory, progress, *, instruction
         evidence = {span["start"]: span.get("evidence", []) for span in saved["spans"]}
         basis = {span["start"]: span.get("basis", "analysis") for span in saved["spans"]}
         checked = saved.get("checked") or {}
+        views = views_from_spans(blocks, saved["spans"])
     else:
         owners, evidence, basis, checked = current_tellers(document), {}, {}, {}
-    before, before_evidence, before_basis = dict(owners), dict(evidence), dict(basis)
+        views = current_views(document)
+    before, before_evidence, before_basis, before_views = dict(owners), dict(evidence), dict(basis), dict(views)
     runs = unchecked_runs(blocks, checked)
     settings = config["analysis"]
     if runs:
@@ -632,21 +743,27 @@ def review_narrators(directory, config, client_factory, progress, *, instruction
         print(f"Narrator check: reading who tells the narration in {sum(last - start for start, last in runs)} "
               f"paragraph(s) ({size:,} characters).", file=sys.stderr)
         found = read_runs(document, model_requests(), runs, notes=notes, workers=min(5, settings["attribution_workers"]))
-        owners, evidence, basis = apply_found(blocks, owners, found, evidence, runs, basis)
+        owners, evidence, basis = apply_found(blocks, owners, found, evidence, runs, basis, views)
     signs = clues(document, owners)
     if signs:
         print(f"Narrator check: {len(signs)} sign(s) in the text that a part's narrator may be wrong; reading those "
               "parts again.", file=sys.stderr)
         for index, _, reason in signs:
             print(f"  {_where(blocks[index], document)}: {reason}")
-        owners, evidence, basis, _ = recheck(document, model_requests(), owners, evidence, basis, signs, notes=notes)
-    answered = owners != before
-    skip = headings | _ignored_blocks(directory, document)
-    designed = []
+        owners, evidence, basis, _ = recheck(document, model_requests(), owners, evidence, basis, signs, notes=notes,
+                                             views=views)
 
-    def settle(tellers, tellers_evidence, tellers_basis):
-        """``(main, untold, revised, record)``: the book with each paragraph read by ``tellers``."""
+    def seen(found):
+        return {block_id: view for block_id, view in found.items() if view is not None}
+    answered = owners != before or seen(views) != seen(before_views)
+    skip = headings | _ignored_blocks(directory, document)
+    designed, viewpoint_voices = [], {}
+    made_roles = {role["id"] for role in document["cast"]["roles"]}
+
+    def settle(tellers, tellers_evidence, tellers_basis, tellers_views):
+        """``(main, untold, revised, record, style)``: the book with each paragraph read by ``tellers``."""
         main = main_teller(blocks, tellers, skip)
+        style = narration_style(blocks, tellers, tellers_views, skip)
         # Some narration is the book's narrator's: the main narration (headings, credits) is a voice no character has.
         untold = main is None and current is not None
         narrator_voice = None
@@ -662,26 +779,37 @@ def review_narrators(directory, config, client_factory, progress, *, instruction
                 designed.append(narrator_voice)
         readers = {block["id"]: (None if tellers.get(block["id"]) == main else tellers.get(block["id"]))
                    for block in blocks}
-        revised = apply_readers(document, readers, main=main, narrator_voice=narrator_voice)
+        # Several main viewpoints: each viewpoint's third-person stretches have a narrator voice of their own.
+        followed = set(style["viewpoints"])
+        viewpoints = {block_id: tellers_views.get(block_id) for block_id, reader in readers.items()
+                      if reader is None and tellers_views.get(block_id) in followed}
+        needed = [character_id for character_id in style["viewpoints"]
+                  if viewpoint_role_id(character_id) not in made_roles and character_id not in viewpoint_voices]
+        if needed:
+            print(f"Narrator check: designing a narrator voice for each of {len(needed)} viewpoint(s).", file=sys.stderr)
+            design_requests = model_requests()
+            viewpoint_voices.update(design_viewpoint_voices(document, design_requests, client, needed, progress))
+        revised = apply_readers(document, readers, main=main, narrator_voice=narrator_voice, viewpoints=viewpoints,
+                                viewpoint_voices=viewpoint_voices)
         record = {"version": SPANS_FORMAT, "kind": KIND, "notes": notes,
-                  "spans": spans_from_owners(blocks, tellers, tellers_evidence, tellers_basis),
+                  "spans": spans_from_owners(blocks, tellers, tellers_evidence, tellers_basis, tellers_views),
                   "checked": {block["id"]: text_hash(block["text"]) for block in blocks}}
         main_voices = ((revised["provenance"].get("narrator_review") or {}).get("main_voices")
                        or saved.get("main_voices"))
         if main_voices:
             record["main_voices"] = main_voices
-        return main, untold, revised, record
+        return main, untold, revised, record, style
 
     def differs(one, other):
         return sum(row != later for row, later in zip(one["segments"], other["segments"])) or one["cast"] != other["cast"]
 
     # The saved readers (the fresh read's own on a new book) apply without asking; only what this run's
     # answers change is asked about, against them.
-    base_main, base_untold, base, base_record = settle(before, before_evidence, before_basis)
+    base_main, base_untold, base, base_record, base_style = settle(before, before_evidence, before_basis, before_views)
     if answered:
-        main, untold, revised, record = settle(owners, evidence, basis)
+        main, untold, revised, record, style = settle(owners, evidence, basis, views)
     else:
-        main, untold, revised, record = base_main, base_untold, base, base_record
+        main, untold, revised, record, style = base_main, base_untold, base, base_record, base_style
     asked = answered and differs(base, revised)
     if asked:
         # Kept without this run's answers: the paragraphs they came from stay unchecked, so a later run asks again.
@@ -719,6 +847,14 @@ def review_narrators(directory, config, client_factory, progress, *, instruction
     elif main is not None and main != shown_main:
         print(f"Narrator check: the book's main narrator is {names.get(main, main)}, not "
               f"{names.get(shown_main, 'the narration voice')}: most of its narration is {names.get(main, main)}'s.")
+    shares = ", ".join(f"{names.get(key, key)} {share:.0%}" for key, share in style["shares"].items()
+                       if key is not None and share >= 0.01)
+    if style["mode"] == "viewpoints":
+        print(f"Narrator check: the third-person narration has several main viewpoints ({shares}), so each "
+              "viewpoint is read by a narrator voice of its own, of its character's gender.")
+    elif style["reason"] == "one main viewpoint" and shares:
+        print(f"Narrator check: one viewpoint carries the third-person narration ({shares}; no other has a third "
+              "of its share), so one narrator reads all of it.")
     rows = span_rows(shown_from, revised, record["spans"], main)
     print("Narrator check: who tells each part:")
     for row in rows:

@@ -745,7 +745,12 @@ class CastingSession:
                 if (name := author_narrator_name(role, self.bundle["source"]["book"])) is not None))
             prefix, colon, _ = profile["description"].partition(":")
             prefix = prefix.strip()
-            if narrators:
+            from epub_tts_narrator.narrator_review import viewpoint_of
+            followed = list(dict.fromkeys(character_names[found] for role in roles
+                                          if (found := viewpoint_of(role)) in character_names))
+            if followed:
+                label = ", ".join(followed) + " (viewpoint narrator)"
+            elif narrators:
                 label = ", ".join(narrators) + " (narration)"
             elif authors:
                 label = ", ".join(authors) + " (author)"

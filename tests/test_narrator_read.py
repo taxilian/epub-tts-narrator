@@ -275,6 +275,23 @@ class LedgerTests(unittest.TestCase):
             ["b000001", "first", jon, [{"block_id": "b000001", "quote": "I watched"}]],
             ["b000002", "third", None, []]])
 
+    def test_a_narrator_row_names_the_character_it_follows_and_other_marks_an_i_outside_the_story(self):
+        from epub_tts_narrator.narration_spans import OUTSIDE
+        from epub_tts_narrator.narrator_ledger import narration_owners, narration_views
+        blocks = {"b000001": "Jon watched the door.", "b000002": "Meanwhile the city slept.",
+                  "b000003": "I wrote this book in a cold attic."}
+        numbers = {1: "b000001", 2: "b000002", 3: "b000003"}
+        ledger = apply_delta(new_ledger(), {"new": [["Jon", "", "m", "", 1], ["The Author", "", "m", "", 3]]},
+                             blocks, numbers)
+        jon, author = (row["id"] for row in ledger["characters"])
+        ledger = apply_delta(ledger, {"nar": [["narrator", jon, 1, ""], ["narrator", "", 2, ""],
+                                              ["other", author, 3, "I wrote this book"]]}, blocks, numbers)
+        rows = [{"id": block_id, "text": text} for block_id, text in blocks.items()]
+        self.assertEqual(narration_owners(ledger, rows)[0],
+                         {"b000001": None, "b000002": None, "b000003": f"char_{author}"})
+        self.assertEqual(narration_views(ledger, rows),
+                         {"b000001": f"char_{jon}", "b000002": None, "b000003": OUTSIDE})
+
     def test_structural_problems_raise_for_repair_and_unknown_keys_are_ignored(self):
         self.assertEqual(apply_delta(new_ledger(), {"characters": []}, self.blocks, self.numbers)["dropped"],
                          {"unknown_key": 1})
