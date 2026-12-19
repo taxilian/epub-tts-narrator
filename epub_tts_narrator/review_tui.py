@@ -844,6 +844,40 @@ class ReviewApp:
         self._store_edit(next(row for row in revised["segments"] if row["id"] == self.info_segment_id))
         return True
 
+    # A line's own space (line_spaces) ---------------------------------------------
+
+    SPACE_WORDS = {"text": "As the text says", "small_room": "A small room", "hall": "A hall",
+                   "vast": "A vast space (a cathedral, a cavern)", "none": "The voice's own sound, no space of its own"}
+
+    def can_set_space(self):
+        return self._segment(self.info_segment_id).get("kind") == "dialogue"
+
+    def space_choice(self):
+        """``(choice, words)``: the focused line's space (``text`` when the text's rule decides) and how it sounds."""
+        space = self._segment(self.info_segment_id).get("voice_space") or {}
+        if space.get("basis") != "user":
+            return "text", (f"{space['space']}, as the text says" if space else "none, as the text says")
+        return space["space"], f"{space['space']} (your choice)"
+
+    def set_space(self, choice):
+        """A person's choice for the focused line: a space, ``none``, or ``text`` (the text's rule)."""
+        from .line_spaces import set_space
+        try:
+            if not self.can_set_space():
+                raise ValueError("Only a spoken line can be heard in a space of its own")
+            revised = set_space(self._effective_document(), self.info_segment_id, None if choice == "text" else choice)
+        except ValueError as exc:
+            self.notice = str(exc)
+            return False
+        self._store_edit(next(row for row in revised["segments"] if row["id"] == self.info_segment_id))
+        return True
+
+    def space_text(self):
+        """One line for the details when the line has a space (or a person chose none), else ''."""
+        if not self.can_set_space() or not self._segment(self.info_segment_id).get("voice_space"):
+            return ""
+        return "Heard in: " + self.space_choice()[1]
+
     # Crowd murmur --------------------------------------------------------------
 
     def murmur_here(self):
@@ -1734,6 +1768,7 @@ class ReviewApp:
             ("direction", "Direction: " + (delivery["direction"] or "(none)")),
             *([("voices", self.voices_text())] if self.voices_text() else []),
             *([("murmur", self.murmur_text())] if self.murmur_text() else []),
+            *([("space", self.space_text())] if self.space_text() else []),
             ("review", "Review required: " + ("yes" if attribution["review_required"] else "no")),
             ("ignored", "Ignored: " + ("yes, left out of the audiobook" if self.line_ignored(data["id"]) else "no")),
             ("takes", "Takes: view and play rendered attempts"),

@@ -167,6 +167,17 @@ class RecheckTests(AttributionCLIHarness):
         self.assertEqual(unchecked_blocks(after), [], "a rerun without notes keeps the record")
 
 
+class RecheckVersionTests(unittest.TestCase):
+    def test_paragraphs_checked_under_other_review_prompts_are_checked_again(self):
+        from epub_tts_narrator import attribution_recheck, attribution_review_prompts
+        from epub_tts_narrator.voice_rules import SPEAKER_RULES
+        self.assertIn(SPEAKER_RULES, attribution_review_prompts.SCAN, "the review carries the shared speaker rules")
+        self.assertTrue(attribution_recheck.VERSION.endswith(":" + attribution_recheck._prompts_digest()))
+        # A book whose paragraphs were checked before the prompts carried the speaker rules.
+        older = {"provenance": {"attribution_checks": {"version": "1:3", "blocks": {"b1": "x"}}}}
+        self.assertEqual(attribution_recheck._record(older), {})
+
+
 if __name__ == "__main__":
     unittest.main()
 

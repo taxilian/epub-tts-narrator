@@ -35,7 +35,7 @@ from .tui_widgets import (
 PASSAGE_CHARACTERS = 300
 CHAPTER_TITLE_CHARACTERS = 28
 _FIELD_KEYS = {"speaker": "e", "direction": "d", "voices": "v", "murmur": "m", "review": "r", "takes": "t",
-               "text": "x", "ignored": "i"}
+               "text": "x", "ignored": "i", "space": "a"}
 MATCH_STYLE = "bold black on yellow"  # A search match in the passage list and detail.
 _TROUBLE = ("Save failed", "Ignore save failed", "Could not", "Playback failed", "Checkpoint archive failed")
 
@@ -72,6 +72,8 @@ class ReviewTuiApp(VimKeysMixin, CapturePrintMixin, App):
         Binding("r,f4", "review", "Review flag", tooltip="Turn the passage's review flag on or off"),
         Binding("v", "voices", "Voices",
                 tooltip="For a group's line or a line said together: how its several voices speak"),
+        Binding("a", "space", "Space", show=False,
+                tooltip="The room a spoken line is heard in (the text's choice, a room, a hall, a vast space, or none)"),
         Binding("m", "murmur", "Murmur", tooltip="Add, change or remove a group's murmur under passages from here"),
         Binding("p", "play", "Play", tooltip="Play the passage's accepted take"),
         Binding("space", "stop", "Stop", show=False, tooltip="Stop playback"),
@@ -341,6 +343,8 @@ class ReviewTuiApp(VimKeysMixin, CapturePrintMixin, App):
                    *([("voices", "How this line's several voices speak")] if self.controller.voices_kind() else
                      [("voices", "Said over the line before it (cuts in, or at the same moment)")]
                      if self.controller.can_overlap() else []),
+                   *([("space", "The space it is heard in (a room, a hall, a vast space, or none)")]
+                     if self.controller.can_set_space() else []),
                    ("review", "Turn the review flag on or off"),
                 ("ignore_line", "Restore this line" if self.controller.line_ignored()
                  else "Leave this line out of the audiobook (ignore it)"),
@@ -405,6 +409,23 @@ class ReviewTuiApp(VimKeysMixin, CapturePrintMixin, App):
             help_text=("Fix a typo; the book's text is kept and only this passage renders again · empty restores "
                        "the book's words" + (f" (“{_flat(book)}”)" if book is not None else "")
                        + " · Ctrl+S saves · Escape cancels")), chosen)
+
+    def action_space(self):
+        if self._passage() is None:
+            return
+        controller = self.controller
+        if not controller.can_set_space():
+            self._log("Only a spoken line can be heard in a space of its own; a voice's own space is set in the "
+                      "cast screen (E).", "warning")
+            return
+        current = controller.space_choice()[0]
+        options = [(choice, words + ("  (now)" if choice == current else ""))
+                   for choice, words in controller.SPACE_WORDS.items()]
+
+        def chosen(choice):
+            if choice is not None:
+                self.refresh_all(controller.set_space(choice))
+        self.push_screen(ChoiceScreen("Where is this line heard?", options, filterable=False), chosen)
 
     def action_voices(self):
         if self._passage() is None:

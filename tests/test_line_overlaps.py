@@ -154,6 +154,22 @@ class ReviewOverlapTests(unittest.TestCase):
         self.assertFalse(app.can_overlap())
         self.assertFalse(app.set_overlap("together"))
 
+    def test_review_ui_saves_a_persons_space_for_a_line(self):
+        from epub_tts_narrator.analysis_directory import _completed_directory
+        from epub_tts_narrator.analysis_revision import related_directories, revise_directories
+        from epub_tts_narrator.review_tui import ReviewApp
+        document = _completed_directory(self.path)[0]
+        lena = next(row for row in document["segments"] if row["text"] == "“No,” ")
+        app = ReviewApp(self.path, document, revise_directories=revise_directories,
+                        related_directories=related_directories)
+        app.info_segment_id = lena["id"]
+        self.assertEqual((app.can_set_space(), app.space_text()), (True, ""))
+        self.assertTrue(app.set_space("vast"))
+        self.assertEqual(app.space_text(), "Heard in: vast (your choice)")
+        app.save()
+        saved = next(row for row in _completed_directory(self.path)[0]["segments"] if row["id"] == lena["id"])
+        self.assertEqual(saved["voice_space"], {"space": "vast", "basis": "user", "evidence": []})
+
 
 if __name__ == "__main__":
     unittest.main()

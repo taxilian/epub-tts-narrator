@@ -44,10 +44,15 @@ def spaces(document):
 
 
 def with_spaces(document):
-    """``(revised, added, removed)``: ``document`` with every line's space as the text gives it (None: unchanged)."""
+    """``(revised, added, removed)``: ``document`` with every line's space as the text gives it (None: unchanged).
+
+    A person's choice (``basis: "user"``, review-ui ``a``) stays as it is.
+    """
     wanted = spaces(document)
     revised, added, removed = deepcopy(document), 0, 0
     for segment in revised["segments"]:
+        if (segment.get("voice_space") or {}).get("basis") == "user":
+            continue
         value = wanted.get(segment["id"])
         if segment.get("voice_space") == value:
             continue
@@ -60,6 +65,26 @@ def with_spaces(document):
     if not added and not removed and revised["segments"] == document["segments"]:
         return None, 0, 0
     return revised, added, removed
+
+
+def set_space(document, segment_id, choice):
+    """A person's choice for one line: a space (``LINE_SPACES``), ``none`` (the voice's own sound), or ``None`` to
+    give the line back to the text's rule. Returns the revised document."""
+    from .contracts import LINE_SPACES
+    if choice is not None and choice not in (*LINE_SPACES, "none"):
+        raise ValueError(f"Unknown space {choice!r}")
+    revised = deepcopy(document)
+    segment = next(row for row in revised["segments"] if row["id"] == segment_id)
+    if segment.get("kind") != "dialogue":
+        raise ValueError("Only a spoken line can be heard in a space of its own")
+    segment.pop("voice_space", None)
+    if choice is None:
+        found = spaces(revised).get(segment_id)
+        if found is not None:
+            segment["voice_space"] = found
+    else:
+        segment["voice_space"] = {"space": choice, "basis": "user", "evidence": []}
+    return revised
 
 
 def review_line_spaces(directory, progress=print):

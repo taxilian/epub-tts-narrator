@@ -325,8 +325,13 @@ class _Validator:
                     self.error(f"{path}.voice_effect", "applies only to dialogue segments")
             if "voice_space" in segment:
                 space = self.object(segment["voice_space"], f"{path}.voice_space")
-                self.choice(space.get("space"), set(LINE_SPACES), f"{path}.voice_space.space")
-                self.evidence(space.get("evidence"), f"{path}.voice_space.evidence", required=True)
+                # The text's rule records no basis; a person's choice (``basis: "user"``) may say "none".
+                person = space.get("basis") == "user"
+                if "basis" in space:
+                    self.choice(space["basis"], {"analysis", "user"}, f"{path}.voice_space.basis")
+                self.choice(space.get("space"), set(LINE_SPACES) | ({"none"} if person else set()),
+                            f"{path}.voice_space.space")
+                self.evidence(space.get("evidence"), f"{path}.voice_space.evidence", required=not person)
                 if segment.get("kind") != "dialogue":
                     self.error(f"{path}.voice_space", "applies only to dialogue segments")
             if "overlap" in segment:

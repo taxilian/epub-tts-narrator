@@ -438,7 +438,9 @@ def make_plan(bundle, config):
         rows = kept_rows(item["rows"], ignored_lines)
         # A line's space (``voice_space``, from the text) is added while the chapter is put together
         # (voice_sound): it lives on the chapter, so the line's chunk, request and grouping never change.
-        line_spaces = {row["id"]: row["voice_space"]["space"] for row in rows if row.get("voice_space")}
+        # A person's "none" keeps the voice's own sound.
+        line_spaces = {row["id"]: row["voice_space"]["space"] for row in rows
+                       if (row.get("voice_space") or {}).get("space") in {"small_room", "hall", "vast"}}
         # A line said over the one before it (``overlap``, line_overlaps) is mixed over it the same way.
         line_overlaps = {row["id"]: row["overlap"]["mode"] for row in rows
                          if (row.get("overlap") or {}).get("mode") in {"together", "interrupt"}}

@@ -41,7 +41,16 @@ from .attribution_review_prompts import REVIEW_VERSION
 from .character_merge import segment_role_ids
 from .pipeline import CachedRequests
 
-VERSION = f"1:{REVIEW_VERSION}"
+def _prompts_digest():
+    """The review's prompt texts: a rule they carry changing (``voice_rules``) checks every paragraph again."""
+    import hashlib
+    from . import attribution_review_prompts as prompts
+    texts = [prompts.SCAN, prompts.VOTE, prompts.SCAN_WITH_NOTES, prompts.VOTE_WITH_NOTES, prompts.RECONSIDER_CHOICES,
+             json.dumps(prompts.LENSES, ensure_ascii=False, sort_keys=True)]
+    return hashlib.sha256("\0".join(texts).encode()).hexdigest()[:16]
+
+
+VERSION = f"1:{REVIEW_VERSION}:{_prompts_digest()}"
 
 
 def _role_ids(segment):
