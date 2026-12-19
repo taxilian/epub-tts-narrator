@@ -13,7 +13,9 @@ description may be fixed for the next recast ([F] fix the description /
 ``rerun_review_tui.GenderScreen``); without a terminal it is listed. Publication goes through the
 ``voice-profiles`` revision scope with backups (audition bindings follow). A save refused while a book
 is in use (``BookBusy``) goes to ``analyze``'s wait/retry/skip question, and a retry keeps the answers
-already given in this run instead of asking again.
+already given in this run instead of asking again. [L] is remembered beside the book (``gender-review.json``,
+by voice, its description and the gender the check found), so a later rerun does not ask again until one of
+them changes.
 Answers are cached in the book's request cache.
 """
 
@@ -29,6 +31,30 @@ from .voice_gender import GENDERS, voice_gender, with_gender  # noqa: F401  (wit
 # This process's answers to "fix the description?", so a retried save does not ask again.
 _ANSWERS = {}
 BATCH = 25
+KEPT_FILENAME = "gender-review.json"
+
+
+def _kept_key(voice_id, description, wanted):
+    from .digests import text_digest
+    return f"{voice_id}:{wanted}:{text_digest(description)}"
+
+
+def kept(directory):
+    """The answers a person gave "leave it" to: kept keys (``_kept_key``)."""
+    file = Path(directory) / KEPT_FILENAME
+    if not file.is_file() or file.is_symlink():
+        return set()
+    return {key for key in json.loads(file.read_text(encoding="utf-8")).get("left", []) if isinstance(key, str)}
+
+
+def keep(directory, voice_id, description, wanted):
+    """Remember that a person left this voice's description as it is."""
+    from .analysis_revision import update_book_file
+    key = _kept_key(voice_id, description, wanted)
+
+    def change(record):
+        return dict(record, left=sorted(set(record.get("left", [])) | {key}))
+    update_book_file(directory, KEPT_FILENAME, change, default={"version": 1, "left": []})
 
 
 given_gender = voice_gender
@@ -148,6 +174,8 @@ def review_genders(directory, config, config_path, client_factory, progress, *, 
             fixes[voice["id"]] = with_gender(voice["description"], wanted)
             continue
         print(message + " A voice already exists, so recast it (cast BOOK) to change how it sounds.")
+        if _kept_key(voice["id"], voice["description"], wanted) in kept(directory):
+            continue  # a person left it as it is
         if not interactive:
             continue
         # A save refused while a book is in use runs this check again: the answer already given stands.
@@ -156,6 +184,8 @@ def review_genders(directory, config, config_path, client_factory, progress, *, 
             from .analysis_revision import refuse_before_asking
             refuse_before_asking([directory], "voice-profiles", action=f"fixing {row['name']}'s voice description")
             _ANSWERS[key] = _decide(row, voice["description"], current, wanted, why)
+            if _ANSWERS[key] == "l":
+                keep(directory, voice["id"], voice["description"], wanted)
         if _ANSWERS[key] == "f":
             fixes[voice["id"]] = with_gender(voice["description"], wanted)
     if not fixes:

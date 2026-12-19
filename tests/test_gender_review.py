@@ -116,6 +116,17 @@ class GenderReviewTests(AttributionCLIHarness):
         self.assertFalse(changed)
         self.assertEqual((self.book / "manifest.json").read_bytes(), manifest)
 
+    def test_leaving_it_is_remembered_so_a_later_rerun_does_not_ask_again(self):
+        self.make_book(risk=False, prepare=male_mara)
+        with screen_host(ScreenHost("l")):
+            self.review(GenderClient({"Mara": "Female"}), voiced={"Mara"}, interactive=True)
+        gender_review._ANSWERS.clear()  # a later analyze BOOK is a new process
+        host = ScreenHost("f")
+        with screen_host(host):
+            changed, _ = self.review(GenderClient({"Mara": "Female"}), voiced={"Mara"}, interactive=True)
+        self.assertFalse(changed)
+        self.assertEqual(host.screens, [], "the person's answer stands")
+
     def test_a_fix_refused_while_the_book_is_in_use_is_saved_on_retry_without_asking_again(self):
         from epub_tts_narrator.analysis_revision import BookBusy, revise_directories
         from epub_tts_narrator.busy_retry import run_when_free
