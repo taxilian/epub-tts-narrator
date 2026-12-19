@@ -2,10 +2,9 @@
 
 A book's narration is told by someone, by the rules every read of it shares
 (``voice_rules.NARRATION_RULES``): an "I", often more than one (a hero with one
-chapter told by the villain's son, alternating tellers), the character a
-third-person stretch follows from the inside, a "we", or the book's narrator
-for narration told from outside, a document with no known writer or the book's
-framing. The fact belongs to stretches of text, not to the whole book or to a
+chapter told by the villain's son, alternating tellers), a "we", or the book's
+narrator for all third-person narration (even a chapter that follows one
+character closely), a document with no known writer or the book's framing. The fact belongs to stretches of text, not to the whole book or to a
 section's opening.
 
 * ``owners``: one reader per paragraph (a character ID, or None for the
@@ -19,8 +18,9 @@ section's opening.
   quote that shows who it is. "?" keeps the teller from before; windows are
   read in parallel and joined in book order.
 * ``clues``: structural signs in the text that a saved teller is wrong, with
-  no model: a label paragraph naming another character ("Chris's
-  Perspective"), the "I" addressed by another character's name ("“Come on,
+  no model: a label paragraph naming another character above first-person
+  narration ("Chris's Perspective"; above third person it names whom the
+  narrator follows), the "I" addressed by another character's name ("“Come on,
   Chris,” my father said to me"), or the narration naming its own teller as
   someone else ("I hated Wes Malcolm"). Each clue's chapter is read again from
   its start (``recheck``) until the teller found matches the saved one again.
@@ -262,7 +262,9 @@ def clues(document, owners):
             name = (label.group("after") or label.group("name") or "").strip()
             pointed = next((row["id"] for row in characters if patterns[row["id"]].fullmatch(name)), None)
             following = next((other for other in blocks[index + 1:index + 4] if other["text"].strip()), None)
-            if pointed is not None and following is not None and owners.get(following["id"]) != pointed:
+            # Above third-person narration a label names whom the book's narrator follows, not a teller.
+            told = any(_FIRST_PERSON.search(_narration(other["text"])) for other in blocks[index + 1:index + 4])
+            if pointed is not None and following is not None and told and owners.get(following["id"]) != pointed:
                 add(blocks.index(following), pointed, f"the paragraph “{text}” names {by_id[pointed]['name']}")
             continue
         if teller is None or teller not in patterns:

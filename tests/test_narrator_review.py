@@ -241,7 +241,7 @@ class NarratorReviewTests(AttributionCLIHarness):
         manifest = (self.book / "manifest.json").read_bytes()
         changed, output = self.review(PointOfViewClient(), interactive=False)
         self.assertFalse(changed)
-        self.assertIn("nothing was saved", output)
+        self.assertIn("this run's answers were not saved", output)
         self.assertEqual((self.book / "manifest.json").read_bytes(), manifest)
 
     def test_leaving_the_narration_saves_nothing(self):
@@ -429,6 +429,53 @@ class NarratorReviewTests(AttributionCLIHarness):
         cast = {row["name"]: row for row in self.analysis()["cast"]["characters"]}
         self.assertEqual(self.readers()["b4:0:13"], f"narrator_{cast['Tom']['id']}")
 
+    def read_says_mara_tells_it_all(self):
+        """A book whose fresh read saved Mara as the teller of every paragraph (b4 wrongly), not yet applied."""
+        from epub_tts_narrator.narration_spans import text_hash
+        self.make_book(risk=False, prepare=self.reworded("I hated Mara."))
+        document = self.analysis()
+        mara = next(row["id"] for row in document["cast"]["characters"] if row["name"] == "Mara")
+        saved = deepcopy(document)
+        saved["provenance"]["narrator_review"] = {
+            "version": narrator_review.SPANS_FORMAT, "kind": narrator_review.KIND, "notes": "",
+            "spans": [{"start": "b1", "narrator": mara, "evidence": [], "basis": "analysis"}],
+            "checked": {block["id"]: text_hash(block["text"]) for block in document["source"]["blocks"]}}
+        revise_directories({self.book: saved}, scope="narrators", progress=lambda message: None)
+
+    def tom_fix(self, payload, ids):
+        first = int(payload["text"].splitlines()[0].split("|")[0])
+        return {"r": [[first, "?"], [4, ids["Tom"], 4, "I hated"]]}
+
+    def test_the_fresh_reads_own_tellers_apply_without_asking_and_only_this_runs_changes_are_asked(self):
+        self.read_says_mara_tells_it_all()
+        changed, output = self.review(FirstPersonClient(fix=self.tom_fix), instructions=None, answer="l\n")
+        self.assertTrue(changed, output)
+        # Asked only about Tom's paragraph, which this run's sign changed: Mara's own parts are not shown as changes.
+        self.assertIn("[A] apply these narrators", output)
+        self.assertIn("1 passage(s): now Mara (main narration voice) → Tom (own narration voice)", output)
+        self.assertNotIn("now the main narration voice", output)
+        self.assertNotIn("rendered again", output)
+        # Left: the read's tellers are saved (Mara reads the main narration, Tom's paragraph included).
+        analysis = self.analysis()
+        cast = {row["name"]: row["id"] for row in analysis["cast"]["characters"]}
+        main = next(role for role in analysis["cast"]["roles"] if role["id"] == "narrator_main")
+        self.assertEqual(main["character_id"], cast["Mara"])
+        self.assertEqual(self.readers()["b4:0:13"], "narrator_main")
+
+    def test_without_a_terminal_the_fresh_reads_own_tellers_are_still_saved(self):
+        self.read_says_mara_tells_it_all()
+        changed, output = self.review(FirstPersonClient(fix=self.tom_fix), instructions=None, interactive=False)
+        self.assertFalse(changed, output)
+        self.assertIn("this run's answers were not saved (the readers found before are applied)", output)
+        analysis = self.analysis()
+        cast = {row["name"]: row["id"] for row in analysis["cast"]["characters"]}
+        main = next(role for role in analysis["cast"]["roles"] if role["id"] == "narrator_main")
+        self.assertEqual(main["character_id"], cast["Mara"])
+        # This run's answer stays askable: a later run in a terminal reads Tom's paragraph again and asks.
+        changed, output = self.review(FirstPersonClient(fix=self.tom_fix), instructions=None, answer="a\n")
+        self.assertTrue(changed, output)
+        self.assertEqual(self.readers()["b4:0:13"], f"narrator_{cast['Tom']}")
+
     def test_a_label_naming_the_teller_and_the_i_addressed_by_name_are_signs_too(self):
         from epub_tts_narrator.narration_spans import clues
         self.make_book(risk=False, prepare=told_by_tom)
@@ -438,10 +485,17 @@ class NarratorReviewTests(AttributionCLIHarness):
         # Mara's own paragraphs (which name her) have no teller here, so only the signs being tested are found.
         owners = {block["id"]: (None if block["id"] in ("b1", "b2") else cast["Mara"]) for block in blocks}
         blocks[2]["text"] = "Tom's Perspective"
-        blocks[3]["text"] = "Tom watched the door and wondered."
+        blocks[3]["text"] = "I watched the door and wondered."
         [(index, pointed, reason)] = clues(document, owners)
         self.assertEqual((index, pointed), (3, cast["Tom"]))
         self.assertIn("“Tom's Perspective” names Tom", reason)
+        # Above third-person narration the label names whom the book's narrator follows: no sign of a teller.
+        saved = [block["text"] for block in blocks[3:6]]
+        for block in blocks[3:6]:
+            block["text"] = "Tom watched the door and wondered."
+        self.assertEqual(clues(document, {block_id: None for block_id in owners}), [])
+        for block, text in zip(blocks[3:6], saved):
+            block["text"] = text
         blocks[2]["text"] = "#"
         blocks[3]["text"] = "“Come on, Tom,” my father said to me."
         [(index, pointed, reason)] = clues(document, owners)

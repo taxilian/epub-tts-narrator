@@ -52,7 +52,7 @@ GENDER_CHECK = f"""You check the gender of characters in an audiobook cast again
 Each item gives an entry (name|aliases|the gender its voice was given) and numbered paragraphs (N|text) that mention it.
 {{"r":[[item_id,gender,N,quote]]}} for every item: gender "Male", "Female" or "Androgynous" as the text shows it for this character (pronouns that refer to them, words like woman or man, titles), with a short exact quote from paragraph N that shows it; or [item_id,"?"] when these paragraphs do not show it. Only the text counts; the given gender may be wrong."""
 
-NARRATION_SPANS_VERSION = "2"
+NARRATION_SPANS_VERSION = "3"
 
 _SPANS_INPUT = """"notes": a listener's notes about the book, if any: fallible leads to check against the text; the text wins.
 "cast": one line per entry: id|name|aliases|description.

@@ -488,8 +488,8 @@ def apply_delta(ledger, delta, blocks, window_numbers):
                 or row[0] not in {"teller", "narrator", "third", "first", "mixed"}):
             _drop(ledger, "nar")
             continue
-        # "teller": a character reads the narration from here (an "I", the character a third-person stretch
-        # follows, a "we" group); "narrator": the book's narrator. Kept as the claims' "first"/"third".
+        # "teller": a character reads the narration from here (an "I", a "we" group, a "you" guide);
+        # "narrator": the book's narrator (all third person). Kept as the claims' "first"/"third".
         row = [{"teller": "first", "narrator": "third"}.get(row[0], row[0]), *row[1:]]
         narrator = resolve(row[1]) if len(row) > 1 and row[0] == "first" else None
         # Each claim keeps where it starts (its paragraph, else the window's first) and what shows it,

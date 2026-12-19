@@ -20,7 +20,7 @@ A survey of the 36 analyzed books (`runs/*`: saved narrator notes, accent guidan
 | **One-off request** | "fix accent-less voices", "nothing should be left out of the plan", "Nestor has lost his accent when I renamed him, fix it" | this run |
 | **A tool failure typed as an instruction** | "follow patterns from previous books" in six wordings in one book's accent guidance; "if you can't tell which is which then you should have asked" | never: the tool should do it unasked |
 
-One incident shows that a book's convention must never become a global behaviour: point-of-view narration made for Echo spread to Mallorean 4 ("trying to change the narrations all over … which is not at all desired for this book"). Narration style is a per-series choice. (Since 2026-12-19 who reads the narration is no style at all but one set of rules every book follows, `voice_rules.NARRATION_RULES`: narration whose point of view moves between characters within a scene stays with the book's narrator, and `[K]` on the narrator question keeps one narrator for a book.)
+One incident shows that a book's convention must never become a global behaviour: point-of-view narration made for Echo spread to Mallorean 4 ("trying to change the narrations all over … which is not at all desired for this book"). Narration style is a per-series choice. (Since 2026-12-19 who reads the narration is no style at all but one set of rules every book follows, `voice_rules.NARRATION_RULES`: all third-person narration, a chapter following one character included, is the book's narrator's (since 2026-12-19, after research into audiobook practice), and `[K]` on the narrator question keeps one narrator for a book.)
 
 ## 2. What the project keeps today
 

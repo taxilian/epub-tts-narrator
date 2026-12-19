@@ -2,15 +2,15 @@
 
 Narration is attributed like speech, stretch by stretch with evidence
 (``narration_spans``), and saved in ``provenance.narrator_review``
-(``{"version": "spans-2", "kind": "tellers", "notes", "spans", "checked", "main_voices"}``).
+(``{"version": "spans-3", "kind": "tellers", "notes", "spans", "checked", "main_voices"}``).
 
 Every book is checked on every ``analyze BOOK`` and after a fresh read, notes
 or not: paragraphs whose text the saved readers do not cover are read in order
-(the fresh read's own readers cover a new book; a book saved under the
-earlier rules, ``spans-1``, is read again once), the text's own signs of a
-wrong teller are read again, and each stretch is read by its teller: an "I",
-the character a third-person stretch follows from the inside, a "we" group,
-or the book's narrator. A person's notes are leads to check, never a switch.
+(the fresh read's own readers cover a new book; a book saved under
+earlier rules, ``spans-1`` or ``spans-2`` (when a third-person stretch was
+read by the character it follows), is read again once), the text's own signs
+of a wrong teller are read again, and each stretch is read by its teller: an
+"I", a "we" group, a "you" guide, or the book's narrator for all third person. A person's notes are leads to check, never a switch.
 
 When every narration paragraph is read by a character, the one who reads the
 most becomes the main narrator (``narrator_main.character_id``) on a voice of
@@ -18,7 +18,7 @@ its own for that character (``main_voice_id``; a voice ID's character never
 changes in the voice store, ``main_voice_owner``). Other tellers' parts get
 their narration role ``narrator_<character id>``, a voice linked to the
 character's recording. When any narration is the book's narrator's (an
-omniscient interlude, a document with no known writer, a third-person story
+third-person chapter, a document with no known writer, a third-person story
 between an author's notes), the main narration is nobody's: it leaves its
 character for a designed narrator voice of its own
 (``narrator_voice_id(document, MAIN)``, ``design_narrator_voice``), and the
@@ -27,10 +27,10 @@ headings do not count.
 
 Headings and narration a person chose keep their reader. A person who kept one
 narrator for a book (``[K]`` on the question, remembered in
-``narration-style.json``) keeps it. Answers from this run that change the narration are shown and asked
-about first (A/L; the run shell's ``rerun_review_tui.NarratorScreen``); without
-a terminal nothing is saved. Saved readers, and the fresh read's, apply
-without asking. Publication goes through the ``narrators`` revision scope
+``narration-style.json``) keeps it. Saved readers, and the fresh read's, apply
+without asking; only what this run's own answers change beyond them is shown
+and asked about (A/L/K; the run shell's ``rerun_review_tui.NarratorScreen``),
+and without a terminal those answers are not saved. Publication goes through the ``narrators`` revision scope
 (backups, later books follow).
 """
 
@@ -442,7 +442,7 @@ def _decide(document, revised, rows, notes, *, main=None):
                   "[K] keep one narrator for this book: ", "alk")
 
 
-SPANS_FORMAT = "spans-2"
+SPANS_FORMAT = "spans-3"
 KIND = "tellers"
 
 
@@ -624,7 +624,7 @@ def review_narrators(directory, config, client_factory, progress, *, instruction
         checked = saved.get("checked") or {}
     else:
         owners, evidence, basis, checked = current_tellers(document), {}, {}, {}
-    before = dict(owners)
+    before, before_evidence, before_basis = dict(owners), dict(evidence), dict(basis)
     runs = unchecked_runs(blocks, checked)
     settings = config["analysis"]
     if runs:
@@ -641,61 +641,114 @@ def review_narrators(directory, config, client_factory, progress, *, instruction
             print(f"  {_where(blocks[index], document)}: {reason}")
         owners, evidence, basis, _ = recheck(document, model_requests(), owners, evidence, basis, signs, notes=notes)
     answered = owners != before
-    main = main_teller(blocks, owners, headings | _ignored_blocks(directory, document))
-    # Some narration is the book's narrator's: the main narration (headings, credits) is a voice no character has.
-    untold = main is None and current is not None
-    narrator_voice = None
-    if untold:
-        made = narrator_voice_id(document, MAIN)
-        narrator_voice = next((voice for voice in document["cast"]["voices"] if voice["id"] == made), None)
-        if narrator_voice is None:
-            print("Narrator check: designing a narrator voice for the narration no character tells.", file=sys.stderr)
-            design_requests = model_requests()
-            narrator_voice = design_narrator_voice(document, design_requests, client, progress)
-    readers = {block["id"]: (None if owners.get(block["id"]) == main else owners.get(block["id"])) for block in blocks}
-    revised = apply_readers(document, readers, main=main, narrator_voice=narrator_voice)
-    record = {"version": SPANS_FORMAT, "kind": KIND, "notes": notes,
-              "spans": spans_from_owners(blocks, owners, evidence, basis),
-              "checked": {block["id"]: text_hash(block["text"]) for block in blocks}}
-    main_voices = ((revised["provenance"].get("narrator_review") or {}).get("main_voices")
-                   or saved.get("main_voices"))
-    if main_voices:
-        record["main_voices"] = main_voices
-    moved = sum(before_row != after for before_row, after in zip(document["segments"], revised["segments"]))
-    changes = bool(moved) or revised["cast"] != document["cast"]
-    if not changes and saved == record:
-        print("Narrator check: every part's narration already has its narrator.")
-        return False
-    if untold:
+    skip = headings | _ignored_blocks(directory, document)
+    designed = []
+
+    def settle(tellers, tellers_evidence, tellers_basis):
+        """``(main, untold, revised, record)``: the book with each paragraph read by ``tellers``."""
+        main = main_teller(blocks, tellers, skip)
+        # Some narration is the book's narrator's: the main narration (headings, credits) is a voice no character has.
+        untold = main is None and current is not None
+        narrator_voice = None
+        if untold:
+            made = narrator_voice_id(document, MAIN)
+            narrator_voice = next((voice for voice in document["cast"]["voices"] if voice["id"] == made), None)
+            if narrator_voice is None and designed:
+                narrator_voice = designed[0]
+            if narrator_voice is None:
+                print("Narrator check: designing a narrator voice for the narration no character tells.", file=sys.stderr)
+                design_requests = model_requests()
+                narrator_voice = design_narrator_voice(document, design_requests, client, progress)
+                designed.append(narrator_voice)
+        readers = {block["id"]: (None if tellers.get(block["id"]) == main else tellers.get(block["id"]))
+                   for block in blocks}
+        revised = apply_readers(document, readers, main=main, narrator_voice=narrator_voice)
+        record = {"version": SPANS_FORMAT, "kind": KIND, "notes": notes,
+                  "spans": spans_from_owners(blocks, tellers, tellers_evidence, tellers_basis),
+                  "checked": {block["id"]: text_hash(block["text"]) for block in blocks}}
+        main_voices = ((revised["provenance"].get("narrator_review") or {}).get("main_voices")
+                       or saved.get("main_voices"))
+        if main_voices:
+            record["main_voices"] = main_voices
+        return main, untold, revised, record
+
+    def differs(one, other):
+        return sum(row != later for row, later in zip(one["segments"], other["segments"])) or one["cast"] != other["cast"]
+
+    # The saved readers (the fresh read's own on a new book) apply without asking; only what this run's
+    # answers change is asked about, against them.
+    base_main, base_untold, base, base_record = settle(before, before_evidence, before_basis)
+    if answered:
+        main, untold, revised, record = settle(owners, evidence, basis)
+    else:
+        main, untold, revised, record = base_main, base_untold, base, base_record
+    asked = answered and differs(base, revised)
+    if asked:
+        # Kept without this run's answers: the paragraphs they came from stay unchecked, so a later run asks again.
+        base_record = {**base_record, "checked": dict(checked)}
+
+    def save_base():
+        """The saved readers applied (when they were not yet) without this run's answers."""
+        if not differs(document, base):
+            return False
+        return save(base, base_record, f"Narrator check: saved the readers found before; {moved_count(document, base)} "
+                                       "narration passage(s) now read by their teller.")
+    shown_from, shown_main = (base, base_main) if asked else (document, current)
+
+    def save(chosen, chosen_record, message):
+        if not differs(document, chosen) and saved == chosen_record:
+            return False
+        chosen["provenance"]["narrator_review"] = chosen_record
+        publish({directory: chosen}, "narrators", receipt, progress=print, label="narrator check")
+        print(message)
+        return True
+
+    def moved_count(one, other):
+        return sum(row != later for row, later in zip(one["segments"], other["segments"]))
+    if not asked:
+        if not differs(document, revised) and saved == record:
+            print("Narrator check: every part's narration already has its narrator.")
+            return False
+    elif differs(document, base):
+        print(f"Narrator check: the readers found before (the fresh read's, on a new book) apply without asking "
+              f"({moved_count(document, base)} narration passage(s)); only this run's own answers are shown below.")
+    if untold and not (asked and base_untold):
         print(f"Narrator check: part of the book's narration is told by none of its characters, so the main "
               f"narration is no longer {names.get(current, current)}'s; it gets a narrator voice of its own, and "
               f"{names.get(current, current)} reads only the parts {names.get(current, current)} tells.")
-    elif main is not None and main != current:
+    elif main is not None and main != shown_main:
         print(f"Narrator check: the book's main narrator is {names.get(main, main)}, not "
-              f"{names.get(current, 'the narration voice')}: most of its narration is {names.get(main, main)}'s.")
-    rows = span_rows(document, revised, record["spans"], main)
+              f"{names.get(shown_main, 'the narration voice')}: most of its narration is {names.get(main, main)}'s.")
+    rows = span_rows(shown_from, revised, record["spans"], main)
     print("Narrator check: who tells each part:")
     for row in rows:
         print(f"  {row['label']}: {row['reader']}" + (f" (“{row['quote']}”)" if row["quote"] else ""))
         for now, later, count in row["changes"]:
             print(f"    {count} passage(s): now {now} → {later}")
-    if upgradable_roles(document):
+    if upgradable_roles(shown_from):
         print("Narrator check: each character's narration now gets its own voice, linked to the character's "
               "recording and accent (its narration keeps its own continuity).")
+    moved = moved_count(shown_from, revised)
+    rendered = (directory / "render-work").is_dir()
     if moved:
-        print(f"Narrator check: {moved} narration passage(s) would be read in a different voice and rendered again.")
-    # Answers the model gave in this run are asked about; saved ones, and the read's own, were accepted.
-    if answered and changes and not interactive:
-        print("Narrator check: nothing was saved; rerun analyze in a terminal to apply these narrators.")
+        print(f"Narrator check: {moved} narration passage(s) would be read in a different voice"
+              + (" and rendered again." if rendered else "."))
+    if not asked:
+        return save(revised, record, f"Narrator check: saved; {moved} narration passage(s) now read by their teller.")
+    keep_saved = "the readers found before are applied" if differs(document, base) else "nothing changed"
+    if not interactive:
+        save_base()
+        print(f"Narrator check: this run's answers were not saved ({keep_saved}); rerun analyze in a terminal to "
+              "apply these narrators.")
         return False
     from .left_answers import leave, left
     key = _proposal_key(record, main)
-    if answered and changes and key in left(directory, LEFT_FILENAME):
+    if key in left(directory, LEFT_FILENAME):
         print("Narrator check: you left these narrators as they are before; the narration stays as it is "
               f"(delete {LEFT_FILENAME} beside the book to be asked again).")
-        return False
-    changed_main = (names.get(current), names.get(main)) if main != current else None
-    answer = _decide(document, revised, rows, notes, main=changed_main) if answered and changes else "a"
+        return save_base()
+    changed_main = (names.get(base_main), names.get(main)) if main != base_main else None
+    answer = _decide(base, revised, rows, notes, main=changed_main)
     if answer == "k":
         keep_one_narrator(directory)
         print("Narrator check: this book keeps one narrator; later checks leave its narration as it is "
@@ -705,11 +758,8 @@ def review_narrators(directory, config, client_factory, progress, *, instruction
         leave(directory, LEFT_FILENAME, key)
         print("Narrator check: the narration was left as it is; not asked again unless the proposal changes "
               f"(delete {LEFT_FILENAME} beside the book to be asked again).")
-        return False
-    revised["provenance"]["narrator_review"] = record
-    publish({directory: revised}, "narrators", receipt, progress=print, label="narrator check")
-    print(f"Narrator check: saved; {moved} narration passage(s) now read by their teller.")
-    return True
+        return save_base()
+    return save(revised, record, f"Narrator check: saved; {moved} narration passage(s) now read by their teller.")
 
 
 def _ignored_blocks(directory, document):

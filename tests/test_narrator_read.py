@@ -264,15 +264,15 @@ class LedgerTests(unittest.TestCase):
         self.assertEqual(evidence["b000002"], [{"block_id": "b000002", "quote": "also called Johnny"}])
 
     def test_a_teller_row_is_any_character_that_reads_the_narration_and_a_narrator_row_is_the_books_narrator(self):
-        # The narration rules' words: a third-person stretch that follows Jon from the inside is his to read.
-        blocks = {"b000001": "Jon watched the door.", "b000002": "Meanwhile the city slept."}
+        # The narration rules' words: Jon's own "I" is his to read; third person is the book's narrator's.
+        blocks = {"b000001": "I watched the door, Jon thought.", "b000002": "Meanwhile the city slept."}
         numbers = {1: "b000001", 2: "b000002"}
         ledger = apply_delta(new_ledger(), {"new": [["Jon", "", "m", "", 1]]}, blocks, numbers)
         jon = ledger["characters"][0]["id"]
-        ledger = apply_delta(ledger, {"nar": [["teller", jon, 1, "Jon watched"], ["narrator", "", 2, ""]]},
+        ledger = apply_delta(ledger, {"nar": [["teller", jon, 1, "I watched"], ["narrator", "", 2, ""]]},
                              blocks, numbers)
         self.assertEqual(ledger["narration"]["claims"], [
-            ["b000001", "first", jon, [{"block_id": "b000001", "quote": "Jon watched"}]],
+            ["b000001", "first", jon, [{"block_id": "b000001", "quote": "I watched"}]],
             ["b000002", "third", None, []]])
 
     def test_structural_problems_raise_for_repair_and_unknown_keys_are_ignored(self):
