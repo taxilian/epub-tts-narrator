@@ -1,4 +1,4 @@
-"""``analyze BOOK --instructions``: each section's narration is read by the character whose point of view it follows."""
+"""Each part of a book's narration is read by its teller, by the narration rules every read shares (``voice_rules``)."""
 
 from copy import deepcopy
 import contextlib
@@ -25,12 +25,13 @@ NOTES = "The point of view changes between scenes; each scene's narration follow
 
 
 def tellers(payload, lookup, *, unsure=()):
-    """Rows for a narration-stretches request: a paragraph naming Tom or Mara starts their stretch, "#" starts none."""
+    """Rows for a narration-stretches request: a paragraph naming Tom or Mara starts their stretch; "#" or one
+    starting "Meanwhile" is the book's narrator's."""
     rows, current = [], object()
     for line in payload["text"].splitlines():
         number, text = line.split("|", 1)
         name = next((name for name in ("Tom", "Mara") if name in text), None)
-        if text.strip() == "#":
+        if text.strip() == "#" or text.startswith("Meanwhile"):
             who = ["-"]
         elif name in unsure:
             who = ["?"]
@@ -61,9 +62,7 @@ class PointOfViewClient:
     def complete(self, system, payload):
         with self.lock:
             self.calls.append(deepcopy(payload))
-        if payload["mode"] == "narrator_notes":
-            return {"r": self.asks}
-        assert payload["mode"] == "narration_spans_pov", payload["mode"]
+        assert payload["mode"] == "narration_spans", payload["mode"]
         ids = {line.split("|")[1]: line.split("|")[0] for line in payload["cast"]}
         return tellers(payload, ids.get)
 
@@ -79,6 +78,17 @@ def two_scenes(document):
     for block_id, text in (("b3", "#"), ("b4", "Tom watched the door and wondered.")):
         segments.append({**deepcopy(segments[2]), "id": f"{block_id}:0:{len(text)}", "block_id": block_id,
                          "start": 0, "end": len(text), "text": text})
+
+
+def with_omniscient(document):
+    """``two_scenes`` and then a paragraph no character tells (b5), read by the book's narrator."""
+    two_scenes(document)
+    blocks, segments = document["source"]["blocks"], document["segments"]
+    text = "Meanwhile the city slept."
+    blocks.append({**deepcopy(blocks[1]), "id": "b5", "text": text})
+    document["source"]["chapters"][0]["block_ids"].append("b5")
+    segments.append({**deepcopy(segments[2]), "id": f"b5:0:{len(text)}", "block_id": "b5", "start": 0,
+                     "end": len(text), "text": text})
 
 
 class FirstPersonClient:
@@ -150,7 +160,7 @@ class NarratorReviewTests(AttributionCLIHarness):
         return {row["id"]: row["role_id"] for row in self.analysis()["segments"]}
 
     def test_each_scene_is_narrated_in_its_point_of_view_characters_voice(self):
-        self.make_book(risk=False, prepare=two_scenes)
+        self.make_book(risk=False, prepare=with_omniscient)
         changed, output = self.review(PointOfViewClient())
         self.assertTrue(changed, output)
         analysis = self.analysis()
@@ -173,8 +183,9 @@ class NarratorReviewTests(AttributionCLIHarness):
             cues = accent_cues(bundle, {})
         self.assertEqual(cues[roles[mara]["voice_id"]], "Scottish")
         readers = self.readers()
-        self.assertEqual(readers, {**readers, "b1:0:18": mara, "b2:0:10": mara, "b3:0:1": "narrator_main",
-                                   "b4:0:34": tom})
+        # The scene break tells nothing (Mara's stretch runs through it); the untold paragraph is the narrator's.
+        self.assertEqual(readers, {**readers, "b1:0:18": mara, "b2:0:10": mara, "b3:0:1": mara,
+                                   "b4:0:34": tom, "b5:0:25": "narrator_main"})
         self.assertNotIn(readers["b1:18:26"], {mara, tom})
         voices = {row["id"]: row["voice_id"] for row in analysis["segments"]}
         self.assertEqual((voices["b2:0:10"], voices["b4:0:34"]), (roles[mara]["voice_id"], roles[tom]["voice_id"]))
@@ -191,50 +202,39 @@ class NarratorReviewTests(AttributionCLIHarness):
         self.assertEqual(client.calls, [])
         self.assertEqual((self.book / "manifest.json").read_bytes(), manifest)
 
-    def test_without_notes_nothing_is_checked(self):
-        self.make_book(risk=False, prepare=two_scenes)
+    def test_without_notes_the_narration_is_read_by_the_same_rules(self):
+        # Point of view needs no notes: every book's narration is read by its teller.
+        self.make_book(risk=False, prepare=with_omniscient)
         client = PointOfViewClient()
-        self.assertFalse(self.review(client, instructions=None)[0])
-        self.assertEqual(client.calls, [])
-
-    def test_notes_about_the_cast_leave_the_books_narrator(self):
-        # Close third person whose point of view moves (Eddings) keeps its one storyteller.
-        self.make_book(risk=False, prepare=two_scenes)
-        manifest = (self.book / "manifest.json").read_bytes()
-        client = PointOfViewClient(asks="n")
-        changed, output = self.review(client, instructions="Velvet and Liselle are the same person.")
-        self.assertFalse(changed, output)
-        self.assertEqual(client.sections_checked(), [])
-        self.assertIn("stays with the book's narrator", output)
-        self.assertEqual((self.book / "manifest.json").read_bytes(), manifest)
-
-    def test_unclear_notes_ask_the_person_first(self):
-        self.make_book(risk=False, prepare=two_scenes)
-        manifest = (self.book / "manifest.json").read_bytes()
-        for interactive, answer in ((True, "k\n"), (False, "")):
-            client = PointOfViewClient(asks="?")
-            changed, output = self.review(client, interactive=interactive, answer=answer)
-            self.assertFalse(changed, output)
-            self.assertEqual(client.sections_checked(), [])
-            self.assertEqual("[P] read each section's narration" in output, interactive)
-        self.assertEqual((self.book / "manifest.json").read_bytes(), manifest)
-        client = PointOfViewClient(asks="?")
-        changed, output = self.review(client, answer="p\na\n")
+        changed, output = self.review(client, instructions=None)
         self.assertTrue(changed, output)
-        self.assertIn("[P] read each section's narration", output)
+        self.assertEqual({call["notes"] for call in client.sections_checked()}, {""})
+        cast = {row["name"]: row["id"] for row in self.analysis()["cast"]["characters"]}
+        self.assertEqual(self.readers()["b4:0:34"], f"narrator_{cast['Tom']}")
 
-    def test_later_notes_about_something_else_keep_the_saved_narrators(self):
-        # ECHO: its saved point-of-view notes stay in force when a later rerun's notes are about the cast.
+    def test_when_every_part_is_told_by_a_character_the_one_who_tells_most_is_the_main_narrator(self):
+        # Two point-of-view characters and no narration of the book's narrator: the main narration is a character's,
+        # on a voice of its own for that character, never the narrator voice it had.
         self.make_book(risk=False, prepare=two_scenes)
+        before = next(role["voice_id"] for role in self.analysis()["cast"]["roles"] if role["id"] == "narrator_main")
+        changed, output = self.review(PointOfViewClient(), instructions=None)
+        self.assertTrue(changed, output)
+        analysis = self.analysis()
+        cast = {row["name"]: row for row in analysis["cast"]["characters"]}
+        main = next(role for role in analysis["cast"]["roles"] if role["id"] == "narrator_main")
+        self.assertEqual(main["character_id"], cast["Mara"]["id"])
+        self.assertNotEqual(main["voice_id"], before)
+        self.assertEqual(linked_voices(analysis["cast"])[main["voice_id"]], cast["Mara"]["voice_id"])
+        self.assertEqual(self.readers()["b4:0:34"], f"narrator_{cast['Tom']['id']}")
+
+    def test_new_notes_are_leads_and_the_narration_is_read_again_with_them(self):
+        self.make_book(risk=False, prepare=with_omniscient)
         self.review(PointOfViewClient())
-        readers, manifest = self.readers(), (self.book / "manifest.json").read_bytes()
-        client = PointOfViewClient(asks="n")
-        changed, output = self.review(client, instructions="Tom and Mara are different people.")
-        self.assertFalse(changed, output)
-        self.assertEqual(client.sections_checked(), [])
-        self.assertIn("stays with its saved narrators", output)
-        self.assertEqual((self.readers(), (self.book / "manifest.json").read_bytes()), (readers, manifest))
-        self.assertEqual(self.analysis()["provenance"]["narrator_review"]["notes"], NOTES)
+        readers = self.readers()
+        client = PointOfViewClient()
+        self.review(client, instructions="Tom and Mara are different people.")
+        self.assertEqual({call["notes"] for call in client.sections_checked()}, {"Tom and Mara are different people."})
+        self.assertEqual(self.readers(), readers)
 
     def test_without_a_terminal_the_narrators_are_only_listed(self):
         self.make_book(risk=False, prepare=two_scenes)
@@ -251,47 +251,24 @@ class NarratorReviewTests(AttributionCLIHarness):
         self.assertFalse(changed)
         self.assertEqual((self.book / "manifest.json").read_bytes(), manifest)
 
-    def test_a_book_after_one_read_by_point_of_view_is_read_the_same_way_unless_a_person_keeps_one_narrator(self):
-        # The narration style is a series choice: no notes needed in the next book.
-        self.make_book(risk=False, prepare=two_scenes)
+    def test_a_book_a_person_keeps_to_one_narrator_keeps_it(self):
+        # An Eddings-style book a person wants read by one storyteller: [K] is remembered, nothing asked again.
+        self.make_book(risk=False, prepare=with_omniscient)
         manifest = (self.book / "manifest.json").read_bytes()
-        with patch.object(narrator_review, "book_style", return_value="point_of_view"), \
-                patch("epub_tts_narrator.analysis_directory.continuation_directories",
-                      return_value=[self.root / "earlier"]), \
-                patch("epub_tts_narrator.series_notes.book", return_value={"title": "The Earlier Book"}):
-            client = PointOfViewClient()
-            changed, output = self.review(client, instructions=None, answer="l\n")
-            self.assertFalse(changed)
-            self.assertIn("The Earlier Book, the book before this one, reads its narration by point-of-view", output)
-            self.assertTrue(client.calls, "the book's own parts are read")
-            self.assertEqual((self.book / "manifest.json").read_bytes(), manifest)
-            # Kept to one narrator: remembered, not asked again, and the next book follows this one.
-            self.assertTrue(narrator_review.kept_one_narrator(self.book))
-            client = PointOfViewClient()
-            self.assertFalse(self.review(client, instructions=None)[0])
-            self.assertEqual(client.calls, [])
-        self.assertEqual(narrator_review.book_style(self.book), "single")
-        (self.book / narrator_review.STYLE_FILENAME).unlink()
-        with patch.object(narrator_review, "book_style", return_value="point_of_view"), \
-                patch("epub_tts_narrator.analysis_directory.continuation_directories",
-                      return_value=[self.root / "earlier"]), \
-                patch("epub_tts_narrator.series_notes.book", return_value={"title": "The Earlier Book"}):
-            changed, output = self.review(PointOfViewClient(), instructions=None)
-        self.assertTrue(changed, output)
-        self.assertEqual(self.analysis()["provenance"]["narrator_review"]["kind"], "point_of_view")
-        self.assertEqual(narrator_review.book_style(self.book), "point_of_view")
-
-    def test_a_book_after_one_with_a_single_narrator_needs_notes_for_point_of_view(self):
-        self.make_book(risk=False, prepare=two_scenes)
-        with patch.object(narrator_review, "book_style", return_value="single"), \
-                patch("epub_tts_narrator.analysis_directory.continuation_directories",
-                      return_value=[self.root / "earlier"]):
-            client = PointOfViewClient()
-            self.assertFalse(self.review(client, instructions=None)[0])
+        changed, output = self.review(PointOfViewClient(), instructions=None, answer="k\n")
+        self.assertFalse(changed, output)
+        self.assertIn("[K] keep one narrator for this book", output)
+        self.assertTrue(narrator_review.kept_one_narrator(self.book))
+        self.assertEqual((self.book / "manifest.json").read_bytes(), manifest)
+        client = PointOfViewClient()
+        changed, output = self.review(client, instructions=None)
+        self.assertFalse(changed, output)
         self.assertEqual(client.calls, [])
+        self.assertIn("chose one narrator", output)
+        self.assertEqual((self.book / "manifest.json").read_bytes(), manifest)
 
     def test_in_the_run_shell_the_sections_and_readers_have_their_own_screen(self):
-        self.make_book(risk=False, prepare=two_scenes)
+        self.make_book(risk=False, prepare=with_omniscient)
         manifest = (self.book / "manifest.json").read_bytes()
         host = ScreenHost("l")
         with screen_host(host):
@@ -304,7 +281,7 @@ class NarratorReviewTests(AttributionCLIHarness):
         view = screen.view
         self.assertEqual(view["notes"], NOTES)
         self.assertEqual([(row["reader"], row["pov"]) for row in view["sections"]],
-                         [("Mara", True), ("main narrator", False), ("Tom", True)])
+                         [("Mara", True), ("Tom", True), ("main narrator", False)])
         self.assertEqual(view["moved"], sum(row["changed"] for row in view["sections"]))
         self.assertGreater(view["moved"], 0)
         self.assertTrue(all(row["quote"] for row in view["sections"] if row["pov"]))
@@ -339,7 +316,7 @@ class NarratorReviewTests(AttributionCLIHarness):
 
     def test_analyze_book_with_instructions_runs_the_check(self):
         self.make_book(risk=False, prepare=two_scenes)
-        skip_rerun_reviews(self)
+        skip_rerun_reviews(self, keep={"epub_tts_narrator.narrator_review.review_narrators"})
         config = {**deepcopy(DEFAULTS), "analysis": deepcopy(DEFAULTS["analysis"]),
                   "provider": {**deepcopy(DEFAULTS["provider"]), "model": "test-model",
                                "base_url": "https://example.invalid"}}
@@ -352,8 +329,8 @@ class NarratorReviewTests(AttributionCLIHarness):
             code = main(["analyze", str(self.book), "--instructions", NOTES])
         self.assertIn(code, (0, 2), errors.getvalue() + output.getvalue())
         self.assertEqual([(call["mode"], call["notes"]) for call in client.calls],
-                         [("narrator_notes", NOTES), ("narration_spans_pov", NOTES)])
-        self.assertIn("Narrator check: whose point of view", output.getvalue())
+                         [("narration_spans", NOTES)])
+        self.assertIn("Narrator check: who tells each part", output.getvalue())
 
     def test_a_first_person_books_main_narrator_is_whoever_tells_most_of_it_without_any_notes(self):
         self.make_book(risk=False, prepare=told_by_tom)
@@ -380,7 +357,7 @@ class NarratorReviewTests(AttributionCLIHarness):
         readers = self.readers()
         self.assertEqual((readers["b1:0:18"], readers["b2:0:10"], readers["b4:0:34"]), ("narrator_main",) * 2 + (tom,))
         saved = analysis["provenance"]["narrator_review"]
-        self.assertEqual((saved["kind"], saved["notes"]), ("first_person", ""))
+        self.assertEqual((saved["kind"], saved["notes"]), ("tellers", ""))
         # A later rerun reuses the answers and asks nothing.
         again = FirstPersonClient()
         self.assertFalse(self.review(again, instructions=None)[0])
@@ -415,11 +392,6 @@ class NarratorReviewTests(AttributionCLIHarness):
                          ("narrator_main", "narrator_main", tom["id"]))
         self.assertEqual({row["voice_id"] for row in analysis["segments"] if row.get("role_id") == "narrator_main"},
                          {main_role["voice_id"]})
-        # A book whose read found an "I" telling part of it is checked on every rerun, main narrator or not.
-        told = deepcopy(analysis)
-        told["provenance"]["narrator_read"] = {"ledger": {"narration": {
-            "mode": "third", "narrator": None, "claims": [["b1", "third", None, []], ["b4", "first", "2", []]]}}}
-        self.assertEqual((narrator_review.first_person(analysis), narrator_review.first_person(told)), (False, True))
         # A later rerun keeps it and asks nothing.
         again = AuthorNoteClient()
         self.assertFalse(self.review(again, instructions=None)[0])
@@ -576,7 +548,7 @@ class NarratorReviewTests(AttributionCLIHarness):
 
     def test_the_fresh_reads_main_narrator_is_the_one_whose_claims_cover_the_most_text(self):
         from epub_tts_narrator.narrator_ledger import main_narrator
-        blocks = [{"id": f"b{number}", "text": "x" * 100} for number in range(1, 11)]
+        blocks = [{"id": f"b{number}", "text": "x" * 100, "source": {"tag": "p"}} for number in range(1, 11)]
         # Wes from the start, Chris for the last two paragraphs (the model never says Wes is back).
         ledger = {"narration": {"mode": "first", "narrator": "10",
                                 "claims": [["b1", "first", "1"], ["b9", "first", "10"]]}}
@@ -584,8 +556,14 @@ class NarratorReviewTests(AttributionCLIHarness):
         # An author's "I" opening and closing a story no "I" tells is not the book's narrator.
         ledger["narration"]["claims"] = [["b1", "first", "1"], ["b2", "third", None], ["b10", "first", "1"]]
         self.assertIsNone(main_narrator(ledger, blocks))
-        # A first-person stretch whose "I" is unknown counts for no one.
+        # Any narration of the book's narrator (a closing omniscient stretch) makes the main narration nobody's.
         ledger["narration"]["claims"] = [["b1", "first", "1"], ["b3", "first", None], ["b9", "third", None]]
+        self.assertIsNone(main_narrator(ledger, blocks))
+        # A stretch whose reader is unknown counts for no one; a heading is no narration.
+        ledger["narration"]["claims"] = [["b1", "first", "1"], ["b3", "first", None]]
+        self.assertEqual(main_narrator(ledger, blocks), "1")
+        blocks[8]["source"]["tag"] = "h2"
+        ledger["narration"]["claims"] = [["b1", "first", "1"], ["b9", "third", None], ["b10", "first", "1"]]
         self.assertEqual(main_narrator(ledger, blocks), "1")
         ledger["narration"]["claims"] = []
         self.assertEqual(main_narrator(ledger, blocks), "10", "without claims the latest stays")

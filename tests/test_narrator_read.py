@@ -263,6 +263,18 @@ class LedgerTests(unittest.TestCase):
         self.assertEqual(owners, {"b000001": f"char_{mara}", "b000002": f"char_{jon}", "b000003": f"char_{mara}"})
         self.assertEqual(evidence["b000002"], [{"block_id": "b000002", "quote": "also called Johnny"}])
 
+    def test_a_teller_row_is_any_character_that_reads_the_narration_and_a_narrator_row_is_the_books_narrator(self):
+        # The narration rules' words: a third-person stretch that follows Jon from the inside is his to read.
+        blocks = {"b000001": "Jon watched the door.", "b000002": "Meanwhile the city slept."}
+        numbers = {1: "b000001", 2: "b000002"}
+        ledger = apply_delta(new_ledger(), {"new": [["Jon", "", "m", "", 1]]}, blocks, numbers)
+        jon = ledger["characters"][0]["id"]
+        ledger = apply_delta(ledger, {"nar": [["teller", jon, 1, "Jon watched"], ["narrator", "", 2, ""]]},
+                             blocks, numbers)
+        self.assertEqual(ledger["narration"]["claims"], [
+            ["b000001", "first", jon, [{"block_id": "b000001", "quote": "Jon watched"}]],
+            ["b000002", "third", None, []]])
+
     def test_structural_problems_raise_for_repair_and_unknown_keys_are_ignored(self):
         self.assertEqual(apply_delta(new_ledger(), {"characters": []}, self.blocks, self.numbers)["dropped"],
                          {"unknown_key": 1})
@@ -1814,11 +1826,13 @@ class NarratorCliTests(unittest.TestCase):
         output_text = stdout + stderr
         self.assertIn("The analysis is saved. Checking it now", output_text)
         # The fixture EPUB names no author, so finding it is the first check.
-        self.assertIn("Check 1 of 10: who wrote the book (its EPUB names no author)", output_text)
-        self.assertIn("Check 2 of 10: paragraphs whose speech and narration are divided wrongly", output_text)
-        self.assertIn("Check 9 of 10: unassigned lines of characters the book already knows", output_text)
-        self.assertIn("Check 10 of 10: every line's direction", output_text)
-        self.assertIn("Checks finished (10 of 10).", output_text)
+        self.assertIn("Check 1 of 11: who wrote the book (its EPUB names no author)", output_text)
+        self.assertIn("Check 2 of 11: paragraphs whose speech and narration are divided wrongly", output_text)
+        # Every book's narration is checked by the same rules, a third-person book's too.
+        self.assertIn("Check 6 of 11: who tells each part of the narration", output_text)
+        self.assertIn("Check 10 of 11: unassigned lines of characters the book already knows", output_text)
+        self.assertIn("Check 11 of 11: every line's direction", output_text)
+        self.assertIn("Checks finished (11 of 11).", output_text)
         self.assertNotIn("Check the whole book again", output_text, "a new book is not asked about a recheck")
         self.assertEqual((speakers.call_count, directions.call_count), (1, 1))
 

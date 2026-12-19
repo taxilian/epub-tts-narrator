@@ -2504,13 +2504,13 @@ def narrated_analyze(source, client, cache_dir, *, series_registry=None, policy=
             ledger, source["blocks"],
             lambda ledger_id: (lambda found: found if found in cast_ids else None)(
                 id_map.get(f"char_{ledger_id}", f"char_{ledger_id}")))
-        if any(teller is not None for teller in owners.values()):
-            from .narration_spans import spans_from_owners, text_hash
-            from .narrator_review import SPANS_FORMAT
-            provenance["narrator_review"] = {
-                "version": SPANS_FORMAT, "kind": "first_person", "notes": "",
-                "spans": spans_from_owners(source["blocks"], owners, evidence),
-                "checked": {block["id"]: text_hash(block["text"]) for block in source["blocks"]}}
+        # Saved whether or not a character tells any of it: the read applied the narration rules to every paragraph.
+        from .narration_spans import spans_from_owners, text_hash
+        from .narrator_review import KIND, SPANS_FORMAT
+        provenance["narrator_review"] = {
+            "version": SPANS_FORMAT, "kind": KIND, "notes": "",
+            "spans": spans_from_owners(source["blocks"], owners, evidence),
+            "checked": {block["id"]: text_hash(block["text"]) for block in source["blocks"]}}
         document = base_document(source, cast, segments, issues, provenance)
         if any("inline_proposals" in row for row in document["segments"]):
             from .attribution_performance import review_inline_performance

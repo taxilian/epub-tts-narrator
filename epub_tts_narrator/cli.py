@@ -581,12 +581,10 @@ def main(argv=None, *, in_shell=False):
             # Each check is announced in the log and the status lines ("Check 3 of 10: ...").
             from .author_review import needs_author, review_author
             from .chapter_titles import review_chapter_titles, unhelpful
-            from .narrator_review import first_person, inherits_point_of_view
             from .voice_pitch import undecided as pitch_undecided
             planned = [*(["author"] if needs_author(original) else []),
                        *(["chapter-titles"] if unhelpful(original) else []), "splits", "cast", "names", *(["character-splits"] if notes("character-splits") else []), "genders",
-                       *(["narrators"] if notes("narrators") or original["provenance"].get("narrator_review")
-                         or first_person(original) or inherits_point_of_view(directory, original) else []),
+                       "narrators",
                        "joint-lines", "groups", "attribution", "known-speakers",
                        *(["voice-changes"] if notes("voice-changes") else []),
                        *(["voice-pitch"] if notes("voice-changes") or pitch_undecided(original) else []), "directions"]
@@ -1180,9 +1178,9 @@ def main(argv=None, *, in_shell=False):
                             lambda: set_up_groups(args.output, config, provider_client, progress), "the groups' voices"):
                         from .analysis_directory import _completed_directory
                         document = _completed_directory(args.output)[0]
-                    # A first-person book's tellers, as the read found them, are applied the same way.
-                    from .narrator_review import first_person, review_narrators
-                    if first_person(document) and _when_free(
+                    # The narration's readers, as the read found them, are applied the same way.
+                    from .narrator_review import review_narrators
+                    if _when_free(
                             lambda: review_narrators(args.output, config, provider_client, progress), "the narrators"):
                         from .analysis_directory import _completed_directory
                         document = _completed_directory(args.output)[0]

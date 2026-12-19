@@ -125,26 +125,25 @@ def gender_view(row, description, current, wanted, why, fixed):
                      "recast it (cast BOOK); leaving it keeps the description as it is."}
 
 
-def narrator_view(document, revised, rows, notes, *, own_voices, first=False, main=None):
+def narrator_view(document, revised, rows, notes, *, own_voices, main=None):
     """The narrator check's question: who reads each stretch of narration, and what changes.
 
-    ``rows`` are ``narrator_review.span_rows``; ``main`` is ``(old name, new name)`` when a
-    first-person book's main narrator changes (new name None: no character tells most of it).
+    ``rows`` are ``narrator_review.span_rows``; ``main`` is ``(old name, new name)`` when the
+    book's main narrator changes (new name None: part of the narration is told by no character).
     """
     moved = sum(row["changed"] for row in rows)
     summary = (f"{moved} narration passage(s) would be read in a different voice and rendered again."
                if moved else "No narration passage changes voice.")
     if main is not None and main[1] is None:
-        summary = (f"The main narration is no longer {main[0]}'s: most of the book's narration is told by none of "
-                   f"its characters, so it gets a narrator voice of its own. " + summary)
+        summary = (f"The main narration is no longer {main[0]}'s: part of the book's narration is told by none "
+                   f"of its characters, so it gets a narrator voice of its own. " + summary)
     elif main is not None:
         summary = (f"The main narrator becomes {main[1]} (was {main[0] or 'the narration voice'}): most of the "
                    "book's narration is theirs. " + summary)
     if own_voices:
-        summary += (" Each point-of-view narrator gets its own voice, linked to the character's recording and "
+        summary += (" Each character's narration gets its own voice, linked to the character's recording and "
                     "accent.")
-    title = "Who tells each part of the book?" if first else "Read narration in the point-of-view character's voice?"
-    return {"title": title, "notes": " ".join(notes.split()), "sections": rows, "moved": moved, "summary": summary}
+    return {"title": "Who tells each part of the book?", "notes": " ".join(notes.split()), "sections": rows, "moved": moved, "summary": summary}
 
 
 def joint_view(document, row, speakers, quote):

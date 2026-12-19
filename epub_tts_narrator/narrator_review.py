@@ -1,40 +1,37 @@
-"""Who reads each part of a book's narration: its first-person tellers, or (when notes ask) its point-of-view characters.
+"""Who reads each part of a book's narration, by the rules every read of it shares (``voice_rules.NARRATION_RULES``).
 
 Narration is attributed like speech, stretch by stretch with evidence
 (``narration_spans``), and saved in ``provenance.narrator_review``
-(``{"version": "spans-1", "kind", "notes", "spans", "checked", "main_voices"}``).
+(``{"version": "spans-2", "kind": "tellers", "notes", "spans", "checked", "main_voices"}``).
 
-* A first-person book (``first_person``: its main narration belongs to a
-  character, or the read found an "I") is checked on every ``analyze BOOK``
-  and after a fresh read, notes or not: paragraphs whose text the saved
-  tellers do not cover are read in order (the fresh read's own tellers cover
-  a new book), the text's own signs of a wrong teller are read again, and the
-  character who tells the most becomes the main narrator
-  (``narrator_main.character_id``) on a voice of its own for that character
-  (``main_voice_id``; a voice ID's character never changes in the voice
-  store, ``main_voice_owner``). Other tellers' parts get their narration role
-  ``narrator_<character id>``, a voice linked to the character's recording.
-  When narration no character tells is longer (a third-person story between
-  an author's first-person notes), the main narration is nobody's: it leaves
-  its character for a designed narrator voice of its own
-  (``narrator_voice_id(document, MAIN)``, ``design_narrator_voice``), and the
-  voice it had goes to that character's own parts.
-* A third-person book keeps one narrator unless a person's notes
-  (``--instructions``) ask for point-of-view narration
-  (``rerun_review_prompts.NARRATOR_NOTES_CHECK``; "?" asks P/K): then the
-  same stretches name each part's point-of-view character.
-* The narration style is a series choice (``SERIES_NOTES.md`` §7): a book
-  whose previous book in its series reads narration by point of view does
-  the same, notes or not (``inherits_point_of_view``), its own read finding
-  each part's character. Answering L there keeps one narrator for this book
-  and is remembered (``narration-style.json``), so later books continuing it
-  keep one narrator too.
+Every book is checked on every ``analyze BOOK`` and after a fresh read, notes
+or not: paragraphs whose text the saved readers do not cover are read in order
+(the fresh read's own readers cover a new book; a book saved under the
+earlier rules, ``spans-1``, is read again once), the text's own signs of a
+wrong teller are read again, and each stretch is read by its teller: an "I",
+the character a third-person stretch follows from the inside, a "we" group,
+or the book's narrator. A person's notes are leads to check, never a switch.
 
-Headings and narration a person chose keep their reader. Answers from this
-run that change the narration are shown and asked about first (A/L; the run
-shell's ``rerun_review_tui.NarratorScreen``); without a terminal nothing is
-saved. Saved tellers, and the fresh read's, apply without asking. Publication
-goes through the ``narrators`` revision scope (backups, later books follow).
+When every narration paragraph is read by a character, the one who reads the
+most becomes the main narrator (``narrator_main.character_id``) on a voice of
+its own for that character (``main_voice_id``; a voice ID's character never
+changes in the voice store, ``main_voice_owner``). Other tellers' parts get
+their narration role ``narrator_<character id>``, a voice linked to the
+character's recording. When any narration is the book's narrator's (an
+omniscient interlude, a document with no known writer, a third-person story
+between an author's notes), the main narration is nobody's: it leaves its
+character for a designed narrator voice of its own
+(``narrator_voice_id(document, MAIN)``, ``design_narrator_voice``), and the
+voice it had goes to that character's own parts. Ignored chapters and
+headings do not count.
+
+Headings and narration a person chose keep their reader. A person who kept one
+narrator for a book (``[K]`` on the question, remembered in
+``narration-style.json``) keeps it. Answers from this run that change the narration are shown and asked
+about first (A/L; the run shell's ``rerun_review_tui.NarratorScreen``); without
+a terminal nothing is saved. Saved readers, and the fresh read's, apply
+without asking. Publication goes through the ``narrators`` revision scope
+(backups, later books follow).
 """
 
 from __future__ import annotations
@@ -99,42 +96,11 @@ def kept_one_narrator(directory):
     return True
 
 
-def keep_one_narrator(directory, instead_of):
+def keep_one_narrator(directory):
+    """Remember that a person keeps one narrator for this book: later narrator checks leave its narration alone."""
     from .analysis_revision import update_book_file
     update_book_file(directory, STYLE_FILENAME, lambda _: {"format": STYLE_FORMAT, "version": 1, "style": "single",
-                                                            "basis": "user", "instead_of": instead_of}, default=None)
-
-
-def book_style(directory):
-    """"point_of_view", "first_person" or "single": how the saved book at ``directory`` reads its narration."""
-    from .renderer.common import read_json, regular_file
-    if kept_one_narrator(directory):
-        return "single"
-    document = read_json(regular_file(Path(directory) / "analysis.json"))
-    kind = ((document.get("provenance") or {}).get("narrator_review") or {}).get("kind")
-    return kind if kind in {"point_of_view", "first_person"} else "single"
-
-
-def inherits_point_of_view(directory, document):
-    """The previous book's title when this third-person book takes its point-of-view narration, else None."""
-    from .analysis_directory import continuation_directories
-    saved = document["provenance"].get("narrator_review") or {}
-    if first_person(document) or saved.get("kind") == "point_of_view" or kept_one_narrator(directory):
-        return None
-    earlier = continuation_directories(directory)
-    if not earlier or book_style(earlier[0]) != "point_of_view":
-        return None
-    from .series_notes import book
-    return book(earlier[0])["title"]
-
-
-def first_person(document):
-    """True for a book with a character's "I" in its narration: its main narration is that character's, or the read found an "I" telling part of it (an author's note)."""
-    main = next((role for role in document["cast"]["roles"] if role["id"] == MAIN), None)
-    ledger = ((document["provenance"].get("narrator_read") or {}).get("ledger") or {}).get("narration") or {}
-    told = any(isinstance(claim, list) and len(claim) > 2 and claim[1] == "first" and claim[2] is not None
-               for claim in ledger.get("claims") or [])
-    return bool(main and main.get("character_id")) or ledger.get("mode") == "first" or told
+                                                            "basis": "user"}, default=None)
 
 
 def main_voice_owner(document):
@@ -234,8 +200,9 @@ def apply_readers(document, readers, main=None, narrator_voice=None):
         roles[MAIN]["description"] = "First-person narration by the narrating character."
     target = roles[MAIN].get("character_id")
     moved_main = None
-    if target is not None and owner is not None and owner != target:
-        # Its voice was made for another character: the narration gets its own voice, linked to the new one.
+    if target is not None and owner != target:
+        # Its voice was made for another character, or for no character (the book's narrator): the narration
+        # gets its own voice, linked to the new one.
         own = next(voice for voice in cast["voices"] if voice["id"] == characters[target]["voice_id"])
         moved_main = main_voice_id(document, target)
         cast["voices"].append(linked_record(own, moved_main))
@@ -460,45 +427,23 @@ def validate_narrator_revision(document, candidate):
     return added_voices
 
 
-def notes_ask_for_narrators(requests, notes):
-    """"y", "n" or "?": whether a person's notes ask for narration read by its point-of-view characters."""
-    from .rerun_review_prompts import NARRATOR_NOTES_CHECK, NARRATOR_NOTES_VERSION
-
-    def validate(response):
-        answer = response.get("r") if isinstance(response, dict) else None
-        if isinstance(answer, list) and len(answer) == 1:
-            answer = answer[0]
-        if answer not in {"y", "n", "?"}:
-            raise ValueError('response must be {"r":"y"|"n"|"?"}')
-        return answer
-    return requests.run(NARRATOR_NOTES_CHECK, {"mode": "narrator_notes", "v": NARRATOR_NOTES_VERSION,
-                                               "notes": notes}, validate)
-
-
-def _ask_wanted(notes):
-    """A person says whether unclear notes ask for point-of-view narrators; without an answer they do not."""
-    print("Narrator check: your notes do not say clearly whether the narration should be read by the character "
-          "whose point of view each section follows:\n  " + notes)
-    from .rerun_questions import ask_line
-    return ask_line("[P] read each section's narration in its point-of-view character's voice / "
-                    "[K] keep the book's narrator: ", "pk", default="k") == "p"
-
-
-def _decide(document, revised, rows, notes, *, first=False, main=None):
-    """"a" or "l": on the run shell's own screen when one is open, else on the line."""
+def _decide(document, revised, rows, notes, *, main=None):
+    """"a", "l" or "k" (keep one narrator for this book): on the run shell's own screen when one is open, else on the line."""
     from .rerun_questions import decide, narrator_view
-    return decide("NarratorScreen", narrator_view(document, revised, rows, notes, first=first,
+    return decide("NarratorScreen", narrator_view(document, revised, rows, notes,
                                                   own_voices=bool(upgradable_roles(document)), main=main),
-                  "[A] apply these narrators / [L] leave the narration as it is: ", "al")
+                  "[A] apply these narrators / [L] leave the narration as it is / "
+                  "[K] keep one narrator for this book: ", "alk")
 
 
-SPANS_FORMAT = "spans-1"
+SPANS_FORMAT = "spans-2"
+KIND = "tellers"
 
 
-def current_tellers(document, first):
-    """``{block_id: teller}`` as the narration is read now (the main narration is its character's in the first person)."""
+def current_tellers(document):
+    """``{block_id: teller}`` as the narration is read now (the main narration is its character's, if it has one)."""
     roles = {role["id"]: role for role in document["cast"]["roles"]}
-    main = roles.get(MAIN, {}).get("character_id") if first else None
+    main = roles.get(MAIN, {}).get("character_id")
     by_block = {}
     for segment in document["segments"]:
         if segment["kind"] == "narration" and segment["block_id"] not in by_block:
@@ -621,7 +566,7 @@ def repair_narration_voices(directory, progress=print):
 
 
 def review_narrators(directory, config, client_factory, progress, *, instructions=None, interactive=None):
-    """Read each section's narration in its point-of-view character's voice; True when the book changed."""
+    """Read each part of the narration in its teller's voice, by the narration rules; True when the book changed."""
     from .analysis_progress import analysis_cache_directory
     from .analysis_revision import publish, read_for_revision
     from .pipeline import CachedRequests
@@ -633,12 +578,10 @@ def review_narrators(directory, config, client_factory, progress, *, instruction
     # This run's instructions (at most 2000 characters) and the narration notes in effect (series_notes.MAX_TOPIC).
     if len(given) > 2000 + 1 + 4000:
         raise ValueError("The narration notes and --instructions are too long together; shorten them")
-    # A first-person book's "I" is a character, so its sections are always checked, notes or not.
-    first = first_person(document)
-    notes = given or saved.get("notes", "")
-    inherited = inherits_point_of_view(directory, document)
-    if not notes and not first and not inherited:
+    if kept_one_narrator(directory):
+        print("Narrator check: a person chose one narrator for this book, so its narration keeps it.")
         return False
+    notes = given or saved.get("notes", "")
     if not document["cast"]["characters"]:
         print("Narrator check: the book has no cast characters to narrate.")
         return False
@@ -659,61 +602,42 @@ def review_narrators(directory, config, client_factory, progress, *, instruction
                                       repair_attempts=settings["repair_attempts"],
                                       max_request_chars=settings["max_request_chars"], progress=progress)
         return requests
-    if inherited:
-        print(f"Narrator check: {inherited}, the book before this one, reads its narration by point-of-view "
-              "characters, so this book does too; answer L to keep one narrator here (that is remembered).")
-    elif given and given != saved.get("notes") and not first:
-        # New notes start the check only when they ask for point-of-view narrators.
-        verdict = notes_ask_for_narrators(model_requests(), given)
-        wanted_narrators = verdict == "y" or (verdict == "?" and interactive and _ask_wanted(given))
-        if not wanted_narrators:
-            notes = saved.get("notes", "")
-            print("Narrator check: your notes do not ask for narration read by point-of-view characters, so the "
-                  "narration stays with " + ("its saved narrators." if notes else "the book's narrator."))
-            if not notes:
-                return False
     from .narration_spans import (apply_found, clues, main_teller, owners_from_spans, read_runs, recheck,
                                   spans_from_owners, text_hash, unchecked_runs)
     from .narrator_read import HEADING_TAGS
-    kind = "first_person" if first else "point_of_view"
     blocks = document["source"]["blocks"]
     headings = {block["id"] for block in blocks if block["source"].get("tag") in HEADING_TAGS}
     names = {row["id"]: row["name"] for row in document["cast"]["characters"]}
     current = next((role.get("character_id") for role in document["cast"]["roles"] if role["id"] == MAIN), None)
-    usable = (saved.get("version") == SPANS_FORMAT and saved.get("kind") == kind
+    usable = (saved.get("version") == SPANS_FORMAT and saved.get("kind") == KIND
               and saved.get("notes", "") == notes and isinstance(saved.get("spans"), list))
     if usable:
-        owners = owners_from_spans(blocks, saved["spans"], default=current if first else None)
+        owners = owners_from_spans(blocks, saved["spans"])
         evidence = {span["start"]: span.get("evidence", []) for span in saved["spans"]}
         basis = {span["start"]: span.get("basis", "analysis") for span in saved["spans"]}
         checked = saved.get("checked") or {}
     else:
-        owners, evidence, basis, checked = current_tellers(document, first), {}, {}, {}
+        owners, evidence, basis, checked = current_tellers(document), {}, {}, {}
     before = dict(owners)
     runs = unchecked_runs(blocks, checked)
     settings = config["analysis"]
     if runs:
         size = sum(len(block["text"]) for first_index, last in runs for block in blocks[first_index:last])
-        print("Narrator check: reading " + ('who the "I" is' if first else "whose point of view the narration follows")
-              + f" in {sum(last - start for start, last in runs)} paragraph(s) ({size:,} characters).", file=sys.stderr)
-        found = read_runs(document, model_requests(), runs, notes=notes, pov=not first,
-                          workers=min(5, settings["attribution_workers"]))
+        print(f"Narrator check: reading who tells the narration in {sum(last - start for start, last in runs)} "
+              f"paragraph(s) ({size:,} characters).", file=sys.stderr)
+        found = read_runs(document, model_requests(), runs, notes=notes, workers=min(5, settings["attribution_workers"]))
         owners, evidence, basis = apply_found(blocks, owners, found, evidence, runs, basis)
-    signs = clues(document, owners, first_person=first)
+    signs = clues(document, owners)
     if signs:
         print(f"Narrator check: {len(signs)} sign(s) in the text that a part's narrator may be wrong; reading those "
               "parts again.", file=sys.stderr)
         for index, _, reason in signs:
             print(f"  {_where(blocks[index], document)}: {reason}")
-        owners, evidence, basis, _ = recheck(document, model_requests(), owners, evidence, basis, signs,
-                                             notes=notes, pov=not first)
+        owners, evidence, basis, _ = recheck(document, model_requests(), owners, evidence, basis, signs, notes=notes)
     answered = owners != before
-    main = main_teller(blocks, owners, headings) if first else None
-    told = any(owners.get(block["id"]) is not None for block in blocks if block["id"] not in headings)
-    # A character tells part of it, but narration no character tells is longer: the main narration is nobody's.
-    untold = first and main is None and current is not None and told
-    if first and main is None and not untold:
-        main = current
+    main = main_teller(blocks, owners, headings | _ignored_blocks(directory, document))
+    # Some narration is the book's narrator's: the main narration (headings, credits) is a voice no character has.
+    untold = main is None and current is not None
     narrator_voice = None
     if untold:
         made = narrator_voice_id(document, MAIN)
@@ -724,7 +648,7 @@ def review_narrators(directory, config, client_factory, progress, *, instruction
             narrator_voice = design_narrator_voice(document, design_requests, client, progress)
     readers = {block["id"]: (None if owners.get(block["id"]) == main else owners.get(block["id"])) for block in blocks}
     revised = apply_readers(document, readers, main=main, narrator_voice=narrator_voice)
-    record = {"version": SPANS_FORMAT, "kind": kind, "notes": notes,
+    record = {"version": SPANS_FORMAT, "kind": KIND, "notes": notes,
               "spans": spans_from_owners(blocks, owners, evidence, basis),
               "checked": {block["id"]: text_hash(block["text"]) for block in blocks}}
     main_voices = ((revised["provenance"].get("narrator_review") or {}).get("main_voices")
@@ -737,20 +661,20 @@ def review_narrators(directory, config, client_factory, progress, *, instruction
         print("Narrator check: every part's narration already has its narrator.")
         return False
     if untold:
-        print(f"Narrator check: most of the book's narration is told by none of its characters, so the main "
+        print(f"Narrator check: part of the book's narration is told by none of its characters, so the main "
               f"narration is no longer {names.get(current, current)}'s; it gets a narrator voice of its own, and "
               f"{names.get(current, current)} reads only the parts {names.get(current, current)} tells.")
-    elif first and main != current:
+    elif main is not None and main != current:
         print(f"Narrator check: the book's main narrator is {names.get(main, main)}, not "
               f"{names.get(current, 'the narration voice')}: most of its narration is {names.get(main, main)}'s.")
     rows = span_rows(document, revised, record["spans"], main)
-    print("Narrator check: " + ('who the "I" of each part is:' if first else "whose point of view each part follows:"))
+    print("Narrator check: who tells each part:")
     for row in rows:
         print(f"  {row['label']}: {row['reader']}" + (f" (“{row['quote']}”)" if row["quote"] else ""))
         for now, later, count in row["changes"]:
             print(f"    {count} passage(s): now {now} → {later}")
     if upgradable_roles(document):
-        print("Narrator check: each point-of-view narrator now gets its own voice, linked to the character's "
+        print("Narrator check: each character's narration now gets its own voice, linked to the character's "
               "recording and accent (its narration keeps its own continuity).")
     if moved:
         print(f"Narrator check: {moved} narration passage(s) would be read in a different voice and rendered again.")
@@ -758,16 +682,28 @@ def review_narrators(directory, config, client_factory, progress, *, instruction
     if answered and changes and not interactive:
         print("Narrator check: nothing was saved; rerun analyze in a terminal to apply these narrators.")
         return False
-    if answered and changes and _decide(document, revised, rows, notes, first=first,
-                                        main=(names.get(current), names.get(main)) if first and main != current else None) != "a":
+    changed_main = (names.get(current), names.get(main)) if main != current else None
+    answer = _decide(document, revised, rows, notes, main=changed_main) if answered and changes else "a"
+    if answer == "k":
+        keep_one_narrator(directory)
+        print("Narrator check: this book keeps one narrator; later checks leave its narration as it is "
+              f"(delete {STYLE_FILENAME} beside it to have its tellers read it).")
+        return False
+    if answer != "a":
         print("Narrator check: the narration was left as it is.")
-        if inherited:
-            keep_one_narrator(directory, inherited)
-            print(f"Narrator check: this book keeps one narrator instead of following {inherited}; later books "
-                  "continuing it do too.")
         return False
     revised["provenance"]["narrator_review"] = record
     publish({directory: revised}, "narrators", receipt, progress=print, label="narrator check")
-    print(f"Narrator check: saved; {moved} narration passage(s) now read by their "
-          + ("narrator." if first else "point-of-view character."))
+    print(f"Narrator check: saved; {moved} narration passage(s) now read by their teller.")
     return True
+
+
+def _ignored_blocks(directory, document):
+    """The block IDs of chapters this book ignores (never rendered, so never a reason for a narrator voice)."""
+    from .chapter_ignores import ignored_indices
+    from .chapter_partitions import script_partitions
+    ignored = ignored_indices(directory, document)
+    if not ignored:
+        return set()
+    return {block_id for index, part in enumerate(script_partitions(document)) if index in ignored
+            for block_id in part["block_ids"]}

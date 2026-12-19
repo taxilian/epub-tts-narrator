@@ -172,12 +172,14 @@ class GenderScreen(QuestionScreen):
 
 
 class NarratorScreen(QuestionScreen):
-    """Who reads each part of the narration: apply these narrators, or leave the narration as it is."""
+    """Who reads each part of the narration: apply these narrators, leave the narration as it is for now, or keep
+    one narrator for this book (remembered)."""
 
     DEFAULT_CSS = QUESTION_CSS + """
     NarratorScreen .narrator-sections { border: round $primary-background; padding: 0 1; height: auto; }
     """
-    CHOICES = (("a", "Apply these narrators", "primary"), ("l", "Leave the narration as it is", "default"))
+    CHOICES = (("a", "Apply these narrators", "primary"), ("l", "Leave the narration as it is", "default"),
+               ("k", "Keep one narrator for this book", "default"))
     ESCAPE = "Escape leaves the narration as it is"
 
     def body(self):

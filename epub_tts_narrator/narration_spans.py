@@ -1,21 +1,21 @@
 """Who narrates each stretch of a book: narration attributed like speech, paragraph by paragraph, with evidence.
 
-A book's narration is told by someone. In the first person that is a character
-(its "I"), often more than one: a hero with one chapter told by the villain's
-son, alternating tellers, a report or a system message between them. A
-third-person book may follow different characters' points of view, which a
-person asks to hear in their voices (``narrator_review``). Either way the fact
-belongs to stretches of text, not to the whole book or to a section's opening.
+A book's narration is told by someone, by the rules every read of it shares
+(``voice_rules.NARRATION_RULES``): an "I", often more than one (a hero with one
+chapter told by the villain's son, alternating tellers), the character a
+third-person stretch follows from the inside, a "we", or the book's narrator
+for narration told from outside, a document with no known writer or the book's
+framing. The fact belongs to stretches of text, not to the whole book or to a
+section's opening.
 
-* ``owners``: one teller per paragraph (a character ID, or None for no
-  first-person teller / the book's main narrator), saved compactly as
+* ``owners``: one reader per paragraph (a character ID, or None for the
+  book's narrator), saved compactly as
   ``spans`` (``{"start", "narrator", "evidence", "basis"}``) with the hash of
   every paragraph they cover (``checked``), so a later rerun reads only
   changed text.
 * ``read_runs``: the model reads runs of paragraphs in order, in windows of
   about 40,000 characters with the text just before each window for context
-  (``rerun_review_prompts.NARRATION_SPANS``, or ``NARRATION_SPANS_POV`` for
-  point-of-view narration), and names where each teller starts, with an exact
+  (``rerun_review_prompts.NARRATION_SPANS``) and names where each teller starts, with an exact
   quote that shows who it is. "?" keeps the teller from before; windows are
   read in parallel and joined in book order.
 * ``clues``: structural signs in the text that a saved teller is wrong, with
@@ -161,15 +161,15 @@ def cast_lines(document):
     return lines, ids
 
 
-def read_window(document, requests, blocks, window, numbers, *, notes="", pov=False, clue=None, cast=None):
+def read_window(document, requests, blocks, window, numbers, *, notes="", clue=None, cast=None):
     """``[(block index, teller or UNSURE, evidence)]``: where each teller starts in one window."""
     from .narrator_read import _render_blocks, _unwrap
     from .quote_evidence import verify_quote
-    from .rerun_review_prompts import NARRATION_SPANS, NARRATION_SPANS_POV, NARRATION_SPANS_VERSION
+    from .rerun_review_prompts import NARRATION_SPANS, NARRATION_SPANS_VERSION
     lines, ids = cast if cast is not None else cast_lines(document)
     first, last = window
     shown = blocks[first:last]
-    payload = {"mode": "narration_spans_pov" if pov else "narration_spans", "v": NARRATION_SPANS_VERSION,
+    payload = {"mode": "narration_spans", "v": NARRATION_SPANS_VERSION,
                "notes": notes, "cast": lines, "before": "\n".join(block["text"] for block in before_blocks(blocks, first)),
                "text": _render_blocks(shown, numbers)}
     if clue:
@@ -199,10 +199,10 @@ def read_window(document, requests, blocks, window, numbers, *, notes="", pov=Fa
                 raise ValueError(f"paragraph {row[0]}: the quote must be exact text from a paragraph of the text")
             result.append((by_number[row[0]], ids[who], [{"block_id": found["block_id"], "quote": found["quote"]}]))
         return result
-    return requests.run(NARRATION_SPANS_POV if pov else NARRATION_SPANS, payload, validate)
+    return requests.run(NARRATION_SPANS, payload, validate)
 
 
-def read_runs(document, requests, runs, *, notes="", pov=False, workers=1):
+def read_runs(document, requests, runs, *, notes="", workers=1):
     """``{block index: (teller or UNSURE, evidence)}`` for every window over ``runs`` (read in parallel)."""
     from .narrator_read import _numbers, _parallel
     blocks = document["source"]["blocks"]
@@ -211,7 +211,7 @@ def read_runs(document, requests, runs, *, notes="", pov=False, workers=1):
     jobs = [window for first, last in runs for window in windows(blocks, first, last)]
     found = {}
     for result in _parallel(lambda window: read_window(document, requests, blocks, window, numbers, notes=notes,
-                                                       pov=pov, cast=cast), jobs, workers):
+                                                       cast=cast), jobs, workers):
         for index, teller, evidence in result:
             found[index] = (teller, evidence)
     return found
@@ -224,7 +224,8 @@ def apply_found(blocks, owners, found, evidence, runs, basis):
         current = owners.get(blocks[first - 1]["id"]) if first else owners.get(blocks[first]["id"])
         for index in range(first, last):
             block_id = blocks[index]["id"]
-            if index in found:
+            # A paragraph with no words (a scene break) tells nothing: the teller carries through it.
+            if index in found and re.search(r"\w", blocks[index]["text"]):
                 teller, quotes = found[index]
                 if teller != UNSURE:
                     current = teller
@@ -236,7 +237,7 @@ def apply_found(blocks, owners, found, evidence, runs, basis):
 
 # Clues ----------------------------------------------------------------------------------
 
-def clues(document, owners, *, first_person=True):
+def clues(document, owners):
     """``[(block index, character ID the text points to or None, reason)]``: signs that a saved teller is wrong.
 
     At most one per chapter and teller; structural rules only, never a book's words.
@@ -264,7 +265,7 @@ def clues(document, owners, *, first_person=True):
             if pointed is not None and following is not None and owners.get(following["id"]) != pointed:
                 add(blocks.index(following), pointed, f"the paragraph “{text}” names {by_id[pointed]['name']}")
             continue
-        if not first_person or teller is None or teller not in patterns:
+        if teller is None or teller not in patterns:
             continue
         # The "I" addressed by another character's name: “Come on, Chris,” my father said to me.
         for match in _SPEECH.finditer(block["text"]):
@@ -285,7 +286,7 @@ def clues(document, owners, *, first_person=True):
     return found
 
 
-def recheck(document, requests, owners, evidence, basis, found_clues, *, notes="", pov=False):
+def recheck(document, requests, owners, evidence, basis, found_clues, *, notes=""):
     """Read each clue's chapter again from its start, following a changed teller until it matches the saved one."""
     from .narrator_read import _numbers
     blocks = document["source"]["blocks"]
@@ -302,8 +303,7 @@ def recheck(document, requests, owners, evidence, basis, found_clues, *, notes="
         hint = reason + (f"; it may be told by {by_id[pointed]['name']}" if pointed in by_id else "")
         for _ in range(RECHECK_WINDOWS):
             window = windows(blocks, start, len(blocks))[0]
-            result = read_window(document, requests, blocks, window, numbers, notes=notes, pov=pov,
-                                 clue=hint, cast=cast)
+            result = read_window(document, requests, blocks, window, numbers, notes=notes, clue=hint, cast=cast)
             found = {position: (teller, quotes) for position, teller, quotes in result}
             owners, evidence, basis = apply_found(blocks, owners, found, evidence, [window], basis)
             end = window[1]
@@ -315,18 +315,21 @@ def recheck(document, requests, owners, evidence, basis, found_clues, *, notes="
     return owners, evidence, basis, changed
 
 
-def main_teller(blocks, owners, heading_ids=()):
-    """The character whose narration is longest, else None.
+def main_teller(blocks, owners, skip=()):
+    """The character who reads the book's main narration, else None (the book's narrator).
 
-    Narration no character tells counts too: a third-person story between an
-    author's first-person notes is longer than the notes, so its narration is
-    nobody's (None), not the author's.
+    A character's only when every narration paragraph (other than ``skip``:
+    headings, ignored chapters) is read by a character; then the one who reads
+    the most. Narration the book's narrator reads (an omniscient interlude, a
+    document with no known writer, a third-person story between an author's
+    notes) needs a voice that belongs to no character, and the main narration
+    (headings, credits) is that voice.
     """
     told = {}
     for block in blocks:
-        if block["id"] not in heading_ids:
+        if block["id"] not in skip and re.search(r"\w", block["text"]):
             teller = owners.get(block["id"])
             told[teller] = told.get(teller, 0) + len(block["text"])
-    untold = told.pop(None, 0)
-    best = max(told, key=told.get) if told else None
-    return best if best is not None and told[best] >= untold else None
+    if not told or None in told:
+        return None
+    return max(told, key=told.get)

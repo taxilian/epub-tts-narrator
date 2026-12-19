@@ -218,14 +218,16 @@ def route_mlx_takes_to_fake_generate(testcase):
         testcase.addCleanup(patcher.stop)
 
 
-def skip_rerun_reviews(testcase):
-    """Rerunning ``analyze BOOK`` here skips its reviews of a saved book (author, chapter titles, cast, genders, groups and their setup, speakers and splits, known speakers, voice changes and their pitch, directions).
+def skip_rerun_reviews(testcase, keep=()):
+    """Rerunning ``analyze BOOK`` here skips its reviews of a saved book (author, chapter titles, cast, genders, narrators, groups and their setup, speakers and splits, known speakers, voice changes and their pitch, directions).
 
     For tests of other rerun behaviour whose fake models do not answer those
-    reviews; ``test_cast_review``, ``test_gender_review``, ``test_attribution_recheck`` and ``test_direction_review`` test them.
+    reviews; ``test_cast_review``, ``test_gender_review``, ``test_narrator_review``, ``test_attribution_recheck``
+    and ``test_direction_review`` test them. ``keep``: targets to leave running.
     """
     from unittest.mock import patch
-    for target in ("epub_tts_narrator.attribution_recheck.recheck_attributions",
+    for target in ("epub_tts_narrator.narrator_review.review_narrators",
+                   "epub_tts_narrator.attribution_recheck.recheck_attributions",
                    "epub_tts_narrator.cast_review.review_cast",
                    "epub_tts_narrator.group_proposals.review_groups",
                    "epub_tts_narrator.group_check.review_group_tags",
@@ -240,6 +242,8 @@ def skip_rerun_reviews(testcase):
                    "epub_tts_narrator.voice_pitch.review_voice_pitch",
                    "epub_tts_narrator.author_review.review_author",
                    "epub_tts_narrator.chapter_titles.review_chapter_titles"):
+        if target in keep:
+            continue
         patcher = patch(target, return_value=False)
         patcher.start()
         testcase.addCleanup(patcher.stop)

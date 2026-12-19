@@ -1,6 +1,7 @@
 """Instructions for reviewing a saved book when ``analyze BOOK`` is rerun (``cast_review``, ``direction_review``)."""
 
 from .narrator_prompts import _DATA, _DELIVERY
+from .voice_rules import NARRATION_RULES
 
 CAST_REVIEW_VERSION = "1"
 
@@ -51,41 +52,22 @@ GENDER_CHECK = f"""You check the gender of characters in an audiobook cast again
 Each item gives an entry (name|aliases|the gender its voice was given) and numbered paragraphs (N|text) that mention it.
 {{"r":[[item_id,gender,N,quote]]}} for every item: gender "Male", "Female" or "Androgynous" as the text shows it for this character (pronouns that refer to them, words like woman or man, titles), with a short exact quote from paragraph N that shows it; or [item_id,"?"] when these paragraphs do not show it. Only the text counts; the given gender may be wrong."""
 
-NARRATOR_NOTES_VERSION = "1"
-
-# Asked once per new set of notes: most notes are about the cast, and a book with one narrator keeps it.
-NARRATOR_NOTES_CHECK = f"""You read a listener's notes about an audiobook and decide whether they ask for its narration to be read by its point-of-view characters.
-{_DATA}
-
-"notes": the listener's notes.
-Return {{"r":"y"}} when the notes ask for the narration (the text outside dialogue) to be read in the voice of the character whose point of view it follows, or say which characters' points of view the narration follows in which chapters, sections or scenes; {{"r":"n"}} when the notes are about something else (who is who in the cast, which entries are one person, who says a line, names, genders, accents, pronunciations, directions) or say the narration keeps one narrator; {{"r":"?"}} when you cannot tell."""
-
-NARRATION_SPANS_VERSION = "1"
+NARRATION_SPANS_VERSION = "2"
 
 _SPANS_INPUT = """"notes": a listener's notes about the book, if any: fallible leads to check against the text; the text wins.
 "cast": one line per entry: id|name|aliases|description.
 "before": the text just before "text", for context only.
 "text": numbered paragraphs (N|text) in book order.
-"clue", when present: a sign in the text that the teller saved for this part may be wrong; check it against the text, which decides."""
+"clue", when present: a sign in the text that the reader saved for this part may be wrong; check it against the text, which decides."""
 
-_SPANS_RULES = """Rows are in paragraph order: one for the first paragraph of "text", then one for each paragraph where the teller changes (only there). A row with "?" means the teller goes on from before (or cannot be told), so a window that continues the stretch before it starts with [first N,"?"].
-A teller changes where the text shows it: a label naming who tells what follows ("Chris's Perspective", "POV: Chris"), a chapter or scene opening, the end of a report, log or letter. Being named or speaking is not enough. Narration that names an entry as someone else ("I hated Wes Malcolm", "we dragged Wes's body") is not told by that entry; a quote that would fit several entries ("my father", "I woke up") does not show who tells it."""
-
-# Who tells each stretch of a first-person book (narration_spans): its "I", paragraph by paragraph.
-NARRATION_SPANS = f"""You mark who tells each stretch of an audiobook's narration (the text outside dialogue), so each stretch is read in its teller's voice. The book is told in the first person: the teller is the "I".
+# Who reads each stretch of a book's narration (narration_spans), by the rules every read of it shares.
+NARRATION_SPANS = f"""You mark who reads each stretch of an audiobook's narration, by these rules:
+{NARRATION_RULES}
 {_DATA}
 
 {_SPANS_INPUT}
-Return {{"r":[[N,who,M,quote]]}}. who is the cast id of the "I" telling the narration from paragraph N on, and quote a short exact quote from paragraph M (any paragraph of that stretch in "text") that shows who the "I" is: the "I" named or addressed by name ("“Come on, Chris,” my father said to me"), a label naming them, or relationships, history or situation that fit only that entry; [N,"-"] when from paragraph N there is no first-person teller (a report, log, letter, system message, title or a third-person passage); [N,"?"] as below.
-{_SPANS_RULES}"""
-
-# The point-of-view character of each stretch of third-person narration, when a person's notes ask for it.
-NARRATION_SPANS_POV = f"""You mark whose point of view each stretch of an audiobook's narration (the text outside dialogue) follows, so each stretch can be read in that character's voice.
-{_DATA}
-
-{_SPANS_INPUT}
-Return {{"r":[[N,who,M,quote]]}}. who is the cast id of the character whose point of view the narration follows from paragraph N on (whose thoughts, perceptions and feelings it reports from the inside), and quote a short exact quote from paragraph M (any paragraph of that stretch in "text") that shows it; [N,"-"] when from paragraph N the narration follows no single cast member (a title page, a poem, an epigraph, a document, an omniscient or shifting narration) or the notes say the book's main narrator reads it; [N,"?"] as below.
-{_SPANS_RULES}"""
+Return {{"r":[[N,who,M,quote]]}}. who is the cast id of the entry that reads the narration from paragraph N on, and quote a short exact quote from paragraph M (any paragraph of that stretch in "text") that shows it; [N,"-"] when from paragraph N the book's narrator reads it; [N,"?"] when the reader goes on from before or cannot be told.
+Rows are in paragraph order: one for the first paragraph of "text", then one for each paragraph where the reader changes (only there). A window that continues the stretch before it starts with [first N,"?"]."""
 
 GROUP_REVIEW_VERSION = "3"
 

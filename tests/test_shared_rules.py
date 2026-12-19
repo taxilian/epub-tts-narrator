@@ -262,5 +262,26 @@ class LineQuestionTests(unittest.TestCase):
             self.assertEqual(decide("GenderScreen", {}, "? ", "fl"), "l", "an answer it does not take is left for later")
 
 
+class NarrationRulesTests(unittest.TestCase):
+    """One rule text for who reads the narration, in the fresh read and in the rerun's narrator check."""
+
+    def test_the_fresh_read_and_the_narrator_check_carry_the_same_narration_rules(self):
+        from epub_tts_narrator.narrator_prompts import PREP
+        from epub_tts_narrator.rerun_review_prompts import NARRATION_SPANS
+        from epub_tts_narrator.voice_rules import NARRATION_RULES
+        self.assertIn(NARRATION_RULES, PREP)
+        self.assertIn(NARRATION_RULES, NARRATION_SPANS)
+
+    def test_the_main_narration_is_a_characters_only_when_no_narration_is_the_books_narrators(self):
+        from epub_tts_narrator.narration_spans import main_teller
+        rows = [{"id": "b1", "text": "I walked in."}, {"id": "b2", "text": "* * *"}, {"id": "b3", "text": "I sat."},
+                {"id": "b4", "text": "Meanwhile the city slept."}]
+        owners = {"b1": "mara", "b2": None, "b3": "tom", "b4": "mara"}
+        self.assertEqual(main_teller(rows, owners), "mara", "a scene break tells nothing")
+        self.assertIsNone(main_teller(rows, {**owners, "b4": None}))
+        self.assertEqual(main_teller(rows, {**owners, "b4": None}, skip={"b4"}), "mara",
+                         "a heading or an ignored chapter does not count")
+
+
 if __name__ == "__main__":
     unittest.main()
