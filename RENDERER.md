@@ -1602,6 +1602,8 @@ Saving a sound changes nothing else:
 
 Every line of the voice then gets new takes, so saving a pitch change asks first.
 
+**A line's space from the text.** A line the analysis puts in a space (`voice_space`, from narration saying its voice echoes or rings out somewhere) is heard in that space instead of the voice's own, with the voice's effect kept, and before any equipment effect on the line. The plan keeps it on the chapter (`line_spaces`), not the line, so the line's chunk, take and paragraph grouping are untouched: adding, changing or removing one only puts its chapter together again from its takes, with its tail ringing on like any space.
+
 Pitch cannot be changed for:
 
 - a voice sharing another's recording (`D` gives it its own first);

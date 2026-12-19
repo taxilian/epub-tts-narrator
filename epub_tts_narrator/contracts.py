@@ -23,6 +23,8 @@ ATTRIBUTION_BASES = {"explicit", "context", "unresolved", "user"}
 # over an unchanged voice is an audio preset applied to accepted speech.
 VOICE_CHANGE_KINDS = ("age", "condition")
 VOICE_EFFECT_PRESETS = ("helmet", "radio", "vocoder", "pa", "phone", "underwater")
+# The space a line is heard in when the narration says its voice rings there (``speech_cues.line_space``).
+LINE_SPACES = ("small_room", "hall", "vast")
 # A changed voice's optional name and other names (``derived_from.name``/``aliases``).
 CHANGED_VOICE_NAME = 80
 CHANGED_VOICE_ALIASES = 20
@@ -319,6 +321,12 @@ class _Validator:
                 self.evidence(effect.get("evidence"), f"{path}.voice_effect.evidence", required=True)
                 if segment.get("kind") != "dialogue":
                     self.error(f"{path}.voice_effect", "applies only to dialogue segments")
+            if "voice_space" in segment:
+                space = self.object(segment["voice_space"], f"{path}.voice_space")
+                self.choice(space.get("space"), set(LINE_SPACES), f"{path}.voice_space.space")
+                self.evidence(space.get("evidence"), f"{path}.voice_space.evidence", required=True)
+                if segment.get("kind") != "dialogue":
+                    self.error(f"{path}.voice_space", "applies only to dialogue segments")
             delivery = self.object(segment.get("delivery"), f"{path}.delivery")
             self.string(delivery.get("direction"), f"{path}.delivery.direction", nonempty=False)
             self.evidence(delivery.get("evidence"), f"{path}.delivery.evidence")

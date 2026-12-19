@@ -16,11 +16,19 @@ The cue classes follow Drama 3's documented controls: point sounds
 (``[laughs]``, ``[sighs]`` ...), scoped ``<whisper>``/``<slow>``, and tone words
 for the line's direction (shouting, screaming, soft, hurried). The clause itself
 is also handed to the director model, so its direction agrees with the book.
+
+A space (``line_space``) is heard only where the narration says the speaker's
+own voice rings in a place: it echoes, reverberates or resounds there, or booms
+or rings out inside a named enclosed place ("her voice echoed down the
+corridor", "his shout rang out through the cathedral"). The place picks the
+space (``LINE_SPACES``: a small room, a hall, a vast space). A voice echoing in
+someone's mind or head, over a radio or phone, or across open ground, and a
+speaker who "echoed" another's words, give none.
 """
 
 import re
 
-from .contracts import SPOKEN_KINDS
+from .contracts import LINE_SPACES, SPOKEN_KINDS
 from .quote_spans import SPEECH_VERBS
 from .voice_gender import voice_gender
 
@@ -178,6 +186,49 @@ def _find(patterns, clause, speaker):
     return None
 
 
+# A voice ringing in a place: reverberating words take any place but the ones below; loud words need a named one.
+_REVERB_VERBS = r"re-?echo(?:es|ed|ing)?|echo(?:es|ed|ing)?|reverberat\w*|resound\w*"
+_LOUD_VERBS = r"boom(?:s|ed|ing)?|r(?:a|i|u)ng\s+out|rings\s+out|ringing\s+out|carri(?:ed|es)|thunder(?:s|ed|ing)"
+_PLACE = re.compile(rf"\b(?P<verb>{_REVERB_VERBS}|{_LOUD_VERBS})\s+(?:\w+\s+){{0,2}}?"
+                    r"(?P<place>(?:off|through|throughout|around|round|across|along|down|up|in|inside|within|from|"
+                    r"against|about|back\s+from|under|beneath|over|into)\b[^.!?;:]*)", re.IGNORECASE)
+_VAST = re.compile(r"\b(?:vast|enormous|immense|cavernous|endless|cathedral|basilica|cavern\w*|caves?|canyons?|"
+                   r"gorges?|chasms?|abyss|ravines?|vault(?:s|ed)?|domes?|crypts?|catacomb\w*|mines?|shafts?|pits?|"
+                   r"wells?|void|depths|hangars?|stadiums?|arenas?|valleys?|mountains?|cliffs?|amphitheat\w*)\b",
+                   re.IGNORECASE)
+_SMALL = re.compile(r"\b(?:closets?|cupboards?|cells?|bathrooms?|washrooms?|stalls?|elevators?|lifts?|cabins?|"
+                    r"cockpits?|boxe?s?|crates?|wardrobes?|pantr(?:y|ies)|cubicles?|booths?|"
+                    r"(?:tiny|small|little|cramped|narrow)\s+(?:room|space|chamber))\b", re.IGNORECASE)
+_HALL = re.compile(r"\b(?:halls?|hallways?|corridors?|passages?|passageways?|chambers?|churche?s?|chapels?|temples?|"
+                   r"tunnels?|stair\w*|rooms?|walls?|ceilings?|rafters|galler(?:y|ies)|ballrooms?|librar(?:y|ies)|"
+                   r"warehouses?|barns?|towers?|keeps?|dungeons?|naves?|atri(?:um|a)|lobb(?:y|ies)|auditori\w*|"
+                   r"theat(?:re|er)s?|gym\w*|stone|tiles?|marble|silence|emptiness|empty)\b", re.IGNORECASE)
+# Inside a person, over equipment, or out in the open: no room is heard.
+_NO_ROOM = re.compile(r"\b(?:minds?|heads?|memor(?:y|ies)|thoughts?|ears?|dreams?|hearts?|souls?|skulls?|brains?|"
+                      r"radios?|comms?|phones?|lines?|speakers?|intercoms?|earpieces?|headsets?|channels?|"
+                      r"yards?|fields?|streets?|roads?|meadows?|plains?|gardens?|courtyards?|decks?|squares?|"
+                      r"beach(?:es)?|seas?|sky|skies|forests?|woods|camps?|clearings?|lakes?|rivers?|parks?|"
+                      r"crowds?|years?|ages|history|centuries)\b", re.IGNORECASE)
+
+
+def line_space(clause, speaker):
+    """The space (``LINE_SPACES``) the clause says the speaker's own voice rings in, else None."""
+    for match in _PLACE.finditer(clause):
+        prefix, place = clause[:match.start()], match.group("place")
+        if _NEGATION.search(prefix) or _UNREALIZED.search(prefix) or not _produced(prefix, speaker):
+            continue
+        if _NO_ROOM.search(place):
+            continue
+        loud = re.fullmatch(_LOUD_VERBS, match.group("verb"), re.IGNORECASE) is not None
+        if _VAST.search(place):
+            return "vast"
+        if _SMALL.search(place):
+            return "small_room"
+        if _HALL.search(place) or not loud:
+            return "hall"
+    return None
+
+
 def _clauses(text, rows):
     """id(row) -> candidate clauses [(clause, side)] from the narration touching each spoken row."""
     spoken = [row for row in rows if row["kind"] in SPOKEN]
@@ -202,7 +253,8 @@ def _clauses(text, rows):
 
 
 def line_cues(rows, text, people):
-    """id(row) -> {"clause", "sound", "tone", "side"} for spoken rows whose own speaker the narration describes.
+    """id(row) -> {"clause", "sound", "tone", "side", "space", "space_clause"} for spoken rows whose own speaker
+    the narration describes (``space``: ``line_space``, with the clause that says so).
 
     ``rows`` are all of one block's segments in order, with offsets into ``text``;
     ``people`` comes from ``speakers(cast)``. ``side`` locates the clause that
@@ -229,9 +281,12 @@ def line_cues(rows, text, people):
             continue
         joined = " ".join(clause for clause, _ in kept)
         sound = _find(_SOUND, joined, speaker) if row["kind"] == "dialogue" else None
+        space = next(((found, clause) for clause, _ in kept
+                      if (found := line_space(clause, speaker))), (None, None)) if row["kind"] == "dialogue" else (None, None)
         tone = _find(_TONE, joined, speaker) if row["kind"] == "dialogue" else None
         side = next((side for clause, side in kept if _find(_SOUND, clause, speaker) == sound), "before") if sound else "before"
-        cues[id(row)] = {"clause": " / ".join(clause for clause, _ in kept), "sound": sound, "tone": tone, "side": side}
+        cues[id(row)] = {"clause": " / ".join(clause for clause, _ in kept), "sound": sound, "tone": tone, "side": side,
+                         "space": space[0], "space_clause": space[1]}
     return cues
 
 

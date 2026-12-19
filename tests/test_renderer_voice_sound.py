@@ -259,6 +259,13 @@ class VoiceSoundChapterTests(unittest.TestCase):
         hall = self.prepare(dict(chapter, voice_effects={"voice_1": {"space": "hall"}}))
         self.assertEqual(hall["frames"], dry["frames"])
         self.assertGreater(rms(samples(hall["wav_path"])[end:]), 0)
+        # A line the text puts in a hall sounds the same as a voice in one, and never touches the take.
+        line = self.prepare(dict(chapter, line_spaces={"b1:0:6": "hall"}))
+        self.assertEqual((line["cache_key"] != dry["cache_key"], line["frames"]), (True, dry["frames"]))
+        self.assertEqual(samples(line["wav_path"]), samples(hall["wav_path"]))
+        self.assertEqual(self.prepare(dict(chapter, line_spaces={"another:0:5": "hall"}))["cache_key"],
+                         dry["cache_key"], "a space on a line not in the chapter changes nothing")
+        self.assertEqual(pcm_hash(self.take), before)
 
 
 @unittest.skipUnless(FFMPEG and FFPROBE, "FFmpeg and ffprobe are required")
@@ -283,6 +290,7 @@ class VoiceSoundRenderTests(unittest.TestCase):
             ("At dawn the boat returned safely to shore.", "narration", "p"),
         ]))
         document["segments"][2].update(role_id="mara", voice_id="v1")
+        self.document = document
         export_bundle(document, self.root / "bundle")
         self.bundle = load_bundle(self.root / "bundle")
         self.config = deepcopy(DEFAULTS)
@@ -325,6 +333,34 @@ class VoiceSoundRenderTests(unittest.TestCase):
         self.assertEqual({key: restored.get(key) for key in before if key != "created_at"},
                          {key: value for key, value in before.items() if key != "created_at"},
                          "with the sound gone the chapter is the one it was")
+
+
+    def test_a_space_the_text_gives_a_line_recomposes_its_chapter_from_the_same_takes(self):
+        from epub_tts_narrator.cli import export_bundle
+        self.render()
+        speech, checks = len(self.engine.speech_calls), len(self.verifier.calls)
+        first, second = self.checkpoint(1).read_bytes(), self.checkpoint(2).read_bytes()
+        line = self.document["segments"][2]
+        spaced = deepcopy(self.document)
+        spaced["segments"][2]["voice_space"] = {"space": "vast", "evidence": [
+            {"block_id": line["block_id"], "quote": line["text"]}]}
+        export_bundle(spaced, self.root / "spaced-bundle")
+        before = self.bundle
+        self.bundle = load_bundle(self.root / "spaced-bundle")
+        from epub_tts_narrator.renderer.bundle import make_plan
+        plain, with_space = make_plan(before, self.config), make_plan(self.bundle, self.config)
+        self.assertEqual([chapter["chunks"] for chapter in with_space["chapters"]],
+                         [chapter["chunks"] for chapter in plain["chapters"]],
+                         "the line's chunk (and so its request and grouping) is unchanged")
+        self.assertEqual(with_space["chapters"][0]["line_spaces"], {line["id"]: "vast"})
+        self.assertNotIn("line_spaces", with_space["chapters"][1])
+
+        result = self.render()
+
+        self.assertEqual(result["status"], "complete")
+        self.assertEqual((len(self.engine.speech_calls), len(self.verifier.calls)), (speech, checks))
+        self.assertNotEqual(self.checkpoint(1).read_bytes(), first)
+        self.assertEqual(self.checkpoint(2).read_bytes(), second)
 
 
 @unittest.skipUnless(FFMPEG, "FFmpeg is required for fixture voice normalization")

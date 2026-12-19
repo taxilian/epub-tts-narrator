@@ -2082,7 +2082,7 @@ def build_segments(source, cast, spans, labels, extras, ledger, notes=(), stats=
     stats = stats if stats is not None else {}
     stats.update({"attached": 0, "dropped": 0, "delivery": 0, "delivery_cited": 0, "shifts": 0,
                   "narration_reads": 0, "italic_emphasis": 0, "cue_sounds": 0, "cue_scoped": 0, "cue_tones": 0,
-                  "simultaneous": 0, "simultaneous_unproven": 0, "variant_lines": 0, "effect_lines": 0,
+                  "simultaneous": 0, "simultaneous_unproven": 0, "variant_lines": 0, "effect_lines": 0, "space_lines": 0,
                   "voice_exceptions": 0})
     roles = {role["id"]: role for role in cast["roles"]}
     variant_roles, default_roles = variant_roles or {}, default_roles or {}
@@ -2235,6 +2235,13 @@ def build_segments(source, cast, spans, labels, extras, ledger, notes=(), stats=
             if piece.get("qid"):
                 by_qid[piece["qid"]] = row
         cues = line_cues(rows, text, people)
+        from .line_spaces import space_record
+        for row in rows:
+            # The narration says this line's voice rings in a place (line_spaces).
+            space = space_record(cues.get(id(row)), block["id"], text) if row["kind"] == "dialogue" else None
+            if space is not None:
+                row["voice_space"] = space
+                stats["space_lines"] += 1
         if block["id"] in notes_by_block or block.get("inline_spans") or cues:
             _attach_notes(rows, notes_by_block.get(block["id"], []), block, by_qid, stats, cues)
         segments.extend(rows)

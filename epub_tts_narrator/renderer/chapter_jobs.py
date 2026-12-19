@@ -42,7 +42,7 @@ _ACTIVE_STATES = ("queued", "generating", "assembling")
 _INFLIGHT_STATES = ("generating", "assembling")
 
 
-VOICE_EFFECTS_VERSION = 2
+VOICE_EFFECTS_VERSION = 3
 
 
 class ChapterJobs:
@@ -208,7 +208,7 @@ class ChapterJobs:
                 "voice_format": "flac", "chapter_format": "m4a",
                 "timing_precision": "paragraph_or_chunk",
                 # Chapters carrying ``voice_effects`` (voice_sound) are composed with them
-                # (2: their reverb tails run on past each line).
+                # (2: their reverb tails run on past each line; 3: and ``line_spaces``).
                 "voice_effects": VOICE_EFFECTS_VERSION}
 
     def open_session(self, session_id):

@@ -497,10 +497,12 @@ def prepare_chapter(chapter, clips, directory, *, book, render_settings, context
     for candidate in (directory, directory.parent):
         if candidate.is_symlink():
             raise ValueError("Chapter cache directories must not be symlinks")
-    from .voice_sound import clip_spans, spans_identity, validate_chapter_sounds
+    from .voice_sound import clip_spans, spans_identity, validate_chapter_sounds, validate_line_spaces
     sounds = validate_chapter_sounds(chapter.get("voice_effects"))
-    # A voice's own sound (``voice_sound``): where in each take it applies; word timings place a turn change.
-    sound_timings = take_pause_timings(acceptance, clips) if sounds else {}
+    line_spaces = validate_line_spaces(chapter.get("line_spaces"))
+    # A voice's own sound and a line's space (``voice_sound``): where in each take they apply; word
+    # timings place a turn change.
+    sound_timings = take_pause_timings(acceptance, clips) if sounds or line_spaces else {}
     sound_spans, unapplied = {}, {}
     clip_identity = []
     for clip_index, clip in enumerate(clips):
@@ -522,7 +524,7 @@ def prepare_chapter(chapter, clips, directory, *, book, render_settings, context
             # Only effected clips carry the recipe, so other chapters keep their identity.
             from .voice_effects import recipe
             item["voice_effect_recipe"] = recipe(preset)
-        spans, problem = clip_spans(clip, sounds, sound_timings)
+        spans, problem = clip_spans(clip, sounds, sound_timings, line_spaces)
         if spans:
             # Only clips with a voice sound carry it, so other clips (and chapters) keep their identity.
             sound_spans[clip_index] = spans

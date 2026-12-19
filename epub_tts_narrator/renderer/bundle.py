@@ -436,6 +436,11 @@ def make_plan(bundle, config):
         split_last = {}  # group voice -> the voice of its last split piece in this chapter
         from .ensemble_plan import resolve_chapter
         rows = kept_rows(item["rows"], ignored_lines)
+        # A line's space (``voice_space``, from the text) is added while the chapter is put together
+        # (voice_sound): it lives on the chapter, so the line's chunk, request and grouping never change.
+        line_spaces = {row["id"]: row["voice_space"]["space"] for row in rows if row.get("voice_space")}
+        rows = [{key: value for key, value in row.items() if key != "voice_space"} if "voice_space" in row else row
+                for row in rows]
         ensembles = resolve_chapter(rows, cast_voices, f"chapter-{number:04d}")
         for row in rows:
             spoken, _ = build_spoken(row)
@@ -502,6 +507,7 @@ def make_plan(bundle, config):
         chapters.append({"number": number, "id": f"chapter-{number:04d}", "title": item["entry"]["title"],
                          "script_path": item["entry"]["path"], "chunks": chunks,
                          **({"murmur_spans": murmur_spans} if murmur_spans else {}),
+                         **({"line_spaces": line_spaces} if line_spaces else {}),
                          **({"murmur_skipped": murmur_skipped} if murmur_skipped else {})})
     return {"format": "audiobook-render-plan", "version": 1,
             "bundle_hash": bundle["bundle_hash"], "source_fingerprint": bundle["manifest"]["source_fingerprint"],

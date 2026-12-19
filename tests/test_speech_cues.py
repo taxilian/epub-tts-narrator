@@ -192,5 +192,40 @@ class SpeechCueTests(unittest.TestCase):
         self.assertEqual((found["sound"], found["clause"]), (None, "Silk thought, laughing."))
 
 
+
+class LineSpaceTests(unittest.TestCase):
+    """A line is heard in a space only where the narration says its own speaker's voice rings there."""
+
+    def space(self, *pieces):
+        found = cues(*pieces)[0]
+        return found and found["space"]
+
+    def test_a_voice_ringing_in_a_place_gives_the_space_that_place_is(self):
+        self.assertEqual(self.space(('"Who goes there?"', "faldor"), (" His voice echoed down the corridor.", None)),
+                         "hall")
+        self.assertEqual(self.space(('"Come out!"', "pol"),
+                                    (" Polgara's voice rang out through the vast cavern.", None)), "vast")
+        self.assertEqual(self.space(('"Hello?"', "silk"), (" His words echoed off the cathedral's stone.", None)),
+                         "vast")
+        self.assertEqual(self.space(('"Let me out!"', "silk"), (" His shout echoed in the tiny cell.", None)),
+                         "small_room")
+        self.assertEqual(self.space(('"Enough,"', "pol"), (" she said, her voice echoing around them.", None)),
+                         "hall", "an echo with no place named is a room's echo")
+
+    def test_a_voice_echoing_in_a_mind_over_equipment_or_outdoors_or_repeated_words_gives_none(self):
+        self.assertIsNone(self.space(('"Run."', "pol"), (" Her voice echoed in his mind.", None)))
+        self.assertIsNone(self.space(('"Copy."', "silk"), (" His voice echoed over the radio.", None)))
+        self.assertIsNone(self.space(('"Here!"', "faldor"), (" His voice boomed across the yard.", None)))
+        self.assertIsNone(self.space(('"Tomorrow?"', "silk"), (" Silk echoed.", None)))
+        self.assertIsNone(self.space(('"Tomorrow?"', "silk"), (" Silk echoed her words.", None)))
+        self.assertIsNone(self.space(('"Here!"', "faldor"), (" His voice boomed through the night.", None)),
+                          "a loud voice needs an enclosed place to ring in")
+
+    def test_another_persons_voice_or_an_unrealized_echo_gives_none(self):
+        self.assertIsNone(self.space(('"Well?"', "silk"), (" Polgara's voice echoed down the corridor.", None)))
+        self.assertIsNone(self.space(('"Well?"', "silk"), (" His voice didn't echo in the hall.", None)))
+        self.assertIsNone(self.space(('"Well?"', "silk"), (" He heard a voice echo down the hall.", None)))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -234,6 +234,23 @@ def attach(plan, sounds):
     return dict(plan, chapters=chapters)
 
 
+def validate_line_spaces(value):
+    """A chapter's ``line_spaces`` (segment id -> a space the text gives that line, ``bundle.make_plan``)."""
+    if value is None:
+        return {}
+    if (not isinstance(value, dict) or any(not isinstance(key, str) or not key for key in value)
+            or any(space not in SPACES for space in value.values())):
+        raise ValueError("Invalid chapter line spaces")
+    return value
+
+
+def line_setting(sound, space):
+    """A voice's ``sound`` heard in a line's ``space``: the line's space takes the place of the voice's own."""
+    if not space:
+        return sound or {}
+    return normalized(dict(sound or {}, space=space))
+
+
 def validate_chapter_sounds(value):
     """A chapter's ``voice_effects`` as the composer receives it (also from a remote client)."""
     if value is None:
@@ -377,7 +394,7 @@ def _match_level(dry, wet, frames=None):
 CROSSFADE_MS = 10
 
 
-def clip_spans(clip, sounds, take_timings=None):
+def clip_spans(clip, sounds, take_timings=None, line_spaces=None):
     """``(spans, problem)``: the frames of ``clip``'s take each sound covers, or why none can be applied.
 
     ``spans`` is ``[(start, end, setting)]`` covering the take (``end=None`` is
@@ -385,19 +402,24 @@ def clip_spans(clip, sounds, take_timings=None):
     several voices speak together (a joint line, a crowd lane mix) is processed
     whole when they all share one sound, else left as recorded; a paragraph
     take is cut between turns whose sounds differ (``take_pauses.turn_cuts``).
+    ``line_spaces`` (segment id -> space) puts a line in the space the text
+    gives it, in place of its voice's own space (``line_setting``).
     """
     from .bundle import chunk_speakers
-    if not sounds or clip.get("wav_path") is None:
+    sounds, line_spaces = sounds or {}, line_spaces or {}
+    if not (sounds or line_spaces) or clip.get("wav_path") is None:
         return [], None
     turns = clip.get("paragraph_turns")
     if not turns:
-        found = {digest(sounds.get(speaker["voice_id"]) or {}): sounds.get(speaker["voice_id"]) or {}
-                 for speaker in chunk_speakers(clip)}
+        space = line_spaces.get(clip["segment"].get("id"))
+        found = {digest(setting): setting for setting in
+                 (line_setting(sounds.get(speaker["voice_id"]), space) for speaker in chunk_speakers(clip))}
         if len(found) > 1:
             return [], "its voices are heard together and have different effects"
         setting = next(iter(found.values()), {})
         return ([(0, None, setting)] if setting else []), None
-    settings = [sounds.get(turn["segment"].get("voice_id")) or {} for turn in turns]
+    settings = [line_setting(sounds.get(turn["segment"].get("voice_id")), line_spaces.get(turn["segment"].get("id")))
+                for turn in turns]
     if not any(settings):
         return [], None
     if all(setting == settings[0] for setting in settings):

@@ -811,6 +811,10 @@ def main(argv=None, *, in_shell=False):
                                                 recheck_cache=fresh("directions"),
                                                 notes=notes("directions")), "directions")
             done("directions")
+            # A line whose voice the text says rings in a place is heard in that space (line_spaces; no model).
+            from .line_spaces import review_line_spaces
+            _when_free(lambda: review_line_spaces(directory, progress), "the lines' spaces")
+            reread()
             stream_console.end_checks()
             left = [f"{why}: {', '.join(labels[key] for key in dict.fromkeys(keys))}"
                     for why, keys in (("skipped while a book was in use", skipped), ("not saved", unsaved)) if keys]
