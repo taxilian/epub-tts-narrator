@@ -211,11 +211,36 @@ _NO_ROOM = re.compile(r"\b(?:minds?|heads?|memor(?:y|ies)|thoughts?|ears?|dreams
                       r"crowds?|years?|ages|history|centuries)\b", re.IGNORECASE)
 
 
+# What rings must be the speaker's voice: "her voice echoed", "his words rang out", "Mara boomed", or "it"
+# after the speaker spoke ("Mara shouted, and it echoed"); footsteps, a door or a carried lantern never.
+_VOICE_NOUNS = re.compile(r"\b(?:voices?|words?|shouts?|cr(?:y|ies)|calls?|laugh\w*|screams?|yells?|roars?|"
+                          r"bellows?|questions?|repl(?:y|ies)|answers?|commands?|orders?|whispers?|songs?|singing|"
+                          r"greetings?|names?|howls?|sobs?|wails?|chuckles?|giggles?|cackles?|snarls?|growls?|"
+                          r"cheers?|curses?|threats?|pleas?|challenges?)\b", re.IGNORECASE)
+_POSSESSOR = re.compile(r"^(?:(?i:the\s+)?(?i:her|his|their|my|its)\b|[A-Z][\w'’-]*(?:'s|’s)?)\s*")
+_CLAUSE_START = re.compile(r".*(?:[,;:—–(]|\b(?:and|but|then|as|while|so|until|when)\b)\s*", re.IGNORECASE | re.DOTALL)
+_BODY_VERBS = re.compile(r"^(?:carri\w*|thunder\w*)$", re.IGNORECASE)
+
+
+def _voice_rings(prefix, verb):
+    """True when what the clause says rings (the words right before ``verb``) is the speaker's own voice."""
+    subject = _CLAUSE_START.sub("", prefix).strip()
+    words = _POSSESSOR.sub("", subject, count=1).strip()
+    if words:
+        if words.casefold() in {"it", "the sound", "the echo"}:
+            return re.search(rf"\b(?:{SPEECH_VERBS})\b", prefix, re.IGNORECASE) is not None
+        return _VOICE_NOUNS.search(words) is not None
+    # A person alone: booming or echoing is their voice; carrying or thundering is their body.
+    return not _BODY_VERBS.match(verb)
+
+
 def line_space(clause, speaker):
     """The space (``LINE_SPACES``) the clause says the speaker's own voice rings in, else None."""
     for match in _PLACE.finditer(clause):
         prefix, place = clause[:match.start()], match.group("place")
         if _NEGATION.search(prefix) or _UNREALIZED.search(prefix) or not _produced(prefix, speaker):
+            continue
+        if not _voice_rings(prefix, match.group("verb")):
             continue
         if _NO_ROOM.search(place):
             continue

@@ -226,6 +226,16 @@ class LineSpaceTests(unittest.TestCase):
         self.assertIsNone(self.space(('"Well?"', "silk"), (" His voice didn't echo in the hall.", None)))
         self.assertIsNone(self.space(('"Well?"', "silk"), (" He heard a voice echo down the hall.", None)))
 
+    def test_only_the_speakers_voice_ringing_gives_a_space_not_their_steps_a_door_or_what_they_carry(self):
+        self.assertIsNone(self.space(('"Well?"', "silk"), (" Silk's footsteps echoed down the corridor.", None)))
+        self.assertIsNone(self.space(('"Out."', "pol"), (" Polgara slammed the door, and it echoed through the hall.", None)))
+        self.assertIsNone(self.space(('"Light."', "silk"), (" Silk carried the lantern down the corridor.", None)))
+        self.assertIsNone(self.space(('"Move!"', "faldor"), (" Faldor thundered down the stairs.", None)))
+        self.assertEqual(self.space(('"Out!"', "pol"), (" Polgara shouted, and it echoed through the hall.", None)),
+                         "hall", "it, after the speaker spoke, is their voice")
+        self.assertEqual(self.space(('"Ha!"', "silk"), (" His laugh rang out across the hall.", None)), "hall")
+        self.assertEqual(self.space(('"Now!"', "faldor"), (" Faldor boomed across the hall.", None)), "hall")
+
 
 if __name__ == "__main__":
     unittest.main()
