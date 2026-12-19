@@ -228,8 +228,8 @@ class ReviewModelTests(unittest.TestCase):
         self.assertEqual(result["delivery"], segment["delivery"])
         self.assertEqual(result["attribution"], segment["attribution"])
         self.assertEqual(result["performance_controls"],
-                         {"total": 3, "kinds": {"delivery": 2, "pause": 1}, "read_only": True})
-        self.assertEqual(result["editable"], ["speaker", "direction", "review_required", "text"])
+                         {"total": 3, "kinds": {"delivery": 2, "pause": 1}})
+        self.assertEqual(result["editable"], ["speaker", "direction", "review_required", "text", "controls"])
         with self.assertRaisesRegex(ValueError, "Unknown segment"):
             metadata(document, "missing")
 

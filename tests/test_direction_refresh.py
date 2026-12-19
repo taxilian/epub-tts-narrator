@@ -225,6 +225,20 @@ class LeftoverSpokenTextTests(DirectionRefreshTests.__base__):
         self.assertNotIn("performance_controls", revised["segments"][5])
         self.assertNotIn("spoken_text", revised["segments"][5])
 
+    def test_controls_a_person_kept_stay_and_get_no_new_ones(self):
+        from epub_tts_narrator.attribution_edits import edit_controls
+        document = scene_document()
+        run = document["segments"][5]
+        run["performance_controls"] = validate_performance(
+            {"version": 1, "text_sha256": text_sha256(run["text"]),
+             "controls": [{"kind": "delivery", "start": 1, "end": 4, "text": "Run", "tag": "emphasis"}]}, run["text"])
+        run["spoken_text"] = run["text"]
+        document["segments"][5] = edit_controls(run, [0])
+        with tempfile.TemporaryDirectory() as cache:
+            revised, _ = refresh_directions(document, CachedRequests(DirectorClient(), cache), block_ids=["b4"])
+        self.assertEqual(readiness(revised)["errors"], [])
+        self.assertEqual(revised["segments"][5]["performance_controls"], document["segments"][5]["performance_controls"])
+
 
 class TerminalIO(io.StringIO):
     def isatty(self):

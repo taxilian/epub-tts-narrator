@@ -35,7 +35,7 @@ from .tui_widgets import (
 PASSAGE_CHARACTERS = 300
 CHAPTER_TITLE_CHARACTERS = 28
 _FIELD_KEYS = {"speaker": "e", "direction": "d", "voices": "v", "murmur": "m", "review": "r", "takes": "t",
-               "text": "x", "ignored": "i", "space": "a"}
+               "text": "x", "ignored": "i", "space": "a", "controls": "u"}
 MATCH_STYLE = "bold black on yellow"  # A search match in the passage list and detail.
 _TROUBLE = ("Save failed", "Ignore save failed", "Could not", "Playback failed", "Checkpoint archive failed")
 
@@ -74,6 +74,8 @@ class ReviewTuiApp(VimKeysMixin, CapturePrintMixin, App):
                 tooltip="For a group's line or a line said together: how its several voices speak"),
         Binding("a", "space", "Space", show=False,
                 tooltip="The room a spoken line is heard in (the text's choice, a room, a hall, a vast space, or none)"),
+        Binding("u", "controls", "Controls", show=False,
+                tooltip="The line's in-line performance: keep or take off its delivery changes, pauses and sounds"),
         Binding("m", "murmur", "Murmur", tooltip="Add, change or remove a group's murmur under passages from here"),
         Binding("p", "play", "Play", tooltip="Play the passage's accepted take"),
         Binding("space", "stop", "Stop", show=False, tooltip="Stop playback"),
@@ -429,6 +431,23 @@ class ReviewTuiApp(VimKeysMixin, CapturePrintMixin, App):
             return
         self._rule_menu("Where is this line heard?", controller.SPACE_WORDS, controller.space_choice()[0],
                         controller.set_space)
+
+    def action_controls(self):
+        if self._passage() is None:
+            return
+        controller = self.controller
+        options = controller.control_choices()
+        if not options:
+            self._log("This line has no delivery changes, pauses or sounds to take off (a word's pronunciation is "
+                      "chosen with pronounce).", "warning")
+            return
+
+        def kept(indices):
+            if indices is not None:
+                self.refresh_all(controller.set_controls(indices))
+        self.push_screen(MultiChoiceScreen(
+            "Which of this line's performance controls stay? Space marks, Enter keeps the marked ones", options,
+            selected=[index for index, _ in options], minimum=0, order="options"), kept)
 
     def action_voices(self):
         if self._passage() is None:

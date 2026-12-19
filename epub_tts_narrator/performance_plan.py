@@ -143,6 +143,28 @@ def _sort_key(item):
             item.get("end", 0))
 
 
+def keep_controls(segment, keep):
+    """Keep, in place, only the line's performance controls ``keep(index, control)`` accepts; returns how many.
+
+    With none left and no spelling edits, the record goes, and so does a spoken
+    text written only for it.
+    """
+    from .spoken_text import build_spoken
+    record = segment.get("performance_controls")
+    if record is None:
+        return 0
+    kept = [control for index, control in enumerate(record["controls"]) if keep(index, control)]
+    if not kept and not segment.get("speech_normalization", {}).get("edits"):
+        segment.pop("performance_controls")
+        if segment.get("spoken_text") == segment["text"] and "performance" not in segment:
+            segment.pop("spoken_text")
+        return 0
+    spoken = build_spoken(segment)[0]
+    segment["performance_controls"] = validate_performance(
+        {"version": record["version"], "text_sha256": text_sha256(spoken), "controls": kept}, spoken)
+    return len(kept)
+
+
 def validate_performance(record, text):
     """Return canonical effective controls; reject stale text and ambiguous scope.
 

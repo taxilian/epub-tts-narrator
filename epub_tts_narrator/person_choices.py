@@ -17,7 +17,8 @@ shape is reported by paragraph ID, never silently dropped.
 
 from copy import deepcopy
 
-FIELDS = ("delivery", "overlap", "voice_space", "ensemble", "murmur", "simultaneous_mode", "speaker")
+FIELDS = ("delivery", "overlap", "voice_space", "ensemble", "murmur", "simultaneous_mode", "speaker",
+          "performance_controls")
 # "speaker" marks a line a person took its speaker away from: only a person gives it one again.
 _SPEAKER_KEYS = ("role_id", "voice_id", "simultaneous_speakers", "attribution")
 MARK = "person_choices"
@@ -99,6 +100,12 @@ def carry(before, after):
                 new[field] = deepcopy(old[field])
             else:
                 new.pop(field, None)
+            if field == "performance_controls":
+                # The same words are read aloud; a spoken text written only for controls goes with them.
+                if "spoken_text" in old:
+                    new["spoken_text"] = old["spoken_text"]
+                else:
+                    new.pop("spoken_text", None)
             if field in old.get(MARK, ()):
                 mark(new, field)
             report["restored"] += 1
@@ -111,6 +118,10 @@ def _still_fits(field, old, new):
         return new.get("voice_id") == old.get("voice_id")
     if field == "simultaneous_mode":
         return bool(new.get("simultaneous_speakers"))
+    if field == "performance_controls":
+        # Controls are bound to the words read aloud.
+        from .spoken_text import build_spoken
+        return build_spoken(new)[0] == build_spoken(old)[0]
     return True
 
 

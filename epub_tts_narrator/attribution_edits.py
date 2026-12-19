@@ -81,6 +81,38 @@ def edit_speaker(segment, role_ids, roles_by_id, labels, candidates=None):
     return unmark(result, "speaker")
 
 
+# The controls a person may take off a line; its pronunciation controls belong to ``pronounce``.
+REMOVABLE_CONTROLS = ("delivery", "pause", "vocalization")
+
+
+def edit_controls(segment, kept):
+    """The line with only the removable performance controls at indices ``kept`` (pronunciations always stay).
+
+    Marked as the person's choice (``person_choices``), so no rerun adds or
+    takes away its controls while its words stay the same.
+    """
+    from .performance_plan import keep_controls
+    from .person_choices import mark
+    result = deepcopy(segment)
+    controls = (result.get("performance_controls") or {}).get("controls", [])
+    kept = set(kept)
+    if kept - {index for index, control in enumerate(controls) if control["kind"] in REMOVABLE_CONTROLS}:
+        raise ValueError("Only the line's own delivery, pause and sound controls can be kept or removed here")
+    keep_controls(result, lambda index, control: control["kind"] not in REMOVABLE_CONTROLS or index in kept)
+    return mark(result, "performance_controls")
+
+
+def describe_control(control, text):
+    """Plain words for one control: what it does and where (``text`` is the line's spoken text)."""
+    if "offset" in control:
+        before = text[:control["offset"]].split()
+        where = f"after “{before[-1]}”" if before else "at the start"
+        what = f"a {control['duration_ms']} ms pause" if control["kind"] == "pause" else f"the sound [{control['sound']}]"
+        return f"{what} {where}"
+    how = control.get("direction") or control.get("tag") or control["kind"]
+    return f"{how} on “{text[control['start']:control['end']]}”"
+
+
 # The longest delivery direction a person may type, on every screen and line prompt that edits one.
 DIRECTION_LIMIT = 240
 

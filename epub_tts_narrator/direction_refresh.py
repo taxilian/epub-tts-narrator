@@ -31,10 +31,9 @@ from .narrator_prompts import DIRECTIONS, DIRECTIONS_VERSION, HINTS
 from .narrator_read import (MARKER_CLOSE, MARKER_OPEN, MARKUP_CHARS, _attach_notes, _changes, _context, _direction,
                             _item_row, _numbers, _parallel, _parse_note, _render_blocks, _unwrap, chapter_groups,
                             prekept_direction, CONTEXT_AFTER, CONTEXT_BEFORE)
-from .performance_plan import text_sha256, validate_performance
 from .provider import OutputTruncatedError
 from .speech_cues import line_cues, speakers
-from .spoken_text import build_spoken
+from .person_choices import chosen as person_chose
 
 
 MODE = "direction_refresh"
@@ -203,20 +202,8 @@ def request_directions(document, requests, targets, *, notes="", cues=None, work
 
 def _strip_controls(segment):
     """Remove refreshed controls; True when the row keeps others (no new notes then)."""
-    record = segment.get("performance_controls")
-    if record is None:
-        return False
-    kept = [control for control in record["controls"] if control["kind"] not in REFRESHED_CONTROLS]
-    if not kept and not segment.get("speech_normalization", {}).get("edits"):
-        segment.pop("performance_controls")
-        if segment.get("spoken_text") == segment["text"] and "performance" not in segment:
-            # Written only for the controls just removed.
-            segment.pop("spoken_text")
-        return False
-    spoken = build_spoken(segment)[0]
-    segment["performance_controls"] = validate_performance(
-        {"version": record["version"], "text_sha256": text_sha256(spoken), "controls": kept}, spoken)
-    return bool(kept)
+    from .performance_plan import keep_controls
+    return bool(keep_controls(segment, lambda _, control: control["kind"] not in REFRESHED_CONTROLS))
 
 
 def refresh_directions(document, requests, *, block_ids=None, notes="", workers=1, group_chars=MARKUP_CHARS,
@@ -258,7 +245,9 @@ def refresh_directions(document, requests, *, block_ids=None, notes="", workers=
             locked.add(id(segment))
         elif segment["kind"] in SPOKEN_KINDS or segment["kind"] == "narration":
             segment["delivery"] = {"direction": "", "evidence": []}
-            if _strip_controls(segment):
+            if person_chose(segment, "performance_controls"):
+                locked.add(id(segment))  # the controls a person kept stay, and no new ones are added
+            elif _strip_controls(segment):
                 locked.add(id(segment))
         rows_by_block.setdefault(segment["block_id"], []).append(segment)
     for line in targets:

@@ -85,6 +85,36 @@ class PersonChoiceTests(unittest.TestCase):
         kept, _ = carry(before, dict(before, segments=[before["segments"][0], chosen_again, before["segments"][2]]))
         self.assertEqual(kept["segments"][1]["role_id"], "mara", "the person's own choice later stands")
 
+    def test_a_person_takes_controls_off_a_line_and_a_rebuild_keeps_their_choice(self):
+        from epub_tts_narrator.attribution_edits import describe_control, edit_controls
+        from epub_tts_narrator.performance_plan import text_sha256, validate_performance
+        line = self.document["segments"][1]
+        text = line["text"]
+        word = next(match for match in text.split() if match.strip("“”,.!?").isalpha()).strip("“”,.!?")
+        start = text.index(word)
+        controls = [{"kind": "delivery", "start": start, "end": start + len(word), "text": word, "tag": "emphasis"},
+                    {"kind": "vocalization", "offset": start + len(word), "sound": "sigh"}]
+        line["performance_controls"] = validate_performance(
+            {"version": 1, "text_sha256": text_sha256(text), "controls": controls}, text)
+        line["spoken_text"] = text
+        self.assertEqual(validate_document(self.document), [])
+        self.assertEqual(describe_control(controls[1], text), f"the sound [sigh] after “{text[:start + len(word)].split()[-1]}”")
+        before = deepcopy(self.document)
+        before["segments"][1] = edit_controls(line, [1])
+        self.assertEqual([row["kind"] for row in before["segments"][1]["performance_controls"]["controls"]],
+                         ["vocalization"])
+        self.assertTrue(chosen(before["segments"][1], "performance_controls"))
+        self.assertEqual(validate_document(before), [])
+        none = edit_controls(line, [])
+        self.assertNotIn("performance_controls", none)
+        self.assertNotIn("spoken_text", none, "written only for the controls")
+        # A rerun rebuilds the line with the model's controls: the person's choice comes back on saving.
+        again, _ = carry(before, dict(self.document, segments=[deepcopy(row) for row in self.document["segments"]]))
+        self.assertEqual(again["segments"][1]["performance_controls"], before["segments"][1]["performance_controls"])
+        self.assertEqual(validate_document(again), [])
+        with self.assertRaises(ValueError):
+            edit_controls(line, [5])
+
 
 if __name__ == "__main__":
     unittest.main()

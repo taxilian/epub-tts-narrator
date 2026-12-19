@@ -255,6 +255,31 @@ class ReviewTuiAppTests(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
             self.assertEqual(self.controller.pending["s2"]["overlap"]["mode"], "interrupt")
 
+    async def test_u_keeps_only_the_performance_controls_a_person_leaves_marked(self):
+        from epub_tts_narrator.performance_plan import text_sha256, validate_performance
+        from epub_tts_narrator.tui_widgets import MultiChoiceScreen
+        app = self.make()
+        line = next(row for row in self.controller.document["segments"] if row["id"] == "s2")
+        text = line["text"]
+        word = next(part.strip("“”,.!?") for part in text.split() if part.strip("“”,.!?").isalpha())
+        start = text.index(word)
+        line["performance_controls"] = validate_performance(
+            {"version": 1, "text_sha256": text_sha256(text), "controls": [
+                {"kind": "delivery", "start": start, "end": start + len(word), "text": word, "tag": "emphasis"},
+                {"kind": "pause", "offset": start + len(word), "duration_ms": 400}]}, text)
+        line["spoken_text"] = text
+        async with app.run_test(size=(150, 45)) as pilot:
+            await self.open_mara(pilot)
+            await pilot.press("u")
+            self.assertIsInstance(app.screen, MultiChoiceScreen)
+            self.assertEqual(app.screen.marked, [0, 1], "every control starts kept")
+            app.screen.dismiss([1])
+            await pilot.pause()
+            pending = self.controller.pending["s2"]
+            self.assertEqual([row["kind"] for row in pending["performance_controls"]["controls"]], ["pause"])
+            self.assertEqual(pending["person_choices"], ["performance_controls"])
+            self.assertIn("Performance controls: 1 (pause=1) (your choice)", app.query_one("#detail").render().plain)
+
     async def test_speakers_said_together_reach_the_shared_edit(self):
         app = self.make()
         async with app.run_test(size=(150, 45)) as pilot:

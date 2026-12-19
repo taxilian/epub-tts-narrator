@@ -260,9 +260,8 @@ def metadata(document, segment_id) -> dict:
             "performance_controls": {
                 "total": len(controls),
                 "kinds": dict(Counter(control["kind"] for control in controls)),
-                "read_only": True,
             },
-            "editable": ["speaker", "direction", "review_required", "text"],
+            "editable": ["speaker", "direction", "review_required", "text", "controls"],
         }
         if "simultaneous_speakers" in segment:
             result["simultaneous_speakers"] = deepcopy(segment["simultaneous_speakers"])

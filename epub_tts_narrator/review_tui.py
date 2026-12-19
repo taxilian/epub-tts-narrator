@@ -870,6 +870,33 @@ class ReviewApp:
             return ""
         return "Heard in: " + self.space_choice()[1]
 
+    # Performance controls (a line's in-line delivery, pauses and sounds) -------
+
+    def control_choices(self):
+        """``[(index, words)]``: the focused line's controls a person may keep or remove (pronunciations aside)."""
+        from .attribution_edits import REMOVABLE_CONTROLS, describe_control
+        from .spoken_text import build_spoken
+        segment = self._segment(self.info_segment_id)
+        text = build_spoken(segment)[0]
+        return [(index, describe_control(control, text))
+                for index, control in enumerate((segment.get("performance_controls") or {}).get("controls", []))
+                if control["kind"] in REMOVABLE_CONTROLS]
+
+    def controls_chosen(self):
+        from .person_choices import chosen
+        return chosen(self._segment(self.info_segment_id), "performance_controls")
+
+    def set_controls(self, kept):
+        """Keep only the controls at ``kept`` (indices from ``control_choices``) on the focused line."""
+        from .attribution_edits import edit_controls
+        try:
+            edited = edit_controls(self._segment(self.info_segment_id), kept)
+        except ValueError as exc:
+            self.notice = str(exc)
+            return False
+        self._store_edit(edited)
+        return True
+
     # Crowd murmur --------------------------------------------------------------
 
     def murmur_here(self):
@@ -1237,8 +1264,9 @@ class ReviewApp:
             self.set_line_ignored()
         elif field == "takes":
             self._open_takes()
-        elif field in {"voices", "murmur"}:
-            self.notice = "Several voices and murmurs are changed in the full-screen review (run review-ui without --plain)."
+        elif field in {"voices", "murmur", "controls"}:
+            self.notice = ("Several voices, murmurs and performance controls are changed in the full-screen review "
+                           "(run review-ui without --plain).")
 
     def _render_chapter(self) -> ChapterIndex:
         try:
@@ -1805,7 +1833,8 @@ class ReviewApp:
                 rows.append((None, "These edits stay pending until then."))
         controls = data["performance_controls"]
         kinds = ", ".join(f"{kind}={count}" for kind, count in sorted(controls["kinds"].items())) or "none"
-        rows.append((None, f"Performance controls (read-only): {controls['total']} ({kinds})"))
+        chosen = " (your choice)" if self.controls_chosen() else ""
+        rows.append(("controls", f"Performance controls: {controls['total']} ({kinds}){chosen}"))
         if "simultaneous_speakers" in data:
             rows.append((None, "Simultaneous: " + json.dumps(data["simultaneous_speakers"], ensure_ascii=False)))
         if data["additional"]:
