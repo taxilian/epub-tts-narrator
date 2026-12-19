@@ -1573,7 +1573,7 @@ Analysis can mark two kinds of voice change (see [FORMAT.md](FORMAT.md#changing-
 
 ### A voice's own sound and pitch (cast `E`)
 
-`E` in `cast` opens the highlighted voice's effects: ↑/↓ choose a row, ←/→ change it, `p` listens, Space stops, `>` switches 1x/2x, `x` clears effect and space, Enter saves, Escape cancels (unsaved changes are asked about).
+`E` in `cast` opens the highlighted voice's effects: ↑/↓ choose a row, ←/→ change it, `p` listens with the effects, `d` listens without them, Space stops, `>` switches 1x/2x, `x` clears effect and space, Enter saves, Escape cancels (unsaved changes are asked about).
 
 - **Effect**, none or one: `digital`, `synthetic`, `robot` (the vocoder), `doubled`, `ghostly`, `monstrous`, `in_head` (in the head), `through_wall`, `old_recording`, `megaphone`, or one of the equipment effects above.
 - **Strength**: light, medium or strong (the default). It sets how much of the effect is heard over the voice itself.
@@ -1582,18 +1582,16 @@ Analysis can mark two kinds of voice change (see [FORMAT.md](FORMAT.md#changing-
 The **sound** (effect, strength and space) is applied to every line of that voice, dialogue and narration, while its chapters are composed, with standard FFmpeg filters (`renderer/voice_sound.py`). It works like an equipment effect:
 
 - Verification, continuity and censorship hear the dry take.
-- The effected copy keeps the take's length and loudness.
+- The effected copy keeps the take's loudness and its place in the chapter. A reverb (a space, ghostly, in the head) rings on past the line: what it adds after the line's last frame is mixed into the pause after it, and over the next line's start when the pause is shorter, as it would sound in the room. Timings and the chapter's length do not change; a tail reaching the chapter's end fades out there.
 - A line's own equipment effect comes after the voice's sound.
-- A take several voices speak together (a paragraph performance) is cut where its voices change. The cut uses the verifier's word timings and the quiet between them, as pauses are found, so each voice's part gets its own sound. If no such cut can be found, or the voices speak at once with different sounds, that passage keeps its recorded sound and the render says so.
+- A take several voices speak together (a paragraph performance) is cut where its voices change. The cut uses the verifier's word timings and the quiet between them, as pauses are found, so each voice's part gets its own sound, and a part's reverb rings on under the part after it. If no such cut can be found, or the voices speak at once with different sounds, that passage keeps its recorded sound and the render says so.
 
 Saving a sound changes nothing else:
 
 - It is saved in the book's `voice-effects.json`. The nearest book wins, later books inherit it, and clearing it in a later book clears it there only.
 - It is frozen into each render's snapshot.
 - Only chapters that use the voice carry it (the plan's chapter `voice_effects`). The next render puts those chapters together again from their saved takes. Nothing is synthesized or verified again, and every other chapter stays as it was.
-- A remote chapter service must run this version: the client refuses to send an effected chapter to a service that does not say it applies them.
-
-Reverb tails end with the line, as every effect's do.
+- A remote chapter service must run this version: the client refuses to send an effected chapter to a service that does not say it applies them this way.
 
 **Pitch** works for any voice:
 
@@ -1610,7 +1608,7 @@ Pitch cannot be changed for:
 - a voice with no accepted take;
 - an earlier book's recording that was shifted in that book.
 
-Listen plays one of the voice's accepted takes in the book, else its recording, as the draft would sound. The pitch is applied to that audio only as a rough idea. The copy is a FLAC preview (`voice-effect-preview-…`) beside the voice store. Nothing is synthesized for it, and the render never uses it.
+The sound never reaches a recording: a voice's takes, its recording and every voice cloned from it stay dry, and the cast's own `p` plays them so. Pitch is different: it is moved in the recording itself (a changed voice's base recording is shifted before cloning), so every take and clone has it. In the dialog, `p` plays one of the voice's accepted takes in the book (else its recording) as the draft would sound, and `d` plays the same take without the effects, as it is recorded and cloned. Both include the draft's pitch, applied to that audio only as a rough idea. The copy is a FLAC preview (`voice-effect-preview-…`) beside the voice store. Nothing is synthesized for it, and the render never uses it.
 
 ## Optional audio censorship
 

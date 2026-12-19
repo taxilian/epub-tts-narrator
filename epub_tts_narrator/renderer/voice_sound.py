@@ -6,9 +6,13 @@ effects dialog (``E``). It is applied to every line of that voice, dialogue and
 narration alike, while the chapter is composed, exactly as a line's equipment
 effect (``voice_effects``) is: the accepted take stays dry, so verification,
 censorship, silence trimming and chapter continuity history all hear the
-original audio, and the processed copy keeps the take's frame count (a reverb
-tail is cut where the take ends). A line that also has an equipment effect
-hears the voice's sound first, then the equipment ("a ghost over the radio").
+original audio. The processed copy is the take's length plus its reverb's
+``tail_seconds``: the composer writes the take where it always goes and mixes
+what follows its last written frame into the pause after it (and over the next
+line's start when the pause is shorter), so a hall rings on as it would in the
+room, while every timing and the chapter's length stay as they were. A line
+that also has an equipment effect hears the voice's sound first, then the
+equipment ("a ghost over the radio").
 
 Nothing is synthesized again when a sound changes: the render plan carries the
 sounds of the voices each chapter uses (``attach``), so only those chapters
@@ -33,17 +37,25 @@ from pathlib import Path
 from .common import digest
 
 EFFECTS_FILENAME = "voice-effects.json"
-RECIPE_VERSION = 1
+RECIPE_VERSION = 2  # 2: reverb tails run on past the line
 SNAPSHOT_KEY = "_voice_sound_snapshot"  # frozen per render invocation in its configuration
+
+
+class _Stage(str):
+    """A graph stage that rings on ``tail`` seconds after its input ends (a reverb)."""
+
+    tail = 0.0
 
 
 def _reverb(seconds, decay, cutoff, wet, delay_ms=0):
     """A space: the dry voice plus its convolution with an exponentially decaying noise burst."""
     delay = f"adelay=delays={delay_ms}:all=1," if delay_ms else ""
-    return ("[{i}]asplit=2[{p}d][{p}w];"
+    stage = _Stage("[{i}]asplit=2[{p}d][{p}w];"
             f"aevalsrc='(random(0)*2-1)*exp(-{decay}*t)':d={seconds}:s={{rate}},lowpass=f={cutoff}[{{p}}ir];"
             f"[{{p}}w]{delay}anull[{{p}}x];[{{p}}x][{{p}}ir]afir=irnorm=2[{{p}}r];"
             f"[{{p}}d][{{p}}r]amix=inputs=2:weights='1 {wet}':normalize=0:duration=first[{{o}}]")
+    stage.tail = seconds + delay_ms / 1000
+    return stage
 
 
 # name -> (label, what it sounds like, stages). A stage is a linear FFmpeg chain, or a
@@ -253,6 +265,17 @@ def stages(setting=None, preset=None):
     return result
 
 
+def tail_seconds(setting=None, preset=None):
+    """How long the sound rings on after the voice stops (its reverbs, one after another)."""
+    return round(sum(getattr(item[1], "tail", 0.0) if item[0] == "stage"
+                     else sum(getattr(stage, "tail", 0.0) for stage in item[2])
+                     for item in stages(setting, preset)), 6)
+
+
+def tail_frames(setting, preset, sample_rate):
+    return round(tail_seconds(setting, preset) * sample_rate)
+
+
 def _stage(stage, i, o, p):
     if "{i}" not in stage:
         return f"[{i}]{stage}[{o}]"
@@ -277,12 +300,17 @@ def _render(items, source, target, prefix):
 
 
 def graph(setting=None, preset=None, *, rate="{rate}", frames="{frames}"):
-    """The FFmpeg filter graph from input ``0:a`` to ``out`` (same length as the input: ``frames``)."""
+    """The FFmpeg filter graph from input ``0:a`` to ``out``: ``frames`` long, the input and its tail.
+
+    The input is padded with silence first, so a reverb has something to ring into.
+    """
     items = stages(setting, preset)
     if not items:
         raise ValueError("No voice effect to apply")
-    body = _render(items, "0:a", "fx", "v")
-    text = (f"{body};[fx]apad,atrim=end_sample={frames},"
+    tail = tail_seconds(setting, preset)
+    body = _render(items, "padded", "fx", "v")
+    head = f"[0:a]apad=pad_dur={tail:g}[padded];" if tail else "[0:a]anull[padded];"
+    text = (f"{head}{body};[fx]apad,atrim=end_sample={frames},"
             "aformat=sample_fmts=s16:channel_layouts=mono[out]")
     return text.replace("{rate}", str(rate)).replace("{frames}", str(frames))
 
@@ -294,27 +322,33 @@ def recipe(setting=None, preset=None):
 
 
 def apply_sound(source, target, setting=None, preset=None, *, ffmpeg, sample_rate, run=None):
-    """Write ``source`` with a voice's sound (then a line's equipment ``preset``) at ``target``, same frame count."""
+    """Write ``source`` with a voice's sound (then a line's equipment ``preset``) at ``target``.
+
+    The result is the source's frames followed by the sound's tail
+    (``tail_frames``); the first part is where the take was, frame for frame.
+    """
     from .assembly import _run, _wave_info
     from .stored_audio import tool_path
     source, target = Path(source), Path(target)
     frames = _wave_info(source, sample_rate)["frames"]
+    total = frames + tail_frames(setting, preset, sample_rate)
     if target.exists() or target.is_symlink():
         raise ValueError(f"Output already exists: {target}")
     (run or _run)([ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-n",
                    "-protocol_whitelist", "file,pipe", "-i", str(tool_path(source)),
-                   "-filter_complex", graph(setting, preset, rate=sample_rate, frames=frames), "-map", "[out]",
+                   "-filter_complex", graph(setting, preset, rate=sample_rate, frames=total), "-map", "[out]",
                    "-ac", "1", "-ar", str(sample_rate), "-c:a", "pcm_s16le", str(target)])
     result = _wave_info(target, sample_rate)["frames"]
-    if result != frames:
-        raise ValueError(f"The voice effect ({words(setting)}) changed the clip length ({frames} -> {result} frames)")
-    _match_level(source, target)
+    if result != total:
+        raise ValueError(f"The voice effect ({words(setting)}) changed the clip length ({total} -> {result} frames)")
+    _match_level(source, target, frames)
     return target
 
 
-def _match_level(dry, wet):
+def _match_level(dry, wet, frames=None):
     """Give ``wet`` the loudness (RMS) of ``dry``, never past full scale: an effect changes how a voice sounds,
-    not how loud it is beside the other voices of the chapter."""
+    not how loud it is beside the other voices of the chapter. Only its first ``frames`` (the take's own,
+    not the tail) are measured."""
     import math
     import wave
     from array import array
@@ -322,7 +356,8 @@ def _match_level(dry, wet):
     if not processed:
         return
     level = math.sqrt(sum(value * value for value in reference) / max(1, len(reference)))
-    current = math.sqrt(sum(value * value for value in processed) / len(processed))
+    measured = processed[:frames] if frames else processed
+    current = math.sqrt(sum(value * value for value in measured) / max(1, len(measured)))
     peak = max(abs(value) for value in processed)
     if not level or not current or not peak:
         return
@@ -391,9 +426,10 @@ def clip_spans(clip, sounds, take_timings=None):
 def apply_spans(source, target, spans, preset=None, *, ffmpeg, sample_rate, directory, run=None):
     """Write ``source`` with each span's sound (and ``preset`` over all of it) at ``target``.
 
-    Every distinct sound processes the whole take (so a reverb runs on into the
-    pause after its turn), and the spans are spliced from those copies with a
-    short crossfade at each cut, which lies in a pause.
+    Each span is processed on its own (the take with everything outside the span
+    silent, faded over ``CROSSFADE_MS`` at a cut, which lies in a pause) and the
+    results are summed, so one voice's reverb rings on under the turn after it.
+    The result is the take's frames followed by the longest tail.
     """
     import wave
     from array import array
@@ -403,27 +439,36 @@ def apply_spans(source, target, spans, preset=None, *, ffmpeg, sample_rate, dire
     if len(spans) == 1:
         return apply_sound(source, target, spans[0][2] or None, preset, ffmpeg=ffmpeg, sample_rate=sample_rate,
                            run=run)
-    copies = {}
-    for index, (_, _, setting) in enumerate(spans):
-        key = digest(setting)
-        if key not in copies:
-            path = directory / f"{target.stem}-part-{len(copies)}.wav"
-            if setting or preset:
-                apply_sound(source, path, setting or None, preset, ffmpeg=ffmpeg, sample_rate=sample_rate, run=run)
-            else:
-                path = source
-            copies[key] = _samples(path)
+    dry = _samples(source)
     fade = max(1, round(sample_rate * CROSSFADE_MS / 1000))
-    result = array("h")
+    parts = []
     for index, (start, end, setting) in enumerate(spans):
         end = frames if end is None else end
-        result.extend(copies[digest(setting)][start:end])
-    for index, (start, _, setting) in enumerate(spans[1:], 1):
-        before, after = copies[digest(spans[index - 1][2])], copies[digest(setting)]
-        low, high = max(0, start - fade // 2), min(frames, start + fade - fade // 2)
-        for frame in range(low, high):
-            weight = (frame - low + 0.5) / (high - low)
-            result[frame] = int(round(before[frame] * (1 - weight) + after[frame] * weight))
+        part = array("h", bytes(2 * frames))
+        for frame in range(max(0, start - fade // 2), min(frames, end + fade - fade // 2)):
+            weight = 1.0
+            if index and frame < start + fade - fade // 2:
+                weight = (frame - (start - fade // 2) + 0.5) / fade
+            if index + 1 < len(spans) and frame >= end - fade // 2:
+                weight = min(weight, 1 - (frame - (end - fade // 2) + 0.5) / fade)
+            part[frame] = int(round(dry[frame] * weight))
+        isolated = directory / f"{target.stem}-turn-{index}-dry.wav"
+        with wave.open(str(isolated), "wb") as output:
+            output.setparams((1, 2, sample_rate, 0, "NONE", "not compressed"))
+            output.writeframes(part.tobytes())
+        if setting or preset:
+            processed = directory / f"{target.stem}-turn-{index}-with-sound.wav"
+            apply_sound(isolated, processed, setting or None, preset, ffmpeg=ffmpeg, sample_rate=sample_rate,
+                        run=run)
+            parts.append(_samples(processed))
+        else:
+            parts.append(part)
+    length = max(len(part) for part in parts)
+    total = [0] * length
+    for part in parts:
+        for frame, value in enumerate(part):
+            total[frame] += value
+    result = array("h", (max(-32768, min(32767, value)) for value in total))
     with wave.open(str(target), "wb") as output:
         output.setparams((1, 2, sample_rate, 0, "NONE", "not compressed"))
         output.writeframes(result.tobytes())

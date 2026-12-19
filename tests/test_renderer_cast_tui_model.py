@@ -572,6 +572,10 @@ class EffectsTests(unittest.TestCase):
         self.assertEqual(self.calls("effect_preview"), [("effect_preview", ("v-ava", {"effect": "digital"}),
                                                          {"pitch": -1})])
         self.assertIn("shifted 1 semitone lower", self.controller.messages[-1][2])
+        # Without the effects: the voice as it is recorded and cloned, with the pitch it would have.
+        self.controller.effect_preview(self.row("v-ava"), draft, dry=True)
+        self.assertEqual(self.calls("effect_preview")[-1], ("effect_preview", ("v-ava", None), {"pitch": -1}))
+        self.assertIn("without its effects (as it is recorded and cloned)", self.controller.messages[-1][2])
 
     def test_saving_saves_the_sound_and_shifts_an_own_recording_or_clones_a_changed_voice(self):
         draft = self.controller.effects_draft(self.row("v-ava"))

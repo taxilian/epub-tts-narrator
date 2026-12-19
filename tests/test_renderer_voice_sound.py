@@ -42,7 +42,8 @@ def tone_wav(path, pieces, rate=44100):
 
 def samples(path):
     from array import array
-    with wave.open(str(path)) as audio:
+    from epub_tts_narrator.renderer.stored_audio import open_wave
+    with open_wave(path) as audio:
         return array("h", audio.readframes(audio.getnframes()))
 
 
@@ -134,7 +135,7 @@ class VoiceSoundAudioTests(unittest.TestCase):
         self.root = Path(temporary.name)
         self.take = tone_wav(self.root / "take.wav", [(0.6, 220), (0.3, None), (0.6, 330)])
 
-    def test_every_effect_and_space_keeps_the_takes_length_and_loudness_and_leaves_it_dry(self):
+    def test_every_effect_and_space_keeps_the_takes_place_and_loudness_rings_on_after_it_and_leaves_it_dry(self):
         before = pcm_hash(self.take)
         dry = samples(self.take)
         settings = ([{"effect": name} for name in EFFECTS] + [{"space": name} for name in SPACES]
@@ -144,9 +145,13 @@ class VoiceSoundAudioTests(unittest.TestCase):
                 target = self.root / f"wet-{index}.wav"
                 apply_sound(self.take, target, setting, ffmpeg=FFMPEG, sample_rate=44100)
                 wet = samples(target)
-                self.assertEqual(len(wet), len(dry))
-                self.assertNotEqual(wet, dry)
-                self.assertAlmostEqual(20 * math.log10(rms(wet) / rms(dry)), 0, delta=0.6)
+                tail = voice_sound.tail_frames(setting, None, 44100)
+                self.assertEqual(len(wet), len(dry) + tail, "the take, then what its sound rings on with")
+                self.assertEqual(bool(tail), bool(setting.get("space")) or setting.get("effect") in {"ghostly", "in_head"})
+                self.assertNotEqual(wet[:len(dry)], dry)
+                self.assertAlmostEqual(20 * math.log10(rms(wet[:len(dry)]) / rms(dry)), 0, delta=0.6)
+                if tail:
+                    self.assertGreater(rms(wet[len(dry):]), 0, "a reverb rings on past the take")
         self.assertEqual(pcm_hash(self.take), before, "the take itself stays dry")
 
     def test_the_same_sound_makes_the_same_audio(self):
@@ -183,6 +188,18 @@ class VoiceSoundAudioTests(unittest.TestCase):
         self.assertEqual(len(wet), len(dry))
         self.assertEqual(wet[:round(0.6 * 44100)], dry[:round(0.6 * 44100)], "the narrator's turn is as recorded")
         self.assertNotEqual(wet[round(0.95 * 44100):], dry[round(0.95 * 44100):])
+
+    def test_a_turns_reverb_rings_on_under_the_next_turn(self):
+        clip, timings = self.paragraph_clip()
+        spans, _ = clip_spans(clip, {"narrator": {"space": "vast"}}, timings)
+        target = self.root / "ringing.wav"
+        voice_sound.apply_spans(self.take, target, spans, ffmpeg=FFMPEG, sample_rate=44100, directory=self.root)
+        dry, wet = samples(self.take), samples(target)
+        self.assertEqual(len(wet), len(dry) + voice_sound.tail_frames({"space": "vast"}, None, 44100))
+        second = slice(round(0.95 * 44100), len(dry))
+        self.assertNotEqual(wet[second], dry[second], "the vast space is heard under the dry turn after it")
+        self.assertLess(abs(20 * math.log10(rms(wet[second]) / rms(dry[second]))), 3,
+                        "the turn after it stays itself, with the reverb under it")
 
     def test_a_paragraph_take_whose_turn_change_cannot_be_placed_keeps_its_recorded_sound(self):
         clip, _ = self.paragraph_clip(words_timed=False)
@@ -235,6 +252,13 @@ class VoiceSoundChapterTests(unittest.TestCase):
                          [(row["chapter_start_frame"], row["chapter_end_frame"]) for row in dry["segments"]])
         self.assertNotEqual(pcm_hash(wet["wav_path"]), pcm_hash(dry["wav_path"]))
         self.assertEqual(pcm_hash(self.take), before)
+        # The space rings on into the pause after the line, which is silent without it.
+        end = dry["segments"][-1]["chapter_end_frame"]
+        self.assertGreater(dry["frames"], end, "the chapter ends with a pause")
+        self.assertEqual(set(samples(dry["wav_path"])[end:]), {0})
+        hall = self.prepare(dict(chapter, voice_effects={"voice_1": {"space": "hall"}}))
+        self.assertEqual(hall["frames"], dry["frames"])
+        self.assertGreater(rms(samples(hall["wav_path"])[end:]), 0)
 
 
 @unittest.skipUnless(FFMPEG and FFPROBE, "FFmpeg and ffprobe are required")

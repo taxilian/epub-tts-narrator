@@ -1,9 +1,12 @@
 """The cast screen's effects dialog (``E``): one voice's pitch, effect, strength and space, heard before saving.
 
 The state is ``cast_tui_model.EffectsDraft`` (Textual-free); this screen only
-draws it and turns keys into its steps. Listen plays one of the voice's takes
-in the book (else its recording) as the draft would sound, through the cast
-screen's ``Playback``; nothing is synthesized for it.
+draws it and turns keys into its steps. Listen (``p``) plays one of the
+voice's takes in the book (else its recording) as the draft would sound, and
+``d`` the same take without the effects: the voice as it is recorded and cloned
+(the sound is added only when chapters are put together, so no clone ever hears
+it; pitch is in both, since a recording is shifted before cloning). Both go
+through the cast screen's ``Playback``; nothing is synthesized for them.
 """
 
 from __future__ import annotations
@@ -34,6 +37,7 @@ class EffectsScreen(Dialog):
         Binding("left", "change(-1)", "Less", show=False),
         Binding("right", "change(1)", "More", show=False),
         Binding("p", "listen", "Listen"),
+        Binding("d", "listen(True)", "Dry"),
         Binding("space", "stop", "Stop", show=False),
         Binding("greater_than_sign", "speed", "Speed", show=False),
         Binding("x", "clear", "No effect", show=False),
@@ -76,7 +80,8 @@ class EffectsScreen(Dialog):
         self.query_one("#effect-summary", Static).update(Text("\n".join(self.draft.summary())))
         from .playback_speed import help_text as speed_help
         self.query_one("#effect-keys", Static).update(Text(
-            "↑/↓ choose · ←/→ change · p listens (one of its takes, as it would sound) · Space stops · "
+            "↑/↓ choose · ←/→ change · p listens with the effects (one of its takes) · d listens without them "
+            "(as recorded and cloned; pitch in both) · Space stops · "
             f"{speed_help()} · x no effect · Enter saves · Escape cancels"))
 
     def action_move(self, step):
@@ -95,10 +100,11 @@ class EffectsScreen(Dialog):
         self.draft.reset()
         self.redraw()
 
-    def action_listen(self):
+    def action_listen(self, dry=False):
         draft = copy(self.draft)
-        self.playback.play(lambda: self.controller.effect_preview(self.row, draft),
-                           f"{label(self.row)} with its effects", key=(self.row["voice_id"], "effects"))
+        self.playback.play(lambda: self.controller.effect_preview(self.row, draft, dry=dry),
+                           f"{label(self.row)} " + ("without its effects" if dry else "with its effects"),
+                           key=(self.row["voice_id"], "dry" if dry else "effects"))
 
     def action_stop(self):
         self.playback.stop()

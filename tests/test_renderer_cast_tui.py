@@ -438,6 +438,15 @@ class CastAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.player.started, ["/previews/voice-effect-preview-v-ava.flac"],
                              "Listen plays one of its takes with the effect, nothing synthesized")
             await pilot.press("space")
+            await pilot.press("d")
+            for _ in range(40):
+                if len(self.player.started) > 1:
+                    break
+                await pilot.pause(0.05)
+            self.assertEqual([call[1] for call in self.session.calls if call[0] == "effect_preview"],
+                             [("v-ava", {"effect": "digital", "space": "small_room"}), ("v-ava", None)],
+                             "d plays the same take without the effects")
+            await pilot.press("space")
             await pilot.press("escape")
             self.assertIsInstance(self.app.screen, UnsavedChangesScreen, "unsaved effects are asked about")
             await pilot.press("escape")                   # stay

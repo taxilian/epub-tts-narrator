@@ -385,7 +385,10 @@ def compose_chapter(clips: Sequence[dict], output_wav: str | Path, *,
     censorship masks are still computed from the untouched take.
     ``voice_sounds`` (clip index -> ``voice_sound.clip_spans`` spans) gives
     a voice's own sound to its frames of a take the same way, before the
-    line's equipment effect (``voice_sound.apply_spans``).
+    line's equipment effect (``voice_sound.apply_spans``); what the sound
+    rings on with after the take's last written frame (a reverb's tail) is
+    mixed into the frames that follow once the chapter is written
+    (``_mix_tails``), so timings and the chapter's length are unchanged.
 
     With ``normalize_take_pauses`` the sentence/clause targets also apply to
     boundaries inside a take, located from ``take_timings`` (chunk ID ->
@@ -420,6 +423,7 @@ def compose_chapter(clips: Sequence[dict], output_wav: str | Path, *,
         raise ValueError(f"Output already exists: {target}")
     target.parent.mkdir(parents=True, exist_ok=True)
     timings, cursor, pending_pause, previous_tail = [], 0, 0, 0
+    tails = []  # (chapter frame, effected take, its first frame not written): reverb running on
     pending_punctuation = 0
     group = None  # a split line being mixed: {"segment", "origin", "mix", "next", "count", "end", "tail"}
     level_report = None
@@ -591,6 +595,8 @@ def compose_chapter(clips: Sequence[dict], output_wav: str | Path, *,
                     else:
                         cursor += count
                         previous_tail = edges["trailing"]
+                        if spans:
+                            tails.append((cursor, read_path, edges["end"]))
                 timing = {
                     "chunk_id": clip["chunk_id"], "segment_id": row["id"],
                     "block_id": row["block_id"], "voice_id": row.get("voice_id"),
@@ -666,6 +672,8 @@ def compose_chapter(clips: Sequence[dict], output_wav: str | Path, *,
             # during packaging. A real chapter keeps its final paragraph pause.
             if cursor:
                 silence(max(0, pending_pause - previous_tail))
+        if tails:
+            _mix_tails(staged, tails, cursor, sample_rate)
         try:
             target.hardlink_to(staged)
         except OSError as exc:
@@ -675,6 +683,51 @@ def compose_chapter(clips: Sequence[dict], output_wav: str | Path, *,
     if level_report is not None:
         result["take_levels"] = level_report
     return result
+
+
+TAIL_FADE_MS = 60
+
+
+def _data_offset(handle):
+    """Where a RIFF/WAVE file's sample data starts."""
+    handle.seek(12)
+    while True:
+        header = handle.read(8)
+        if len(header) < 8:
+            raise ValueError("Chapter PCM has no data chunk")
+        size = int.from_bytes(header[4:], "little")
+        if header[:4] == b"data":
+            return handle.tell()
+        handle.seek(size + (size & 1), 1)
+
+
+def _mix_tails(path, tails, frames, sample_rate):
+    """Add each effected take's ringing past its written end into ``path`` from where the take ended.
+
+    A tail reaching past the chapter's last frame is faded out over
+    ``TAIL_FADE_MS`` there; sums are clipped to 16 bits.
+    """
+    from array import array
+    with open(path, "r+b") as handle:
+        offset = _data_offset(handle)
+        for position, source, start in tails:
+            with open_wave(source) as audio:
+                audio.setpos(min(start, audio.getnframes()))
+                tail = array("h", audio.readframes(audio.getnframes()))
+            room = frames - position
+            if room <= 0 or not tail:
+                continue
+            if len(tail) > room:
+                del tail[room:]
+                fade = min(room, round(sample_rate * TAIL_FADE_MS / 1000))
+                for index in range(fade):
+                    frame = room - fade + index
+                    tail[frame] = int(round(tail[frame] * (fade - index - 0.5) / fade))
+            handle.seek(offset + 2 * position)
+            existing = array("h", handle.read(2 * len(tail)))
+            mixed = array("h", (max(-32768, min(32767, value + extra)) for value, extra in zip(existing, tail)))
+            handle.seek(offset + 2 * position)
+            handle.write(mixed.tobytes())
 
 
 def extract_cover(epub: str | Path, output_dir: str | Path,

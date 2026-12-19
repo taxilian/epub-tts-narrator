@@ -328,7 +328,9 @@ def _sound_text(row):
     if not row.get("sound"):
         return ("none (an earlier book's effect is cleared here)" if row.get("sound_source") == "this book"
                 else "none: E adds an effect or a space")
-    return words(row["sound"]) + (" (from an earlier book)" if row.get("sound_source") == "earlier book" else "")
+    return (words(row["sound"]) + (" (from an earlier book)" if row.get("sound_source") == "earlier book" else "")
+            + "; added when chapters are put together, so its takes, recording and clones stay without it "
+            "(p plays them so, E listens with it)")
 
 
 def _count(row, chosen):
@@ -856,16 +858,21 @@ class CastController(LoggedJobs):
             raise ValueError(f"{label(row)} is not in this book")
         return EffectsDraft(row)
 
-    def effect_preview(self, row, draft):
+    def effect_preview(self, row, draft, *, dry=False):
         """The path to play for Listen: one of the voice's takes (else its recording) as the draft would sound.
 
-        Called on a playback worker (``Playback.play`` with a function)."""
+        ``dry`` leaves the sound out: the voice as it is recorded and cloned
+        (its pitch is part of that, since a recording is shifted before cloning;
+        the sound is added only when chapters are put together). Called on a
+        playback worker (``Playback.play`` with a function)."""
         from .voice_sound import words
-        path, what = self.session.effect_preview(row["voice_id"], draft.sound(),
+        sound = {} if dry else draft.sound()
+        path, what = self.session.effect_preview(row["voice_id"], sound or None,
                                                  pitch=draft.pitch - draft.original_pitch)
         pitch = (f", shifted {pitch_words(draft.pitch - draft.original_pitch)} as a rough preview (a render "
                  "clones new takes from the shifted recording)" if draft.pitch_changed else "")
-        self.log(f"Listening to {label(row)}: {what}{pitch}, {words(draft.sound()).lower()}")
+        heard = "without its effects (as it is recorded and cloned)" if dry else words(sound).lower()
+        self.log(f"Listening to {label(row)}: {what}{pitch}, {heard}")
         return path
 
     def save_effects(self, row, draft):
