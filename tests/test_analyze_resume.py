@@ -106,12 +106,23 @@ class AnalyzeResumeTests(unittest.TestCase):
                                '[analysis]\nattribution_workers=1\nrepair_attempts=0\n')
 
     def seed(self, number=1, *, missing=True, missing_all=False, parent=None, prepared=False,
-             advisory=False, completed_jury=False, legacy=False):
+             advisory=False, completed_jury=False, legacy=False, rival=False):
         epub = directory_fixtures.DirectoryCLITests.make_epub(self, number)
         source = source_from(epub)
         document = analyze(source, FakeClient(), self.root / "seed-cache", identity_consensus=False,
                            attribution_review=False, attribution_workers=1)
         path = self.root / f"book-{number:02d}"
+        if rival:
+            # A second character, earlier proposed for the line as much as Mara, so the text cannot settle it.
+            cast = document["cast"]
+            mara = next(row for row in cast["roles"] if row["kind"] == "dialogue")
+            character = next(row for row in cast["characters"] if row["id"] == mara["character_id"])
+            voice = next(row for row in cast["voices"] if row["id"] == mara["voice_id"])
+            cast["voices"].append(dict(deepcopy(voice), id=voice["id"] + "_rival"))
+            cast["characters"].append(dict(deepcopy(character), id=character["id"] + "_rival", name="Tomas",
+                                           aliases=[], voice_id=voice["id"] + "_rival"))
+            cast["roles"].append(dict(deepcopy(mara), id=mara["id"] + "_rival", character_id=character["id"] + "_rival",
+                                      voice_id=voice["id"] + "_rival", description="Tomas speaking."))
         registry = continuation_registry(parent, source) if parent else fresh_registry(path)
         document = link_analysis(document, registry)
         if missing:
@@ -120,6 +131,9 @@ class AnalyzeResumeTests(unittest.TestCase):
             for row in rows:
                 row.update(role_id=None, voice_id=None)
                 row["attribution"].update(basis="unresolved", review_required=True, candidates=[], reason="No consensus.")
+                if rival:
+                    row["attribution"]["candidates"] = [role["id"] for role in document["cast"]["roles"]
+                                                        if role["kind"] == "dialogue"]
         if advisory:
             document["issues"].append({"id": "optional-note", "kind": "casting", "target": document["cast"]["voices"][0]["id"],
                                        "reason": "Optional performance nuance.", "resolved": False})
@@ -174,7 +188,7 @@ class AnalyzeResumeTests(unittest.TestCase):
         self.enable_jev()
         for number, command in enumerate(("analyze", "resolve-speakers"), 1):
             with self.subTest(command=command):
-                _, path, original = self.seed(number)
+                _, path, original = self.seed(number, rival=True)
                 judge = SpeakerJudge()
                 with patch("epub_tts_narrator.cli.JevClient", return_value=judge) as factory:
                     status, _, error, _ = self.run_cli(
@@ -224,7 +238,7 @@ class AnalyzeResumeTests(unittest.TestCase):
         self.enable_jev()
         for number, command in enumerate(("analyze", "resolve-speakers"), 1):
             with self.subTest(command=command):
-                _, path, original = self.seed(number)
+                _, path, original = self.seed(number, rival=True)
                 judge = SpeakerJudge(fail=True)
                 with patch("epub_tts_narrator.cli.JevClient", return_value=judge):
                     status, _, error, _ = self.run_cli(
