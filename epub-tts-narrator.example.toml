@@ -36,6 +36,9 @@ token_limit_field = "max_completion_tokens"
 # Optional transient HTTP/transport retries inside the existing worker limit (0–10).
 # Typed temporary failures retry; TLS, invalid URL, and unknown errors stop.
 # Retry settings do not invalidate previously cached responses.
+# A lost internet connection is waited for apart from these retries (analyzer commands):
+# every request pauses and tries again, first after retry_initial_delay, then up to every
+# retry_max_delay; on a terminal for as long as it takes (Ctrl-C stops), without one for 30 minutes.
 max_retries = 0
 retry_initial_delay = 5.0
 retry_max_delay = 60.0

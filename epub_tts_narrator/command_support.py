@@ -53,6 +53,27 @@ def write_mode(args):
     return bool(getattr(args, "interactive", False) or getattr(args, "apply", False) or interactive())
 
 
+_current_run = [None]   # (kind, run ID) of this command's run, for its closing resume hint
+
+
+def forget_run():
+    """A new command starts: no run of its own yet."""
+    _current_run[0] = None
+
+
+def resume_hint():
+    """How to finish this command's run when it stopped, or None when it has no run ID of its own.
+
+    A plain rerun starts a fresh run with a fresh cache, so a stopped run is
+    finished only with its ``--resume RUN_ID``.
+    """
+    if _current_run[0] is None:
+        return None
+    kind, run_id = _current_run[0]
+    return (f"Completed, validated responses of {kind} run {run_id} remain cached. To continue it, rerun this "
+            f"command with --resume {run_id} (without --resume a fresh run starts and asks everything again).")
+
+
 def run_cache(root, resume, kind):
     """``(run_id, cache)``: a fresh run's own request cache under ``root``, or with ``resume`` an earlier run's.
 
@@ -65,6 +86,7 @@ def run_cache(root, resume, kind):
         cache.mkdir(parents=True, exist_ok=False)
         print(f"Fresh {kind} run: {run_id}", file=sys.stderr)
         print(f"To finish this run after an interruption, use --resume {run_id}.", file=sys.stderr)
+        _current_run[0] = (kind, run_id)
         return run_id, cache
     if not is_run_id(resume):
         raise ValueError(f"--resume must be a {kind} run ID printed by an earlier invocation")
@@ -72,6 +94,7 @@ def run_cache(root, resume, kind):
     if not cache.is_dir():
         raise ValueError(f"Unknown {kind} run ID for this book: {resume}")
     print(f"Resuming {kind} run: {resume}", file=sys.stderr)
+    _current_run[0] = (kind, resume)
     return resume, cache
 
 

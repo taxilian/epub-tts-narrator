@@ -200,6 +200,11 @@ class StreamConsole:
                 if request_id in self._active:
                     self._notice = (f"Retrying provider request {event.get('attempt', '?')} "
                                     f"in {float(event.get('delay', 0)):.1f}s")
+            elif phase == "connection":
+                # A lost connection is waited for (provider._ConnectionWait); its messages say how long.
+                if request_id in self._active:
+                    self._notice = ("Connection failed; waiting for the API to answer again (Ctrl-C stops)"
+                                    if event.get("state") == "checking" else "Connection back; sending again")
             elif phase in {"completed", "failed"}:
                 self._active.pop(request_id, None)
                 self._notice = ""

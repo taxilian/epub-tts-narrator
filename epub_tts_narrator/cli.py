@@ -10,7 +10,9 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import sys
+import threading
 
 from . import __version__
 from .chapter_partitions import script_partitions
@@ -23,7 +25,8 @@ from .pipeline import (CachedRequests, analyze, apply_edits, check_cast, fingerp
 from .attribution_review import audit_attribution
 from .speaker_decisions import prompt_speaker_decisions
 from .jev import JevClient
-from .provider import OpenAICompatibleClient, ProviderError, set_default_stream_observer
+from .provider import (OpenAICompatibleClient, ProviderError, UNATTENDED_CONNECTION_WAIT_SECONDS,
+                       allow_connection_waits, set_default_stream_observer, stop_connection_waits)
 from .stream_progress import StreamConsole
 from .series import link_analysis, load_registry, save_registry
 from .analysis_directory import (
@@ -378,6 +381,25 @@ def _shell(argv, args):
                         interactive_input=True, resume_command=resume)
 
 
+def _stop_waits_on_interrupt():
+    """Ctrl-C also ends every wait for a lost connection, so worker threads let the run stop at once.
+
+    Returns the handler to put back, or None when nothing was installed (not
+    the main thread, or a handler other than Python's own is in place).
+    """
+    if threading.current_thread() is not threading.main_thread():
+        return None
+    previous = signal.getsignal(signal.SIGINT)
+    if previous is not signal.default_int_handler:
+        return None
+
+    def interrupted(signum, frame):
+        stop_connection_waits()
+        signal.default_int_handler(signum, frame)
+    signal.signal(signal.SIGINT, interrupted)
+    return previous
+
+
 def main(argv=None, *, in_shell=False):
     args = parser().parse_args(argv)
     if not in_shell and args.command in SHELL_COMMANDS:
@@ -405,6 +427,11 @@ def main(argv=None, *, in_shell=False):
     def provider_client(settings=None, **kwargs):
         options = dict(settings or {})
         options.update(kwargs)
+        # A lost connection is waited for: as long as it takes where a person can stop the run
+        # (a terminal, the run shell), a bounded time in an unattended run.
+        from .busy_retry import interactive
+        options.setdefault("connection_wait", None if in_shell or interactive() else UNATTENDED_CONNECTION_WAIT_SECONDS)
+        options.setdefault("connection_notice", progress)
         return OpenAICompatibleClient(**options, stream_observer=stream_console.observe)
 
     def announce_cache(path):
@@ -415,7 +442,11 @@ def main(argv=None, *, in_shell=False):
         return resolved
 
     def resume_guidance():
-        if model_cache is not None:
+        from .command_support import resume_hint
+        if resume_hint() is not None:
+            # A run of its own (verify-attribution, refresh-directions) is finished only by its run ID.
+            print(resume_hint(), file=sys.stderr)
+        elif model_cache is not None:
             print(f"Resume cache: {model_cache}", file=sys.stderr)
             print("Completed, validated responses remain cached. After resolving the error or interruption, "
                   "rerun the same command with the same input, output, and configuration; "
@@ -880,6 +911,10 @@ def main(argv=None, *, in_shell=False):
                     speaker_decision_inputs={path: speaker_inputs[path] for path in changed})
         return result
 
+    from .command_support import forget_run
+    forget_run()
+    allow_connection_waits()
+    previous_interrupt = _stop_waits_on_interrupt()
     try:
         if args.command == "resolve-speakers":
             from .analysis_revision import read_for_revision
@@ -1257,11 +1292,17 @@ def main(argv=None, *, in_shell=False):
         resume_guidance()
         return 1
     except KeyboardInterrupt:
-        print("Interrupted. Completed model requests remain cached; checkpointed analysis progress "
-              "is kept in the output directory; rerun the same command to resume.", file=sys.stderr)
-        resume_guidance()
+        from .command_support import resume_hint
+        if resume_hint() is not None:
+            print("Interrupted. " + resume_hint(), file=sys.stderr)
+        else:
+            print("Interrupted. Completed model requests remain cached; checkpointed analysis progress "
+                  "is kept in the output directory; rerun the same command to resume.", file=sys.stderr)
+            resume_guidance()
         return 130
     finally:
+        if previous_interrupt is not None:
+            signal.signal(signal.SIGINT, previous_interrupt)
         if sys.stderr is stream_console:
             sys.stderr = original_stderr
         set_default_stream_observer(previous_observer)

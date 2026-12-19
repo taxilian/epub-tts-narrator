@@ -46,6 +46,9 @@ def raise_interrupts():
     thread_id = threading.get_ident()
 
     def request():
+        # Requests waiting for a lost connection give up at once, so the command's workers let it stop.
+        from .provider import stop_connection_waits
+        stop_connection_waits()
         ctypes.pythonapi.PyThreadState_SetAsyncExc(ctypes.c_ulong(thread_id), ctypes.py_object(KeyboardInterrupt))
     yield request
 
