@@ -54,6 +54,7 @@ from copy import deepcopy
 import re
 
 from .ensembles import MAX_VOICES, proposed_voices
+from .person_choices import chosen as person_chose
 from .names import DETERMINERS, names_in, personal_name
 from .source_context import scene_window
 from .group_cues import COLLECTIVE_NOUNS, _WORD, _plural_noun, subject_kind, tag_subject
@@ -423,7 +424,7 @@ def _line_cues(rows, tags, texts, group, own, changes):
             # This line's own tag says how it is said ("muttered" in a chanting crowd, "as one" in a talking one).
             override["mode"] = line
         previous, previous_tag, previous_slot = row["id"], (row["block_id"], clause), override.get("slot")
-        if override:
+        if override and not person_chose(row, "ensemble"):
             row["ensemble"] = dict(override, basis="explicit",
                                    evidence=[{"block_id": row["block_id"], "quote": quote}])
             changes.append({"segment_id": row["id"], "ensemble": deepcopy(row["ensemble"])})
@@ -484,7 +485,7 @@ def propose_murmurs(document, changes):
     words = {character["id"]: {word for word in _own_words(character)
                                if len(word) > 3 and word not in _GENERIC} for character in groups}
     for row in segments:
-        if row.get("kind") != "narration" or row["id"] in covered or "murmur" in row:
+        if row.get("kind") != "narration" or row["id"] in covered or "murmur" in row or person_chose(row, "murmur"):
             continue
         for sentence in _SENTENCE.findall(row["text"]):
             if not _MURMUR_CUE.search(sentence) or _MURMUR_PAST.search(sentence) or _MURMUR_END.search(sentence):

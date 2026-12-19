@@ -100,6 +100,22 @@ class VoiceChangeTests(unittest.TestCase):
                          {isa["voice_id"], groom["voice_id"]}, "joint lines are left alone")
         self.assertIn("2 of Isa's line(s) use the changed voice while she pretends to be a boy", output)
 
+    def test_a_line_whose_speaker_a_person_chose_is_never_moved_to_the_changed_voice(self):
+        document = build("disguise-book", "The Cap", [("isa", "Isa", ()), ("groom", "The groom", ())], BOOK)
+        line = next(row for row in document["segments"] if row["block_id"] == "b4" and row["kind"] == "dialogue")
+        line["attribution"].update(basis="user", reason="A person chose Isa.", evidence=[], candidates=[],
+                                   review_required=False)
+        self.path = self.path.parent / "chosen-book"
+        publish_directory(link_analysis(document, fresh_registry(self.path)), fresh_registry(self.path), self.path,
+                          export_bundle)
+        changed, output = self.review(Client())
+        self.assertTrue(changed, output)
+        document, _, _ = _completed_directory(self.path)
+        isa = next(row for row in document["cast"]["characters"] if row["name"] == "Isa")
+        voices = self.voices(document)
+        self.assertNotEqual(voices["b2"], isa["voice_id"], "the check's own line moves")
+        self.assertEqual(voices["b4"], isa["voice_id"], "the person's line stays where they put it")
+
     def test_a_rerun_with_the_same_notes_asks_nothing_and_new_notes_ask_again(self):
         self.review(Client())
         again = Client()

@@ -516,9 +516,11 @@ def revise_directories(revisions, *, directories=None, expected_manifest_hashes=
                        reserved_update_locks=None, person_text=False, profile_refresh=False):
     """Publish a revision, coordinating manual decisions with profile refreshes.
 
-    A person's text corrections (``text_edits``) the revised books had are put back
-    where the revision rebuilt their passages without them, unless ``person_text``
-    says the revision states them itself (review-ui, where a person may undo one).
+    A person's text corrections (``text_edits``) and other line choices
+    (``person_choices``: direction, overlap, space, group voices, murmur,
+    said-together mode) the revised books had are put back where the revision
+    rebuilt their lines without them, unless ``person_text`` says the revision is
+    the person's own and states them itself (review-ui, where a person may undo one).
     """
     if scope not in {"attribution", "source-edit", "voice-profiles", "speaker-decisions", "character-merge",
                      "narrators", "character-rename", "ensembles", "group-proposals", "character-split",
@@ -661,8 +663,11 @@ def _revise_directories(revisions, *, directories=None, expected_manifest_hashes
             # A rerun that rebuilt a passage never undoes a person's correction of its words.
             from .text_edits import carry, describe
             candidate, carried = carry(document, candidate)
+            # And every other choice a person made for a line (person_choices).
+            from .person_choices import carry as carry_choices, describe as describe_choices
+            candidate, kept = carry_choices(document, candidate)
             revisions[path] = candidate
-            for line in describe(carried):
+            for line in [*describe(carried), *describe_choices(kept)]:
                 progress(line)
         if (path in revisions and check_profiles and candidate["cast"] != document["cast"]):
             # A change to the cast during a pending voice-profile refresh would be overwritten by it, or

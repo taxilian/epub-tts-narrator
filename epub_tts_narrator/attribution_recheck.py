@@ -125,8 +125,9 @@ def unchecked_blocks(document, *, notes=None, reconsider_choices=False, everythi
     if digest is not None and record.get("notes") != digest:
         checked = {}
     near = near_new_characters(document)
+    from .person_choices import speaker_chosen
     chosen = set() if reconsider_choices else {
-        row["block_id"] for row in document["segments"] if row["attribution"]["basis"] == "user"}
+        row["block_id"] for row in document["segments"] if speaker_chosen(row)}
     return [block_id for block_id, state in block_states(document).items()
             if block_id not in chosen and (checked.get(block_id) != state or block_id in near)]
 

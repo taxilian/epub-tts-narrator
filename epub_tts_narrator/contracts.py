@@ -334,6 +334,14 @@ class _Validator:
                 self.evidence(space.get("evidence"), f"{path}.voice_space.evidence", required=not person)
                 if segment.get("kind") != "dialogue":
                     self.error(f"{path}.voice_space", "applies only to dialogue segments")
+            if "person_choices" in segment:
+                # Fields of this line a person chose or removed (``person_choices``).
+                from .person_choices import FIELDS as PERSON_FIELDS
+                choices = segment["person_choices"]
+                if (not isinstance(choices, list) or not choices or len(set(choices)) != len(choices)
+                        or any(name not in PERSON_FIELDS for name in choices)):
+                    self.error(f"{path}.person_choices",
+                               f"must be a non-empty list of distinct names from {', '.join(PERSON_FIELDS)}")
             if "overlap" in segment:
                 overlap = self.object(segment["overlap"], f"{path}.overlap")
                 self.choice(overlap.get("basis"), {"analysis", "user"}, f"{path}.overlap.basis")

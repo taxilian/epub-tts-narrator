@@ -260,8 +260,11 @@ def apply_states(document, registry, results):
                     "description": f"{main['description']} {state['when']}"[:400]}
             cast["roles"].append(role)
         moved = back = 0
+        from .person_choices import speaker_chosen
         for segment_id, (answer, _) in answers.items():
             segment = segments[segment_id]
+            if speaker_chosen(segment):
+                continue  # a person put this line on its voice; the check never moves it
             if answer == "c" and role is not None and segment["role_id"] != role["id"]:
                 segment.update(role_id=role["id"], voice_id=role["voice_id"])
                 moved += 1

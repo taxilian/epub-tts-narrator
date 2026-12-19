@@ -55,6 +55,14 @@ class MurmurProposalTests(unittest.TestCase):
         again, more = propose_groups(candidate)
         self.assertEqual(more, [], "idempotent")
 
+    def test_a_murmur_a_person_removed_is_never_proposed_again(self):
+        from epub_tts_narrator.attribution_edits import edit_murmur
+        candidate, _ = propose_groups(murmur_document())
+        start = next(index for index, row in enumerate(candidate["segments"]) if "murmur" in row)
+        candidate["segments"][start] = edit_murmur(candidate["segments"][start], remove=True)
+        again, _ = propose_groups(candidate)
+        self.assertFalse(any("murmur" in row for row in again["segments"]))
+
     def test_a_groups_own_tag_and_a_single_speakers_sound_are_no_murmur(self):
         document = build("murmur", "Murmur", [("eunuchs", "eunuch chorus", ())], [
             [("“Welcome,” ", "eunuchs"), ("the chorus replied in unison.", None)],

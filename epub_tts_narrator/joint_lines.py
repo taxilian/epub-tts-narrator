@@ -35,6 +35,8 @@ from pathlib import Path
 import re
 import sys
 
+from .person_choices import chosen as person_chose
+
 BATCH = 20
 KEPT_FILENAME = "joint-lines.json"
 _STAGGER = re.compile(r"\b(?:one after another|in turn|overlapping|echo(?:ed|ing)|babble|babbling)\b", re.IGNORECASE)
@@ -162,7 +164,7 @@ def joined(document, confirmed, clauses, *, chosen=()):
         row["role_id"] = row["voice_id"] = None
         row["simultaneous_speakers"] = [{"role_id": role_id, "voice_id": roles[role_id]["voice_id"]}
                                         for role_id in speakers]
-        if _STAGGER.search(clauses[row["id"]]):
+        if _STAGGER.search(clauses[row["id"]]) and not person_chose(row, "simultaneous_mode"):
             row["simultaneous_mode"] = "staggered"
         for key in ("ensemble", "voice_effect"):
             row.pop(key, None)

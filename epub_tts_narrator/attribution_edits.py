@@ -119,8 +119,10 @@ def edit_ensemble(segment, voices_by_id, *, mode=None, members=None, lanes=None,
     result = deepcopy(segment)
     previous = deepcopy(segment.get("ensemble") or {})
     if mode is None and members is None and lanes is None and slot is None:
+        # The group's default, as a person chose: the tags' line cues never come back (person_choices).
+        from .person_choices import mark
         result.pop("ensemble", None)
-        return result
+        return mark(result, "ensemble")
     value = {}
     if mode is not None:
         if mode not in MODES:
@@ -153,8 +155,10 @@ def edit_murmur(segment, *, group=None, until=None, shape=None, level=None, remo
     from .ensembles import MURMUR_LEVELS, MURMUR_SHAPES
     result = deepcopy(segment)
     if remove:
+        # Removed by a person: the narration's murmur cue never starts it again (person_choices).
+        from .person_choices import mark
         result.pop("murmur", None)
-        return result
+        return mark(result, "murmur")
     current = deepcopy(segment.get("murmur") or {})
     value = {key: current[key] for key in ("group", "until", "shape", "level", "from_line") if key in current}
     for key, given in (("group", group), ("until", until), ("shape", shape), ("level", level)):
@@ -175,11 +179,12 @@ def edit_simultaneous_mode(segment, mode):
         raise ValueError("Only a line several named characters say together has this choice")
     if mode not in SIMULTANEOUS_MODES:
         raise ValueError(f"Unknown mode {mode!r}; choose one of {', '.join(SIMULTANEOUS_MODES)}")
+    from .person_choices import mark
     result = deepcopy(segment)
     result.pop("simultaneous_mode", None)
     if mode != "unison":
         result["simultaneous_mode"] = mode
-    return result
+    return mark(result, "simultaneous_mode")
 
 
 def edit_review(segment, review_required):

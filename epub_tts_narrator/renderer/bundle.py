@@ -444,8 +444,9 @@ def make_plan(bundle, config):
         # A line said over the one before it (``overlap``, line_overlaps) is mixed over it the same way.
         line_overlaps = {row["id"]: row["overlap"]["mode"] for row in rows
                          if (row.get("overlap") or {}).get("mode") in {"together", "interrupt"}}
-        rows = [{key: value for key, value in row.items() if key not in {"voice_space", "overlap"}}
-                if "voice_space" in row or "overlap" in row else row for row in rows]
+        # Who chose a field (``person_choices``) is no part of what is heard.
+        rows = [{key: value for key, value in row.items() if key not in {"voice_space", "overlap", "person_choices"}}
+                if "voice_space" in row or "overlap" in row or "person_choices" in row else row for row in rows]
         ensembles = resolve_chapter(rows, cast_voices, f"chapter-{number:04d}")
         for row in rows:
             spoken, _ = build_spoken(row)

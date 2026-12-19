@@ -12,10 +12,7 @@ to the rule.
 from copy import deepcopy
 from pathlib import Path
 
-
-def chosen(segment, field):
-    """True when a person chose the line's ``field``."""
-    return (segment.get(field) or {}).get("basis") == "user"
+from .person_choices import chosen
 
 
 def apply_rule(document, field, found):
