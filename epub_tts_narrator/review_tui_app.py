@@ -410,6 +410,15 @@ class ReviewTuiApp(VimKeysMixin, CapturePrintMixin, App):
                        "the book's words" + (f" (“{_flat(book)}”)" if book is not None else "")
                        + " · Ctrl+S saves · Escape cancels")), chosen)
 
+    def _rule_menu(self, title, words, current, choose):
+        """A person's choice among a text rule's values for the passage (line_rules), current one marked."""
+        options = [(choice, label + ("  (now)" if choice == current else "")) for choice, label in words.items()]
+
+        def chosen(choice):
+            if choice is not None:
+                self.refresh_all(choose(choice))
+        self.push_screen(ChoiceScreen(title, options, filterable=False), chosen)
+
     def action_space(self):
         if self._passage() is None:
             return
@@ -418,14 +427,8 @@ class ReviewTuiApp(VimKeysMixin, CapturePrintMixin, App):
             self._log("Only a spoken line can be heard in a space of its own; a voice's own space is set in the "
                       "cast screen (E).", "warning")
             return
-        current = controller.space_choice()[0]
-        options = [(choice, words + ("  (now)" if choice == current else ""))
-                   for choice, words in controller.SPACE_WORDS.items()]
-
-        def chosen(choice):
-            if choice is not None:
-                self.refresh_all(controller.set_space(choice))
-        self.push_screen(ChoiceScreen("Where is this line heard?", options, filterable=False), chosen)
+        self._rule_menu("Where is this line heard?", controller.SPACE_WORDS, controller.space_choice()[0],
+                        controller.set_space)
 
     def action_voices(self):
         if self._passage() is None:
@@ -433,16 +436,8 @@ class ReviewTuiApp(VimKeysMixin, CapturePrintMixin, App):
         controller = self.controller
         kind = controller.voices_kind()
         if kind is None and controller.can_overlap():
-            words = controller.OVERLAP_WORDS
-            current = controller.overlap_choice()[0]
-            options = [(choice, words[choice] + ("  (now)" if choice == current else ""))
-                       for choice in ("text", "interrupt", "together", "none")]
-
-            def overlapped(choice):
-                if choice is not None:
-                    self.refresh_all(controller.set_overlap(choice))
-            self.push_screen(ChoiceScreen("How is this line heard against the line before it?", options,
-                                          filterable=False), overlapped)
+            self._rule_menu("How is this line heard against the line before it?", controller.OVERLAP_WORDS,
+                            controller.overlap_choice()[0], controller.set_overlap)
             return
         if kind is None:
             self._log("This line has one voice. A group's voices are set up in the cast screen (C); "

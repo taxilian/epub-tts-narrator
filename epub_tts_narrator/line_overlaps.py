@@ -28,8 +28,6 @@ moves the mode onto the chapter, ``line_overlaps``), so no take is rendered agai
 """
 
 import re
-from copy import deepcopy
-from pathlib import Path
 
 from .contracts import LINE_OVERLAPS
 from .speech_cues import _about, _NEGATION, _SENTENCES, speakers
@@ -112,58 +110,23 @@ def overlaps(document):
 def with_overlaps(document):
     """``(revised, added, removed)``: ``document`` with every line's overlap as the text gives it (None: unchanged).
 
-    A person's choice stays as it is.
+    A person's choice stays as it is (``line_rules``).
     """
-    wanted = overlaps(document)
-    revised, added, removed = deepcopy(document), 0, 0
-    for segment in revised["segments"]:
-        current = segment.get("overlap")
-        if (current or {}).get("basis") == "user":
-            continue
-        value = wanted.get(segment["id"])
-        if current == value:
-            continue
-        if value is None:
-            del segment["overlap"]
-            removed += 1
-        else:
-            added += current is None
-            segment["overlap"] = value
-    if not added and not removed and revised["segments"] == document["segments"]:
-        return None, 0, 0
-    return revised, added, removed
+    from .line_rules import apply_rule
+    return apply_rule(document, "overlap", overlaps(document))
 
 
 def set_overlap(document, segment_id, mode):
     """A person's choice for one line: ``together``, ``interrupt`` or ``none`` (kept apart); ``None`` gives the
     line back to the text's rule. Returns the revised document."""
+    from .line_rules import person_choice
     if mode is not None and mode not in (*LINE_OVERLAPS, "none"):
         raise ValueError(f"Unknown overlap {mode!r}")
-    revised = deepcopy(document)
-    segment = next(row for row in revised["segments"] if row["id"] == segment_id)
-    if segment.get("kind") != "dialogue":
-        raise ValueError("Only a spoken line can overlap the line before it")
-    if mode is None:
-        segment.pop("overlap", None)
-        found = overlaps(revised).get(segment_id)
-        if found is not None:
-            segment["overlap"] = found
-    else:
-        segment["overlap"] = {"mode": mode, "basis": "user", "evidence": []}
-    return revised
+    return person_choice(document, segment_id, "overlap", None if mode is None else {"mode": mode}, overlaps)
 
 
 def review_line_overlaps(directory, progress=print):
     """``analyze BOOK``: give every line the overlap the text gives it; True when saved. No model, no question."""
-    from .analysis_revision import publish, read_for_revision
-    directory = Path(directory).resolve()
-    document, _, receipt = read_for_revision(directory)
-    revised, added, removed = with_overlaps(document)
-    if revised is None:
-        return False
-    publish({directory: revised}, "attribution", receipt, progress=progress, label="the lines said over each other")
-    changed = sum(1 for old, new in zip(document["segments"], revised["segments"])
-                  if old.get("overlap") != new.get("overlap"))
-    progress(f"Lines said over the line before them: {added} added, {removed} removed, "
-             f"{changed - added - removed} changed.")
-    return True
+    from .line_rules import review
+    return review(directory, "overlap", overlaps, "the lines said over each other",
+                  "Lines said over the line before them", progress)

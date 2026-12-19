@@ -811,11 +811,32 @@ class ReviewApp:
         self._store_edit(edited)
         return True
 
-    # A line said over the one before it (line_overlaps) -------------------------
+    # Line fields a text rule gives and a person may change (line_rules) ---------
 
     OVERLAP_WORDS = {"text": "As the text says", "interrupt": "Cuts in before the line before it ends",
                      "together": "Starts with the line before it (different words at once)",
                      "none": "After the line before it, as usual"}
+    SPACE_WORDS = {"text": "As the text says", "small_room": "A small room", "hall": "A hall",
+                   "vast": "A vast space (a cathedral, a cavern)", "none": "The voice's own sound, no space of its own"}
+
+    def _rule_choice(self, field, key, unset):
+        """``(choice, words)``: the focused line's ``field`` (``text`` when the text's rule decides)."""
+        value = self._segment(self.info_segment_id).get(field) or {}
+        if value.get("basis") != "user":
+            return "text", f"{value[key]}, as the text says" if value else unset
+        return value[key], f"{value[key]} (your choice)"
+
+    def _set_rule_choice(self, allowed, why, change, choice):
+        """Stage a person's ``choice`` (``text``: the rule's) for the focused line through ``change``."""
+        try:
+            if not allowed:
+                raise ValueError(why)
+            revised = change(self._effective_document(), self.info_segment_id, None if choice == "text" else choice)
+        except ValueError as exc:
+            self.notice = str(exc)
+            return False
+        self._store_edit(next(row for row in revised["segments"] if row["id"] == self.info_segment_id))
+        return True
 
     def can_overlap(self):
         """True when the focused line is one speaker's spoken line, so it may be said over the line before it."""
@@ -823,54 +844,25 @@ class ReviewApp:
         return segment.get("kind") == "dialogue" and not segment.get("simultaneous_speakers")
 
     def overlap_choice(self):
-        """``(choice, words)``: the focused line's overlap (``text`` when the text's rule decides) and how it sounds."""
-        overlap = self._segment(self.info_segment_id).get("overlap") or {}
-        if overlap.get("basis") != "user":
-            mode = overlap.get("mode", "none")
-            return "text", f"{mode}, as the text says" if overlap else "after the line before it, as usual"
-        return overlap["mode"], f"{overlap['mode']} (your choice)"
+        return self._rule_choice("overlap", "mode", "after the line before it, as usual")
 
     def set_overlap(self, choice):
         """A person's choice for the focused line: ``interrupt``, ``together``, ``none``, or ``text`` (the rule)."""
         from .line_overlaps import set_overlap
-        try:
-            if not self.can_overlap():
-                raise ValueError("Only one speaker's spoken line can be said over the line before it")
-            revised = set_overlap(self._effective_document(), self.info_segment_id,
-                                  None if choice == "text" else choice)
-        except ValueError as exc:
-            self.notice = str(exc)
-            return False
-        self._store_edit(next(row for row in revised["segments"] if row["id"] == self.info_segment_id))
-        return True
-
-    # A line's own space (line_spaces) ---------------------------------------------
-
-    SPACE_WORDS = {"text": "As the text says", "small_room": "A small room", "hall": "A hall",
-                   "vast": "A vast space (a cathedral, a cavern)", "none": "The voice's own sound, no space of its own"}
+        return self._set_rule_choice(self.can_overlap(), "Only one speaker's spoken line can be said over the line "
+                                     "before it", set_overlap, choice)
 
     def can_set_space(self):
         return self._segment(self.info_segment_id).get("kind") == "dialogue"
 
     def space_choice(self):
-        """``(choice, words)``: the focused line's space (``text`` when the text's rule decides) and how it sounds."""
-        space = self._segment(self.info_segment_id).get("voice_space") or {}
-        if space.get("basis") != "user":
-            return "text", (f"{space['space']}, as the text says" if space else "none, as the text says")
-        return space["space"], f"{space['space']} (your choice)"
+        return self._rule_choice("voice_space", "space", "none, as the text says")
 
     def set_space(self, choice):
         """A person's choice for the focused line: a space, ``none``, or ``text`` (the text's rule)."""
         from .line_spaces import set_space
-        try:
-            if not self.can_set_space():
-                raise ValueError("Only a spoken line can be heard in a space of its own")
-            revised = set_space(self._effective_document(), self.info_segment_id, None if choice == "text" else choice)
-        except ValueError as exc:
-            self.notice = str(exc)
-            return False
-        self._store_edit(next(row for row in revised["segments"] if row["id"] == self.info_segment_id))
-        return True
+        return self._set_rule_choice(self.can_set_space(), "Only a spoken line can be heard in a space of its own",
+                                     set_space, choice)
 
     def space_text(self):
         """One line for the details when the line has a space (or a person chose none), else ''."""

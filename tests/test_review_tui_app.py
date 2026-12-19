@@ -237,6 +237,24 @@ class ReviewTuiAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(self.revision.calls[0]["person_text"])
             self.assertIn("render again", self.logged())
 
+    async def test_a_and_v_set_a_spoken_lines_space_and_overlap_through_one_choice_menu(self):
+        from epub_tts_narrator.tui_widgets import ChoiceScreen
+        app = self.make()
+        async with app.run_test(size=(150, 45)) as pilot:
+            await self.open_mara(pilot)
+            await pilot.press("a")
+            self.assertIsInstance(app.screen, ChoiceScreen)
+            app.screen.dismiss("hall")
+            await pilot.pause()
+            self.assertEqual(self.controller.pending["s2"]["voice_space"],
+                             {"space": "hall", "basis": "user", "evidence": []})
+            self.assertIn("Heard in: hall (your choice)", app.query_one("#detail").render().plain)
+            await pilot.press("v")
+            self.assertIsInstance(app.screen, ChoiceScreen)
+            app.screen.dismiss("interrupt")
+            await pilot.pause()
+            self.assertEqual(self.controller.pending["s2"]["overlap"]["mode"], "interrupt")
+
     async def test_speakers_said_together_reach_the_shared_edit(self):
         app = self.make()
         async with app.run_test(size=(150, 45)) as pilot:
