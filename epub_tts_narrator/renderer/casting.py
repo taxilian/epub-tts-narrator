@@ -1254,7 +1254,7 @@ class CastingSession:
         return value
 
     def effect_preview(self, voice_id, setting, *, pitch=0):
-        """A listening copy of one of the voice's accepted book takes (else its recording) with ``setting``.
+        """A listening copy of one of the voice's accepted book takes from its current recording (else that recording) with ``setting``.
 
         ``pitch`` shifts that audio itself for a rough idea (a render clones new
         takes from the shifted recording instead). Returns ``(path, what)``,
@@ -1262,14 +1262,14 @@ class CastingSession:
         """
         from .voice_sound import listening_take, preview
         self._profile(voice_id)
-        source = listening_take(self.config["render"].get("work_dir"), voice_id)
+        selected = self.store.load(voice_id)
+        if selected is None:
+            raise ValueError(f"{self.voice_label(voice_id)} has no accepted recording to listen to yet")
+        source = listening_take(self.config["render"].get("work_dir"), voice_id, selected["asset_hash"])
         what = "one of its takes in the book"
         if source is None:
-            selected = self.store.load(voice_id)
-            if selected is None:
-                raise ValueError(f"{self.voice_label(voice_id)} has no take in the book and no accepted recording "
-                                 "to listen to yet")
-            source, what = selected["reference_audio"], "its recording (no take of it in the book yet)"
+            source, what = (selected["reference_audio"],
+                            "its recording (no take in the book is spoken from this recording yet)")
         path = preview(source, self.store.directory / "voice-effect-previews", voice_id, setting or None,
                        pitch=pitch, ffmpeg=self.config["render"].get("ffmpeg", "ffmpeg"),
                        sample_rate=self.config["render"]["sample_rate"])

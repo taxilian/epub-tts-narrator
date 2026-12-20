@@ -510,9 +510,12 @@ def spans_identity(spans):
 # Listening in the cast screen ------------------------------------------------------
 
 
-def listening_take(work_dir, voice_id):
+def listening_take(work_dir, voice_id, asset_hash):
     """One of ``voice_id``'s accepted takes in the book's render work, a single voice speaking: a path, or None.
 
+    Only a take spoken from the voice's current recording (``asset_hash``, its
+    voice store binding's) counts: a take made before the voice was given a new
+    recording, or had its recording shifted, sounds like the voice it was.
     A take of 4 to 12 seconds is preferred (long enough to hear a space, short
     enough to compare); otherwise the longest one there is.
     """
@@ -531,6 +534,11 @@ def listening_take(work_dir, voice_id):
         turns = chunk.get("paragraph_turns") or [chunk]
         voices = {(turn.get("segment") or {}).get("voice_id") for turn in turns}
         if voices != {voice_id} or chunk.get("ensemble") or (chunk.get("segment") or {}).get("voice_effect"):
+            continue
+        request = record.get("request") or {}
+        assets = ({request.get("voice_asset_hash")} if request.get("kind") == "speech"
+                  else set((request.get("voice_assets") or {}).values()))
+        if assets != {asset_hash}:
             continue
         path = locate(accepted.parent / str(record.get("audio_file", "")))
         if not record.get("audio_file") or not path.is_file():

@@ -15,7 +15,7 @@ import wave
 from epub_tts_narrator.renderer import voice_sound
 from epub_tts_narrator.renderer.book_context import resolve_book_config
 from epub_tts_narrator.renderer.bundle import load_bundle
-from epub_tts_narrator.renderer.common import read_json
+from epub_tts_narrator.renderer.common import read_json, write_json
 from epub_tts_narrator.renderer.config import DEFAULTS
 from epub_tts_narrator.renderer.voice_sound import (
     EFFECTS, SPACES, apply_sound, attach, clip_spans, graph, normalized, recipe, save_voice_sound,
@@ -407,6 +407,41 @@ class VoiceSoundRenderTests(unittest.TestCase):
         self.assertEqual((len(self.engine.speech_calls), len(self.verifier.calls)), (speech, checks))
         self.assertNotEqual(self.checkpoint(1).read_bytes(), first)
         self.assertEqual(self.checkpoint(2).read_bytes(), second)
+
+
+class ListeningTakeTests(unittest.TestCase):
+    """The effects dialog listens to a take the voice speaks as it is now, never one from a recording it no longer has."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.work = Path(temporary.name)
+
+    def take(self, name, asset, seconds, *, paragraph=False, voice="v1"):
+        clip = self.work / "clips" / name
+        clip.mkdir(parents=True)
+        audio = f"attempt-001-{name}-{voice}-take.wav"
+        tone_wav(clip / audio, [(0.2, 220)])
+        segment = {"voice_id": voice}
+        request = ({"kind": "paragraph_speech", "voice_assets": {voice: asset},
+                    "chunk": {"paragraph_turns": [{"segment": segment}]}} if paragraph
+                   else {"kind": "speech", "voice_asset_hash": asset, "chunk": {"segment": segment}})
+        write_json(clip / "accepted.json", {"request": request, "audio_file": audio,
+                                            "report": {"metrics": {"duration_seconds": seconds}}})
+        return str(clip / audio)
+
+    def test_only_takes_spoken_from_the_voices_current_recording_are_listened_to(self):
+        from epub_tts_narrator.renderer.voice_sound import listening_take
+        old, new = "a" * 64, "b" * 64
+        self.take("old-line", old, 8.0)  # the length the dialog prefers, but from the recording before
+        self.take("old-paragraph", old, 6.0, paragraph=True)
+        self.assertIsNone(listening_take(self.work, "v1", new), "no take speaks the new recording yet")
+        current = self.take("new-line", new, 2.0)
+        self.assertEqual(listening_take(self.work, "v1", new), current)
+        paragraph = self.take("new-paragraph", new, 5.0, paragraph=True)
+        self.assertEqual(listening_take(self.work, "v1", new), paragraph)
+        self.take("other-voice", new, 6.0, voice="v2")
+        self.assertEqual(listening_take(self.work, "v1", new), paragraph)
 
 
 @unittest.skipUnless(FFMPEG, "FFmpeg is required for fixture voice normalization")

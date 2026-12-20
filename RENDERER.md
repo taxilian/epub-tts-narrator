@@ -1633,7 +1633,7 @@ Pitch cannot be changed for:
 - a voice with no accepted take;
 - an earlier book's recording that was shifted in that book.
 
-The sound never reaches a recording: a voice's takes, its recording and every voice cloned from it stay dry, and the cast's own `p` plays them so. Pitch is different: it is moved in the recording itself (a changed voice's base recording is shifted before cloning), so every take and clone has it. In the dialog, `p` plays one of the voice's accepted takes in the book (else its recording) as the draft would sound, and `d` plays the same take without the effects, as it is recorded and cloned. Both include the draft's pitch, applied to that audio only as a rough idea. The copy is a FLAC preview (`voice-effect-preview-…`) beside the voice store. Nothing is synthesized for it, and the render never uses it.
+The sound never reaches a recording: a voice's takes, its recording and every voice cloned from it stay dry, and the cast's own `p` plays them so. Pitch is different: it is moved in the recording itself (a changed voice's base recording is shifted before cloning), so every take and clone has it. In the dialog, `p` plays one of the voice's accepted takes in the book that was spoken from its current recording (else that recording: takes made before the voice got a new or shifted recording sound like the voice it was) as the draft would sound, and `d` plays the same take without the effects, as it is recorded and cloned. Both include the draft's pitch, applied to that audio only as a rough idea. The copy is a FLAC preview (`voice-effect-preview-…`) beside the voice store. Nothing is synthesized for it, and the render never uses it.
 
 ## Optional audio censorship
 
