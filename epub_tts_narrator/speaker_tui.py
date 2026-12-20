@@ -308,7 +308,9 @@ class SpeakerScreen(Dialog):
         groups = [(index, group) for index, group in enumerate(self.view.get("groups") or [])
                   if fits(group["label"])]
         if groups and not words:
-            options.append(Option(Text("The tag says several speak — together" if first
+            read = any(group.get("read") for _, group in groups)
+            options.append(Option(Text("The scene reads as several saying it together" if read
+                                       else "The tag says several speak — together" if first
                                        else "Heard together earlier in this chapter", style="bold"), disabled=True))
         for position_in_list, (index, group) in enumerate(groups):
             label = Text()
@@ -317,7 +319,8 @@ class SpeakerScreen(Dialog):
                     label.append(" & ")
                 label.append_text(self._voice_label(role_id, (self.view.get("names") or {}).get(role_id, role_id)))
             since = group["since"]
-            label.append("  together, " + ("named in its tag" if group.get("named") else "this paragraph" if since == 0
+            label.append("  together, " + ("as the scene reads" if group.get("read") else "named in its tag" if group.get("named")
+                                           else "this paragraph" if since == 0
                                            else f"{since} paragraph{'s' if since != 1 else ''} back"), style="dim")
             if first and position_in_list == 0:
                 label.append("  best guess", style="dim")

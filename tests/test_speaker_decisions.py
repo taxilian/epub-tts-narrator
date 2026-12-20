@@ -566,15 +566,15 @@ class SpeakerDecisionTests(unittest.TestCase):
         self.assertIn("The tag names Mara", output)
         self.assertNotIn("\x1b", output)
 
-    def test_jev_client_reaches_lazy_ranker_through_controlling_terminal(self):
+    def test_model_client_reaches_lazy_ranker_through_controlling_terminal(self):
         client = object()
         terminal_input, output = Terminal("q\n"), StringIO()
         with patch("sys.stdin", StringIO()), \
                 patch("epub_tts_narrator.speaker_decisions.open", return_value=nullcontext(terminal_input)), \
                 patch("epub_tts_narrator.speaker_decisions.rank_speakers", return_value=[]) as rank:
-            result = prompt_speaker_decisions(missing(), jev_client=client, output_stream=output)
-        self.assertIs(rank.call_args.kwargs["jev_client"], client)
-        self.assertIn("Ranking likely speakers with JEV", output.getvalue())
+            result = prompt_speaker_decisions(missing(), model_client=client, output_stream=output)
+        self.assertIs(rank.call_args.kwargs["model_client"], client)
+        self.assertIn("Asking the analysis model who is likely to speak", output.getvalue())
         self.assertEqual(len(unassigned_segments(result)), 1)
 
     def analyze_with_input(self, document, input_stream, expected_status=0):

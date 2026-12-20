@@ -100,8 +100,7 @@ class NarrationBoundaryResumeTests(unittest.TestCase):
         with (patch("sys.stdin", StringIO()), contextlib.redirect_stdout(output),
               contextlib.redirect_stderr(error),
               patch("epub_tts_narrator.cli.analyze", side_effect=AssertionError("Must reuse saved analysis")),
-              patch("epub_tts_narrator.cli.OpenAICompatibleClient", return_value=client) as provider,
-              patch("epub_tts_narrator.cli.JevClient") as judge):
+              patch("epub_tts_narrator.cli.OpenAICompatibleClient", return_value=client) as provider):
             status = main([command, *map(str, args), "--config", str(self.config)])
         # Old bundles need the new spelling pass, but known speaker/cast work
         # must not be repeated. A completed second run makes no model calls.
@@ -111,7 +110,6 @@ class NarrationBoundaryResumeTests(unittest.TestCase):
                             for _, payload in client.calls))
         if command == "resolve-speakers":
             provider.assert_not_called()
-        judge.assert_not_called()
         return status, output.getvalue(), error.getvalue()
 
     def assert_repaired(self, document):

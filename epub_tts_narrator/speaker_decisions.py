@@ -157,14 +157,21 @@ def offered_groups(document, item, roles, suggestions):
     By the speaker rules the likely speakers may include several speaking together when the text shows it:
     when the line's own tag says several people speak it (``group_cues.several_speak``), the likely speakers
     that tag names are offered together first (``since`` 0, ``named``), then the groups heard together earlier
-    in the chapter (``chapter_groups``), and all of them come first. Otherwise only the chapter's groups are
-    offered, after the single likely speakers.
+    in the chapter (``chapter_groups``), and all of them come first. Otherwise, when the analysis model read
+    the scene as several of the likely speakers saying the line together (a suggestion's ``together``,
+    ``speaker_suggestions.rank_speakers``), that group comes first (``read``); else only the chapter's groups
+    are offered, after the single likely speakers.
     """
     from .group_cues import several_speak
     groups = chapter_groups(document, item, roles)
-    if not several_speak(document, item):
-        return groups, False
     by_id = {role["id"]: role for role in roles}
+    if not several_speak(document, item):
+        read = next((row["together"] for row in suggestions if row.get("together")), None)
+        if (read and all(by_id.get(role_id, {}).get("kind") == "dialogue" for role_id in read)
+                and len({by_id[role_id]["voice_id"] for role_id in read}) == len(read)):
+            return [{"roles": list(read), "since": 0, "named": True, "read": True},
+                    *(group for group in groups if frozenset(group["roles"]) != frozenset(read))], True
+        return groups, False
     named = [row["role_id"] for row in suggestions if row.get("tag") and by_id.get(row["role_id"], {}).get("kind") == "dialogue"]
     if len(named) >= 2 and len({by_id[role_id]["voice_id"] for role_id in named}) == len(named):
         groups = [{"roles": named, "since": 0, "named": True},
@@ -226,6 +233,7 @@ def passage_view(document, item, *, number, total, labels, suggestions, roles, p
             "roles": [{"role_id": role["id"], "label": _display(labels[role["id"]]), "kind": role["kind"],
                        "voice_id": role["voice_id"], "since": since.get(role["voice_id"])} for role in roles],
             "groups": [{"roles": group["roles"], "since": group["since"], **({"named": True} if group.get("named") else {}),
+                        **({"read": True} if group.get("read") else {}),
                         "label": " & ".join(_display(labels.get(role_id, role_id)) for role_id in group["roles"])}
                        for group in groups],
             "together_first": together_first,
@@ -241,7 +249,7 @@ def passage_view(document, item, *, number, total, labels, suggestions, roles, p
 # left unresolved and the character joins the cast through ``prompt_speaker_decisions`` on saving
 # (``staged_chooser``), the same receipt-bound path the speaker-decisions run takes.
 
-def likely_speakers(document, item, *, earlier, roles_by_id, jev_client=None, limit=3):
+def likely_speakers(document, item, *, earlier, roles_by_id, model_client=None, limit=3):
     """The likely speakers of ``item``, best first: ``[{"role_id", "reason"}]``, at most ``limit``.
 
     An earlier book's character (``earlier``: ``earlier_choices``) named in the passage's paragraph or
@@ -259,7 +267,7 @@ def likely_speakers(document, item, *, earlier, roles_by_id, jev_client=None, li
             if role_id not in roles_by_id and named_in(text, records["character"]) and len(suggestions) < 2:
                 suggestions.append({"role_id": role_id, "reason": f"Named here; a character from {records['book']} "
                                                                   "who is not yet in this book's cast."})
-    for suggestion in rank_speakers(document, item, jev_client=jev_client):
+    for suggestion in rank_speakers(document, item, model_client=model_client):
         if suggestion["role_id"] in roles_by_id and suggestion["role_id"] not in {
                 existing["role_id"] for existing in suggestions}:
             suggestions.append(suggestion)
@@ -550,7 +558,7 @@ def earlier_choices(document, registry):
 
 
 def prompt_speaker_decisions(document, *, book_path=None, input_stream=None, output_stream=None,
-                             jev_client=None, decisions_cache=None, chooser=None, registry=None):
+                             model_client=None, decisions_cache=None, chooser=None, registry=None):
     """Ask for every remaining speaker, preserving progress if input ends.
 
     This function is deliberately called only by the CLI after automatic review.
@@ -597,7 +605,7 @@ def prompt_speaker_decisions(document, *, book_path=None, input_stream=None, out
             else:
                 return prompt_speaker_decisions(
                     document, book_path=book_path, input_stream=terminal_input,
-                    output_stream=terminal_output, jev_client=jev_client, decisions_cache=decisions_cache,
+                    output_stream=terminal_output, model_client=model_client, decisions_cache=decisions_cache,
                     registry=registry)
     input_stream = sys.stdin if input_stream is None else input_stream
     output_stream = sys.stderr if output_stream is None else output_stream
@@ -856,7 +864,7 @@ def prompt_speaker_decisions(document, *, book_path=None, input_stream=None, out
         return take_back(order[index - 1])
 
     def likely(item):
-        return likely_speakers(result, item, earlier=earlier, roles_by_id=roles_by_id, jev_client=jev_client)
+        return likely_speakers(result, item, earlier=earlier, roles_by_id=roles_by_id, model_client=model_client)
 
     def choose_on_screen(item, index, total, suggestions):
         """One passage on the full-screen chooser: "done", "skip", "back" or "stop"."""
@@ -955,8 +963,8 @@ def prompt_speaker_decisions(document, *, book_path=None, input_stream=None, out
             prose("Your choice changes only the marked passage; surrounding assignments stay as shown.")
         around = LINE_PARAGRAPHS
         show_passage(around)
-        if jev_client is not None:
-            say("\nRanking likely speakers with JEV…")
+        if model_client is not None:
+            say("\nAsking the analysis model who is likely to speak…")
         suggestions = likely(item)
         shortlist = [choosable(suggestion["role_id"]) for suggestion in suggestions]
         previous = previous_answer(index)
@@ -969,7 +977,8 @@ def prompt_speaker_decisions(document, *, book_path=None, input_stream=None, out
         heard_together, together_first = offered_groups(result, item, all_roles(), suggestions)
         groups = [[choosable(role_id) for role_id in group["roles"]] for group in heard_together]
         group_since = [group["since"] for group in heard_together]
-        group_named = [bool(group.get("named")) for group in heard_together]
+        group_named = [("read" if group.get("read") else bool(group.get("named"))) for group in heard_together]
+        read_together = any(group.get("read") for group in heard_together)
 
         def show_menu():
             say()
@@ -983,10 +992,12 @@ def prompt_speaker_decisions(document, *, book_path=None, input_stream=None, out
                 say("  B. Back to likely speakers")
             else:
                 def show_groups(first_number):
-                    say("The tag says several speak — together" if together_first
+                    say("The scene reads as several saying it together" if read_together
+                        else "The tag says several speak — together" if together_first
                         else "Heard together earlier in this chapter")
                     for choice, (group, back, named) in enumerate(zip(groups, group_since, group_named), first_number):
-                        heard = ("named in its tag" if named else "this paragraph" if back == 0
+                        heard = ("as the scene reads" if named == "read" else "named in its tag" if named
+                                 else "this paragraph" if back == 0
                                  else f"{back} paragraph{'s' if back != 1 else ''} back")
                         best = " — best guess (Enter)" if choice == 1 else ""
                         prose(f"{choice}. {' & '.join(labels[role['id']] for role in group)} — together, {heard}{best}",

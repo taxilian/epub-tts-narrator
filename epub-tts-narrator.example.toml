@@ -54,8 +54,7 @@ retry_max_delay = 60.0
 # JEV receives the complete requested passage and recognized transcript, no audio.
 # With [verification] text_judge = "jev", every nonexact transcript reaches JEV (the
 # default, "analysis", asks the [provider] model the same question instead).
-# Also ranks likely speakers in the analyzer's interactive unresolved-passage menu,
-# using the passage, nearby source context, and relevant cast details.
+# The analyzer's speaker screen asks the [provider] model, not JEV.
 [jev]
 enabled = false
 # api_key = "YOUR_JEV_API_KEY"

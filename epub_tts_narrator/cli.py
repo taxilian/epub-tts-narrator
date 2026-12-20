@@ -24,7 +24,6 @@ from .pipeline import (CachedRequests, analyze, apply_edits, check_cast, fingerp
                        seed_cast, write_json)
 from .attribution_review import audit_attribution
 from .speaker_decisions import prompt_speaker_decisions
-from .jev import JevClient
 from .provider import (OpenAICompatibleClient, ProviderError, UNATTENDED_CONNECTION_WAIT_SECONDS,
                        allow_connection_waits, set_default_stream_observer, stop_connection_waits)
 from .stream_progress import StreamConsole
@@ -60,13 +59,26 @@ def _speaker_completion_status(document):
     return 0
 
 
-def _speaker_judge(config):
-    """Reuse optional global JEV settings; constructing a client sends no text."""
-    settings = config.get("jev", {})
-    if not settings.get("enabled", False):
+def _speaker_judge(config, client_factory=None):
+    """The analysis model, which reads each unsettled passage's scene for the speaker screen's suggestions
+    (``speaker_suggestions``); None without a configured ``[provider]``. ``client_factory`` makes the
+    client from the provider settings (``main``'s ``provider_client``); constructing this sends nothing."""
+    settings = config.get("provider") or {}
+    if not settings.get("model"):
         return None
-    return JevClient(settings["api_key"], model=settings["model"],
-                     timeout_seconds=settings["timeout_seconds"])
+    return _LazyModel(settings, client_factory or (lambda options: OpenAICompatibleClient(**options)))
+
+
+class _LazyModel:
+    """The analysis client, made at its first request: a book with nothing to ask makes none."""
+
+    def __init__(self, settings, factory):
+        self._settings, self._factory, self._client = dict(settings), factory, None
+
+    def complete(self, system, payload):
+        if self._client is None:
+            self._client = self._factory(self._settings)
+        return self._client.complete(system, payload)
 
 
 def _run_directory_command(args):
@@ -572,7 +584,7 @@ def main(argv=None, *, in_shell=False):
                                      "update the book first")
                 updated = _when_free(lambda: update_book(
                     directory, source, config=config, input_path=args.input, strategy=args.strategy,
-                    client_factory=provider_client, speaker_judge=_speaker_judge(config),
+                    client_factory=provider_client, speaker_judge=_speaker_judge(config, provider_client),
                     announce_cache=announce_cache, progress=progress, config_path=resolve_config_path(args.config)),
                     "updating the book with the new and edited chapters")
                 return _speaker_completion_status(updated if updated is not None else original)
@@ -669,7 +681,7 @@ def main(argv=None, *, in_shell=False):
             repaired, misread = misread_splits(directory)
             if misread:
                 free(lambda: reread_misread_splits(
-                    directory, config, client_factory=provider_client, speaker_judge=_speaker_judge(config),
+                    directory, config, client_factory=provider_client, speaker_judge=_speaker_judge(config, provider_client),
                     announce_cache=announce_cache, progress=progress, strategy=args.strategy, document=repaired,
                     misread=misread, config_path=resolve_config_path(args.config)), "splits")
             # A recheck asks every check again with fresh answers (--recheck, or yes when asked).
@@ -888,7 +900,7 @@ def main(argv=None, *, in_shell=False):
         def samples_wanted(directory, document):
             return "voice_samples" in saved[directory]["provenance"] or audition_preparation_pending(document)
         result, speaker_inputs = {}, {}
-        judge = _speaker_judge(config)
+        judge = _speaker_judge(config, provider_client)
         for directory in directories:
             if directory not in revised:
                 continue
@@ -903,7 +915,7 @@ def main(argv=None, *, in_shell=False):
             speaker_inputs[directory] = deepcopy(document)
             if unassigned_segments(document):
                 refuse_before_asking([directory], "speaker-decisions", action="choosing speakers")
-            document = prompt_speaker_decisions(document, book_path=directory, jev_client=judge,
+            document = prompt_speaker_decisions(document, book_path=directory, model_client=judge,
                                                 decisions_cache=cache,
                                                 registry=_completed_directory(directory)[1])
             if samples_wanted(directory, document):
@@ -1177,7 +1189,7 @@ def main(argv=None, *, in_shell=False):
                     complete("samples-prepared-1")
                 if resume_index <= 3:
                     begin("speakers-decided")
-                    document = prompt_speaker_decisions(document, book_path=args.output, jev_client=_speaker_judge(config),
+                    document = prompt_speaker_decisions(document, book_path=args.output, model_client=_speaker_judge(config, provider_client),
                                                         decisions_cache=model_cache, registry=registry)
                     complete("speakers-decided")
                 if resume_index <= 4:

@@ -16,7 +16,6 @@ from epub_tts_narrator.analysis_directory import (
 from epub_tts_narrator.audition_scripts import prepare_document_samples
 from epub_tts_narrator.analysis_revision import related_directories
 from epub_tts_narrator.cli import export_bundle, main, source_from
-from epub_tts_narrator.jev import JevError
 from epub_tts_narrator.pipeline import CachedRequests, analyze, fingerprint, write_json
 from epub_tts_narrator.provider import ProviderError
 from epub_tts_narrator.series import link_analysis
@@ -36,12 +35,19 @@ class CompletionClient:
     base_url = "http://offline.invalid/v1"
     identity = {"provider": "resume-test", "model": "fixture"}
 
-    def __init__(self, *, fail_after=None, uncertain=False):
-        self.calls = []
+    def __init__(self, *, fail_after=None, uncertain=False, suggestion_fails=False):
+        self.calls, self.suggestions = [], []
         self.fail_after = fail_after
         self.uncertain = uncertain
+        self.suggestion_fails = suggestion_fails
 
     def complete(self, system, payload):
+        if payload.get("mode") == "speaker_suggestion":
+            # The speaker screen's suggestions: the analysis model reads the unsettled line's scene.
+            self.suggestions.append(deepcopy(payload))
+            if self.suggestion_fails:
+                raise ProviderError("Fixture suggestion request failed")
+            return {"ranking": list(range(len(payload["candidates"]))), "together": [], "quote": ""}
         if payload.get("mode") != "speaker_completion":
             raise AssertionError("A resumed analysis must only complete speakers")
         if self.fail_after is not None and len(self.calls) >= self.fail_after:
@@ -79,20 +85,6 @@ class TruncatedCompletionClient(CompletionClient):
             self.calls.append(deepcopy(payload))
             raise ProviderError("The model output was truncated. Increase the output token limit or reduce the input.")
         return super().complete(system, payload)
-
-
-class SpeakerJudge:
-    """Record the separate suggestion request without using a remote service."""
-
-    def __init__(self, *, fail=False):
-        self.calls = []
-        self.fail = fail
-
-    def evaluate(self, state, questions):
-        self.calls.append((deepcopy(state), deepcopy(questions)))
-        if self.fail:
-            raise JevError("Fixture suggestion service unavailable")
-        return {"answers": {name: {"type": "noul", "noul": .8} for name in questions}}
 
 
 class AnalyzeResumeTests(unittest.TestCase):
@@ -179,72 +171,46 @@ class AnalyzeResumeTests(unittest.TestCase):
             status = main([command, *map(str, args), "--config", str(self.config)])
         return status, output.getvalue(), error.getvalue(), provider
 
-    def enable_jev(self):
-        with self.config.open("a") as stream:
-            stream.write('[jev]\nenabled=true\napi_key="fixture-suggestion-key"\n'
-                         'model="jev-fixture"\ntimeout_seconds=17\n')
-
-    def test_global_jev_settings_reach_unresolved_menu_for_both_commands(self):
-        self.enable_jev()
+    def test_the_analysis_model_reads_the_unresolved_scene_for_both_commands(self):
         for number, command in enumerate(("analyze", "resolve-speakers"), 1):
             with self.subTest(command=command):
                 _, path, original = self.seed(number, rival=True)
-                judge = SpeakerJudge()
-                with patch("epub_tts_narrator.cli.JevClient", return_value=judge) as factory:
-                    status, _, error, _ = self.run_cli(
-                        path, answers="\n", client=CompletionClient(uncertain=True), command=command)
+                client = CompletionClient(uncertain=True)
+                status, _, error, _ = self.run_cli(path, answers="\n", client=client, command=command)
                 self.assertEqual(status, 0, error)
-                factory.assert_called_once_with("fixture-suggestion-key", model="jev-fixture", timeout_seconds=17.0)
-                self.assertEqual(len(judge.calls), 1)
-                state, questions = judge.calls[0]
+                self.assertEqual(len(client.suggestions), 1)
+                state = client.suggestions[0]
                 pending = unassigned_segments(original)[0]
                 self.assertEqual(state["target"], {key: pending[key] for key in ("block_id", "start", "end", "text")})
-                self.assertTrue(questions)
                 self.assertTrue(state["surrounding_source"])
-                self.assertIn("JEV", error)
+                self.assertIn("Asking the analysis model", error)
                 updated = _completed_directory(path)[0]
                 self.assertFalse(unassigned_segments(updated))
                 chosen = next(row for row in updated["segments"] if row["attribution"]["basis"] == "user")
-                self.assertIn(chosen["role_id"], {candidate["role_id"] for candidate in state["candidates"]})
+                names = {character["id"]: character["name"] for character in original["cast"]["characters"]}
+                role = next(role for role in original["cast"]["roles"] if role["id"] == chosen["role_id"])
+                self.assertIn(names[role["character_id"]], {candidate["name"] for candidate in state["candidates"]})
                 self.assertEqual(updated["source"], original["source"])
                 self.assertEqual(updated["cast"], original["cast"])
 
-    def test_disabled_jev_does_not_construct_client_for_manual_menu(self):
-        for number, command in enumerate(("analyze", "resolve-speakers"), 1):
-            with self.subTest(command=command):
-                _, path, _ = self.seed(number)
-                with patch("epub_tts_narrator.cli.JevClient") as factory:
-                    status, _, error, _ = self.run_cli(
-                        path, answers="o\n2\n", client=CompletionClient(uncertain=True), command=command)
-                self.assertEqual(status, 0, error)
-                factory.assert_not_called()
-                self.assertFalse(unassigned_segments(_completed_directory(path)[0]))
-
-    def test_fully_resolved_books_do_not_call_jev_even_when_enabled(self):
-        self.enable_jev()
+    def test_fully_resolved_books_ask_for_no_suggestions(self):
         for number, command in enumerate(("analyze", "resolve-speakers"), 1):
             with self.subTest(command=command):
                 _, path, _ = self.seed(number, missing=False)
                 before = snapshot(path)
-                judge = SpeakerJudge()
-                with patch("epub_tts_narrator.cli.JevClient", return_value=judge):
-                    status, _, error, provider = self.run_cli(path, command=command)
+                status, _, error, provider = self.run_cli(path, command=command)
                 self.assertEqual(status, 0, error)
                 provider.assert_not_called()
-                self.assertFalse(judge.calls)
                 self.assertEqual(snapshot(path), before)
 
-    def test_jev_failure_keeps_manual_menu_usable_for_both_commands(self):
-        self.enable_jev()
+    def test_a_failed_suggestion_request_keeps_the_manual_menu_usable_for_both_commands(self):
         for number, command in enumerate(("analyze", "resolve-speakers"), 1):
             with self.subTest(command=command):
                 _, path, original = self.seed(number, rival=True)
-                judge = SpeakerJudge(fail=True)
-                with patch("epub_tts_narrator.cli.JevClient", return_value=judge):
-                    status, _, error, _ = self.run_cli(
-                        path, answers="o\n2\n", client=CompletionClient(uncertain=True), command=command)
+                client = CompletionClient(uncertain=True, suggestion_fails=True)
+                status, _, error, _ = self.run_cli(path, answers="o\n2\n", client=client, command=command)
                 self.assertEqual(status, 0, error)
-                self.assertEqual(len(judge.calls), 1)
+                self.assertEqual(len(client.suggestions), 1)
                 updated = _completed_directory(path)[0]
                 self.assertFalse(unassigned_segments(updated))
                 chosen = next(row for row in updated["segments"] if row["attribution"]["basis"] == "user")

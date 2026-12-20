@@ -63,6 +63,22 @@ def said_together(document, number, tag="Mara and Lena shouted together."):
     return document
 
 
+SCENE = "Mara glanced at Lena; both of them had said it."
+
+
+class Reader:
+    """The analysis model, offline: reads the scene as Mara and Lena saying the line together."""
+
+    def __init__(self, quote="both of them had said it"):
+        self.quote, self.calls = quote, []
+
+    def complete(self, system, state):
+        self.calls.append(state)
+        names = [row["name"] for row in state["candidates"]]
+        together = [names.index(name) for name in ("Mara", "Lena") if name in names]
+        return {"ranking": list(range(len(names))), "together": together, "quote": self.quote}
+
+
 def group_of(result, number):
     line = next(row for row in result["segments"] if row["id"] == f"line{number}")
     return [speaker["role_id"] for speaker in line.get("simultaneous_speakers") or []]
@@ -139,11 +155,27 @@ class ChooserGroupTests(unittest.TestCase):
         self.assertFalse(views[0]["together_first"])
         self.assertEqual(views[0]["groups"], [])
 
+    def test_a_scene_the_model_reads_as_said_together_offers_that_group_first(self):
+        document = said_together(book(1), 0, SCENE)
+        _, views = self.decide(deepcopy(document), [{"action": "skip"}])
+        self.assertFalse(views[0]["together_first"], "the tag alone does not say so")
+        reader = Reader()
+        result, views = self.decide(deepcopy(document), [lambda view: {"action": "assign", "roles": view["groups"][0]["roles"]}],
+                                    model_client=reader)
+        self.assertEqual(len(reader.calls), 1)
+        self.assertTrue(views[0]["together_first"])
+        self.assertEqual(views[0]["groups"][0], {"roles": ["mara", "lena"], "since": 0, "named": True, "read": True,
+                                                 "label": "Mara & Lena"})
+        self.assertEqual(group_of(result, 0), ["mara", "lena"])
+        # Without the text's own words showing it, nothing is offered together.
+        _, views = self.decide(deepcopy(document), [{"action": "skip"}], model_client=Reader("they spoke in unison"))
+        self.assertFalse(views[0]["together_first"])
+
 
 class LinePromptGroupTests(unittest.TestCase):
-    def decide(self, document, answers):
+    def decide(self, document, answers, **options):
         output = StringIO()
-        result = prompt_speaker_decisions(deepcopy(document), input_stream=Terminal(answers), output_stream=output)
+        result = prompt_speaker_decisions(deepcopy(document), input_stream=Terminal(answers), output_stream=output, **options)
         self.assertEqual(validate_document(result), [])
         return result, output.getvalue()
 
@@ -174,6 +206,13 @@ class LinePromptGroupTests(unittest.TestCase):
         self.assertIn("The tag says several speak — together", shown)
         self.assertIn("1. Mara & Lena — together, named in its tag — best guess (Enter)", shown)
         self.assertIn("2. Mara", shown)
+        self.assertEqual(group_of(result, 0), ["mara", "lena"])
+
+    def test_a_group_the_model_reads_is_number_one_and_enter_chooses_it(self):
+        result, shown = self.decide(said_together(book(1), 0, SCENE), "\n", model_client=Reader())
+        self.assertIn("Asking the analysis model who is likely to speak", shown)
+        self.assertIn("The scene reads as several saying it together", shown)
+        self.assertIn("1. Mara & Lena — together, as the scene reads — best guess (Enter)", shown)
         self.assertEqual(group_of(result, 0), ["mara", "lena"])
 
     def test_no_group_is_listed_when_the_chapter_has_none(self):

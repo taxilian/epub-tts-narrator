@@ -50,7 +50,7 @@ def check_splits(directory, config, client_factory, progress, *, chapter_ids=Non
             return 0
     from .cli import _speaker_judge
     return reread_misread_splits(directory, config, client_factory=client_factory,
-                                 speaker_judge=_speaker_judge(config), progress=progress,
+                                 speaker_judge=_speaker_judge(config, client_factory), progress=progress,
                                  document=document, misread=misread)
 
 

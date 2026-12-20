@@ -2,11 +2,14 @@
 
 The text decides who is on the list and in what order, by the speaker rules
 (``voice_rules.SPEAKER_RULES``): tags, the read's and reviewers' likely
-speakers, the turns of the exchange, who is present. The optional JEV service
-is only a backup: it orders choices the text supports equally, and never adds
-or removes one. The scores only order suggestions; they are not calibrated
-confidence values. Existing source-bound reviewers remain responsible for
-automatic assignments.
+speakers, the turns of the exchange, who is present. The analysis model
+(``model_client``, ``speaker_suggestion_prompts.SUGGEST``) reads the scene
+too: it orders choices the text supports equally, never adding or removing
+one, and may say that several of the candidates speak the passage together,
+with an exact quote showing it; that group is offered first
+(``speaker_decisions.offered_groups``). The scores only order suggestions;
+they are not calibrated confidence values. Existing source-bound reviewers
+remain responsible for automatic assignments.
 """
 
 from __future__ import annotations
@@ -14,9 +17,8 @@ from __future__ import annotations
 import math
 import re
 
-from .jev import JevError
-from .jev_prompts import _questions
 from .character_merge import segment_role_ids
+from .speaker_suggestion_prompts import VERSION as SUGGESTION_VERSION
 from .names import names_in
 from .narration_identity import author_narrator_name
 
@@ -24,6 +26,7 @@ from .narration_identity import author_narrator_name
 _CONTEXT_RADIUS = 12
 _CONTEXT_CHARS = 20000
 _MAX_CANDIDATES = 32
+_ASKED_CANDIDATES = 6   # the model sees the text's best candidates, so a group's members can be among them
 _QUOTES = re.compile(r'"[^"\n]*"|“[^”]*”|«[^»]*»|‘[^’]*’')
 _AUTHOR_SECTION = re.compile(
     r"\b(?:from\s+the\s+author|author(?:['’]s)?\s+(?:note|notes|afterword|foreword|acknowledg(?:e)?ments)|"
@@ -256,18 +259,18 @@ def _shortlist(candidates):
     return [dict(row) for row in candidates if row["score"] >= floor][:3]
 
 
-def _jev_scores(document, segment, candidates, scene, distances, client):
-    """JEV's score for each of ``candidates``, in their order."""
+def _state(document, segment, candidates, scene, distances):
+    """What the model is shown: the passage, its scene, the candidates and the nearby assignments."""
     roles = {role["id"]: role for role in document["cast"]["roles"]}
     characters = {row["id"]: row for row in document["cast"]["characters"]}
-    state = {"task": "Suggest likely voices for a reader to confirm; do not assign or edit the book.",
+    state = {"mode": "speaker_suggestion", "version": SUGGESTION_VERSION,
              "target": {key: segment[key] for key in ("block_id", "start", "end", "text")},
              "chapter": {key: value for key, value in _chapter(document, segment).items() if key in {"id", "title"}},
              "surrounding_source": scene, "nearby_confirmed_choices": [], "candidates": [], "known_speakers": []}
     for index, row in enumerate(candidates):
         role = roles[row["role_id"]]
         character = characters.get(role.get("character_id"), {})
-        state["candidates"].append({"index": index, "role_id": role["id"], "kind": role["kind"],
+        state["candidates"].append({"index": index, "kind": role["kind"],
                                     "name": (character.get("name") or author_narrator_name(role, document["source"]["book"]) or "Narrator")[:200],
                                     "character_description": character.get("description", "")[:1000],
                                     "role_description": role.get("description", "")[:1000],
@@ -278,11 +281,11 @@ def _jev_scores(document, segment, candidates, scene, distances, client):
     positions = {block["id"]: i for i, block in enumerate(document["source"]["blocks"])}
     for item in known[:60]:
         assignment = {"block_id": item["block_id"], "start": item["start"], "end": item["end"],
-                                         "text": item["text"][:500], "role_ids": _role_ids(item),
-                                         "speakers": [(characters.get(roles[role_id].get("character_id"), {}).get("name")
-                                                       or author_narrator_name(roles[role_id], document["source"]["book"]) or "Narrator")[:200]
-                                                      for role_id in _role_ids(item) if role_id in roles],
-                                         "kind": item.get("kind"), "basis": item.get("attribution", {}).get("basis")}
+                      "text": item["text"][:500],
+                      "speakers": [(characters.get(roles[role_id].get("character_id"), {}).get("name")
+                                    or author_narrator_name(roles[role_id], document["source"]["book"]) or "Narrator")[:200]
+                                   for role_id in _role_ids(item) if role_id in roles],
+                      "kind": item.get("kind"), "basis": item.get("attribution", {}).get("basis")}
         state["known_speakers"].append(assignment)
         if assignment["basis"] == "user" and distances[item["block_id"]] <= 3:
             state["nearby_confirmed_choices"].append({
@@ -290,19 +293,32 @@ def _jev_scores(document, segment, candidates, scene, distances, client):
                 "relative_block_position": positions[item["block_id"]] - positions[segment["block_id"]],
                 "same_words_as_target": item["text"].strip() == segment["text"].strip(),
             })
-    questions = _questions(candidates)
-    result = client.evaluate(state, questions)
-    answers = result.get("answers") if isinstance(result, dict) else None
-    if not isinstance(answers, dict) or set(answers) != set(questions):
-        raise ValueError("Invalid suggestion answers")
-    scores = []
-    for index, row in enumerate(candidates):
-        answer = answers[f"candidate_{index}"]
-        score = answer.get("noul") if isinstance(answer, dict) and answer.get("type") == "noul" else None
-        if type(score) not in {float, int} or not 0 <= score <= 1 or not math.isfinite(score):
-            raise ValueError("Invalid suggestion score")
-        scores.append(float(score))
-    return scores
+    return state
+
+
+def _model_reading(document, segment, candidates, scene, distances, client):
+    """``(ranks, together)``: the model's order of ``candidates`` (role ID -> rank, 0 best) and the role IDs it
+    reads as saying the passage together (``[]`` for one speaker). Raises ``ValueError`` on an unusable answer."""
+    from .speaker_suggestion_prompts import SUGGEST
+    state = _state(document, segment, candidates, scene, distances)
+    answer = client.complete(SUGGEST, state)
+    count = len(candidates)
+    ranking, together = (answer.get("ranking"), answer.get("together")) if isinstance(answer, dict) else (None, None)
+    if (not isinstance(ranking, list) or sorted(ranking) != list(range(count))
+            or any(type(index) is not int for index in ranking)
+            or not isinstance(together, list) or any(type(index) is not int or not 0 <= index < count for index in together)):
+        raise ValueError("Invalid suggestion answer")
+    ranks = {candidates[index]["role_id"]: place for place, index in enumerate(ranking)}
+    members = list(dict.fromkeys(candidates[index]["role_id"] for index in together))
+    roles = {role["id"]: role for role in document["cast"]["roles"]}
+    if len(members) < 2 or any(roles[role_id]["kind"] != "dialogue" for role_id in members):
+        return ranks, []
+    # Said together only with the text's own words showing it.
+    quote = " ".join(str(answer.get("quote", "")).split())
+    shown = " ".join(" ".join([segment["text"], *(block["text"] for block in scene)]).split())
+    if len(quote) < 3 or quote not in shown:
+        return ranks, []
+    return ranks, members
 
 
 def _tiers(rows):
@@ -316,44 +332,45 @@ def _tiers(rows):
     return tiers
 
 
-def _jev_order(document, segment, shortlist, scene, distances, client):
-    """``shortlist`` with JEV ordering only the choices the text supports about equally."""
-    tiers = _tiers(shortlist)
-    if all(len(tier) == 1 for tier in tiers):
-        return shortlist
-    scores = dict(zip((row["role_id"] for row in shortlist),
-                      _jev_scores(document, segment, shortlist, scene, distances, client)))
+def _model_order(shortlist, ranks):
+    """``shortlist`` with the model ordering only the choices the text supports about equally."""
     ordered = []
-    for tier in tiers:
+    for tier in _tiers(shortlist):
         if len(tier) == 1:
             ordered.extend(tier)
             continue
-        tier = sorted(tier, key=lambda row: -scores[row["role_id"]])
-        close = len(tier) > 1 and scores[tier[0]["role_id"]] - scores[tier[1]["role_id"]] <= .10
-        for row in tier:
-            reason = "Equal support in the text, ordered by JEV; " + row["reason"]
-            if close and scores[tier[0]["role_id"]] - scores[row["role_id"]] <= .10:
-                reason = "Similar support to another choice; " + reason
-            ordered.append({**row, "reason": reason})
+        for row in sorted(tier, key=lambda row: ranks.get(row["role_id"], len(ranks))):
+            ordered.append({**row, "reason": "Equal support in the text, ordered by the analysis model; " + row["reason"]})
     return ordered
 
 
-def rank_speakers(document, segment, *, jev_client=None):
+def rank_speakers(document, segment, *, model_client=None):
     """Return up to three plausible ``role_id``, ``reason``, ``score`` records.
 
     This is a non-mutating menu aid, not an automatic attribution decision.
-    The text chooses and orders the list; JEV only orders choices of equal text
-    support. Optional JEV failures or invalid responses keep the text's order.
-    An empty list means no supported suggestion; the full cast remains available.
+    The text chooses and orders the list; the analysis model (``model_client``)
+    only orders choices of equal text support, and when it reads the passage
+    as said together by two or more dialogue candidates, with an exact quote
+    showing it, the first record carries them as ``together`` (role IDs).
+    Its failures or invalid answers keep the text's order. An empty list
+    means no supported suggestion; the full cast remains available.
     """
     if segment.get("role_id") is not None or segment.get("simultaneous_speakers"):
         return []
     scene, distances = _scene(document, segment)
     candidates = _local_candidates(document, segment, scene, distances)
     shortlist = _shortlist(candidates)
-    if jev_client is None or len(shortlist) < 2 or len(segment["text"]) > _CONTEXT_CHARS:
+    asked = candidates[:_ASKED_CANDIDATES]
+    roles = {role["id"]: role for role in document["cast"]["roles"]}
+    tied = any(len(tier) > 1 for tier in _tiers(shortlist))
+    speakers = sum(roles[row["role_id"]]["kind"] == "dialogue" for row in asked)
+    if model_client is None or not shortlist or not (tied or speakers >= 2) or len(segment["text"]) > _CONTEXT_CHARS:
         return shortlist
     try:
-        return _jev_order(document, segment, shortlist, scene, distances, jev_client)
-    except (JevError, OSError, ValueError, TypeError, KeyError, OverflowError):
+        ranks, together = _model_reading(document, segment, asked, scene, distances, model_client)
+    except Exception:
         return shortlist
+    ordered = _model_order(shortlist, ranks)
+    if together:
+        ordered[0] = {**ordered[0], "together": together}
+    return ordered
