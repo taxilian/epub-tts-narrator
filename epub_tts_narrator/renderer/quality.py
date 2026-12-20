@@ -761,6 +761,9 @@ def _valid_unavailable_judgment(record, report, secondary):
             "redirect_refused", "http_error", "transport_error", "invalid_comparison",
             "internal_error", "model_changed"}):
         return False
+    reason = record.get("error")  # why it was unavailable, in words, shown with the failure
+    if reason is not None and (not isinstance(reason, str) or not 0 < len(reason) <= 300):
+        return False
     usage = record.get("usage")
     if usage is not None and (not isinstance(usage, dict) or set(usage) != {"input_tokens", "output_tokens"}
                               or any(type(value) is not int or not 0 <= value <= 2 * 10**9 for value in usage.values())):
@@ -818,7 +821,7 @@ def _judge_reference(verifier, report, secondary_transcript):
         return False
     record = {key: value for key, value in record.items() if key in {
         "identity", "decision", "probabilities", "model", "policy_version", "threshold", "usage", "error_code",
-        "comparisons", "method", "questions"}}
+        "error", "comparisons", "method", "questions"}}
     decision, probabilities = record.get("decision"), record.get("probabilities")
     threshold = record.get("threshold")
     if (not isinstance(decision, str) or decision not in {"equivalent", "different", "uncertain", "unavailable"}

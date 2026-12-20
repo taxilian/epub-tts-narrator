@@ -727,7 +727,7 @@ class PipelineLifecycleTests(unittest.TestCase):
         self.assertEqual(_failure_linkage(RenderBlocked("chapter-level block")), {})
         self.assertEqual(_failure_linkage(RenderBlocked("bad cache", request={"kind": "speech"})), {})
 
-    def test_verification_outage_stops_book_admission(self):
+    def test_a_verification_outage_fails_each_chapter_it_reaches_and_never_stops_the_book(self):
         import epub_tts_narrator.renderer.workflow as workflow
 
         document = chapter_document([
@@ -753,18 +753,20 @@ class PipelineLifecycleTests(unittest.TestCase):
                     "text_judge": {"decision": "unavailable", "error_code": "fixture_timeout"}}
 
         with patch.object(workflow, "validate_audio", side_effect=validate):
-            with self.assertRaises(VerificationUnavailable):
+            with self.assertRaises(ChaptersRenderFailed) as raised:
                 render(self.bundle, self.config, pool, self.verifier, notify=messages.append)
 
-        # An outage is run-fatal: only the two admitted chapters generated one
-        # take each, and pending chapters were never admitted.
-        self.assertEqual(len(self.engine.speech_calls), 2)
-        self.assertFalse(any("Processing chapter 3" in message for message in messages))
+        # An outage is each chapter's own failure, shown as it happens: every chapter
+        # still starts (one take each, kept for re-verification) and none is refused unseen.
+        self.assertEqual(len(self.engine.speech_calls), 4)
+        self.assertEqual([chapter["number"] for chapter in raised.exception.failed_chapters], [1, 2, 3, 4])
+        self.assertTrue(all(chapter["error_type"] == "VerificationUnavailable"
+                            for chapter in raised.exception.failed_chapters))
+        self.assertEqual(sum("=== Failed chapter" in message for message in messages), 4, messages)
         self.assertFalse(list((self.root / "work" / "completed-chapters").glob("*.json")))
         status = read_json(self.root / "work" / "status.json")
         self.assertEqual(status["status"], "blocked")
-        self.assertEqual(status["error_type"], "VerificationUnavailable")
-        self.assertNotIn("failed_chapters", status)
+        self.assertEqual(len(status["failed_chapters"]), 4)
         self.assertFalse((self.root / "output").exists())
 
     def test_interrupt_after_chapter_failure_stops_admission_and_publishes_no_partial_book(self):

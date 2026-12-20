@@ -83,6 +83,93 @@ class QueueChapterTests(unittest.TestCase):
         self.assertEqual(result, ["completed"])
 
 
+class ChapterErrorsNeverStopABookTests(unittest.TestCase):
+    """A chapter's error is shown the moment it happens and never keeps the book's other chapters from
+    running; only a stop (KeyboardInterrupt) closes admission."""
+
+    def run_book(self, limit, units, *, pool=None, on_error=None):
+        return run_units(units, limit, ChapterRunAdmission(), coordinator_pool=pool, on_error=on_error)
+
+    def check_every_layout(self, check):
+        pool = QueueChapterCoordinators(2)
+        self.addCleanup(pool.close)
+        for limit, coordinators in ((1, None), (3, None), (2, pool)):
+            with self.subTest(limit=limit, queue=coordinators is not None):
+                check(limit, coordinators)
+
+    def test_an_error_is_shown_at_once_and_every_other_chapter_still_runs(self):
+        def check(limit, pool):
+            lock = threading.Lock()
+            events = []
+
+            def unit(index):
+                if index == 1:
+                    raise ValueError("chapter two broke")
+                with lock:
+                    events.append(("ran", index))
+                return index
+
+            def shown(index, error):
+                with lock:
+                    events.append(("shown", index, str(error)))
+
+            with self.assertRaisesRegex(ValueError, "chapter two broke"):
+                self.run_book(limit, [unit] * 5, pool=pool, on_error=shown)
+            self.assertEqual(sorted(event[1] for event in events if event[0] == "ran"), [0, 2, 3, 4])
+            self.assertEqual([event for event in events if event[0] == "shown"], [("shown", 1, "chapter two broke")])
+            if limit == 1:  # in order: it was shown before the next chapter started, not at the end
+                self.assertEqual(events.index(("shown", 1, "chapter two broke")), 1)
+        self.check_every_layout(check)
+
+    def test_an_error_with_nobody_to_show_it_goes_to_standard_error_at_once(self):
+        import contextlib
+        import io
+
+        def check(limit, pool):
+            seen = io.StringIO()
+
+            def unit(index):
+                if index == 0:
+                    raise ValueError("nobody listening")
+                return index
+
+            with contextlib.redirect_stderr(seen), self.assertRaises(ValueError):
+                self.run_book(limit, [unit] * 3, pool=pool)
+            self.assertIn("nobody listening", seen.getvalue())
+        self.check_every_layout(check)
+
+    def test_an_error_while_showing_an_error_still_reaches_standard_error(self):
+        import contextlib
+        import io
+        seen = io.StringIO()
+
+        def unit(index):
+            raise ValueError("the chapter's own error")
+
+        def broken(index, error):
+            raise RuntimeError("the display broke")
+
+        with contextlib.redirect_stderr(seen), self.assertRaises(ValueError):
+            self.run_book(1, [unit], on_error=broken)
+        self.assertIn("the chapter's own error", seen.getvalue())
+
+    def test_a_stop_closes_admission_so_no_further_chapter_starts(self):
+        def check(limit, pool):
+            started = []
+
+            def unit(index):
+                started.append(index)
+                if index == 0:
+                    raise KeyboardInterrupt
+                return index
+
+            with self.assertRaises(KeyboardInterrupt):
+                self.run_book(1 if pool is None else limit, [unit] * 4, pool=pool)
+            if pool is None:
+                self.assertEqual(started, [0])
+        self.check_every_layout(check)
+
+
 class BookScopedStopTests(unittest.TestCase):
     """A stop scoped to one book (a person cancelling it in a render queue) reaches only that book's chapters."""
 

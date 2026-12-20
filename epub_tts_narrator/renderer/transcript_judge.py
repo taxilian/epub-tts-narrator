@@ -42,6 +42,18 @@ def model_label(model):
     return (re.sub(r"[^A-Za-z0-9._-]", "-", model).strip("-._") or "analysis-model")[:128]
 
 
+def _why(error):
+    """What kind of failure kept the model from answering, from fields that never hold book text or keys."""
+    parts = [type(error).__name__]
+    if isinstance(getattr(error, "status_code", None), int):
+        parts.append(f"HTTP {error.status_code}")
+    if isinstance(getattr(error, "code", None), str):
+        parts.append(error.code)
+    if getattr(error, "connection", False) is True:
+        parts.append("connection lost")
+    return ", ".join(parts)
+
+
 class _AnalysisEvaluator:
     """``evaluate(state, questions)`` like JEV's client, answered by the analysis model."""
 
@@ -55,8 +67,9 @@ class _AnalysisEvaluator:
             for _ in range(ATTEMPTS):
                 try:
                     response = self._client.complete(system, deepcopy(state))
-                except Exception:
-                    raise JevError("The analysis model did not answer.", error_code="unavailable") from None
+                except Exception as error:
+                    raise JevError(f"The analysis model did not answer ({_why(error)}).",
+                                   error_code="unavailable") from None
                 if isinstance(response, dict) and isinstance(response.get("pass"), bool):
                     answers[name] = {"type": "noul", "noul": 1.0 if response["pass"] else 0.0}
                     break

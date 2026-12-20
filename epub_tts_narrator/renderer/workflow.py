@@ -563,9 +563,11 @@ def _verified_take(text, generate, directory, request, verifier, config, *, noti
     def pending_confirmation(report):
         return text_confirmation_unavailable(report) or report.get("resolution_pending") is True
 
-    def stop_for_confirmation():
+    def stop_for_confirmation(report=None):
+        judge = (report or {}).get("text_judge")
+        why = judge.get("error") if isinstance(judge, dict) and isinstance(judge.get("error"), str) else None
         raise VerificationUnavailable(
-            "Speech text confirmation is unavailable. Saved audio was retained; "
+            "Speech text confirmation is unavailable" + (f": {why}" if why else "") + ". Saved audio was retained; "
             "rerun the same command to retry verification without regenerating it. "
             f"Inspect {directory}"
         )
@@ -725,7 +727,7 @@ def _verified_take(text, generate, directory, request, verifier, config, *, noti
             return None
         stop_if_requested()
         if direction_session is not None and pending_confirmation(record["report"]):
-            stop_for_confirmation()
+            stop_for_confirmation(record["report"])
         if direction_session is not None and direction_session.failed(record):
             raise SpeechVerificationFailed(
                 f"Reviewed direction repair failed its bounded trial. Inspect {directory}",
@@ -1294,7 +1296,7 @@ def _verified_take(text, generate, directory, request, verifier, config, *, noti
             return finish(wav, record)
         stop_if_requested()
         if pending_confirmation(report):
-            stop_for_confirmation()
+            stop_for_confirmation(report)
         if report.get("retryable") is False:
             raise RenderBlocked(report["provider_error"] if "provider_error" in report else report["error"])
         if policy_recheck is not None:
@@ -3715,7 +3717,7 @@ def _render(bundle, config, engine, verifier, *, notify, chapters_only, voice_st
         reported_assembly = set()  # manifest indexes whose assembly failure was already shown
 
         def assembly_failure(error, label):
-            if isinstance(error, (RenderBlocked, OSError, ChapterAudioFailed)) and not isinstance(error, VerificationUnavailable):
+            if isinstance(error, (RenderBlocked, OSError, ChapterAudioFailed)):
                 return error if isinstance(error, RenderBlocked) else RenderBlocked(f"Assembling {label} failed: {error}")
             return unexpected_chapter_error(error, label)
 
@@ -3726,10 +3728,14 @@ def _render(bundle, config, engine, verifier, *, notify, chapters_only, voice_st
             error = done.exception()
             if error is None:
                 report_chapter_state(notify, book_key, plan["chapters"][index]["number"], "done")
-            elif isinstance(error, Exception) and not isinstance(error, VerificationUnavailable):
+            elif isinstance(error, Exception):
                 with plan_lock:
                     reported_assembly.add(index)
-                chapter_failed(index, plan["chapters"][index], label, assembly_failure(error, label))
+                try:
+                    chapter_failed(index, plan["chapters"][index], label, assembly_failure(error, label))
+                except Exception:
+                    with plan_lock:
+                        reported_assembly.discard(index)  # finish_completed shows it instead
 
         def finish_completed(final=False):
             # Publication, notification, and checkpoint bookkeeping stay in
@@ -3741,8 +3747,6 @@ def _render(bundle, config, engine, verifier, *, notify, chapters_only, voice_st
                 del pending_assembly[index]
                 try:
                     composed = future.result()
-                except VerificationUnavailable:
-                    raise
                 except Exception as exc:
                     # Assembling one chapter failed (a corrupt saved take, FFmpeg on its
                     # audio, or an unexpected error): that chapter fails like a failed
@@ -3750,8 +3754,7 @@ def _render(bundle, config, engine, verifier, *, notify, chapters_only, voice_st
                     with plan_lock:
                         shown = index in reported_assembly
                     if not shown:
-                        chapter_failed(index, plan["chapters"][index], chapter_label,
-                                       assembly_failure(exc, chapter_label))
+                        chapter_error(index, assembly_failure(exc, chapter_label))
                     continue
                 completed(index, composed, chapter_acceptance, chapter_label, chapter_started)
 
@@ -3802,20 +3805,34 @@ def _render(bundle, config, engine, verifier, *, notify, chapters_only, voice_st
                 repair=repair, passage=text)
 
         def process(chapter_index, budget=None):
-            """One chapter. Any error of its own is shown at once as this chapter's failure and the other
-            chapters carry on; only a stop (a person's, or a book's cancel) or a verification outage ends
-            the run, and an outage is said at once too."""
+            """One chapter. Any error of its own, a verification outage included, is shown at once as this
+            chapter's failure and the other chapters carry on; only a stop (a person's, or a book's cancel)
+            ends the run."""
             try:
                 return process_chapter(chapter_index, budget)
-            except VerificationUnavailable as exc:
-                notify(f"=== Stopping: {safe_error_text(exc, secrets=configured_secrets(config))}; "
-                       "no further chapters start. ===")
-                raise
             except Exception as exc:
-                chapter = plan["chapters"][chapter_index]
+                chapter_error(chapter_index, exc)
+
+        def chapter_error(chapter_index, exc):
+            """Show one chapter's error as its failure; never lets it pass unseen, even if showing it fails."""
+            chapter = plan["chapters"][chapter_index]
+            try:
                 label = _chapter_label(bundle, chapter)
-                chapter_failed(chapter_index, chapter, label,
-                               exc if isinstance(exc, RenderBlocked) else unexpected_chapter_error(exc, label))
+            except Exception:
+                label = f"chapter {chapter.get('number')}"
+            failure = exc if isinstance(exc, RenderBlocked) else unexpected_chapter_error(exc, label)
+            try:
+                chapter_failed(chapter_index, chapter, label, failure)
+            except Exception as report_error:
+                # The failure is still this chapter's: recorded for the run's summary and said in plain words.
+                reason = safe_error_text(failure, secrets=configured_secrets(config))
+                with plan_lock:
+                    chapter_failures.setdefault(chapter["number"], {
+                        "number": chapter["number"], "error_type": type(failure).__name__, "error": reason,
+                        **({"unexpected": True} if getattr(failure, "unexpected", False) else {})})
+                notify(f"=== Failed {label}: {reason}; continuing remaining chapters. (Its details could not "
+                       f"be shown: {type(report_error).__name__}: "
+                       f"{safe_error_text(report_error, secrets=configured_secrets(config))}) ===")
 
         def process_chapter(chapter_index, budget=None):
             chapter = plan["chapters"][chapter_index]
@@ -3878,16 +3895,9 @@ def _render(bundle, config, engine, verifier, *, notify, chapters_only, voice_st
                         scheduler_owner=(run_key, chapter["number"]),
                         display_total=spoken_total, display_ordinal=spoken_ordinals.get(chapter_index))
                 except RenderBlocked as exc:
-                    # Ordinary chapter render failures (bounded speech
-                    # verification, chapter-local recovery/cache blocks) are
-                    # chapter-scoped: keep book admission open so unrelated
-                    # chapters finish, then report every failure after the
-                    # drain. Provider/verification outages are run-fatal —
-                    # every later chapter would fail the same way — and
-                    # interruption and non-RenderBlocked programmer/integrity
-                    # faults propagate unchanged.
-                    if isinstance(exc, VerificationUnavailable):
-                        raise
+                    # Every chapter render failure, a verification outage included, is this
+                    # chapter's: it is shown now and the other chapters keep rendering (an
+                    # outage keeps its saved audio, so a retry re-verifies it without new takes).
                     chapter_failed(chapter_index, chapter, chapter_label, exc)
                     return
                 if rendered_chapter != chapter:
@@ -3943,19 +3953,8 @@ def _render(bundle, config, engine, verifier, *, notify, chapters_only, voice_st
                         prioritize(owner)
                     process(index, budget=SpeechRetryBudget())
                 except Exception as error:  # noqa: BLE001 - a retry a person asked for fails only its chapter
-                    if isinstance(error, VerificationUnavailable):
-                        retry_errors.append(error)
-                        retries.close()
-                    else:
-                        # Unlike the main pass, an unexpected error here stays the
-                        # chapter's: the person can retry it again, and the other
-                        # chapters' retries stay open.
-                        try:
-                            chapter_failed(index, plan["chapters"][index],
-                                           _chapter_label(bundle, plan["chapters"][index]), error)
-                        except BaseException as inner:  # noqa: BLE001 - re-raised by the run after the drain
-                            retry_errors.append(inner)
-                            retries.close()
+                    # process shows every error of its own; this is only reached if that failed too.
+                    chapter_error(index, error)
                 except BaseException as error:  # noqa: BLE001 - re-raised by the run after the drain
                     retry_errors.append(error)
                     retries.close()
@@ -3998,14 +3997,15 @@ def _render(bundle, config, engine, verifier, *, notify, chapters_only, voice_st
                     run_waiting_retries()
                 process(chapter_index)
         else:
-            # Bounded chapter coordinators share one logical scheduler; the
-            # first book-terminal failure closes the run's admission while
-            # started chapters drain.
+            # Bounded chapter coordinators share one logical scheduler; only a
+            # stop closes the run's admission (started chapters drain), and a
+            # chapter's own error is shown at once through chapter_error.
             from .render_chapter_flow import ChapterRunAdmission, run_units
             run_units([lambda index: process(index) for index in range(len(plan["chapters"]))],
                       chapter_limit, ChapterRunAdmission(), coordinator_pool=chapter_coordinators,
                       priority=queue_position,
-                      on_submitted=on_synthesis_ready if chapter_coordinators is not None else None)
+                      on_submitted=on_synthesis_ready if chapter_coordinators is not None else None,
+                      on_error=chapter_error)
         finish_completed(final=True)
         if retries is not None:
             # Hold while the person retries failed chapters; finishing (or a

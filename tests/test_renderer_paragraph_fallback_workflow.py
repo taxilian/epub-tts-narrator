@@ -429,8 +429,10 @@ class ParagraphFallbackWorkflowTests(unittest.TestCase):
             return report
 
         with patch("epub_tts_narrator.renderer.workflow.validate_audio", side_effect=unavailable):
-            with self.assertRaises(VerificationUnavailable):
+            with self.assertRaises(ChaptersRenderFailed) as raised:
                 self.chapters()
+        self.assertEqual([chapter["error_type"] for chapter in raised.exception.failed_chapters],
+                         ["VerificationUnavailable"])
         self.assertEqual(self.target(), original)
         self.assertEqual(len(self.target_calls()), 1)
         self.assertEqual(len(self.engine.speech_calls), 2)

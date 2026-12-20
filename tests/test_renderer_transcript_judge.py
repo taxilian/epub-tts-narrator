@@ -85,6 +85,19 @@ class AnalysisTranscriptJudgeTests(unittest.TestCase):
                 if name == "unreadable":
                     self.assertEqual(len(answers.requests), 3, "an unreadable answer is asked again, then given up")
 
+    def test_no_answer_keeps_why_in_words_without_any_private_detail(self):
+        from epub_tts_narrator.provider import ProviderError
+
+        def limited(system, payload):
+            raise ProviderError("PRIVATE body of the refusal", status_code=429, code="rate_limit_exceeded")
+        _, report = judged(Answers(limited), secondary=None)
+        self.assertFalse(report["passed"], report)
+        record = report["text_judge"]
+        self.assertEqual(record["decision"], "unavailable")
+        self.assertIn("The analysis model did not answer (", record["error"])
+        self.assertIn("HTTP 429", record["error"])
+        self.assertNotIn("PRIVATE", json.dumps(report))
+
     def test_the_skipped_word_question_goes_to_the_analysis_model_too(self):
         answers = Answers(lambda system, payload: {"pass": True})
         judge = AnalysisTranscriptJudge(PROVIDER)

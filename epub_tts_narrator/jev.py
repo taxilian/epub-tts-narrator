@@ -312,8 +312,8 @@ class JevTranscriptJudge:
             return record
         except (ValueError, OverflowError, RecursionError):
             return dict(record, decision="different", method="spoken_text_eligibility", error_code="invalid_comparison")
-        except JevError as error:
-            return dict(record, error_code=error.error_code)
+        except JevError as error:  # its message is ours: a fixed phrase and safe status fields, never book text
+            return dict(record, error_code=error.error_code, error=str(error)[:300])
         except Exception:
             # A verifier failure must never approve speech or surface private
             # transport/SDK diagnostics. KeyboardInterrupt is not swallowed.

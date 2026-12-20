@@ -30,8 +30,26 @@ from threading import Condition, Lock
 from .render_pipeline import AdmissionClosed
 
 
+def report_unit_error(on_error, index, error):
+    """Show one chapter unit's error the moment it happens.
+
+    An error is never held back until the run drains: ``on_error`` shows it
+    (as that chapter's failure), and when there is none, or showing it fails
+    too, it goes to standard error at once, so it can never pass unseen.
+    """
+    try:
+        if on_error is None:
+            raise error
+        on_error(index, error)
+    except Exception:
+        import sys
+        import traceback
+        print(f"Chapter unit {index + 1} failed:", file=sys.stderr)
+        traceback.print_exception(error, file=sys.stderr)
+
+
 class ChapterRunAdmission:
-    """Fail-fast admission gate shared by a render's chapter coordinators."""
+    """Admission gate shared by a render's chapter coordinators: only a stop closes it."""
 
     def __init__(self):
         self._lock = Lock()
@@ -44,7 +62,7 @@ class ChapterRunAdmission:
                 raise self._failure
 
     def fail(self, error):
-        """Record the first terminal failure and close admission."""
+        """Record the first stop and close admission (a chapter's own error never closes it)."""
         with self._lock:
             if self._failure is None:
                 self._failure = error
@@ -159,29 +177,49 @@ def retire_owner(scheduler, owner):
     return scheduler.retire_owner(owner)
 
 
-def run_units(units, limit, admission, *, coordinator_pool=None, priority=0, on_submitted=None):
+def run_units(units, limit, admission, *, coordinator_pool=None, priority=0, on_submitted=None,
+              on_error=None):
     """Run chapter units on bounded coordinator threads, in order.
 
     ``units`` are index-callables in manifest order. At most ``limit``
-    coordinators run; each pulls the next unit only when admission is still
-    open. The first terminal failure closes admission: no further unit
-    starts, running units drain, and the first failure is re-raised after
-    every coordinator finishes.
+    coordinators run; each pulls the next unit while admission is open.
+    Only a stop (``KeyboardInterrupt``) closes admission: no further unit
+    starts and running units drain. Any other error a unit raises is shown
+    at once through ``on_error`` (``report_unit_error``) and every other
+    unit still runs; the first error is re-raised after all have finished.
     """
     if type(limit) is not int or limit < 1:
         raise ValueError("Coordinator limit must be a positive integer")
     if coordinator_pool is not None:
-        return coordinator_pool.run(units, admission, priority=priority, on_submitted=on_submitted)
+        return coordinator_pool.run(units, admission, priority=priority, on_submitted=on_submitted,
+                                    on_error=on_error)
     results = [None] * len(units)
-    if limit == 1 or len(units) <= 1:
-        for index, unit in enumerate(units):
-            admission.enter()
-            try:
-                results[index] = unit(index)
-            except BaseException as error:
-                admission.fail(error)
-                raise
+    errors = []
+    errors_lock = Lock()
+
+    def run_one(index):
+        try:
+            results[index] = units[index](index)
+        except Exception as error:  # this unit's own failure: shown now, the others still run
+            report_unit_error(on_error, index, error)
+            with errors_lock:
+                errors.append((index, error))
+        except BaseException as error:  # a stop: no further unit starts
+            admission.fail(error)
+            raise
+
+    def outcome():
+        if admission.failure is not None:
+            raise admission.failure
+        if errors:
+            raise min(errors, key=lambda item: item[0])[1]
         return results
+
+    if limit == 1 or len(units) <= 1:
+        for index in range(len(units)):
+            admission.enter()
+            run_one(index)
+        return outcome()
     from contextvars import copy_context
     from threading import Thread
 
@@ -199,9 +237,9 @@ def run_units(units, limit, admission, *, coordinator_pool=None, priority=0, on_
             except BaseException:
                 return
             try:
-                results[index] = units[index](index)
-            except BaseException as error:
-                admission.fail(error)
+                run_one(index)
+            except BaseException:
+                return
 
     # Each coordinator keeps the caller's context, so a stop scoped to this render reaches its chapters.
     threads = [Thread(target=copy_context().run, args=(coordinator,), name=f"chapter-coordinator-{number + 1}")
@@ -210,10 +248,7 @@ def run_units(units, limit, admission, *, coordinator_pool=None, priority=0, on_
         thread.start()
     for thread in threads:
         thread.join()
-    failure = admission.failure
-    if failure is not None:
-        raise failure
-    return results
+    return outcome()
 
 
 class ChapterRetries:
