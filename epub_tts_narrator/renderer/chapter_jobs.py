@@ -42,7 +42,7 @@ _ACTIVE_STATES = ("queued", "generating", "assembling")
 _INFLIGHT_STATES = ("generating", "assembling")
 
 
-VOICE_EFFECTS_VERSION = 3
+VOICE_EFFECTS_VERSION = 4
 
 
 class ChapterJobs:
@@ -208,7 +208,8 @@ class ChapterJobs:
                 "voice_format": "flac", "chapter_format": "m4a",
                 "timing_precision": "paragraph_or_chunk",
                 # Chapters carrying ``voice_effects`` (voice_sound) are composed with them
-                # (2: their reverb tails run on past each line; 3: and ``line_spaces``).
+                # (2: their reverb tails run on past each line; 3: and ``line_spaces``; 4: the
+                # rebuilt effects (steep bands, line noise, rooms) and lines' equipment effects ringing on).
                 "voice_effects": VOICE_EFFECTS_VERSION,
                 # Chapters carrying ``line_overlaps`` (line_overlap) are mixed with them.
                 "line_overlaps": 1}

@@ -388,8 +388,9 @@ def compose_chapter(clips: Sequence[dict], output_wav: str | Path, *,
     ``wav_path=None`` is reserved for deliberate no-speech controls (for
     example punctuation only). It is never a synthesis-error fallback.
     Adjacent paragraph/blank-line pauses use the larger cue, not their sum.
-    A segment's ``voice_effect`` is applied to a same-length copy of its clip
-    (``voice_effects.apply_effect``, which needs ``ffmpeg``); trims and
+    A segment's ``voice_effect`` is applied to a copy of its clip
+    (``voice_effects.apply_effect``, which needs ``ffmpeg``) whose frames sit
+    where the take's did, with what the effect rings on after them; trims and
     censorship masks are still computed from the untouched take.
     ``voice_sounds`` (clip index -> ``voice_sound.clip_spans`` spans) gives
     a voice's own sound to its frames of a take the same way, before the
@@ -608,7 +609,8 @@ def compose_chapter(clips: Sequence[dict], output_wav: str | Path, *,
                     else:
                         cursor += count
                         previous_tail = edges["trailing"]
-                        if spans:
+                        if spans or preset:
+                            # An effect rings on past the take's end (voice_sound.apply_sound).
                             tails.append((cursor, read_path, edges["end"]))
                 timing = {
                     "chunk_id": clip["chunk_id"], "segment_id": row["id"],
@@ -717,8 +719,9 @@ def _data_offset(handle):
 def _mix_tails(path, tails, frames, sample_rate):
     """Add each effected take's ringing past its written end into ``path`` from where the take ended.
 
-    A tail reaching past the chapter's last frame is faded out over
-    ``TAIL_FADE_MS`` there; sums are clipped to 16 bits.
+    Every tail fades out over its last ``TAIL_FADE_MS`` (a line's hiss stops
+    smoothly, a reverb has long decayed), and one reaching past the chapter's
+    last frame is cut and faded there; sums are clipped to 16 bits.
     """
     from array import array
     with open(path, "r+b") as handle:
@@ -732,10 +735,10 @@ def _mix_tails(path, tails, frames, sample_rate):
                 continue
             if len(tail) > room:
                 del tail[room:]
-                fade = min(room, round(sample_rate * TAIL_FADE_MS / 1000))
-                for index in range(fade):
-                    frame = room - fade + index
-                    tail[frame] = int(round(tail[frame] * (fade - index - 0.5) / fade))
+            fade = min(len(tail), round(sample_rate * TAIL_FADE_MS / 1000))
+            for index in range(fade):
+                frame = len(tail) - fade + index
+                tail[frame] = int(round(tail[frame] * (fade - index - 0.5) / fade))
             handle.seek(offset + 2 * position)
             existing = array("h", handle.read(2 * len(tail)))
             mixed = array("h", (max(-32768, min(32767, value + extra)) for value, extra in zip(existing, tail)))

@@ -1145,11 +1145,14 @@ def _render_remote_locked(bundle, config, plan, store, *, notify, chapters_only,
                for chapter, *_ in unfinished for chunk in chapter["chunks"]):
             raise ChapterClientError("Chapter service does not support this plan's multi-speaker paragraphs")
         from .chapter_jobs import VOICE_EFFECTS_VERSION
-        if capabilities.get("voice_effects") != VOICE_EFFECTS_VERSION and any(chapter.get("voice_effects") or chapter.get("line_spaces")
-                                                                 for chapter, *_ in unfinished):
-            # An older service would compose these chapters without their voices' effects.
-            raise ChapterClientError("The chapter service does not apply voices' effects (cast E) or lines' spaces; update the "
-                                     "worker to the matching renderer and restart it before rendering")
+        if capabilities.get("voice_effects") != VOICE_EFFECTS_VERSION and any(
+                chapter.get("voice_effects") or chapter.get("line_spaces")
+                or any((chunk.get("segment") or {}).get("voice_effect") for chunk in chapter["chunks"])
+                for chapter, *_ in unfinished):
+            # An older service would compose these chapters without their voices' effects, or with older ones.
+            raise ChapterClientError("The chapter service does not apply voices' effects (cast E), lines' equipment "
+                                     "effects or lines' spaces as this renderer does; update the worker to the matching "
+                                     "renderer and restart it before rendering")
         if capabilities.get("line_overlaps") != 1 and any(chapter.get("line_overlaps") for chapter, *_ in unfinished):
             # An older service would put lines said over each other one after the other.
             raise ChapterClientError("The chapter service does not mix lines said over each other; update the "

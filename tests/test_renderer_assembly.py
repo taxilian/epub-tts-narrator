@@ -121,6 +121,22 @@ class ChapterCompositionTests(unittest.TestCase):
         self.assertNotEqual((self.root / "wet.wav").read_bytes(), (self.root / "dry.wav").read_bytes())
         self.assertEqual(hashlib.sha256(self.wav.read_bytes()).hexdigest(), before)
 
+    def test_an_equipment_effect_that_rings_rings_on_into_the_pause_after_its_line(self):
+        ffmpeg = shutil.which("ffmpeg")
+        line = lambda **changes: [clip(self.wav, **changes), clip(self.wav, identifier="b2:0:6", block_id="b2")]
+        dry = compose_chapter(line(), self.root / "dry-pa.wav")
+        wet = compose_chapter(line(voice_effect={"preset": "pa", "evidence": []}), self.root / "wet-pa.wav",
+                              ffmpeg=ffmpeg)
+        self.assertEqual(wet["frames"], dry["frames"])
+        end, start = dry["segments"][0]["chapter_end_frame"], dry["segments"][1]["chapter_start_frame"]
+        self.assertGreater(start, end, "a pause follows the line")
+        with wave.open(str(self.root / "dry-pa.wav")) as audio:
+            quiet = audio.readframes(audio.getnframes())[2 * end:2 * start]
+        with wave.open(str(self.root / "wet-pa.wav")) as audio:
+            ringing = audio.readframes(audio.getnframes())[2 * end:2 * start]
+        self.assertEqual(set(quiet), {0})
+        self.assertNotEqual(set(ringing), {0}, "the public address's hall is heard after the line")
+
     def test_empty_and_no_speech_controls_do_not_manufacture_audio(self):
         empty = compose_chapter([], self.root / "empty.wav")
         control = compose_chapter([clip(None, text="[]", break_before="blank_paragraph")],

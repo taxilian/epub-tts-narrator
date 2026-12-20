@@ -35,38 +35,24 @@ from copy import deepcopy
 from pathlib import Path
 
 from .common import digest
+from .sound_stages import band, drive, level_db, noise, quieter, reverb as _reverb
 
 EFFECTS_FILENAME = "voice-effects.json"
-RECIPE_VERSION = 2  # 2: reverb tails run on past the line
+RECIPE_VERSION = 3  # 2: reverb tails run on past the line; 3: steep bands, saturation, line noise, a wall's level
 SNAPSHOT_KEY = "_voice_sound_snapshot"  # frozen per render invocation in its configuration
 
 
-class _Stage(str):
-    """A graph stage that rings on ``tail`` seconds after its input ends (a reverb)."""
-
-    tail = 0.0
-
-
-def _reverb(seconds, decay, cutoff, wet, delay_ms=0):
-    """A space: the dry voice plus its convolution with an exponentially decaying noise burst."""
-    delay = f"adelay=delays={delay_ms}:all=1," if delay_ms else ""
-    stage = _Stage("[{i}]asplit=2[{p}d][{p}w];"
-            f"aevalsrc='(random(0)*2-1)*exp(-{decay}*t)':d={seconds}:s={{rate}},lowpass=f={cutoff}[{{p}}ir];"
-            f"[{{p}}w]{delay}anull[{{p}}x];[{{p}}x][{{p}}ir]afir=irnorm=2[{{p}}r];"
-            f"[{{p}}d][{{p}}r]amix=inputs=2:weights='1 {wet}':normalize=0:duration=first[{{o}}]")
-    stage.tail = seconds + delay_ms / 1000
-    return stage
-
-
 # name -> (label, what it sounds like, stages). A stage is a linear FFmpeg chain, or a
-# graph template with {i}/{o} (its input/output labels), {p} (its own label prefix) and {rate}.
+# graph template with {i}/{o} (its input/output labels), {p} (its own label prefix) and {rate}
+# (``sound_stages``, which also says what makes an effect heard).
 EFFECTS = {
     "digital": ("Digital", "bit and sample-rate reduction, narrow band, light compression: a machine's voice", [
-        "highpass=f=250,lowpass=f=5000,acrusher=bits=8:samples=3:mode=lin:aa=0.5:mix=0.6,"
-        "acompressor=threshold=0.15:ratio=3:attack=5:release=80,volume=1.2"]),
-    "synthetic": ("Synthetic", "a light chorus and a bright EQ: smooth, not quite human", [
-        "chorus=0.7:0.9:22|31:0.35|0.3:0.35|0.45:2|2.5,equalizer=f=2600:t=q:w=1.2:g=4,"
-        "equalizer=f=280:t=q:w=1:g=-3,highpass=f=110"]),
+        band(250, 5000, low_order=2, high_order=3) + ",acrusher=bits=6:samples=4:mode=lin:aa=0.3:mix=0.85,"
+        "acompressor=threshold=0.1:ratio=4:attack=5:release=80:makeup=2"]),
+    "synthetic": ("Synthetic", "a chorus of slightly different copies, a slow phaser and a bright EQ: smooth, not quite human", [
+        "chorus=0.6:0.9:18|27|36:0.5|0.45|0.4:0.4|0.55|0.7:2|2.6|3.2,"
+        "aphaser=in_gain=0.7:out_gain=0.9:delay=2:decay=0.4:speed=0.3:type=t,equalizer=f=2600:t=q:w=1.2:g=6,"
+        "equalizer=f=280:t=q:w=1:g=-5,highpass=f=110"]),
     "robot": ("Robot", "a robotized voice (the vocoder equipment effect)", [
         "afftfilt=real='hypot(re,im)':imag='0':win_size=512:overlap=0.75,highpass=f=120,volume=0.9"]),
     "doubled": ("Doubled", "a slightly delayed, detuned copy of the voice under it: two of one person", [
@@ -84,22 +70,23 @@ EFFECTS = {
         "highpass=f=100,equalizer=f=180:t=q:w=1:g=2.5,equalizer=f=3500:t=q:w=1.5:g=-2,"
         "acompressor=threshold=0.2:ratio=2.5:attack=8:release=120",
         _reverb(2.2, 3.0, 3000, 0.3)]),
-    "through_wall": ("Through a wall", "heavily muffled, as heard from the next room", [
-        "highpass=f=90,lowpass=f=950,lowpass=f=950,aecho=0.8:0.35:9:0.3,volume=2.0"]),
-    "old_recording": ("Old recording", "a narrow band with a faint crackle: a gramophone or an old tape", [
-        "[{i}]highpass=f=350,lowpass=f=3600,acompressor=threshold=0.15:ratio=3:attack=5:release=70,"
-        "acrusher=bits=11:mix=0.2[{p}v];"
-        "aevalsrc='if(lt(random(0),0.0004),(random(1)*2-1)*0.25,0)+(random(2)*2-1)*0.003':s={rate},"
-        "highpass=f=1500[{p}n];[{p}v][{p}n]amix=inputs=2:weights='1 1':normalize=0:duration=first[{o}]"]),
-    "megaphone": ("Megaphone", "a loud, narrow, slightly distorted horn", [
-        "highpass=f=550,lowpass=f=3800,equalizer=f=1900:t=q:w=1:g=6,"
-        "acompressor=threshold=0.1:ratio=8:attack=2:release=40,volume=2.5,asoftclip=type=tanh,volume=0.55"]),
+    "through_wall": ("Through a wall", "only the lows, quieter, in the next room: heard from the next room", [
+        quieter(band(60, 480, low_order=1, high_order=4) + ",equalizer=f=140:t=q:w=1:g=5,"
+                "acompressor=threshold=0.2:ratio=2:attack=10:release=150", -9.0),
+        _reverb(0.5, 9, 800, 0.45, delay_ms=10)]),
+    "old_recording": ("Old recording", "a narrow band, a slow wow, hiss and crackle: a gramophone or an old tape", [
+        band(320, 3300, low_order=3, high_order=3) + ",acompressor=threshold=0.12:ratio=4:attack=5:release=70,"
+        "vibrato=f=0.55:d=0.015,acrusher=bits=10:mix=0.25",
+        noise(0.0035, 1500, 7000, crackle=0.0004)]),
+    "megaphone": ("Megaphone", "a loud, narrow, ringing and distorted horn", [
+        band(550, 3800, low_order=3, high_order=4) + ",aecho=0.9:0.8:1.2:0.4,equalizer=f=1900:t=q:w=1:g=7,"
+        "acompressor=threshold=0.08:ratio=8:attack=2:release=40:makeup=2," + drive(4) + "," + band(550, 3800)]),
 }
 
 
 def _equipment(preset):
     from .voice_effects import CHAINS
-    return [CHAINS[preset]]
+    return list(CHAINS[preset])
 
 
 # The equipment effects a line can have are voice effects too.
@@ -282,6 +269,14 @@ def stages(setting=None, preset=None):
     return result
 
 
+def sound_level_db(setting=None, preset=None):
+    """How far from the dry voice's level the sound is heard (a voice through a wall is quieter), in dB."""
+    total = 0.0
+    for item in stages(setting, preset):
+        total += level_db([item[1]]) if item[0] == "stage" else item[1] * level_db(item[2])
+    return round(total, 6)
+
+
 def tail_seconds(setting=None, preset=None):
     """How long the sound rings on after the voice stops (its reverbs, one after another)."""
     return round(sum(getattr(item[1], "tail", 0.0) if item[0] == "stage"
@@ -335,7 +330,7 @@ def graph(setting=None, preset=None, *, rate="{rate}", frames="{frames}"):
 def recipe(setting=None, preset=None):
     """The identity of one processing: the sound, the equipment and the exact graph."""
     return {"version": RECIPE_VERSION, "sound": normalized(setting or {}), "preset": preset,
-            "graph_sha256": digest(graph(setting, preset))}
+            "graph_sha256": digest(graph(setting, preset)), "level_db": sound_level_db(setting, preset)}
 
 
 def apply_sound(source, target, setting=None, preset=None, *, ffmpeg, sample_rate, run=None):
@@ -358,14 +353,15 @@ def apply_sound(source, target, setting=None, preset=None, *, ffmpeg, sample_rat
     result = _wave_info(target, sample_rate)["frames"]
     if result != total:
         raise ValueError(f"The voice effect ({words(setting)}) changed the clip length ({total} -> {result} frames)")
-    _match_level(source, target, frames)
+    _match_level(source, target, frames, sound_level_db(setting, preset))
     return target
 
 
-def _match_level(dry, wet, frames=None):
+def _match_level(dry, wet, frames=None, offset_db=0.0):
     """Give ``wet`` the loudness (RMS) of ``dry``, never past full scale: an effect changes how a voice sounds,
-    not how loud it is beside the other voices of the chapter. Only its first ``frames`` (the take's own,
-    not the tail) are measured."""
+    not how loud it is beside the other voices of the chapter, unless the effect is heard further off
+    (``offset_db``, a voice through a wall). Only its first ``frames`` (the take's own, not the tail) are
+    measured."""
     import math
     import wave
     from array import array
@@ -378,7 +374,7 @@ def _match_level(dry, wet, frames=None):
     peak = max(abs(value) for value in processed)
     if not level or not current or not peak:
         return
-    gain = min(level / current, 32767 / peak)
+    gain = min(level / current * 10 ** (offset_db / 20), 32767 / peak)
     if abs(gain - 1) < 0.01:
         return
     with wave.open(str(wet), "rb") as audio:

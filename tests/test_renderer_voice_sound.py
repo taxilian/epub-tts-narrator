@@ -40,6 +40,24 @@ def tone_wav(path, pieces, rate=44100):
     return path
 
 
+def voice_wav(path, rate=44100):
+    """A speech-like take: two syllables of a voice's pitch (140 then 220 Hz) and its harmonics up to 5 kHz."""
+    data = bytearray()
+    for seconds, pitch in ((0.6, 140), (0.3, None), (0.6, 220)):
+        count = round(seconds * rate)
+        for index in range(count):
+            if pitch is None:
+                data += struct.pack("<h", 0)
+                continue
+            envelope = math.sin(math.pi * index / count) ** 0.5
+            value = sum(math.sin(2 * math.pi * pitch * k * index / rate) / k for k in range(1, int(5000 / pitch) + 1))
+            data += struct.pack("<h", round(4000 * envelope * value))
+    with wave.open(str(path), "wb") as audio:
+        audio.setparams((1, 2, rate, 0, "NONE", "not compressed"))
+        audio.writeframes(bytes(data))
+    return path
+
+
 def samples(path):
     from array import array
     from epub_tts_narrator.renderer.stored_audio import open_wave
@@ -76,7 +94,7 @@ class VoiceSoundSettingTests(unittest.TestCase):
 
     def test_the_voice_sound_comes_before_the_lines_equipment_in_the_graph(self):
         text = graph({"effect": "ghostly"}, "radio", rate=44100, frames=100)
-        self.assertLess(text.index("flanger"), text.index("highpass=f=380"))
+        self.assertLess(text.index("flanger"), text.index("highpass=f=450"))
         self.assertTrue(text.endswith("atrim=end_sample=100,aformat=sample_fmts=s16:channel_layouts=mono[out]"))
         self.assertNotEqual(recipe({"effect": "ghostly"}, "radio"), recipe({"effect": "ghostly"}))
         with self.assertRaisesRegex(ValueError, "No voice effect"):
@@ -136,8 +154,10 @@ class VoiceSoundAudioTests(unittest.TestCase):
         self.take = tone_wav(self.root / "take.wav", [(0.6, 220), (0.3, None), (0.6, 330)])
 
     def test_every_effect_and_space_keeps_the_takes_place_and_loudness_rings_on_after_it_and_leaves_it_dry(self):
+        self.take = voice_wav(self.root / "voice-like-take.wav")
         before = pcm_hash(self.take)
         dry = samples(self.take)
+        rings = {"ghostly", "in_head", "through_wall", "helmet", "pa", "underwater"}
         settings = ([{"effect": name} for name in EFFECTS] + [{"space": name} for name in SPACES]
                     + [{"effect": "robot", "strength": "light", "space": "hall"}])
         for index, setting in enumerate(settings):
@@ -147,12 +167,38 @@ class VoiceSoundAudioTests(unittest.TestCase):
                 wet = samples(target)
                 tail = voice_sound.tail_frames(setting, None, 44100)
                 self.assertEqual(len(wet), len(dry) + tail, "the take, then what its sound rings on with")
-                self.assertEqual(bool(tail), bool(setting.get("space")) or setting.get("effect") in {"ghostly", "in_head"})
+                self.assertEqual(bool(tail), bool(setting.get("space")) or setting.get("effect") in rings)
                 self.assertNotEqual(wet[:len(dry)], dry)
-                self.assertAlmostEqual(20 * math.log10(rms(wet[:len(dry)]) / rms(dry)), 0, delta=0.6)
+                # As loud as the dry voice, unless the effect is heard further off (a wall: 9 dB quieter).
+                level = -9.0 if setting.get("effect") == "through_wall" else 0.0
+                self.assertEqual(voice_sound.sound_level_db(setting), level)
+                self.assertAlmostEqual(20 * math.log10(rms(wet[:len(dry)]) / rms(dry)), level, delta=0.6)
                 if tail:
                     self.assertGreater(rms(wet[len(dry):]), 0, "a reverb rings on past the take")
         self.assertEqual(pcm_hash(self.take), before, "the take itself stays dry")
+
+    def test_a_phone_a_radio_and_a_wall_cut_what_lies_outside_what_they_pass(self):
+        """Steep bands, not FFmpeg's single gentle filters, which left speech almost as it was."""
+        take = voice_wav(self.root / "voice-like-band-take.wav")
+
+        def power(values, frequency):  # Goertzel: one frequency's power over the first syllable (140 Hz pitch)
+            coefficient, previous, before = 2 * math.cos(2 * math.pi * frequency / 44100), 0.0, 0.0
+            for value in values[:round(0.6 * 44100)]:
+                previous, before = value + coefficient * previous - before, previous
+            return previous ** 2 + before ** 2 - coefficient * previous * before
+
+        dry = samples(take)
+        for name, kept, cut in (("phone", 1400, [140, 4200]), ("radio", 1400, [140, 4200]),
+                                ("through_wall", 280, [1400, 4200])):
+            with self.subTest(effect=name):
+                target = self.root / f"band-{name}.wav"
+                apply_sound(take, target, {"effect": name}, ffmpeg=FFMPEG, sample_rate=44100)
+                wet = samples(target)
+                for frequency in cut:
+                    # How much further down than the band it passes this frequency now is, in dB.
+                    drop = 10 * math.log10((power(dry, frequency) / power(dry, kept))
+                                           / max(power(wet, frequency) / power(wet, kept), 1e-12))
+                    self.assertGreater(drop, 20, f"{frequency} Hz is cut, not merely a little quieter")
 
     def test_the_same_sound_makes_the_same_audio(self):
         first, second = self.root / "one.wav", self.root / "two.wav"

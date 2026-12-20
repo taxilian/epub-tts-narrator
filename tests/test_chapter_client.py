@@ -799,12 +799,17 @@ class ChapterOrchestrationTests(unittest.TestCase):
                         for speaker in chunk_speakers(chunk))
         plan = attach(self.plan, {voice_id: {"effect": "radio"}})
         self.assertTrue(plan["chapters"][0]["voice_effects"])
-        client = self.fake_client()(self.config["remote_chapters"])
-        with patch("epub_tts_narrator.renderer.chapter_client.ChapterClient", return_value=client):
-            with self.assertRaisesRegex(ChapterClientError, "does not apply voices' effects"):
-                _render_remote_locked(self.bundle, self.config, plan, self.store,
-                                      notify=lambda _: None, chapters_only=True)
-        self.assertFalse(any(path == "v1/jobs" for _, path, _ in client.calls))
+        # A line's equipment effect alone: an older service would give it the older effect.
+        equipment = deepcopy(self.plan)
+        chunk = equipment["chapters"][0]["chunks"][0]
+        chunk["segment"] = dict(chunk["segment"], voice_effect={"preset": "phone", "evidence": []})
+        for sent in (plan, equipment):
+            client = self.fake_client()(self.config["remote_chapters"])
+            with patch("epub_tts_narrator.renderer.chapter_client.ChapterClient", return_value=client):
+                with self.assertRaisesRegex(ChapterClientError, "does not apply voices' effects"):
+                    _render_remote_locked(self.bundle, self.config, sent, self.store,
+                                          notify=lambda _: None, chapters_only=True)
+            self.assertFalse(any(path == "v1/jobs" for _, path, _ in client.calls))
 
     def test_http_errors_carry_status_and_transport_failures_do_not(self):
         from urllib.error import HTTPError, URLError
