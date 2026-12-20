@@ -157,6 +157,43 @@ class ReferenceClips(unittest.TestCase):
                     record["creation"], reference_clips=record["creation"]["reference_clips"] + [{"reference_text": "Four."}])))
 
 
+    def test_a_voices_clips_are_cut_into_separate_references_kept_and_cut_again_for_a_new_recording(self):
+        import wave
+        from array import array
+        from epub_tts_narrator.renderer.reference_clips import join_wavs
+        from epub_tts_narrator.renderer.stored_audio import audio_hash, audio_present
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            paths = []
+            for index, length in enumerate((300, 500)):
+                path = folder / f"fixture-clip-{index}.wav"
+                with wave.open(str(path), "wb") as target:
+                    target.setnchannels(1); target.setsampwidth(2); target.setframerate(1000)
+                    target.writeframes(array("h", [(n % 7) + 1 for n in range(length)]).tobytes())
+                paths.append(path)
+            joined = join_wavs(paths, folder / "fixture-joined-reference.wav", pause_seconds=0.05)
+            record = {"reference_audio": str(joined), "reference_text": "One. Two.", "reference_sha256": "a" * 64,
+                      "creation": {"reference_clip_pause_seconds": 0.05,
+                                   "reference_clips": [{"reference_text": "One."}, {"reference_text": "Two."}]}}
+            root = folder / "experiment"
+            self.assertIsNone(experiment.separate_clips(dict(record, creation={}), root, "Teemo"))
+            dry = experiment.separate_clips(record, root, "Teemo", write=False)
+            self.assertEqual([clip["reference_sha256"] for clip in dry], [None, None])
+            self.assertFalse((root / "separate-clips").exists())
+            clips = experiment.separate_clips(record, root, "Teemo")
+            self.assertEqual([clip["reference_text"] for clip in clips], ["One.", "Two."])
+            self.assertTrue(all(audio_present(clip["reference_audio"]) for clip in clips))
+            self.assertEqual([audio_hash(clip["reference_audio"]) for clip in clips],
+                             [clip["reference_sha256"] for clip in clips])
+            self.assertFalse(any(path.suffix == ".wav" for path in (root / "separate-clips").iterdir()),
+                             "clips are kept as FLAC")
+            self.assertEqual(experiment.separate_clips(record, root, "Teemo"), clips)
+            # The separate clips are their own reference identity, so their takes never pose as the joined ones.
+            self.assertNotEqual(experiment.reference_identity(clips), record["reference_sha256"])
+            with self.assertRaisesRegex(ValueError, "do not join"):
+                experiment.separate_clips(dict(record, reference_text="One. Changed."), root, "Teemo")
+
+
 class HeardTakes(unittest.TestCase):
     def test_a_heard_take_is_the_one_heard_only_while_its_codes_are_still_the_accepted_ones(self):
         from epub_tts_narrator.renderer.common import write_json
@@ -252,6 +289,32 @@ class Renders(unittest.TestCase):
         follow_up = experiment.write_index(self.root, {**plan, "run": "follow-up"}, self.requests,
                                            ["local", "second-mac"], 2).read_text()
         self.assertIn('"accent-marks:voice-milla::follow-up"', follow_up)
+
+    def test_separate_variants_send_every_clip_as_one_voices_references_and_otherwise_match_their_base(self):
+        clips = [{"kind": "reference", "reference_audio": f"/clip-{n}.wav", "reference_text": f"Clip {n}.",
+                  "reference_sha256": str(n) * 64} for n in (1, 2, 3)]
+        references = {**self.references, "separate": clips}
+        built = experiment.requests([line(1)], ["as-rendered", "separate-as-rendered",
+                                                "accent-only", "separate-accent-only"])
+        by_variant = {request["variant"]: request for request in built}
+        for base in ("as-rendered", "accent-only"):
+            separate = by_variant["separate-" + base]
+            self.assertEqual((separate["text"], separate["history"], separate["sampling"]),
+                             (by_variant[base]["text"], by_variant[base]["history"], by_variant[base]["sampling"]))
+            self.assertEqual((separate["reference"], by_variant[base]["reference"]), ("separate", "own"))
+        engine = FakeEngine()
+        experiment.render_all({"local": engine}, self.root, "Teemo", built, references, seeds=1, seed_base=7,
+                              notify=lambda _message: None)
+        sent = {(call["text"], len(call["history"]), len(call["voices"])) for call in engine.calls}
+        self.assertEqual(len(sent), 4)
+        for call in engine.calls:
+            if len(call["voices"]) == 3:
+                self.assertEqual([(voice["reference_text"], voice["speaker"]) for voice in call["voices"]],
+                                 [("Clip 1.", 0), ("Clip 2.", 0), ("Clip 3.", 0)])
+        page = experiment.write_index(self.root, {"name": "Teemo", "voice_id": "voice-teemo", "lines": [
+            {**{key: value for key, value in line(1).items() if key != "history"}, "history_turns": 1}]},
+            built, ["local"], 1).read_text()
+        self.assertIn("clips as separate references", page)
 
     def test_a_failed_render_is_shown_and_tried_again_on_the_next_run(self):
         experiment.render_all({"local": FakeEngine(fail=True)}, self.root, "Milla", self.requests[:1],

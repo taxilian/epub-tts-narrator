@@ -519,12 +519,21 @@ def candidates(text, references, history):
         tags = {int(index) for item in [text, *[turn[0] for turn in kept]]
                 for index in SPEAKER_TAG.findall(item)}
         selected = [reference for reference in references if reference["speaker"] in tags]
-        if len(selected) <= MAX_SPEAKERS:
+        # A voice may come as several clips (several references, one speaker): speakers are what is limited.
+        if len({reference["speaker"] for reference in selected}) <= MAX_SPEAKERS:
             result.append((selected, kept))
     return result
 
 
 def generated_codes(codes, codebook_size, text, voices):
     """Engine metadata for exactly what was generated; the workflow persists it."""
+    # One entry per speaker (its index is the speaker tag): a voice sent as several clips is one speaker.
+    speakers, seen = [], set()
+    for index, voice in enumerate(voices):
+        key = voice.get("speaker")
+        key = ("voice", index) if key is None else key
+        if key not in seen:
+            seen.add(key)
+            speakers.append(voice.get("asset_hash"))
     return {"generated_codes": {"codes": codes, "codebook_size": codebook_size, "text": text,
-                                "speakers": [voice.get("asset_hash") for voice in voices]}}
+                                "speakers": speakers}}

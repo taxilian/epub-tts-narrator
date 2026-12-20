@@ -40,6 +40,9 @@ from .speech_text import trim_speech_text
 
 MAX_AUDIO_BYTES = 100 * 1024 * 1024
 PROTOCOL = "audiobook-history-wav-v2"
+# A voice may be sent as several clips, each its own reference with the voice's speaker (``serve`` /health
+# ``references_per_speaker``); one reference per speaker is the ordinary request.
+MAX_REFERENCES_PER_SPEAKER = 3
 PROTOCOLS = {"fish_inline"}
 SPEAKER_TAG = re.compile(r"<\|speaker:(\d+)\|>")
 STYLE_CONTROL = rf"\[[^\[\]<>\r\n]{{1,{MAX_DELIVERY_CHARACTERS}}}\]"
@@ -325,6 +328,8 @@ class FishHTTPEngine(HistorySynthesis):
         rules = health.get("main_token_rules")
         self._main_token_rules = (frozenset({RULE} & set(rules)) if isinstance(rules, list)
                                   and all(isinstance(rule, str) for rule in rules) else frozenset())
+        per_speaker = health.get("references_per_speaker")
+        self._references_per_speaker = per_speaker if type(per_speaker) is int and per_speaker >= 1 else 1
         self._history_checked = True
 
     def recheck_continuity(self, timeout=PROBE_SECONDS) -> None:
@@ -375,6 +380,11 @@ class FishHTTPEngine(HistorySynthesis):
             raise EngineError(f"Audio output already exists: {output}")
         if layout not in self.history_layouts:
             raise EngineError(f"Render worker {self.name} does not build the {layout!r} history layout")
+        speakers = [voice.get("speaker") for voice in references]
+        most = max((speakers.count(speaker) for speaker in set(speakers)), default=0)
+        if most > 1 and most > getattr(self, "_references_per_speaker", 1):
+            raise EngineError(f"Render worker {self.name} takes one reference per voice, and this request sends "
+                              f"{most}; update and restart audiobook-render serve on that machine")
         wire = []
         for voice in references:
             blob, transcript = read_reference(voice)

@@ -37,7 +37,9 @@ from .chapter_protocol import require_hash
 from .config import DEFAULT_SERVE_PORT
 from .engines import EngineError, _text, create_engine
 from .drama3_models import DEFAULT_DRAMA3_MODEL, get_drama3_model
-from .fish_http import MAX_AUDIO_BYTES, PROTOCOL, SPEAKER_TAG, inspect_wav, redact, validate_wire_text
+from .fish_http import (
+    MAX_AUDIO_BYTES, MAX_REFERENCES_PER_SPEAKER, PROTOCOL, SPEAKER_TAG, inspect_wav, redact, validate_wire_text,
+)
 from .local_runtime import LocalRuntime, requires_mlx
 from .recognition_workers import (
     RECOGNITION_CALLS, RECOGNITION_PROTOCOL, build_recognizers, identity_digest, plain_transcript,
@@ -202,8 +204,12 @@ def _parse_request(data, content_type, references_cache=None):
             entry["reference_id"] = reference_id
         normalized.append(entry)
     speakers = [reference["speaker"] for reference in normalized]
-    if len(speakers) > 1 and (None in speakers or len(set(speakers)) != len(speakers)):
-        raise RequestError("Multiple references must each have a distinct explicit speaker tag or speaker ID")
+    if len(speakers) > 1 and None in speakers:
+        raise RequestError("Multiple references must each have an explicit speaker tag or speaker ID")
+    # One voice may be given as several clips: up to MAX_REFERENCES_PER_SPEAKER references with its speaker,
+    # each its own [Reference N] block in the prompt, in the order sent.
+    if any(speakers.count(speaker) > MAX_REFERENCES_PER_SPEAKER for speaker in set(speakers)):
+        raise RequestError(f"A speaker may have at most {MAX_REFERENCES_PER_SPEAKER} references")
     if any(speaker is not None for speaker in speakers):
         text = body.get("text")
         if not isinstance(text, str) or not SPEAKER_TAG.match(text.lstrip()):
@@ -583,6 +589,8 @@ class _Handler(BaseHTTPRequestHandler):
                   "history_layouts": sorted(getattr(self.server.engine, "history_layouts", {"directing"})),
                   # Main-token rules (main_token.py) a request may ask this worker to draw with.
                   "main_token_rules": sorted(getattr(self.server.engine, "main_token_rules", ())),
+                  # References one speaker may have in a request (separate clips of one voice).
+                  "references_per_speaker": MAX_REFERENCES_PER_SPEAKER,
                   "roles": ["tts"] + (["recognition"] if self.server.recognizers is not None else []),
                   # POST /v1/design: the cast tool designs new voices on this worker's model.
                   "voice_design": self.server.designs_voices,
@@ -674,9 +682,15 @@ class _Handler(BaseHTTPRequestHandler):
             with tempfile.TemporaryDirectory(prefix="audiobook-tts-") as directory:
                 root = Path(directory)
                 voices = []
+                speakers = [reference.get("speaker") for reference in references]
+                clips = {}
                 for index, reference in enumerate(references):
-                    owner = (f"speaker-{reference['speaker']}" if reference.get("speaker") is not None
-                             else f"index-{index}")
+                    speaker = reference.get("speaker")
+                    owner = f"speaker-{speaker}" if speaker is not None else f"index-{index}"
+                    if speaker is not None and speakers.count(speaker) > 1:
+                        # One voice sent as several clips: each clip its own file.
+                        clips[speaker] = clips.get(speaker, 0) + 1
+                        owner += f"-clip-{clips[speaker]}"
                     path = root / descriptive_audio_filename("reference", self.request_id, owner,
                                                              suffix=".wav")
                     path.write_bytes(reference["audio"])

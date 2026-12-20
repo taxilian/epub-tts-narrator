@@ -874,7 +874,7 @@ class FishHTTPTests(unittest.TestCase):
         reference = self.json_body()["references"][0]
         cases = [
             [reference, reference],
-            [{**reference, "speaker": 0}, {**reference, "speaker": 0}],
+            [{**reference, "speaker": 0}] * 4,  # more clips of one voice than a worker takes
             [{**reference, "speaker": 1, "text": "<|speaker:0|> Conflict."}],
         ]
         for references in cases:
@@ -883,6 +883,38 @@ class FishHTTPTests(unittest.TestCase):
             self.assertEqual(raised.exception.code, 400)
             raised.exception.close()
         self.assertEqual(self.engine.calls, [])
+
+    def test_one_voice_may_come_as_three_clips_each_its_own_reference_in_order(self):
+        import base64
+        clips = [wav_bytes(), wav_bytes(), wav_bytes()]
+        body = {**self.json_body(), "text": "<|speaker:0|> Hello.", "references": [
+            {"audio": base64.b64encode(audio).decode(), "text": f"Clip {number} words.", "speaker": 0}
+            for number, audio in enumerate(clips, 1)]}
+        self.post(body).close()
+        [call] = self.engine.calls
+        self.assertEqual([(text, speaker) for _, text, speaker in call["references"]],
+                         [("Clip 1 words.", 0), ("Clip 2 words.", 0), ("Clip 3 words.", 0)])
+        self.assertEqual(len(set(call["reference_paths"])), 3, "each clip keeps its own scratch file")
+        health = json.loads(urlopen(Request(self.url.rsplit("/v1/", 1)[0] + "/health", headers={
+            "Authorization": "Bearer private-test-key"}), timeout=5).read())
+        self.assertEqual(health["references_per_speaker"], 3)
+
+    def test_the_client_sends_several_clips_only_to_a_worker_that_takes_them(self):
+        clips = []
+        for number in (1, 2):
+            path = self.root / f"reference-clip-{number}.wav"
+            path.write_bytes(wav_bytes())
+            clips.append({**self.voice, "reference_audio": str(path), "reference_text": f"Clip {number} words.",
+                          "speaker": 0})
+        old = FishHTTPEngine({"url": self.url, "name": "other-mac", "api_key": "private-test-key"})
+        old.check_continuity()
+        old._references_per_speaker = 1  # a worker from before several clips
+        with self.assertRaisesRegex(EngineError, "update and restart audiobook-render serve"):
+            old._generate_wire("<|speaker:0|> Hello.", clips, [], self.root / "old-worker-take.wav", seed=5)
+        self.client.check_continuity()
+        self.client._generate_wire("<|speaker:0|> Hello.", clips, [], self.root / "new-worker-take.wav", seed=5)
+        self.assertEqual([text for _, text, _ in self.engine.calls[-1]["references"]],
+                         ["Clip 1 words.", "Clip 2 words."])
 
     def _temporary_endpoint(self, handler):
         server = ThreadingHTTPServer(("127.0.0.1", 0), handler)

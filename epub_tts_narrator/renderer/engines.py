@@ -698,7 +698,7 @@ class Drama3MLXEngine(HistorySynthesis):
             for selected, kept in candidates(text, references, history):
                 if layout == "streaming":
                     if len(selected) != 1:
-                        raise EngineError("The streaming history layout serves exactly one voice")
+                        raise EngineError("The streaming history layout serves exactly one voice, as one reference")
                     try:
                         segment = self._streaming_segment(model, text, selected[0], kept, seed)
                     except Exception as exc:
@@ -709,10 +709,11 @@ class Drama3MLXEngine(HistorySynthesis):
                 else:
                     prompt_references = []
                     for voice in selected:
-                        key = voice["speaker"]
+                        # A voice sent as several clips has one reference per clip, all with its speaker.
+                        key = (voice["speaker"], voice.get("reference_sha256") or voice.get("reference_audio"))
                         if key not in encoded:
                             reference = self._reference(voice)
-                            encoded[key] = replace(reference, text=f"<|speaker:{key}|> {reference.text}")
+                            encoded[key] = replace(reference, text=f"<|speaker:{key[0]}|> {reference.text}")
                         prompt_references.append(encoded[key])
                     previous = [(turn_text, np.array(codes, dtype=np.int64)) for turn_text, codes in kept]
                     try:

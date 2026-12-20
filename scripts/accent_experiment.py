@@ -41,6 +41,12 @@ every variant and on every worker, so only the variant differs:
                      retry that restarts from a trusted take would hear
 ``other-reference``  no history; ``--reference-voice``'s recording instead of the
                      voice's own (only when given)
+``separate-as-rendered``, ``separate-history-accent-only``, ``separate-accent-only``
+                     the same as the variant named after ``separate-``, but the voice's
+                     clips are sent as separate references (one ``[Reference N]`` block
+                     each, in order) instead of the joined recording: only for a voice
+                     made from several clips, and only on a worker that takes several
+                     references for one voice (``serve`` /health ``references_per_speaker``)
 
 Renders go to each worker named by ``--workers`` (``local`` is this Mac's
 ``serve`` worker, started if none is running; others are ``[[render_pool.workers]]``
@@ -91,7 +97,10 @@ from compare_reference_clips import keep_audio
 VERSION = 1
 VARIANTS = ("as-rendered", "history-accent-only", "batched", "no-history", "accent-last", "accent-only", "one-bracket", "strong-accent",
             "strong-only", "strong-card", "engine-sampling", "card-sampling", "accented-history", "plain-history", "other-reference",
-            "first-take-only", "sample-history", "sample-then-latest", "trusted-latest")
+            "first-take-only", "sample-history", "sample-then-latest", "trusted-latest",
+            "separate-as-rendered", "separate-history-accent-only", "separate-accent-only")
+# Variants that send the voice's clips as separate references; each is its base variant otherwise.
+SEPARATE = "separate-"
 OPTIONAL = {"accented-history": "accented_take", "plain-history": "plain_take", "other-reference": "reference_voice",
             "trusted-latest": "accented_take"}
 LABELS = {
@@ -114,6 +123,9 @@ LABELS = {
     "sample-history": "A reference clip as history",
     "sample-then-latest": "A reference clip, then the latest take, as history",
     "trusted-latest": "The chapter's first take, then a trusted take in place of the latest",
+    "separate-as-rendered": "As the book sent it, clips as separate references",
+    "separate-history-accent-only": "History, accent tag only, clips as separate references",
+    "separate-accent-only": "No history, accent tag only, clips as separate references",
 }
 SPEAKER = re.compile(r"^(\s*<\|speaker:[0-9]+\|>\s*)")
 LEADING_TAGS = re.compile(r"^((?:\[[^\[\]]*\])+)\s*")
@@ -346,6 +358,51 @@ def sample_clip(record, number, root, name, checkpoint, *, may_encode, encode=Tr
     return {"text": text, "codes": codes, "audio": str(audio), "seconds": (end - start) / rate}
 
 
+def separate_clips(record, root, name, *, write=True):
+    """The voice's clips as separate references, cut from its joined recording (``reference_clips``).
+
+    Each clip is kept under ``root/separate-clips`` (as FLAC) and checked
+    against the recording's checksum and its clip bounds, so a recording made
+    again is cut again. ``write=False`` (a dry run) only checks the clips."""
+    import wave
+    clips, rate = reference_clips(record)
+    if len(clips) < 2:
+        return None
+    if " ".join(text for text, _start, _end in clips) != record["reference_text"]:
+        raise ValueError("The voice's clip scripts do not join to its reference text; review them in cast (T)")
+    folder = Path(root) / "separate-clips"
+    references = []
+    for number, (text, start, end) in enumerate(clips, 1):
+        audio = folder / descriptive_audio_filename(f"reference-clip-{number}-separate", name, suffix=".wav")
+        saved = folder / f"reference-clip-{number}.json"
+        identity = {"reference_sha256": record["reference_sha256"], "clip": number, "start": start, "end": end}
+        checksum = None
+        if saved.is_file() and audio_present(audio):
+            kept = read_json(saved)
+            if {key: kept.get(key) for key in identity} == identity and kept.get("audio_sha256") == audio_hash(audio):
+                checksum = kept["audio_sha256"]
+        if checksum is None:
+            if not write:
+                references.append({"kind": "reference", "reference_audio": str(audio.resolve()),
+                                   "reference_text": text, "reference_sha256": None})
+                continue
+            with open_wave(record["reference_audio"]) as source:
+                width = source.getsampwidth()
+                source.setpos(start)
+                frames = source.readframes(end - start)
+            folder.mkdir(parents=True, exist_ok=True)
+            with wave.open(str(audio), "wb") as target:
+                target.setnchannels(1)
+                target.setsampwidth(width)
+                target.setframerate(rate)
+                target.writeframes(frames)
+            checksum = keep_audio(audio)
+            write_json(saved, {**identity, "audio_sha256": checksum})
+        references.append({"kind": "reference", "reference_audio": str(audio.resolve()), "reference_text": text,
+                           "reference_sha256": checksum})
+    return references
+
+
 def encode_audio(path, checkpoint):
     """Drama 3 codec codes ``[codebook][frame]`` of a recording, as the engine encodes a reference."""
     import gc
@@ -381,8 +438,11 @@ def requests(lines, variants, *, accented_history=None, plain_history=None, engi
     result = []
     for number, item in enumerate(lines, 1):
         accent = item["accent"]
-        for variant in variants:
+        for named in variants:
             text, history, sampling, reference = item["text"], [], item["sampling"], "own"
+            variant = named.removeprefix(SEPARATE)
+            if variant != named:
+                reference = "separate"
             if variant in ("as-rendered", "batched"):
                 history = item["history"]
             elif variant == "history-accent-only":
@@ -415,7 +475,7 @@ def requests(lines, variants, *, accented_history=None, plain_history=None, engi
                 reference = "other"
             elif accent:
                 text = variant_text(item["text"], variant, accent)
-            result.append({"variant": variant, "number": number, "text": text, "history": history,
+            result.append({"variant": named, "number": number, "text": text, "history": history,
                            "sampling": sampling, "reference": reference})
     return result
 
@@ -426,9 +486,16 @@ def render_path(root, name, request, worker, seed_index):
         f"{request['variant']}-{worker}-line-{request['number']:02d}-seed-{seed_index}", name, suffix=".wav")
 
 
+def reference_identity(reference):
+    """A reference's checksum; separate clips (a list of references) by their checksums and words in order."""
+    if isinstance(reference, dict):
+        return reference["reference_sha256"]
+    return digest([[clip["reference_sha256"], clip["reference_text"]] for clip in reference])
+
+
 def binding(request, reference, worker, seed):
     return digest({"text": request["text"], "history": digest([[text, codes] for text, codes in request["history"]]),
-                   "sampling": request["sampling"], "reference": reference["reference_sha256"],
+                   "sampling": request["sampling"], "reference": reference_identity(reference),
                    "worker": worker, "seed": seed, "version": VERSION})
 
 
@@ -470,10 +537,11 @@ def render_one(engine, worker, request, reference, output, seed):
             return record
         raise ValueError(f"Saved render {output} was made from other inputs; remove it to render again")
     output.parent.mkdir(parents=True, exist_ok=True)
-    voice = {**reference, "speaker": 0}
+    # Separate clips are several references of one voice, all speaker 0, in their order.
+    voices = [{**clip, "speaker": 0} for clip in ([reference] if isinstance(reference, dict) else reference)]
     try:
         metadata, attempt = take_with_retries(
-            lambda attempt_seed: engine.synthesize_fish(request["text"], [voice], output, seed=attempt_seed,
+            lambda attempt_seed: engine.synthesize_fish(request["text"], voices, output, seed=attempt_seed,
                                                         history=request["history"]),
             output, seed=seed, attempts=ATTEMPTS, sampling=request["sampling"])
     except NoTake as exc:
@@ -615,7 +683,8 @@ def write_index(root, plan, plan_requests, workers, seeds):
                 cells.append("<td>" + "".join(players) + "</td>")
             sent = (f"<code>{escape(request['text'])}</code><br>{len(request['history'])} history turns"
                     + (f"; {escape(json.dumps(request['sampling']))}" if request["sampling"] else "")
-                    + ("; other reference" if request["reference"] == "other" else ""))
+                    + ("; other reference" if request["reference"] == "other" else "")
+                    + ("; clips as separate references" if request["reference"] == "separate" else ""))
             parts.append(f"<tr class='variant'><td class='label'><b>{escape(LABELS[request['variant']])}</b></td>"
                          f"<td class='wire label'>{sent}</td>"
                          + "".join(cells) + "</tr>")
@@ -844,6 +913,13 @@ def run(args):
         if other is None:
             raise ValueError(f"{args.reference_voice!r} has no selected voice recording in this book's series")
         references["other"] = reference_of(other)
+    if any(variant.startswith(SEPARATE) for variant in variants):
+        separate = separate_clips(own, root, name, write=not (args.dry_run or args.page_only))
+        if separate is None:
+            print(f"{name}'s recording is one clip: the separate-references variants are left out.")
+            variants = [variant for variant in variants if not variant.startswith(SEPARATE)]
+        else:
+            references["separate"] = separate
     engine_sampling = {key: config["engine"].get(key, SAMPLING_DEFAULTS[key]) for key in ("temperature", "top_p", "top_k")}
     plan_requests = requests(lines, variants, accented_history=accented, plain_history=plain,
                              engine_sampling=engine_sampling, sample_turn=sample_turns(clip) if clip else None)

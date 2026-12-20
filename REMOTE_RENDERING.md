@@ -230,6 +230,12 @@ receives that layout; its echo retries go from the role tag straight to no
 history, which every worker serves. Restart workers after updating so their
 `/health` advertises the layout.
 
+A request may give one voice as several references (separate clips of the
+same voice, each with that voice's speaker tag, in order): a worker's
+`/health` says how many it takes for one speaker as `references_per_speaker`
+(3); a worker that does not say takes one, and the client refuses to send it
+more, asking for the worker to be updated and restarted.
+
 For Linux recognition, `verification.type = "faster_whisper"` uses a local
 CTranslate2 Whisper model directory containing `config.json`, `model.bin`, and
 `tokenizer.json`. It never downloads a model implicitly. CPU recognition is the

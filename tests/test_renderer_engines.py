@@ -226,6 +226,18 @@ class RendererEngineTests(unittest.TestCase):
         self.assertEqual(result["codes"], np.arange(40).reshape(10, 4).tolist())
         self.assertEqual(result["codebook_size"], 1024)
 
+    def test_one_voice_as_three_clips_is_three_references_in_order(self):
+        voice = {**self.dialogue_voice("narrator"), "speaker": 0}
+        clips = [{**voice, "reference_sha256": f"clip-{number}", "reference_text": f"Clip {number} words."}
+                 for number in (1, 2, 3)]
+        self.generate(self.segment(text="<|speaker:0|> Hello."))
+        saved = {clip["reference_sha256"]: FakeReference(clip["reference_text"], object()) for clip in clips}
+        with patch.object(self.engine, "_reference", side_effect=lambda voice: saved[voice["reference_sha256"]]):
+            self.engine.synthesize_fish("<|speaker:0|> Hello.", clips, self.output, seed=1)
+        references = self.model.generate.call_args.kwargs["references"]
+        self.assertEqual([reference.text for reference in references],
+                         ["<|speaker:0|> Clip 1 words.", "<|speaker:0|> Clip 2 words.", "<|speaker:0|> Clip 3 words."])
+
     def dialogue_voice(self, name):
         return {
             "kind": "reference", "voice_id": name, "asset_hash": name,
