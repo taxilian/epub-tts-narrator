@@ -59,7 +59,8 @@ class LocalChapterOverlapTests(unittest.TestCase):
             raise RuntimeError("fixture encoding failed")
 
         with patch.object(workflow, "prepare_chapter", side_effect=prepare):
-            with self.assertRaisesRegex(RuntimeError, "fixture encoding failed"):
+            # The chapter's own error is that chapter's failure, named in the book's failure.
+            with self.assertRaisesRegex(workflow.ChaptersRenderFailed, "fixture encoding failed"):
                 render_after_casting(self.bundle, self.config, self.engine, self.verifier,
                                 notify=lambda _: None, chapters_only=True)
         self.assertTrue(finished.is_set())

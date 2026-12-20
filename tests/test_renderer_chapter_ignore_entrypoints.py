@@ -16,6 +16,7 @@ from epub_tts_narrator.renderer.config import load_config
 from epub_tts_narrator.renderer.render_queue import _chapter_outline, _prepare_book
 from epub_tts_narrator.renderer.speech_traits import save_accent
 from audition_fixtures import prepare_document
+from shared_fixtures import publish_cast_voices
 from test_chapter_ignores import exported_book, multi_chapter_document
 
 
@@ -56,6 +57,7 @@ class ChapterIgnoreEntrypointTests(unittest.TestCase):
             _prepare_book(self.directory, args, notify=lambda _: None)
 
     def test_single_book_render_skips_ignored_voice_readiness_before_synthesis(self):
+        publish_cast_voices(self.directory, self.config)  # render makes no voices: cast made them
         output, error = io.StringIO(), io.StringIO()
         with (contextlib.redirect_stdout(output), contextlib.redirect_stderr(error),
               patch("epub_tts_narrator.provider.OpenAICompatibleClient",

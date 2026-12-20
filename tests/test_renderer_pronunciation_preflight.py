@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from audition_fixtures import prepare_document
+from shared_fixtures import publish_cast_voices
 from epub_tts_narrator.analysis_directory import continuation_registry, fresh_registry, publish_directory
 from epub_tts_narrator.cli import export_bundle
 from epub_tts_narrator.name_pronunciations import (
@@ -36,6 +37,7 @@ class RenderPronunciationPreflightTests(unittest.TestCase):
         for directory in self.books:
             export_bundle(prepare_document(rose_document()), directory)
             save_definition(directory, "Rose", ROSE, status="confirmed", source="manual")
+            publish_cast_voices(directory, self.config, every_voice=True)  # render makes no voices: cast made them
 
     def command(self, *books, model, command="render"):
         output = StringIO()
@@ -129,6 +131,7 @@ class RenderPronunciationPreflightTests(unittest.TestCase):
         propose(document, load_bundle(first)["cast"]["characters"][0]["id"])
         publish_directory(prepare_document(link_analysis(document, registry)), registry, second, export_bundle,
                           continue_from=first)
+        publish_cast_voices(second, self.config, every_voice=True)
         status, output, _, _ = self.command(second, model=FakeModel())
         self.assertEqual(status, 0, output)
         self.assertEqual(self.phones(second), ["M AA1 R AH0"])

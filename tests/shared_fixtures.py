@@ -284,10 +284,11 @@ def render_after_casting(bundle, config, engine, verifier, **options):
     return render(bundle, config, engine, verifier, **options)
 
 
-def publish_cast_voices(bundle_directory, config_path):
+def publish_cast_voices(bundle_directory, config_path, *, every_voice=False):
     """Give every voice the book's plan uses a verified recording, as a person casting it would.
 
     For command-line tests whose engine is a stand-in: render makes no voices.
+    ``every_voice`` records the whole cast without planning (a book that cannot be planned yet).
     """
     import tempfile
     from epub_tts_narrator.renderer.book_context import resolve_book_config, voice_store
@@ -303,7 +304,9 @@ def publish_cast_voices(bundle_directory, config_path):
             audio.setsampwidth(2)
             audio.setframerate(24000)
             audio.writeframes(b"\x01\x00" * 12000)
-        for voice_id in dict.fromkeys(store.canonical_id(voice) for voice in make_plan(bundle, config)["voice_ids"]):
+        voices = ([voice["id"] for voice in bundle["cast"]["voices"]] if every_voice
+                  else make_plan(bundle, config)["voice_ids"])
+        for voice_id in dict.fromkeys(store.canonical_id(voice) for voice in voices):
             if store.load(voice_id) is None:
                 store.publish(voice_id, {"description": "A clear voice."}, recording, "A cast test recording.",
                               {"engine": "fixture"}, {"passed": True}, {})

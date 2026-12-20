@@ -9,7 +9,7 @@ from epub_tts_narrator.cli import export_bundle
 from epub_tts_narrator.renderer.bundle import load_bundle
 from epub_tts_narrator.renderer.chapter_cache import load_chapter
 from epub_tts_narrator.renderer.common import file_hash, read_json
-from epub_tts_narrator.renderer.workflow import assemble
+from epub_tts_narrator.renderer.workflow import ChaptersRenderFailed, assemble
 from shared_fixtures import render_after_casting as render
 from shared_fixtures import renderer_config
 from test_chapter_export import chapter_document
@@ -95,7 +95,6 @@ class CensorshipWorkflowTests(unittest.TestCase):
         self.assertEqual(originals, self.originals())
 
     def test_alignment_failure_keeps_accepted_takes_and_resume_does_not_regenerate(self):
-        from epub_tts_narrator.renderer.censorship_alignment import CensorshipAlignmentUnavailable
         # TTS/ASR fixture boundaries stay external; real verification accepts
         # exact speech even if the recognizer did not provide word timings.
         original_transcribe = self.verifier.transcribe
@@ -106,7 +105,8 @@ class CensorshipWorkflowTests(unittest.TestCase):
             return result
         self.verifier.transcribe = untimed
         self.config["censorship"]["enabled"] = True
-        with self.assertRaises(CensorshipAlignmentUnavailable):
+        # The chapter's own error is that chapter's failure, named in the book's failure.
+        with self.assertRaisesRegex(ChaptersRenderFailed, "CensorshipAlignmentUnavailable"):
             self.render()
         accepted = self.originals()
         self.assertTrue(any(name.endswith("accepted.json") for name in accepted))
