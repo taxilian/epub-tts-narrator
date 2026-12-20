@@ -375,6 +375,47 @@ class PipelineLifecycleTests(unittest.TestCase):
         self.assertEqual(read_json(self.root / "work" / "status.json")["status"], "complete")
         self.assertTrue((self.root / "output" / result["audio"]["audiobook"]["path"]).is_file())
 
+    def test_once_an_outage_is_fixed_a_retry_finishes_its_chapter_and_the_whole_book(self):
+        # Chapter 2's transcript judge does not answer: that chapter alone fails, shown at once,
+        # while the others finish. The person fixes the cause and retries: its saved take is
+        # checked again (no new synthesis) and the book is published.
+        import epub_tts_narrator.renderer.workflow as workflow
+        from epub_tts_narrator.renderer.progress import shell_board
+        from epub_tts_narrator.run_events import EventBus
+        self._four_chapter_bundle("outage-retry-bundle")
+        pool = self.pool_for("pipeline")
+        self.publish_voices(pool)
+        original_validation = workflow.validate_audio
+        state = {"down": True}
+        failures = []
+
+        def validate(path, text, *args, **kwargs):
+            report = original_validation(path, text, *args, **kwargs)
+            if state["down"] and "second boat" in text:
+                return {**report, "passed": False, "reasons": ["text_mismatch"],
+                        "text_judge": {"decision": "unavailable", "error_code": "fixture_timeout"}}
+            return report
+
+        def on_event(event):
+            if event.kind == "failure":
+                failures.append(event.data["record"])
+                state["down"] = False  # the judge answers again; the person presses r
+                self.assertTrue(event.data["retry"]())
+
+        bus = EventBus()
+        bus.subscribe(on_event)
+        with patch.object(workflow, "validate_audio", side_effect=validate), shell_board(bus) as board:
+            result = render(self.bundle, self.config, pool, self.verifier, notify=board.log)
+        self.assertEqual([(record["number"], record["error_type"]) for record in failures],
+                         [(2, "VerificationUnavailable")])
+        self.assertEqual(result["status"], "complete")
+        texts = [call["text"] for call in self.engine.speech_calls]
+        self.assertEqual(texts.count("The second boat crossed the harbor."), 1,
+                         "the retry checks the saved take again; it makes no new one")
+        self.assertEqual(len(texts), 8)  # each heading and line spoken once
+        self.assertEqual(len(list((self.root / "work" / "completed-chapters").glob("*.json"))), 4)
+        self.assertTrue((self.root / "output" / result["audio"]["audiobook"]["path"]).is_file())
+
     def test_a_shell_retries_a_failed_chapter_while_the_pipeline_continues(self):
         self._retry_in_place("pipeline")
 
