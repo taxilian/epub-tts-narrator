@@ -61,7 +61,8 @@ class FasterWhisperVerifierTests(unittest.TestCase):
 
     def test_factory_preserves_secondary_recognition_and_jev(self):
         settings = {"type": "faster_whisper", "model": str(self.path), "reference_model": str(self.path),
-                    "language": "en", "device": "cuda", "compute_type": "float16", "cpu_threads": 2}
+                    "language": "en", "device": "cuda", "compute_type": "float16", "cpu_threads": 2,
+                    "text_judge": "jev"}
         judge = SimpleNamespace(identity={"backend": "fixture-jev"}, judge=lambda *args: {"decision": "equivalent"})
         with patch("epub_tts_narrator.jev.JevTranscriptJudge", return_value=judge) as create_judge:
             verifier = create_chapter_verifier(settings, {"enabled": True})

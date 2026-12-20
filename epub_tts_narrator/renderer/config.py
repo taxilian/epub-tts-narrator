@@ -111,6 +111,8 @@ DEFAULTS = {
         "type": "mlx_whisper", "model": None, "language": "en",
         "reference_model": None,
         "phonetic_fallback": "analysis",
+        # Who judges a nonexact transcript that passed the coverage check (renderer/transcript_judge.py).
+        "text_judge": "analysis",
         "recurring_resolution": "analysis", "recurrence_threshold": 3,
         "heard_variants": "learn",
         # Local phoneme recognizer that checks person-chosen pronunciations by
@@ -128,7 +130,7 @@ DEFAULTS = {
         "language_code": "en-US", "timeout_seconds": 180.0,
     },
     "elevenlabs": {
-        "api_key": None, "model": "eleven_ttv_v3", "timeout_seconds": 180.0,
+        "api_key": None, "model": "eleven_ttv_v4", "timeout_seconds": 180.0,
         "guidance_scale": 5.0, "loudness": 0.0,
     },
     "jev": deepcopy(JEV_DEFAULTS),
@@ -500,6 +502,9 @@ def load_config(path=None, *, require_verifier=True, require_engine=True):
     if (not isinstance(result["verification"]["phonetic_fallback"], str)
             or result["verification"]["phonetic_fallback"] not in {"analysis", "off"}):
         raise ValueError("verification.phonetic_fallback must be analysis or off")
+    if (not isinstance(result["verification"]["text_judge"], str)
+            or result["verification"]["text_judge"] not in {"analysis", "jev", "off"}):
+        raise ValueError("verification.text_judge must be analysis, jev or off")
     verification = result["verification"]
     if (not isinstance(verification["recurring_resolution"], str)
             or verification["recurring_resolution"] not in {"analysis", "off"}):
@@ -609,8 +614,13 @@ def load_config(path=None, *, require_verifier=True, require_engine=True):
         if (type(value) not in (int, float) or not math.isfinite(value)
                 or not low <= value <= high):
             raise ValueError(f"elevenlabs.{key} must be a finite number from {low} to {high}")
-    if result["elevenlabs"]["model"] not in {"eleven_ttv_v3", "eleven_multilingual_ttv_v2"}:
-        raise ValueError("elevenlabs.model must be eleven_ttv_v3 or eleven_multilingual_ttv_v2")
+    from .elevenlabs_voice_design import MODEL_WORDS, MODELS, check_settings
+    if result["elevenlabs"]["model"] not in MODELS:
+        raise ValueError("elevenlabs.model must be " + MODEL_WORDS)
+    problem = check_settings(result["elevenlabs"]["model"], result["elevenlabs"]["guidance_scale"],
+                             result["elevenlabs"]["loudness"])
+    if problem:
+        raise ValueError(problem)
     if not isinstance(design["options"], dict):
         raise ValueError("voice_design.options must be a table")
     if (isinstance(design["temperature"], bool)

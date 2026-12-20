@@ -365,8 +365,8 @@ def build_remote_config(local_renderer_config, override_raw, pod_id, auth_key, *
         render.pop(key, None)
     render.update(chapter_format="m4a", ffmpeg="ffmpeg", ffprobe="ffprobe")
     verification = config["verification"]
-    if all(verification.get(key, "analysis") == "off"
-           for key in ("phonetic_fallback", "recurring_resolution")):
+    if (all(verification.get(key, "analysis") == "off" for key in ("phonetic_fallback", "recurring_resolution"))
+            and verification.get("text_judge", "analysis") != "analysis"):
         config.pop("provider", None)
     # Validate before uploading secrets or starting a paid worker.
     _validated_renderer(config, Path("/"))

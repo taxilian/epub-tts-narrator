@@ -142,7 +142,7 @@ class PhoneticFallbackTests(unittest.TestCase):
 
 
 class PhoneticFallbackFactoryTests(unittest.TestCase):
-    settings = {"model": "/unused/whisper", "language": "en"}
+    settings = {"model": "/unused/whisper", "language": "en", "text_judge": "jev"}
     jev = {"enabled": True, "api_key": "private-jev-fixture"}
     provider = {"model": "analysis-model", "base_url": "https://offline.invalid/v1",
                 "api_key": "private-analysis-fixture"}

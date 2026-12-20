@@ -37,7 +37,7 @@ def primary():
 
 
 class RecurringResolverFactoryTests(unittest.TestCase):
-    settings = {"model": "/unused/whisper", "language": "en", "phonetic_fallback": "off"}
+    settings = {"model": "/unused/whisper", "language": "en", "phonetic_fallback": "off", "text_judge": "off"}
     provider = {"model": "analysis-model", "base_url": "https://offline.invalid/v1",
                 "api_key": "private-analysis-fixture"}
 

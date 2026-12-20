@@ -129,17 +129,26 @@ def create_phonetic_reviewer(settings, provider_settings):
     return PronunciationReviewer(RecoveryModelClient(options))
 
 
+def create_text_judge(settings, jev_settings, provider_settings):
+    """The judge ``verification.text_judge`` names (the analysis model by default, ``transcript_judge``), or None."""
+    choice = settings.get("text_judge", "analysis")
+    if choice == "analysis" and provider_settings and provider_settings.get("model"):
+        from .transcript_judge import AnalysisTranscriptJudge
+        return AnalysisTranscriptJudge(provider_settings, jev_settings)
+    if choice == "jev" and jev_settings and jev_settings.get("enabled"):
+        from epub_tts_narrator.jev import JevTranscriptJudge
+        return JevTranscriptJudge(jev_settings)
+    return None
+
+
 def assemble_verifier(primary, settings, jev_settings, provider_settings, reference_builder):
     """Wrap a primary recognizer with the configured reference corroboration,
-    JEV text judging, phonetic review, and recurring speech recovery."""
+    transcript judging (``transcript_judge``), phonetic review, and recurring speech recovery."""
     verifier = primary
     if settings.get("reference_model"):
         verifier = ReferenceCorroboratingVerifier(primary, reference_builder())
     reviewer = create_phonetic_reviewer(settings, provider_settings)
-    judge = None
-    if jev_settings and jev_settings.get("enabled"):
-        from epub_tts_narrator.jev import JevTranscriptJudge
-        judge = JevTranscriptJudge(jev_settings)
+    judge = create_text_judge(settings, jev_settings, provider_settings)
     if judge is not None or reviewer is not None:
         verifier = ReferenceTextJudgingVerifier(verifier, judge, reviewer)
     resolver = create_speech_resolver(settings, provider_settings)

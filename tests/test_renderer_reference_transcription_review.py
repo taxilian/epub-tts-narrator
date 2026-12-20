@@ -81,7 +81,7 @@ class ReferenceTranscriptionReviewTests(unittest.TestCase):
 
         with patch("epub_tts_narrator.provider.OpenAICompatibleClient.complete", side_effect=approve) as complete:
             verifier = assemble_verifier(
-                primary, {"phonetic_fallback": "analysis", "recurring_resolution": "off"}, None,
+                primary, {"phonetic_fallback": "analysis", "recurring_resolution": "off", "text_judge": "off"}, None,
                 {"model": "fixture", "base_url": "https://offline.invalid/v1"},
                 lambda: self.fail("No secondary model should be constructed"))
             report = self.check(verifier, expected=expected)

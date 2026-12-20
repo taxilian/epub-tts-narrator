@@ -86,7 +86,11 @@ type = "auto"
 type = "mlx_whisper"
 model = "./models/whisper-large-v3-turbo"
 language = "en"
-# On uncertain JEV results, review bounded word substitutions with the existing
+# Who judges a nonexact transcript that passed the coverage check: "analysis" (the
+# [provider] model, asked JEV's question; inactive without [provider]), "jev"
+# (needs [jev] enabled) or "off". No audio is sent.
+text_judge = "analysis"
+# When the judge does not accept, review bounded word substitutions with the existing
 # [provider] analysis model (three votes; two required per word). No audio sent.
 # Set to "off" to disable; without a configured analysis model it is inactive.
 phonetic_fallback = "analysis"

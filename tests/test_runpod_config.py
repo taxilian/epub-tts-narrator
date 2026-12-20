@@ -162,12 +162,15 @@ class RunpodConfigTests(unittest.TestCase):
         for section in ("analysis", "extraction", "voice_design", "gemini", "elevenlabs", "voices"):
             self.assertNotIn(section, remote)
 
-    def test_provider_omitted_only_when_both_recovery_features_disabled(self):
+    def test_provider_omitted_only_when_every_analysis_feature_is_off(self):
         settings = load_settings(self.path)
         settings["override_raw"] = {"verification": {
-            "phonetic_fallback": "off", "recurring_resolution": "off"}}
+            "phonetic_fallback": "off", "recurring_resolution": "off", "text_judge": "jev"}}
         self.assertNotIn("provider", self.remote(settings))
         settings["override_raw"]["verification"]["recurring_resolution"] = "analysis"
+        self.assertIn("provider", self.remote(settings))
+        # The analysis model judges transcripts by default.
+        settings["override_raw"]["verification"].update(recurring_resolution="off", text_judge="analysis")
         self.assertIn("provider", self.remote(settings))
 
     def test_worker_file_roundtrips_through_existing_renderer_validation(self):

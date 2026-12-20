@@ -408,7 +408,7 @@ class JevReferenceVerificationTests(unittest.TestCase):
 
 class JevVerifierFactoryTests(unittest.TestCase):
     def test_actual_judge_identity_redacts_credentials_and_factory_never_calls_api(self):
-        settings = {"model": "/local/whisper", "language": "en"}
+        settings = {"model": "/local/whisper", "language": "en", "text_judge": "jev"}
         secret = "fixture-private-jev-key"
         with patch("epub_tts_narrator.renderer.verification.MlxWhisperVerifier", side_effect=lambda *a, **kw: fake_primary()), \
                 patch("epub_tts_narrator.jev.JevClient._request",
@@ -429,7 +429,8 @@ class JevVerifierFactoryTests(unittest.TestCase):
         module = ModuleType("epub_tts_narrator.jev")
         module.JevTranscriptJudge = Mock(return_value=Judge())
         primary, secondary = fake_primary(), fake_reference()
-        settings = {"model": "/local/whisper", "language": "en", "reference_model": "/local/parakeet"}
+        settings = {"model": "/local/whisper", "language": "en", "reference_model": "/local/parakeet",
+                    "text_judge": "jev"}
         with patch.dict("sys.modules", {"epub_tts_narrator.jev": module}), \
                 patch("epub_tts_narrator.renderer.verification.MlxWhisperVerifier", return_value=primary), \
                 patch("epub_tts_narrator.renderer.reference_asr.MlxParakeetVerifier", return_value=secondary):

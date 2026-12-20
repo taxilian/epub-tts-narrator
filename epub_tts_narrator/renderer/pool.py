@@ -191,6 +191,7 @@ def _text_review_method(name, method):
         return False
     from epub_tts_narrator.jev import JevTranscriptJudge
     from .phonetic_review import PronunciationReviewer
+    from .transcript_judge import AnalysisTranscriptJudge, _AnalysisEvaluator
     from .recovery_client import RecoveryModelClient
     from .verification import ReferenceTextJudgingVerifier
 
@@ -198,8 +199,11 @@ def _text_review_method(name, method):
     if type(owner) is not ReferenceTextJudgingVerifier:
         return False
     if name in {"judge_reference", "judge_skipped_word"}:
+        judge = owner.judge
         return (function is getattr(ReferenceTextJudgingVerifier, name)
-                and type(owner.judge) is JevTranscriptJudge)
+                and (type(judge) is JevTranscriptJudge
+                     or (type(judge) is AnalysisTranscriptJudge and type(judge._client) is _AnalysisEvaluator
+                         and type(judge._client._client) is RecoveryModelClient)))
     if name in {"review_phonetics", "review_reference_phonetics"}:
         if name == "review_phonetics" and owner.judge is None:
             return False
