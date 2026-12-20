@@ -596,3 +596,33 @@ class EffectsTests(unittest.TestCase):
     def test_an_earlier_books_voice_is_not_given_effects_here(self):
         with self.assertRaisesRegex(ValueError, "not in this book"):
             self.controller.effects_draft({**self.row("v-ava"), "earlier_book": "Book 1"})
+
+
+class MurmurTests(unittest.TestCase):
+    """A group's crowd murmur is made and looked into in cast: its details and menu say where it stands."""
+
+    def bed(self, status, *, error=None, rounds=()):
+        return {"passages": 2, "line": False, "voices": 3, "status": status, "error": error, "audio_file": None,
+                "lines": [{"voice_id": "v", "text_sha256": "x", "rounds": list(rounds)}] if rounds else []}
+
+    def test_a_murmur_not_made_is_offered_to_make_and_says_render_leaves_it_out(self):
+        from epub_tts_narrator.renderer.cast_tui_model import murmur_choices, murmur_text
+        murmurs = [self.bed("missing")]
+        self.assertEqual([key for key, _ in murmur_choices(murmurs)], ["bed-make"])
+        self.assertIn("render leaves it out", murmur_text(murmurs))
+
+    def test_a_failed_murmur_shows_why_and_offers_its_takes_and_a_remake(self):
+        from epub_tts_narrator.renderer.cast_tui_model import detail_sections, murmur_choices
+        murmurs = [self.bed("failed", error="Its last take was heard saying different words (text_mismatch)",
+                            rounds=["a", "b"])]
+        self.assertEqual([key for key, _ in murmur_choices(murmurs)], ["bed-why", "bed-takes", "bed-remake"])
+        row = {**voice_row("v-chorus", "Chorus"), "murmurs": murmurs}
+        details = dict((title, text) for title, text, _ in detail_sections(row, [row], "accepted", ""))
+        self.assertIn("could not be made", details["Crowd murmur"])
+        self.assertIn("heard saying different words", details["Crowd murmur"])
+
+    def test_a_made_murmur_can_be_heard_and_remade(self):
+        from epub_tts_narrator.renderer.cast_tui_model import murmur_choices
+        self.assertEqual([key for key, _ in murmur_choices([self.bed("ok", rounds=["a"])])],
+                         ["bed-hear", "bed-takes", "bed-remake"])
+        self.assertEqual(murmur_choices([]), [])

@@ -1003,7 +1003,7 @@ class ChapterOrchestrationTests(unittest.TestCase):
 
     def _render_local_revision_fixture(self):
         from epub_tts_narrator.renderer.book_context import voice_store
-        from epub_tts_narrator.renderer.workflow import render
+        from shared_fixtures import render_after_casting as render
         from test_renderer_workflow import FixtureEngine, FixtureVerifier
         engine = FixtureEngine({})
         render(self.bundle, self.config, engine, FixtureVerifier(engine.fixture_transcripts),

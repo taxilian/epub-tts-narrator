@@ -18,7 +18,8 @@ from epub_tts_narrator.renderer.config import DEFAULTS
 from epub_tts_narrator.renderer.quality import validate_policy
 from epub_tts_narrator.renderer.speech_text import trim_speech_text
 from epub_tts_narrator.renderer import workflow as render_module
-from epub_tts_narrator.renderer.workflow import RenderBlocked, assemble, render
+from epub_tts_narrator.renderer.workflow import RenderBlocked, assemble
+from shared_fixtures import render_after_casting as render
 from audition_fixtures import prepare_document
 from test_chapter_export import chapter_document
 from shared_fixtures import rebind_audiobook_filename
@@ -780,8 +781,9 @@ class IncrementalRendererTests(unittest.TestCase):
         self.output.mkdir()
         (self.output / "notes.txt").write_text("This directory belongs to the user.")
         before = self.output_bytes()
-        with self.assertRaises(RenderBlocked):
-            self.run_render()
+        from epub_tts_narrator.renderer.workflow import render as render_only  # no casting first
+        with self.assertRaisesRegex(RenderBlocked, "cannot be safely updated"):
+            render_only(self.bundle, self.config, self.engine, self.verifier, notify=self.messages.append)
         self.assertEqual(self.model_counts(), (0, 0, 0))
         self.assertEqual(before, self.output_bytes())
 

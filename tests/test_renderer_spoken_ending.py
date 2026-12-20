@@ -14,7 +14,8 @@ from epub_tts_narrator.renderer.bundle import load_bundle, make_plan
 from epub_tts_narrator.renderer.common import read_json
 from epub_tts_narrator.renderer.config import DEFAULTS, load_config
 from epub_tts_narrator.renderer.quality import validate_policy
-from epub_tts_narrator.renderer.workflow import RenderBlocked, assemble, make_render_plan, render
+from epub_tts_narrator.renderer.workflow import RenderBlocked, assemble, make_render_plan
+from shared_fixtures import render_after_casting as render
 from audition_fixtures import prepare_document
 from test_chapter_export import chapter_document
 from test_renderer_workflow import FFMPEG, FFPROBE, FixtureEngine, FixtureVerifier

@@ -316,47 +316,41 @@ class DistributedCLITests(unittest.TestCase):
         engine.close.assert_called_once()
         verifier.close.assert_called_once()
 
-    def test_remote_only_missing_voices_explains_casting_requirement_before_inference(self):
+    def test_remote_only_missing_voices_point_to_cast_before_inference(self):
         self.configure(worker_table(), local=False)
         store = Mock()
         store.load.return_value = None
+        store.canonical_id.side_effect = lambda voice_id: voice_id
         with (patch("epub_tts_narrator.renderer.cli.voice_store", return_value=store),
-              patch("epub_tts_narrator.renderer.model_setup.ModelSetup.ensure"),
+              patch("epub_tts_narrator.renderer.model_setup.ModelSetup.ensure") as setup,
               patch("epub_tts_narrator.renderer.pool.create_render_engine") as engine,
               patch("epub_tts_narrator.renderer.verification.create_verifier") as verifier,
               patch("epub_tts_narrator.audition_scripts.ensure_bundle_scripts") as scripts):
             status, _, error = self.run_cli("render")
-        self.assertEqual(status, 2)
-        self.assertIn("Missing voices", error)
-        self.assertIn("cast", error)
+        self.assertEqual(status, 1)
+        self.assertIn("have no recording yet", error)
+        self.assertIn("make them in cast", error)
+        setup.assert_not_called()
         engine.assert_not_called()
         verifier.assert_not_called()
         scripts.assert_not_called()
 
-    def test_remote_only_can_prepare_missing_voices_with_configured_gemini(self):
+    def test_a_configured_hosted_designer_does_not_make_render_design_voices(self):
         self.configure('[gemini]\napi_key="fixture-gemini-key"\n' + worker_table(), local=False)
-        engine, verifier, store = Mock(), Mock(), Mock()
-        engine.wrap_verifier.return_value = verifier
+        store = Mock()
         store.load.return_value = None
+        store.canonical_id.side_effect = lambda voice_id: voice_id
         with (patch("epub_tts_narrator.renderer.cli.voice_store", return_value=store),
               patch("epub_tts_narrator.renderer.model_setup.ModelSetup.ensure") as setup,
-              patch("epub_tts_narrator.renderer.engines.create_engine") as local,
-              patch("epub_tts_narrator.renderer.pool.create_render_engine", return_value=engine),
-              patch("epub_tts_narrator.renderer.verification.create_verifier", return_value=verifier),
-              patch("epub_tts_narrator.audition_scripts.ensure_bundle_scripts",
-                    side_effect=lambda bundle, *a, **k: bundle) as scripts,
-              patch("epub_tts_narrator.renderer.workflow.render", return_value={}) as render):
+              patch("epub_tts_narrator.audition_scripts.ensure_bundle_scripts") as scripts,
+              patch("epub_tts_narrator.renderer.workflow.render") as render):
             status, output, error = self.run_cli("render")
-        self.assertEqual(status, 0, error)
-        self.assertEqual([call.args for call in setup.call_args_list],
-                         [("verification",), ("voice_design",)])
-        local.assert_not_called()
-        scripts.assert_called_once()
-        self.assertTrue(scripts.call_args.kwargs["voice_ids"])
-        render.assert_called_once()
+        self.assertEqual(status, 1)
+        self.assertIn("make them in cast", error)
+        setup.assert_not_called()
+        scripts.assert_not_called()
+        render.assert_not_called()
         self.assertNotIn("fixture-gemini-key", output + error)
-        engine.close.assert_called_once()
-        verifier.close.assert_called_once()
 
     def test_serve_rejects_remote_only_configuration_without_a_local_model(self):
         self.configure(worker_table(), local=False, verifier=False)

@@ -15,7 +15,7 @@ from epub_tts_narrator.renderer.cli import main
 from epub_tts_narrator.renderer.common import file_hash
 from epub_tts_narrator.renderer.config import load_config
 from epub_tts_narrator.renderer.run_locks import acquire_directory_lock
-from epub_tts_narrator.renderer.workflow import render
+from shared_fixtures import render_after_casting as render
 from audition_fixtures import prepare_bundle, prepare_document
 from shared_fixtures import renderer_config
 from test_contracts import valid_document

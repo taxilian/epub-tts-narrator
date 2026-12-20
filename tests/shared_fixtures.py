@@ -262,3 +262,48 @@ class ScreenHost:
     def __call__(self, make_screen):
         self.screens.append(make_screen())
         return self.answers.pop(0)
+
+
+def render_after_casting(bundle, config, engine, verifier, **options):
+    """Make every voice the book needs as cast does (``workflow.create_voices``), then ``workflow.render``.
+
+    Render makes no voices; a test of rendering stands in for the person who
+    cast the book first. Voices already made are reused, so calling it again
+    re-renders only.
+    """
+    from epub_tts_narrator.renderer.book_context import resolve_book_config
+    from epub_tts_narrator.renderer.bundle import make_plan
+    from epub_tts_narrator.renderer.workflow import create_voices, render
+    try:
+        resolved = resolve_book_config(bundle, config)
+        voice_ids = make_plan(bundle, resolved)["voice_ids"]
+    except ValueError:
+        voice_ids = None  # a book render refuses to plan: render says why
+    if voice_ids is not None:
+        create_voices(bundle, resolved, engine, verifier, voice_ids=voice_ids, notify=options.get("notify", print))
+    return render(bundle, config, engine, verifier, **options)
+
+
+def publish_cast_voices(bundle_directory, config_path):
+    """Give every voice the book's plan uses a verified recording, as a person casting it would.
+
+    For command-line tests whose engine is a stand-in: render makes no voices.
+    """
+    import tempfile
+    from epub_tts_narrator.renderer.book_context import resolve_book_config, voice_store
+    from epub_tts_narrator.renderer.bundle import load_bundle, make_plan
+    from epub_tts_narrator.renderer.config import load_config
+    bundle = load_bundle(bundle_directory)
+    config = resolve_book_config(bundle, load_config(config_path, require_verifier=False, require_engine=False))
+    store = voice_store(bundle, config)
+    with tempfile.TemporaryDirectory() as temporary:
+        recording = Path(temporary) / "cast-fixture-voice-recording.wav"
+        with wave.open(str(recording), "wb") as audio:
+            audio.setnchannels(1)
+            audio.setsampwidth(2)
+            audio.setframerate(24000)
+            audio.writeframes(b"\x01\x00" * 12000)
+        for voice_id in dict.fromkeys(store.canonical_id(voice) for voice in make_plan(bundle, config)["voice_ids"]):
+            if store.load(voice_id) is None:
+                store.publish(voice_id, {"description": "A clear voice."}, recording, "A cast test recording.",
+                              {"engine": "fixture"}, {"passed": True}, {})

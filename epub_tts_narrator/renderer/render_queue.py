@@ -413,27 +413,14 @@ def _ensure_models(config):
 
 
 def _ensure_missing_voices(bundle, config, plan, args):
-    """The render command's missing-voice handling for local rendering."""
+    """Stop the book when a voice has no recording: render makes none, cast makes them."""
     from .book_context import voice_store
+    from .workflow import missing_voices_message
     store = voice_store(bundle, config)
-    missing = [voice for voice in plan["voice_ids"] if store.load(voice) is None]
-    if not missing:
-        return bundle
-    workers = config.get("render_pool", {}).get("workers", [])
-    from .config import starts_off
-    remote_only = bool(workers) and all(worker["type"] != "local" or starts_off(config, worker)
-                                        for worker in workers)
-    if remote_only:
-        from .config import resolve_voice_design
-        if resolve_voice_design(config)["type"] == "engine":
-            raise QueueError("Missing voices need a voice designer: configure Gemini/ElevenLabs, "
-                             "add a local renderer, or prepare the voices with cast first")
-    from .model_setup import ModelSetup
-    ModelSetup(config).ensure("voice_design")
-    from epub_tts_narrator.audition_scripts import ensure_bundle_scripts
-    from .voice_clip_counts import extra_clip_plan
-    return ensure_bundle_scripts(bundle, args.config, canonical_id=store.canonical_id, voice_ids=missing,
-                                 extra_clips=extra_clip_plan(bundle, config, canonical_id=store.canonical_id))
+    missing = [voice for voice in plan["voice_ids"] if store.load(store.canonical_id(voice)) is None]
+    if missing:
+        raise QueueError(missing_voices_message(bundle, missing))
+    return bundle
 
 
 def _build_render_components(config):

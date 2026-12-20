@@ -16,7 +16,7 @@ from epub_tts_narrator.renderer.bundle import load_bundle
 from epub_tts_narrator.renderer.common import digest, file_hash, read_json, write_json
 from epub_tts_narrator.renderer.publication import (check_selection, published_book, published_gaps,
                                                    publish)
-from epub_tts_narrator.renderer.workflow import render
+from shared_fixtures import render_after_casting as render
 from audition_fixtures import prepare_document
 from shared_fixtures import rebind_audiobook_filename, renderer_config
 from test_chapter_export import chapter_document

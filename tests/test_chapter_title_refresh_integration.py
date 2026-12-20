@@ -20,7 +20,7 @@ from epub_tts_narrator.renderer.common import read_json
 from epub_tts_narrator.renderer.assembly import probe_audio
 from epub_tts_narrator.renderer.cli import main as renderer_main
 from epub_tts_narrator.renderer.config import load_config as renderer_config
-from epub_tts_narrator.renderer.workflow import render
+from shared_fixtures import render_after_casting as render
 from epub_tts_narrator.series import link_analysis
 from audition_fixtures import prepare_bundle, prepare_document
 from shared_fixtures import make_epub, repack_epub, skip_rerun_reviews

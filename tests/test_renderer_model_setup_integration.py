@@ -19,6 +19,7 @@ from epub_tts_narrator.renderer.model_setup import ModelSetup, ModelSetupError, 
 from audition_fixtures import prepare_document
 from test_contracts import valid_document
 from test_renderer_model_setup import Terminal, complete
+from shared_fixtures import publish_cast_voices
 
 
 class ModelSetupIntegrationTests(unittest.TestCase):
@@ -48,7 +49,8 @@ class ModelSetupIntegrationTests(unittest.TestCase):
             status = main([*command_args, "--config", str(self.config_path), *args])
         return status, output.getvalue(), error.getvalue()
 
-    def test_render_prepares_downloads_before_scripts_models_and_synthesis(self):
+    def test_render_prepares_downloads_before_models_and_synthesis(self):
+        publish_cast_voices(self.bundle_path, self.config_path)  # render makes no voices: cast made them
         events = []
         with (patch("epub_tts_narrator.renderer.model_setup.ModelSetup.ensure",
                     side_effect=lambda name: events.append(name)),
@@ -62,10 +64,10 @@ class ModelSetupIntegrationTests(unittest.TestCase):
                     side_effect=lambda *a, **k: events.append("render") or {})):
             status, _, error = self.run_cli("render")
         self.assertEqual(status, 0, error)
-        self.assertEqual(events, ["engine", "verification", "voice_design", "scripts",
-                                  "load_engine", "load_verifier", "render"])
+        self.assertEqual(events, ["engine", "verification", "load_engine", "load_verifier", "render"])
 
     def test_declining_render_setup_stops_before_network_script_work_or_models(self):
+        publish_cast_voices(self.bundle_path, self.config_path)
         with (patch("epub_tts_narrator.renderer.model_setup.ModelSetup.ensure",
                     side_effect=ModelSetupError("Download declined; rerun when ready.")),
               patch("epub_tts_narrator.audition_scripts.ensure_bundle_scripts") as scripts,
@@ -87,6 +89,7 @@ class ModelSetupIntegrationTests(unittest.TestCase):
             '[voices]\nseries_id="fixture"\n'
             '[huggingface]\napi_key="hf_fixture"\n'
             '[render]\nrequire_cover=false\n')
+        publish_cast_voices(self.bundle_path, self.config_path)
         before = self.config_path.read_bytes()
         complete(self.root / "models" / "drama-3")
         prompts = StringIO()

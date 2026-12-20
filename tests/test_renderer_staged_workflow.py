@@ -12,7 +12,8 @@ from epub_tts_narrator.renderer.assembly import probe_audio
 from epub_tts_narrator.renderer.bundle import load_bundle, make_plan
 from epub_tts_narrator.renderer.common import digest, file_hash, read_json, write_json
 from epub_tts_narrator.renderer.voices import VoiceStore
-from epub_tts_narrator.renderer.workflow import RenderBlocked, assemble, render
+from epub_tts_narrator.renderer.workflow import RenderBlocked, assemble
+from shared_fixtures import render_after_casting as render
 from epub_tts_narrator.cli import export_bundle
 from shared_fixtures import renderer_config
 from test_chapter_export import chapter_document

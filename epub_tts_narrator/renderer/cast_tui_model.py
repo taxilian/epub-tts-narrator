@@ -313,6 +313,7 @@ def detail_sections(row, rows, status, note):
         *([] if shared else [("Sharing", sharing, "d")]),
         ("Reference clips", clip_text, "c"),
         *([("Several voices", ensemble_text(row, by_id), "C")] if ensemble_text(row, by_id) else []),
+        *([("Crowd murmur", murmur_text(row["murmurs"]), "C")] if row.get("murmurs") else []),
     ]
     if derived:
         base_id = row["derived_from"].get("voice_id")
@@ -320,6 +321,51 @@ def detail_sections(row, rows, status, note):
         sections.insert(3, ("Derived from", base + ("; your choice (K changes or stops it)" if chosen_clone else ""),
                             "K" if chosen_clone else ""))
     return sections
+
+
+MURMUR_STATUS = {
+    "ok": "made",
+    "missing": "not made yet: C makes it (render leaves it out until then)",
+    "failed": "could not be made",
+    "refused": "still understood after the harder filter, so it is left out",
+    "needs_voices": "waits for the group's voices",
+}
+
+
+def murmur_choices(murmurs):
+    """The group menu's crowd murmur choices (``cast_tui.CastApp._murmur_choice``) for ``murmurs``."""
+    if not murmurs:
+        return []
+    statuses = {bed["status"] for bed in murmurs}
+    if statuses == {"needs_voices"}:
+        return [("bed-why", "Its crowd murmur: waits for the group's voices")]
+    choices = []
+    if "ok" in statuses:
+        choices.append(("bed-hear", "Listen to its crowd murmur (as chapters use it)"))
+    if statuses & {"missing"}:
+        choices.append(("bed-make", "Make its crowd murmur (render leaves it out until then)"))
+    if statuses & {"failed", "refused"}:
+        choices.append(("bed-why", "Why its crowd murmur failed"))
+    if any(line["rounds"] for bed in murmurs for line in bed["lines"]):
+        choices.append(("bed-takes", "Its murmur lines' takes: listen, mark, choose one"))
+    if statuses & {"ok", "failed", "refused"}:
+        choices.append(("bed-remake", "Remake its crowd murmur with new takes"))
+    return choices
+
+
+def murmur_text(murmurs):
+    """What the details say about a group's crowd murmur beds (``CastingSession.murmurs``)."""
+    parts = []
+    for bed in murmurs:
+        what = ("repeating a book line" if bed.get("line") else "general talk") + f", {bed['voices']} voices"
+        uses = f"{bed['passages']} murmur{'s' if bed['passages'] != 1 else ''}"
+        text = f"{what} ({uses}): {MURMUR_STATUS.get(bed['status'], bed['status'])}"
+        if bed.get("error") and bed["status"] in {"failed", "refused", "needs_voices"}:
+            text += f" — {bed['error']}"
+        if bed["status"] in {"failed", "refused"}:
+            text += " (C: listen to its line takes, choose one, or remake it with new takes)"
+        parts.append(text)
+    return "; ".join(parts)
 
 
 def _sound_text(row):
@@ -1363,6 +1409,29 @@ class CastController(LoggedJobs):
         from .ensemble_command import plan_decline
         return plan_decline(self.session.bundle, row["voice_id"])
 
+    def make_murmur(self, row, *, fresh=False):
+        """Make (``fresh``: remake with new takes) the group's crowd murmur beds, as a job."""
+        what = ("Remake" if fresh else "Make") + f" {label(row)}'s crowd murmur"
+
+        def run():
+            beds = self.session.make_murmur(row["voice_id"], fresh=fresh)
+            for bed in beds:
+                level = "error" if bed["status"] in {"failed", "refused"} else "info"
+                self.log(f"{label(row)}'s murmur: {murmur_text([bed])}", level)
+            return beds
+        return self._submit(what, run, voices=[canonical(row)])
+
+    def murmur_takes(self, row):
+        """Every take of the group's murmur lines (``CastingSession.murmur_takes``)."""
+        return self.session.murmur_takes(row["voice_id"])
+
+    def hear_bed(self, row, *, play):
+        """Play the group's made murmur bed, the loop its chapters use."""
+        made = [bed for bed in row.get("murmurs") or [] if bed["status"] == "ok"]
+        if not made:
+            raise ValueError("Its murmur is not made yet")
+        play(str(made[0]["audio_file"]), f"{label(row)}'s murmur", (row["voice_id"], "murmur-bed"))
+
     def hear_ensemble(self, row, *, play, murmur=False):
         """Make a preview of the group's voices together (or its murmur) as a job; then ``play(path, label, key)``
         (the screen's ``tui_widgets.Playback``)."""
@@ -1485,15 +1554,23 @@ class CastController(LoggedJobs):
     def bulk_generate(self, scope, voice_ids=(), designer="local"):
         """Generate the scope's voices: one queued job per voice (``untaken`` reuses saved takes first)."""
         rows = self.bulk_rows(scope, voice_ids)
-        if not rows:
-            raise ValueError({"missing": "Every voice already has a voice or takes",
-                              "untaken": "Every voice already has an accepted take",
+        # A group's crowd murmur not made yet is made after the voices (render makes none).
+        beds = [row for row in self._rows if scope != "chosen" and any(
+            bed["status"] in {"missing", "needs_voices"} for bed in row.get("murmurs") or [])]
+        if not rows and not beds:
+            raise ValueError({"missing": "Every voice already has a voice or takes, and every murmur is made",
+                              "untaken": "Every voice already has an accepted take, and every murmur is made",
                               "chosen": "Choose at least one voice"}[scope])
         self._require_accents(rows)
-        if scope == "untaken":
-            return [self.prepare_pending()]
-        jobs = [self.regenerate(row, designer) for row in rows]
-        self.log(f"Queued {len(jobs)} voice generation(s) {DESIGNERS[designer]}.")
+        jobs = []
+        if rows and scope == "untaken":
+            jobs.append(self.prepare_pending())
+        elif rows:
+            jobs = [self.regenerate(row, designer) for row in rows]
+            self.log(f"Queued {len(jobs)} voice generation(s) {DESIGNERS[designer]}.")
+        if beds:
+            jobs += [self.make_murmur(row) for row in beds]
+            self.log(f"Queued {len(beds)} crowd murmur(s), made once their voices are.")
         return jobs
 
     def prepare_pending(self):

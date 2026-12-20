@@ -952,7 +952,13 @@ def _main(argv=None, *, in_shell=False):
             print(f"Dry run: {counts['imported']} voice(s) would be imported; {counts['kept']} kept, "
                   f"{counts['missing']} missing in the other book, {counts['unmatched']} unmatched.")
             return 0
-        from .workflow import ensure_voice, import_voice, render
+        from .workflow import create_voices, import_voice, missing_voices_message, render
+        if args.command == "render":
+            # Render makes no voice: cast makes them (and is where a failing one is looked into).
+            unmade = [voice for voice in plan["voice_ids"] if store.load(store.canonical_id(voice)) is None]
+            if unmade:
+                print("Renderer stopped: " + missing_voices_message(bundle, unmade), file=sys.stderr)
+                return 1
         from .model_setup import ModelSetup
         setup = ModelSetup(config)
         workers = config.get("render_pool", {}).get("workers", []) if args.command == "render" else []
@@ -962,7 +968,7 @@ def _main(argv=None, *, in_shell=False):
         if not remote_only:
             setup.ensure("engine")
         setup.ensure("verification")
-        if args.command in {"render", "create-voices"}:
+        if args.command == "create-voices":
             missing = [voice for voice in plan["voice_ids"] if store.load(voice) is None]
             if missing:
                 # New voices are designed with their accent, so a person decides accents first.
@@ -990,17 +996,7 @@ def _main(argv=None, *, in_shell=False):
                                   args.transcript.read_text(encoding="utf-8"), config, engine, verifier)
             print(f"Saved immutable voice {result['voice_id']}: {result['reference_audio']}")
         elif args.command == "create-voices":
-            from .voice_clones import cast_voices
-            profiles = {voice["id"]: voice for voice in cast_voices(bundle, config)}
-            lock = store.lock()
-            try:
-                store.persist_aliases()
-                for voice_id in plan["voice_ids"]:
-                    profile = profiles.get(store.canonical_id(voice_id), profiles[voice_id])
-                    ensure_voice(store, voice_id, profile, engine, verifier,
-                                 config, config["render"]["work_dir"], bundle=bundle)
-            finally:
-                lock.rmdir()
+            create_voices(bundle, config, engine, verifier, store=store, voice_ids=plan["voice_ids"])
             print("Persistent voices are saved. Audition their reference WAVs with the voices command.")
         else:
             from .interrupts import RenderInterrupts, stop_if_requested

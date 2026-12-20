@@ -10,7 +10,8 @@ from epub_tts_narrator.cli import export_bundle
 from epub_tts_narrator.renderer.bundle import load_bundle
 from epub_tts_narrator.renderer.common import file_hash, read_json
 from epub_tts_narrator.renderer.progress import ChapterProgress
-from epub_tts_narrator.renderer.workflow import RenderBlocked, render, verified_take
+from epub_tts_narrator.renderer.workflow import RenderBlocked, verified_take
+from shared_fixtures import render_after_casting as render
 from shared_fixtures import renderer_config
 from test_chapter_export import chapter_document
 from test_renderer_paragraph_workflow import ParagraphFixtureEngine

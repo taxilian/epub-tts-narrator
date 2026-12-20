@@ -123,90 +123,141 @@ class MurmurBedTests(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg integration")
 class MurmurWorkflowTests(unittest.TestCase):
-    def test_a_cast_groups_murmur_is_recorded_verified_and_mixed_under_its_span(self):
-        from epub_tts_narrator.renderer.bundle import load_bundle, make_plan
-        from epub_tts_narrator.renderer.common import read_json
-        from epub_tts_narrator.renderer.workflow import render
-        from audition_fixtures import prepare_bundle
+    """Cast makes a group's murmur bed (and is where a failing one is looked into); render only uses it."""
+
+    def setUp(self):
         from test_renderer_ensembles import EnsembleWorkflowTests, ensemble_bundle
         from test_renderer_simultaneous import LaneEngine, LaneVerifier
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        root = Path(temporary.name)
-        bundle = ensemble_bundle(root, {"members": ["voice_chorus_1", "voice_chorus_2"], "mode": "unison",
-                                        "basis": "user"})
-        tag = next(row for chapter in bundle["chapters"] for row in chapter["rows"]
+        self.root = Path(temporary.name)
+        self.bundle = ensemble_bundle(self.root, {"members": ["voice_chorus_1", "voice_chorus_2"], "mode": "unison",
+                                                  "basis": "user"})
+        tag = next(row for chapter in self.bundle["chapters"] for row in chapter["rows"]
                    if row["text"] == " the chorus said in unison.")
         tag["murmur"] = {"group": "chorus", "until": tag["id"], "shape": "steady", "basis": "user"}
-        config = EnsembleWorkflowTests.config(type("Fixture", (), {"root": root})())
+        self.config = EnsembleWorkflowTests.config(type("Fixture", (), {"root": self.root})())
 
-        class QuietVerifier(LaneVerifier):
-            def transcribe(self, path):
-                if "murmur-bed" in str(path):
-                    return {"text": "mm hm", "segments": []}
-                return super().transcribe(path)
-        engine = LaneEngine()
-        plan = make_plan(bundle, config)
-        self.assertEqual(plan["collective_voices"]["murmurs"], 1)
-        render(bundle, config, engine, QuietVerifier(engine), notify=lambda _: None)
-        beds = list((root / "work" / "murmurs").iterdir())
-        self.assertEqual(len(beds), 1)
-        self.assertEqual(read_json(beds[0] / "bed.json")["status"], "ok")
-        murmur_lines = {call["text"] for call in engine.speech_calls} & set(murmur.SENTENCES)
-        self.assertTrue(murmur_lines, "the group's voices recorded murmur sentences")
-        composed = [read_json(path) for path in (root / "work" / "chapters").glob("*/chapter.json")]
-        mixed = [record for record in composed if record["identity"].get("murmurs")]
-        self.assertEqual(len(mixed), 1, "the chapter was composed with its bed")
-        self.assertEqual(mixed[0]["identity"]["murmurs"][0]["bed"]["key"], beds[0].name)
-
-    def test_a_murmur_line_no_take_of_which_passes_never_stops_the_book(self):
-        from epub_tts_narrator.renderer.bundle import make_plan
-        from epub_tts_narrator.renderer.common import read_json
-        from epub_tts_narrator.renderer.workflow import render
-        from test_renderer_ensembles import EnsembleWorkflowTests, ensemble_bundle
-        from test_renderer_simultaneous import LaneEngine, LaneVerifier
-        temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        root = Path(temporary.name)
-        bundle = ensemble_bundle(root, {"members": ["voice_chorus_1", "voice_chorus_2"], "mode": "unison",
-                                        "basis": "user"})
-        tag = next(row for chapter in bundle["chapters"] for row in chapter["rows"]
-                   if row["text"] == " the chorus said in unison.")
-        tag["murmur"] = {"group": "chorus", "until": tag["id"], "shape": "steady", "basis": "user"}
-        config = EnsembleWorkflowTests.config(type("Fixture", (), {"root": root})())
-
-        class FailingMurmur(LaneEngine):
-            fail = True
+        class MurmurEngine(LaneEngine):
+            fail = None  # None, "engine" (no audio: Drama 3 stopped) or "words" (audio that says something else)
 
             def synthesize(self, text, voice, path, *, seed, direction=""):
-                if self.fail and text in murmur.SENTENCES:
+                if self.fail == "engine" and text in murmur.SENTENCES:
                     from epub_tts_narrator.renderer.engines import EngineError
                     raise EngineError("Drama 3 did not finish the text: 'silence'")
                 return super().synthesize(text, voice, path, seed=seed, direction=direction)
 
-        class QuietVerifier(LaneVerifier):
+        class MurmurVerifier(LaneVerifier):
+            mishear = False
+
             def transcribe(self, path):
                 if "murmur-bed" in str(path):
                     return {"text": "mm hm", "segments": []}
-                return super().transcribe(path)
-        engine = FailingMurmur()
+                from test_renderer_simultaneous import pcm_key
+                key = pcm_key(path)
+                if self.mishear and self.fixture_transcripts.get(key) in murmur.SENTENCES:
+                    self.failed_voice = self.engine.performers.get(key)  # heard saying other words
+                try:
+                    return super().transcribe(path)
+                finally:
+                    self.failed_voice = None
+        self.engine = MurmurEngine()
+        self.verifier = MurmurVerifier(self.engine)
+        from epub_tts_narrator.renderer.workflow import create_voices
+        create_voices(self.bundle, self.config, self.engine, self.verifier, notify=lambda _: None)
+
+    def render(self):
+        from epub_tts_narrator.renderer.common import read_json
+        from epub_tts_narrator.renderer.workflow import render
         notes = []
-        render(bundle, config, engine, QuietVerifier(engine), notify=notes.append)
-        composed = [read_json(path) for path in (root / "work" / "chapters").glob("*/chapter.json")]
-        self.assertEqual(len(composed), len(make_plan(bundle, config)["chapters"]), "every chapter rendered")
-        self.assertFalse(any(record["identity"].get("murmurs") for record in composed))
-        self.assertTrue(any("renders without its murmur this time" in note for note in notes))
-        set_aside = [path.name for path in (root / "work" / "murmur-takes").iterdir() if "-set-aside-" in path.name]
-        self.assertTrue(set_aside and all(name.endswith(("-set-aside-1", "-set-aside-2")) for name in set_aside),
-                        "both rounds kept, renamed, never deleted")
-        self.assertFalse((root / "work" / "murmurs").exists() and any(
-            read_json(bed / "bed.json").get("status") == "refused" for bed in (root / "work" / "murmurs").iterdir()),
-            "a failed murmur is not refused for good")
-        # The next render tries it again, and this time it is mixed in.
-        engine.fail = False
-        render(bundle, config, engine, QuietVerifier(engine), notify=lambda _: None)
-        composed = [read_json(path) for path in (root / "work" / "chapters").glob("*/chapter.json")]
-        self.assertTrue(any(record["identity"].get("murmurs") for record in composed))
+        render(self.bundle, self.config, self.engine, self.verifier, notify=notes.append)
+        composed = [read_json(path) for path in (self.root / "work" / "chapters").glob("*/chapter.json")]
+        return notes, [record for record in composed if record["identity"].get("murmurs")]
+
+    def session(self):
+        from epub_tts_narrator.renderer.casting import CastingSession
+        session = CastingSession(self.bundle, self.config, engine_factory=lambda _: self.engine,
+                                 verifier_factory=lambda *args, **kwargs: self.verifier, notify=lambda _: None)
+        self.addCleanup(session.close)
+        return session
+
+    def test_render_never_makes_a_murmur_and_says_to_make_it_in_cast(self):
+        from epub_tts_narrator.renderer.bundle import make_plan
+        self.assertEqual(make_plan(self.bundle, self.config)["collective_voices"]["murmurs"], 1)
+        self.engine.speech_calls.clear()
+        notes, mixed = self.render()
+        self.assertEqual(mixed, [], "the passage renders without its murmur")
+        self.assertFalse({call["text"] for call in self.engine.speech_calls} & set(murmur.SENTENCES),
+                         "render recorded no murmur line")
+        self.assertTrue(any("is not made yet" in note and "make it in cast" in note for note in notes))
+        self.assertFalse((self.root / "work" / "murmurs").exists())
+
+    def test_a_render_stops_before_any_chapter_when_a_voice_has_no_recording(self):
+        from epub_tts_narrator.renderer.workflow import RenderBlocked, render
+        shutil.rmtree(self.root / "voices")
+        self.engine.speech_calls.clear()
+        with self.assertRaises(RenderBlocked) as stopped:
+            render(self.bundle, self.config, self.engine, self.verifier, notify=lambda _: None)
+        self.assertIn("make them in cast", str(stopped.exception))
+        self.assertIn("chorus", str(stopped.exception))
+        self.assertEqual(self.engine.speech_calls, [], "no voice designed and no chapter started")
+
+    def test_cast_makes_the_bed_shows_it_and_the_next_render_mixes_it(self):
+        session = self.session()
+        row = next(row for row in session.rows() if row["voice_id"] == "voice_chorus")
+        self.assertEqual([bed["status"] for bed in row["murmurs"]], ["missing"])
+        beds = session.make_murmur("voice_chorus")
+        self.assertEqual([bed["status"] for bed in beds], ["ok"])
+        self.assertTrue(Path(beds[0]["audio_file"]).name.startswith("murmur-bed-chorus-"))
+        self.assertTrue(beds[0]["audio_file"].exists(), "the loop itself can be played")
+        self.assertEqual(len(beds[0]["lines"]), 3 * 4, "four lines for each of the three voices")
+        _, mixed = self.render()
+        self.assertEqual(len(mixed), 1, "the chapter was composed with the bed cast made")
+        self.assertEqual(mixed[0]["identity"]["murmurs"][0]["bed"]["key"], beds[0]["key"])
+
+    def test_a_failing_murmur_is_recorded_with_its_error_and_takes_and_a_remake_gives_new_takes(self):
+        self.engine.fail = "engine"
+        session = self.session()
+        beds = session.make_murmur("voice_chorus")
+        self.assertEqual(beds[0]["status"], "failed")
+        self.assertIn("did not finish the text", beds[0]["error"])
+        failed = next(line for line in beds[0]["lines"] if len(line["rounds"]) == 2)
+        self.assertEqual(len(failed["rounds"]), 2, "its saved round, then one more with new seeds")
+        takes = session.murmur_takes("voice_chorus")
+        self.assertTrue(any(entry["review"].attempts() for entry in takes), "every attempt and its error listed")
+        # The failure leaves the passage without its murmur; nothing is refused for good.
+        notes, mixed = self.render()
+        self.assertEqual(mixed, [])
+        self.assertTrue(any("could not be made" in note and "make it in cast" in note for note in notes))
+        # Remade with new takes once the cause is gone.
+        self.engine.fail = None
+        beds = session.make_murmur("voice_chorus", fresh=True)
+        self.assertEqual(beds[0]["status"], "ok")
+        self.assertEqual(len(beds[0]["lines"][0]["rounds"]), 3, "a remake starts a new round of takes")
+        _, mixed = self.render()
+        self.assertEqual(len(mixed), 1)
+
+    def test_a_take_a_person_chooses_in_cast_makes_the_bed(self):
+        self.verifier.mishear = True
+        session = self.session()
+        beds = session.make_murmur("voice_chorus")
+        self.assertEqual(beds[0]["status"], "failed")
+        self.assertIn("text_mismatch", beds[0]["error"])
+        entry = session.murmur_takes("voice_chorus")[0]
+        take = entry["review"].takes()[0]
+        self.assertFalse(take["passed"])
+        entry["review"].accept(take["attempt"])
+        # Only the first line has a chosen take; the bed still waits on the others.
+        self.assertEqual(session.make_murmur("voice_chorus")[0]["status"], "failed")
+        while True:
+            pending = [entry for entry in session.murmur_takes("voice_chorus")
+                       if not any(row["accepted"] for row in entry["review"].takes())]
+            if not pending:
+                break
+            pending[-1]["review"].accept(pending[-1]["review"].takes()[0]["attempt"])
+            if session.make_murmur("voice_chorus")[0]["status"] == "ok":
+                break
+        self.assertEqual(session.murmurs("voice_chorus")[0]["status"], "ok")
 
 
 if __name__ == "__main__":

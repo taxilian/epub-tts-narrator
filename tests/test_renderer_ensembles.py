@@ -14,7 +14,7 @@ from epub_tts_narrator.renderer.common import read_json
 from epub_tts_narrator.renderer.config import DEFAULTS
 from epub_tts_narrator.renderer.ensemble_plan import lane_recipe, resolve_chapter, validate_resolution
 from epub_tts_narrator.renderer.quality import validate_policy
-from epub_tts_narrator.renderer.workflow import render
+from shared_fixtures import render_after_casting as render
 from test_renderer_simultaneous import LaneEngine, LaneVerifier
 from test_renderer_workflow import EXAMPLE
 

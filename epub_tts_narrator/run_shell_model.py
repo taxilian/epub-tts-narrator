@@ -89,6 +89,11 @@ def _attempt_cause(row):
     return "was rejected"
 
 
+def attempt_cause(error=None, reasons=()):
+    """What one failed take did, in plain words (also for a crowd murmur's line in cast)."""
+    return _attempt_cause({"error": error, "reasons": list(reasons or [])})
+
+
 def plain_failure(rows):
     """One plain sentence for what a failed passage's attempts did, e.g. 'Drama 3 went silent … on all 3 attempts'."""
     rows = [row for row in rows or [] if not row.get("passed")]

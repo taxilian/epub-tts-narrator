@@ -16,7 +16,8 @@ from epub_tts_narrator.renderer.assembly import probe_audio
 from epub_tts_narrator.renderer.bundle import load_bundle
 from epub_tts_narrator.renderer.common import digest, file_hash, read_json, write_json
 from epub_tts_narrator.renderer.voices import VoiceStore
-from epub_tts_narrator.renderer.workflow import RenderBlocked, render, verified_take
+from epub_tts_narrator.renderer.workflow import RenderBlocked, verified_take
+from shared_fixtures import render_after_casting as render
 from epub_tts_narrator.cli import export_bundle
 from audition_fixtures import prepare_bundle
 from shared_fixtures import fixture_codes, renderer_config, timed_transcript

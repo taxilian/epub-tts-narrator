@@ -15,7 +15,8 @@ from epub_tts_narrator.renderer.engines import prepare_synthesis
 from epub_tts_narrator.renderer.performance_runtime import require_engine_support
 from epub_tts_narrator.renderer.pronunciation_runtime import confirmed_pronunciations, merge_row_pronunciations
 from epub_tts_narrator.renderer.speech_identity import generation_identity
-from epub_tts_narrator.renderer.workflow import make_render_plan, render
+from epub_tts_narrator.renderer.workflow import make_render_plan
+from shared_fixtures import render_after_casting as render
 from epub_tts_narrator.spoken_text import build_spoken
 from shared_fixtures import renderer_config
 from test_contracts import valid_document

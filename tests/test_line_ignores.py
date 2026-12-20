@@ -13,7 +13,8 @@ from epub_tts_narrator.renderer.bundle import load_bundle, make_plan
 from epub_tts_narrator.renderer.common import file_hash, read_json, write_json
 from epub_tts_narrator.renderer.config import DEFAULTS
 from epub_tts_narrator.renderer.run_locks import acquire_directory_lock
-from epub_tts_narrator.renderer.workflow import RenderBlocked, assemble, render
+from epub_tts_narrator.renderer.workflow import RenderBlocked, assemble
+from shared_fixtures import render_after_casting as render
 from epub_tts_narrator.review_tui import ReviewApp
 from audition_fixtures import prepare_document
 from shared_fixtures import renderer_config

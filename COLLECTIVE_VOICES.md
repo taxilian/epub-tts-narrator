@@ -261,7 +261,7 @@ A group with no lines of its own (the Seers) gets a group cast entry with zero l
 ```
 
 **What the bed is made of.** The bed is made from verified takes, so nothing unchecked reaches the audio:
-- **Murmur takes per member voice** (*walla* in film sound). Each member speaks a few short conversational sentences with a "talking quietly to a neighbour" direction. These are group assets like voice references (`purpose="murmur"`). They are verified as ordinary takes, rendered once per voice without chapter history, cached and carried through the series with the voice. Adding a member renders only that member's takes.
+- **Murmur takes per member voice** (*walla* in film sound). Each member speaks a few short conversational sentences with a "talking quietly to a neighbour" direction. These are group assets like voice references (`purpose="murmur"`). They are verified as ordinary takes, rendered once per voice without chapter history, cached and carried through the series with the voice. Adding a member renders only that member's takes. *Since 2026-12-19 they are made, remade and looked into in cast (the group's `C` menu, bulk generation); render only uses a bed cast made and leaves out one that is not.*
 - **Text.** The sentences come from a small project-owned, language-level set of ordinary conversational sentences. It is generic and versioned, never book-specific. They are not book text, so they must stay unintelligible (below).
 - **`from_line`.** The bed repeats a real line from the book that the text says many people said (the guests' "It never snows in Tol Honeth", the fenlings' "Mother, mother, mother"). Members speak that line, each take verified against it. Fragments that can be heard are then true to the book.
 

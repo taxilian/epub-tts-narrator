@@ -26,6 +26,7 @@ from epub_tts_narrator.renderer.render_queue import (
 )
 from audition_fixtures import prepare_document
 from test_contracts import valid_document
+from shared_fixtures import publish_cast_voices
 
 
 def scheduling_snapshot(*, tts_slots=4, busy=0, completed=0, coordinators=4, engine=True,
@@ -155,6 +156,7 @@ class QueueFixtureTests(unittest.TestCase):
         for index in (1, 2, 3):
             directory = self.root / f"book-{index}"
             export_bundle(prepare_document(valid_document()), directory)
+            publish_cast_voices(directory, self.config)  # render makes no voices: cast made them
             self.books.append(directory)
 
     def enable_remote_service(self):

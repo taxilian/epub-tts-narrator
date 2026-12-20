@@ -7,7 +7,8 @@ from epub_tts_narrator.renderer.bundle import load_bundle
 from epub_tts_narrator.renderer.common import read_json, write_json
 from epub_tts_narrator.renderer.speech_resolver import SpeechResolver
 from epub_tts_narrator.renderer.verification import RecurringSpeechVerifier
-from epub_tts_narrator.renderer.workflow import assemble, render
+from epub_tts_narrator.renderer.workflow import assemble
+from shared_fixtures import render_after_casting as render
 from audition_fixtures import prepare_bundle
 from test_renderer_clip_repair import BroadClient
 import test_renderer_workflow as fixtures

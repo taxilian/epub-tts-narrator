@@ -2286,8 +2286,44 @@ def _chapter_context(bundle, chapter, config, voices, engine_identity, verifier_
     }
 
 
-def _attach_murmurs(plan, voices, engine, verifier, config, work, *, notify=print):
-    """Make (render) or find (assemble) each planned murmur bed and attach it to its chapter.
+def create_voices(bundle, config, engine, verifier, *, store=None, voice_ids=None, notify=print):
+    """Make every voice of the book's plan (``voice_ids``) that has no recording yet; the voices.
+
+    Cast and ``create-voices`` make voices; render only uses them.
+    """
+    from .book_context import voice_store
+    from .voice_clones import cast_voices
+    store = voice_store(bundle, config) if store is None else store
+    if voice_ids is None:
+        from .bundle import make_plan
+        voice_ids = make_plan(bundle, config)["voice_ids"]
+    profiles = {voice["id"]: voice for voice in cast_voices(bundle, config)}
+    lock = store.lock()
+    try:
+        store.persist_aliases()
+        return {voice_id: ensure_voice(store, voice_id, profiles.get(store.canonical_id(voice_id), profiles[voice_id]),
+                                       engine, verifier, config, config["render"]["work_dir"], notify=notify,
+                                       bundle=bundle)
+                for voice_id in voice_ids}
+    finally:
+        lock.rmdir()
+
+
+def missing_voices_message(bundle, voice_ids):
+    """Why a render stops before its first chapter when voices have no recording yet: make them in cast."""
+    names = {}
+    for character in bundle["cast"]["characters"]:
+        names.setdefault(character["voice_id"], character["name"])
+    for role in bundle["cast"]["roles"]:
+        names.setdefault(role["voice_id"], names.get(role["voice_id"]) or role["id"])
+    shown = [names.get(voice_id, voice_id) for voice_id in voice_ids]
+    listed = ", ".join(shown[:8]) + (f" and {len(shown) - 8} more" if len(shown) > 8 else "")
+    return (f"{len(voice_ids)} voice(s) have no recording yet: {listed}. Render makes no voices; make them in "
+            f"cast (audiobook-render cast {bundle['directory']}), then render again.")
+
+
+def _attach_murmurs(plan, voices, config, work, *, notify=print):
+    """Attach each planned murmur bed cast made to its chapter (render and assemble make none).
 
     A remote chapter service composes chapters without beds, so they are
     attached only for local composition.
@@ -2300,7 +2336,7 @@ def _attach_murmurs(plan, voices, engine, verifier, config, work, *, notify=prin
         return
     from .murmur import prepare_chapter_murmurs
     for chapter in spans:
-        prepare_chapter_murmurs(chapter, voices, engine, verifier, config, work, notify=notify)
+        prepare_chapter_murmurs(chapter, voices, config, work, notify=notify)
 
 
 def _tagged_chapter(bundle, chapter):
@@ -3587,27 +3623,20 @@ def _render(bundle, config, engine, verifier, *, notify, chapters_only, voice_st
         profiles = {voice["id"]: voice for voice in cast_voices(bundle, config)}
         voice_lock = store.lock()
         store.persist_aliases()
-        designer = None
-        try:
-            settings = resolve_voice_design(config)
-            if (settings["type"] != "engine"
-                    and any(store.load(voice_id) is None for voice_id in plan["voice_ids"])):
-                from .voice_design import create_designer
-                designer = create_designer(deepcopy(settings))
-            voices = {}
-            for voice_id in plan["voice_ids"]:
-                stop_if_requested()
-                voices[voice_id] = ensure_voice(
-                    store, voice_id, profiles.get(store.canonical_id(voice_id), profiles[voice_id]),
-                    engine, verifier, config, work, notify=notify, designer=designer, bundle=bundle)
-        finally:
-            close = getattr(designer, "close", None)
-            if callable(close):
-                close()
+        # Render makes no voice: every voice is made (designed, cloned) and troubleshot in cast.
+        unmade = [voice_id for voice_id in plan["voice_ids"] if store.load(store.canonical_id(voice_id)) is None]
+        if unmade:
+            raise RenderBlocked(missing_voices_message(bundle, unmade))
+        voices = {}
+        for voice_id in plan["voice_ids"]:
+            stop_if_requested()
+            voices[voice_id] = ensure_voice(
+                store, voice_id, profiles.get(store.canonical_id(voice_id), profiles[voice_id]),
+                engine, verifier, config, work, notify=notify, bundle=bundle)
         voice_lock.rmdir()
         voice_lock = None
         stop_if_requested()
-        _attach_murmurs(plan, voices, engine, verifier, config, work, notify=notify)
+        _attach_murmurs(plan, voices, config, work, notify=notify)
         if on_synthesis_ready is not None and chapter_coordinators is None:
             on_synthesis_ready()
         rendered, acceptance = [], []
@@ -4022,7 +4051,7 @@ def assemble(bundle, config, *, notify=print, chapters_only=False, alignment_ver
         from .speech_cache import SpeechCache
         speech_cache = SpeechCache(work, voices)
         # Murmur beds the render made are reused as they are; assemble records no new speech.
-        _attach_murmurs(plan, voices, None, None, config, work, notify=notify)
+        _attach_murmurs(plan, voices, config, work, notify=notify)
         for chapter, record in zip(plan["chapters"], records):
             if is_credits(chapter) and record is None:
                 credits.append((len(rendered), chapter))

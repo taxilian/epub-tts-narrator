@@ -10,7 +10,8 @@ from epub_tts_narrator import chapter_ignores
 from epub_tts_narrator.renderer import chapter_client
 from epub_tts_narrator.renderer.bundle import load_bundle
 from epub_tts_narrator.renderer.common import file_hash, read_json
-from epub_tts_narrator.renderer.workflow import RenderBlocked, assemble, render
+from epub_tts_narrator.renderer.workflow import RenderBlocked, assemble
+from shared_fixtures import render_after_casting as render
 from audition_fixtures import prepare_document
 from shared_fixtures import renderer_config
 import test_renderer_workflow as fixtures

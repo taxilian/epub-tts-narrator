@@ -106,7 +106,7 @@ def render_work(clip_directory):
     shorter parts keeps each part's takes in ``render-work/clips/HASH/parts/PART``.
     """
     directory = Path(clip_directory)
-    if directory.parent.name == "clips":
+    if directory.parent.name in {"clips", "murmur-takes"}:  # a crowd murmur's line takes too (cast)
         return directory.parent.parent
     if directory.parent.name == "parts" and directory.parent.parent.parent.name == "clips":
         return directory.parent.parent.parent.parent

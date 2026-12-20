@@ -553,6 +553,50 @@ class EnsembleCastScreenTests(unittest.IsolatedAsyncioTestCase):
                 await pilot.pause(1)
         self.assertEqual(asked, [{"voices": 4, "mode": "unison", "mix": None, "named": []}])
 
+    async def test_shift_c_makes_a_groups_crowd_murmur_and_shows_why_one_failed(self):
+        import asyncio
+        from cast_tui_fixtures import FakePlayer, FakeSession, voice_row
+        from epub_tts_narrator.renderer.cast_tui import CastApp
+        from epub_tts_narrator.renderer.cast_tui_model import CastController
+        from epub_tts_narrator.tui_widgets import ChoiceScreen, DetailScreen
+        from textual.widgets import DataTable
+        asyncio.get_running_loop().slow_callback_duration = 10
+        failed = {"passages": 1, "line": False, "voices": 3, "status": "failed", "audio_file": None,
+                  "error": "Its last take was heard saying different words (text_mismatch)",
+                  "lines": [{"voice_id": "v-chorus", "text_sha256": "x", "rounds": ["a", "b"]}]}
+        missing = {**failed, "status": "missing", "error": None, "lines": []}
+        session = FakeSession(rows=[{**voice_row("v-chorus", "the chorus"), "murmurs": [missing]},
+                                    voice_row("v-mara", "Mara")])
+        session.store = None
+        session.bundle = {"cast": {"characters": []}}
+        controller = CastController(session, FakePlayer(), describe_error=str)
+        self.addCleanup(controller.close)
+        controller.ensemble_view = lambda row: {
+            "name": "the chorus", "group": None, "ensemble": {"members": ["v-1", "v-2"]}, "voices": 3,
+            "mode": "unison", "mix": None, "named_members": [], "choosable": [], "evidence": [],
+            "ensemble_voices": 3}
+        made = []
+        controller.make_murmur = lambda row, fresh=False: made.append((row["voice_id"], fresh))
+        app = CastApp(controller, title="Fixture Book", startup=False)
+        async with app.run_test(size=(160, 45)) as pilot:
+            app.query_one("#voices", DataTable).focus()
+            await pilot.pause()
+            await pilot.press("C")
+            self.assertIsInstance(app.screen, ChoiceScreen)
+            keys = [key for key, _ in app.screen.options]
+            self.assertIn("bed-make", keys)
+            await pilot.press(*["down"] * keys.index("bed-make"), "enter")
+            await pilot.pause()
+            self.assertEqual(made, [("v-chorus", False)])
+            controller._rows[0]["murmurs"] = [failed]
+            await pilot.press("C")
+            keys = [key for key, _ in app.screen.options]
+            self.assertEqual([key for key in keys if key.startswith("bed-")], ["bed-why", "bed-takes", "bed-remake"])
+            await pilot.press(*["down"] * keys.index("bed-why"), "enter")
+            await pilot.pause()
+            self.assertIsInstance(app.screen, DetailScreen)
+            self.assertIn("heard saying different words", app.screen.text)
+
     async def test_a_groups_voices_are_listed_under_it_and_notes_go_to_the_group(self):
         import asyncio
         from cast_tui_fixtures import FakePlayer, FakeSession, voice_row

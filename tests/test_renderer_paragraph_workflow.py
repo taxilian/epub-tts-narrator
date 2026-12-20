@@ -12,8 +12,9 @@ from epub_tts_narrator.renderer.common import digest, file_hash, read_json
 from epub_tts_narrator.renderer.paragraphs import group_paragraphs
 from epub_tts_narrator.renderer.voices import VoiceStore
 from epub_tts_narrator.renderer.workflow import (
-    RenderBlocked, _render_chapter_chunks, assemble, make_render_plan, render,
+    RenderBlocked, _render_chapter_chunks, assemble, make_render_plan,
 )
+from shared_fixtures import render_after_casting as render
 from epub_tts_narrator.cli import export_bundle
 from shared_fixtures import fixture_codes, renderer_config
 from test_renderer_workflow import EXAMPLE, FFMPEG, FFPROBE, FixtureEngine, FixtureVerifier

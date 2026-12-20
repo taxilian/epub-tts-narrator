@@ -17,7 +17,8 @@ from epub_tts_narrator.renderer.chapter_cache import prepare_mixture
 from epub_tts_narrator.renderer.common import digest, file_hash, read_json, write_json
 from epub_tts_narrator.renderer.config import DEFAULTS
 from epub_tts_narrator.renderer.quality import validate_policy
-from epub_tts_narrator.renderer.workflow import RenderBlocked, assemble, render
+from epub_tts_narrator.renderer.workflow import RenderBlocked, assemble
+from shared_fixtures import render_after_casting as render
 from epub_tts_narrator.cli import export_bundle
 from epub_tts_narrator.pipeline import segment
 from test_renderer_workflow import EXAMPLE, FixtureEngine, FixtureVerifier, pcm_key, timed_transcript
@@ -278,8 +279,10 @@ class SimultaneousWorkflowTests(unittest.TestCase):
     def test_analysis_update_lock_blocks_render_and_assemble_before_audio(self):
         lock = self.root / "bundle" / ".analysis-update.lock"
         lock.mkdir()
+        from epub_tts_narrator.renderer.workflow import render as render_only  # no casting first
         with self.assertRaisesRegex(RenderBlocked, "analysis is being updated"):
-            self.run_render(chapters_only=True)
+            render_only(self.bundle, self.config, self.engine, self.verifier, chapters_only=True,
+                        notify=lambda _: None)
         with self.assertRaisesRegex(RenderBlocked, "analysis is being updated"):
             assemble(self.bundle, self.config, notify=lambda _: None)
         self.assertEqual(self.engine.speech_calls, [])

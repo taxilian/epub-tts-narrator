@@ -10,7 +10,8 @@ from audition_fixtures import prepare_bundle
 from epub_tts_narrator.renderer.bundle import load_bundle
 from epub_tts_narrator.renderer.chapter_cache import load_chapter, reencode_chapter
 from epub_tts_narrator.renderer.common import file_hash
-from epub_tts_narrator.renderer.workflow import assemble, render
+from epub_tts_narrator.renderer.workflow import assemble
+from shared_fixtures import render_after_casting as render
 from shared_fixtures import renderer_config
 from test_renderer_workflow import EXAMPLE, FFMPEG, FFPROBE, FixtureEngine, FixtureVerifier
 from epub_tts_narrator.renderer.stored_audio import audio_hash

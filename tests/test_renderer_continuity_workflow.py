@@ -12,7 +12,8 @@ from epub_tts_narrator.renderer.bundle import load_bundle
 from epub_tts_narrator.renderer.common import read_json, file_hash
 from epub_tts_narrator.renderer.engines import Drama3MLXEngine
 from epub_tts_narrator.renderer.pool import RenderPool
-from epub_tts_narrator.renderer.workflow import render, assemble, make_render_plan, _render_chapter_chunks
+from epub_tts_narrator.renderer.workflow import assemble, make_render_plan, _render_chapter_chunks
+from shared_fixtures import render_after_casting as render
 from shared_fixtures import renderer_config, route_mlx_takes_to_fake_generate
 import test_renderer_continuity as fixtures
 from test_renderer_workflow import EXAMPLE, FFMPEG, FFPROBE, FixtureEngine, FixtureVerifier, write_tone

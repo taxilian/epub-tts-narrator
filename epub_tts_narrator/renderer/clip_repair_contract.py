@@ -42,7 +42,12 @@ def synthesis_request(request):
 
 
 def logical_text(request):
-    return request['part']['text'] if request.get('kind') == 'speech_recovery_part' else request['chunk']['spoken_text']
+    """The words a take was asked to say: a split part's, a passage's, or a reference take's own (a murmur line)."""
+    if request.get('kind') == 'speech_recovery_part':
+        return request['part']['text']
+    if 'chunk' not in request and isinstance(request.get('text'), str):
+        return request['text']
+    return request['chunk']['spoken_text']
 
 
 def plain(value, maximum, *, empty=False):

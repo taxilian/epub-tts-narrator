@@ -22,6 +22,7 @@ from epub_tts_narrator.tui_widgets import (
 )
 
 from .cast_tui_model import (DESIGNERS, FIELDS, SHARED_MARK, STATUS_FILTERS, CastController, candidate_rows, label,
+                             murmur_choices,
                              next_status_filter, share_note)
 
 
@@ -495,6 +496,40 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
         self.playback.play(lambda: self.controller.sample(row, take), label(row) + (f" take {take}" if take else ""),
                            key=(row["voice_id"], take))
 
+    def _murmur_choice(self, row, choice):
+        """A crowd murmur choice of the group menu (``murmur_choices``): made, heard and looked into here."""
+        if choice in {"bed-make", "bed-remake"}:
+            if self._attempt(lambda: self.controller.make_murmur(row, fresh=choice == "bed-remake")) is not None:
+                self.notify("Recording the murmur; the log says how it went", timeout=6)
+        elif choice == "bed-hear":
+            self._attempt(lambda: self.controller.hear_bed(
+                row, play=lambda path, what, key: self.playback.play(path, what, key=key)))
+        elif choice == "bed-why":
+            from .cast_tui_model import murmur_text
+            self.push_screen(DetailScreen(f"{label(row)}'s crowd murmur", murmur_text(row["murmurs"]).replace("; ", "\n\n")))
+        elif choice == "bed-takes":
+            takes = self._attempt(lambda: self.controller.murmur_takes(row))
+            if not takes:
+                if takes is not None:
+                    self.notify("No line of its murmur has takes yet", severity="warning")
+                return
+            if len(takes) == 1:
+                return self._murmur_line(row, takes[0])
+            self.push_screen(ChoiceScreen(f"Which line of {label(row)}'s murmur?",
+                                          [(number, entry["label"]) for number, entry in enumerate(takes)]),
+                             lambda number: None if number is None else self._murmur_line(row, takes[number]))
+
+    def _murmur_line(self, row, entry):
+        from ..run_shell_screens import TakesScreen
+        self.playback.stop()
+
+        def chosen(choice):
+            if choice is not None and self._attempt(lambda: entry["review"].accept(choice["attempt"])) is not None:
+                self.notify("Take chosen; make the murmur (C) to build it with this take", timeout=8)
+                self.controller.refresh()
+                self.render_all()
+        self.push_screen(TakesScreen(f"Takes — {entry['label']}", entry["review"], self.controller.player), chosen)
+
     def _play_made(self, path, what, key):
         """From a job that made audio (a group's preview): play it."""
         self.call_from_thread(lambda: self.playback.play(path, what, key=key))
@@ -889,15 +924,19 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
             # How a person set this group up in an earlier book, offered first (book 4's four crones in book 5).
             start.insert(1 if listen else 0, ("earlier", f"As in {shown['earlier_setup']['book']}: "
                                                          f"{shown['earlier_setup']['text']}"))
+        start[len(start) - 2:len(start) - 2] = murmur_choices(row.get("murmurs") or [])
         if shown.get("earlier"):
             # A character an earlier book cast in one voice keeps one voice: only undoing a setup is offered.
-            start = [choice for choice in start if choice[0] in {"hear", "murmur", "single", "earlier"}]
+            start = [choice for choice in start
+                     if choice[0] in {"hear", "murmur", "single", "earlier"} or choice[0].startswith("bed-")]
             if not (shown["group"] or shown["ensemble"]):
                 self.notify(f"{shown['name']} is one voice in {shown['earlier']}; a character from an earlier "
                             "book of the series keeps one voice", severity="warning", timeout=10)
                 return
 
         def started(choice):
+            if choice is not None and choice.startswith("bed-"):
+                return self._murmur_choice(row, choice)
             if choice in {"hear", "murmur"}:
                 self._attempt(lambda: self.controller.hear_ensemble(row, murmur=choice == "murmur", play=self._play_made))
                 return

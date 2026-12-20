@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 from epub_tts_narrator.renderer import workflow
 import test_renderer_workflow as fixtures
+from shared_fixtures import render_after_casting
 
 
 @unittest.skipUnless(fixtures.FFMPEG and fixtures.FFPROBE, "FFmpeg and ffprobe required")
@@ -39,14 +40,14 @@ class LocalChapterOverlapTests(unittest.TestCase):
 
         with patch.object(workflow, "prepare_chapter", side_effect=prepare), \
                 patch.object(workflow, "_render_chapter_with_recovery", side_effect=synthesize):
-            result = workflow.render(self.bundle, self.config, self.engine, self.verifier,
+            result = render_after_casting(self.bundle, self.config, self.engine, self.verifier,
                                      notify=lambda _: None, chapters_only=True)
 
         self.assertEqual(observed, [True])
         self.assertEqual([item["number"] for item in result["chapters"]],
                          list(range(1, len(self.bundle["chapters"]) + 1)))
         calls = len(self.engine.speech_calls)
-        workflow.render(self.bundle, self.config, self.engine, self.verifier,
+        render_after_casting(self.bundle, self.config, self.engine, self.verifier,
                         notify=lambda _: None, chapters_only=True)
         self.assertEqual(len(self.engine.speech_calls), calls)
 
@@ -59,10 +60,10 @@ class LocalChapterOverlapTests(unittest.TestCase):
 
         with patch.object(workflow, "prepare_chapter", side_effect=prepare):
             with self.assertRaisesRegex(RuntimeError, "fixture encoding failed"):
-                workflow.render(self.bundle, self.config, self.engine, self.verifier,
+                render_after_casting(self.bundle, self.config, self.engine, self.verifier,
                                 notify=lambda _: None, chapters_only=True)
         self.assertTrue(finished.is_set())
-        result = workflow.render(self.bundle, self.config, self.engine, self.verifier,
+        result = render_after_casting(self.bundle, self.config, self.engine, self.verifier,
                                  notify=lambda _: None, chapters_only=True)
         self.assertEqual(result["status"], "chapters_complete")
 

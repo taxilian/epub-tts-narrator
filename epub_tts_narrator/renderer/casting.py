@@ -840,6 +840,8 @@ class CastingSession:
         from .voice_sound import own_voice_sounds, voice_sounds
         sounds = voice_sounds(self.bundle, self.config, include_cleared=True)
         own_sounds = own_voice_sounds(self.bundle, self.config)
+        from .murmur import beds_by_voice
+        murmur_beds = beds_by_voice(self.bundle)
         # Why a voice uses another's recording, for what D says: a person's link, or the cast's tie; and
         # the voices a person gave their own recording (voice-aliases.json own_voices).
         from .voice_bindings import linked_voices
@@ -910,6 +912,8 @@ class CastingSession:
                 "sound_source": ("" if voice_id not in sounds else "this book" if voice_id in own_sounds
                                  else "earlier book"),
                 "clone_pending": clone_pending,
+                # The book's crowd murmurs of this group (``murmurs``): made here, never by render.
+                "murmurs": self._murmur_rows(murmur_beds.get(voice_id, [])),
                 "characters": characters,
                 "roles": [role["id"] for role in roles],
                 "description": profile["description"],
@@ -1475,6 +1479,87 @@ class CastingSession:
             return require_designer(engine, self._designer)
         except ValueError as exc:
             raise RenderBlocked(str(exc)) from exc
+
+    # A group's crowd murmur: made, remade and looked into here, never by render (``murmur``) -----------
+
+    def _murmur_assets(self, spans):
+        """Each murmur voice's accepted recording, or ValueError naming how many still have none."""
+        voice_ids = {voice_id for span in spans for voice_id in span["voices"]}
+        assets = {voice_id: self.store.load(self.store.canonical_id(voice_id)) for voice_id in voice_ids}
+        missing = [voice_id for voice_id, asset in assets.items() if asset is None]
+        if missing:
+            raise ValueError(f"Accept a take for every voice of the group first ({len(missing)} still without one)")
+        return assets
+
+    def _murmur_rows(self, beds):
+        from .murmur import bed_status
+        rows = []
+        for bed in beds:
+            span = bed["span"]
+            row = {"passages": bed["passages"], "line": bool(span.get("line_text")), "voices": len(span["voices"])}
+            try:
+                assets = self._murmur_assets([span])
+            except ValueError as exc:
+                rows.append({**row, "status": "needs_voices", "error": str(exc), "audio_file": None, "lines": []})
+                continue
+            rows.append({**row, **bed_status(span, assets, self.config, self.config["render"]["work_dir"])})
+        return rows
+
+    def murmurs(self, voice_id):
+        """The book's murmur beds for this group: ``[{"passages", "line", "status", "error", "audio_file", "lines"}]``.
+
+        ``status`` as ``murmur.bed_status``, or ``needs_voices`` while a voice
+        of the group has no accepted take; ``line`` says whether the bed
+        repeats a book line rather than generic talk.
+        """
+        from .murmur import group_beds
+        self._profile(voice_id)
+        return self._murmur_rows(group_beds(self.bundle, voice_id))
+
+    @_about_voice
+    def make_murmur(self, voice_id, *, fresh=False):
+        """Make (``fresh``: remake, with new takes of every line) each of this group's murmur beds.
+
+        Its lines are verified like a chapter's; a bed that fails or stays
+        intelligible is recorded so, with its takes, for the person to look
+        into (``murmurs``, ``murmur_takes``). Returns ``murmurs(voice_id)``.
+        """
+        from .murmur import group_beds, make_bed
+        self._profile(voice_id)
+        beds = group_beds(self.bundle, voice_id)
+        if not beds:
+            raise ValueError("The book has no crowd murmur for this group")
+        assets = self._murmur_assets([bed["span"] for bed in beds])
+        engine, verifier = self._get_engine(), self._get_verifier()
+        with self._locked():
+            for bed in beds:
+                make_bed(bed["span"], assets, engine, verifier, self.config, self.config["render"]["work_dir"],
+                         notify=self.notify, fresh=fresh)
+        return self.murmurs(voice_id)
+
+    def murmur_takes(self, voice_id):
+        """Every take of this group's murmur lines, by line and round: ``[{"label", "review"}]``.
+
+        ``review`` is a ``take_review.TakeReview`` (listen, mark good or bad,
+        use one), as for a passage in the run shell; a remade bed uses a
+        take chosen here. Lines a bed has not reached yet have none.
+        """
+        from .take_review import TakeReview
+        work = Path(self.config["render"]["work_dir"])
+        reviews = []
+        for number, bed in enumerate(self.murmurs(voice_id), 1):
+            for line_number, line in enumerate(bed["lines"], 1):
+                for round_number, request_hash in enumerate(line["rounds"], 1):
+                    directory = work / "murmur-takes" / request_hash
+                    if not directory.is_dir():
+                        continue
+                    label = (f"{self.voice_label(line['voice_id'])}, line {line_number}"
+                             + (f" of bed {number}" if len(bed["lines"]) and number > 1 else "")
+                             + (f", round {round_number}" if len(line["rounds"]) > 1 else ""))
+                    reviews.append({"label": label, "review": TakeReview(
+                        work, self.config, None, request_hash, directory=directory,
+                        note="Chosen by a person for a crowd murmur in cast")})
+        return reviews
 
     def hear_ensemble(self, voice_id, *, murmur=False):
         """A listening preview of a group's ensemble: one of its book lines, or 10 s of its murmur.

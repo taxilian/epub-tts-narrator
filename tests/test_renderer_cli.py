@@ -13,6 +13,7 @@ from epub_tts_narrator.renderer.config import load_config
 from epub_tts_narrator.cli import export_bundle
 from test_contracts import valid_document
 from audition_fixtures import prepare_document
+from shared_fixtures import publish_cast_voices
 
 
 class RendererCLITests(unittest.TestCase):
@@ -275,7 +276,20 @@ class RendererCLITests(unittest.TestCase):
         self.assertIn("--chapters", error)
         engine.assert_not_called()
 
+    def test_render_stops_before_any_model_when_a_voice_has_no_recording(self):
+        with (patch("epub_tts_narrator.renderer.model_setup.ModelSetup.ensure") as setup,
+              patch("epub_tts_narrator.renderer.engines.create_engine") as engine,
+              patch("epub_tts_narrator.renderer.workflow.render") as render):
+            status, _, error = self.run_cli("render", self.bundle, "--config", self.config, "--chapters-only")
+        self.assertEqual(status, 1, error)
+        self.assertIn("have no recording yet", error)
+        self.assertIn("make them in cast", error)
+        setup.assert_not_called()
+        engine.assert_not_called()
+        render.assert_not_called()
+
     def test_chapters_only_passes_per_run_options_and_closes_models(self):
+        publish_cast_voices(self.bundle, self.config)
         engine, verifier = Mock(), Mock()
         with (patch("epub_tts_narrator.renderer.model_setup.ModelSetup.ensure"),
               patch("epub_tts_narrator.renderer.engines.create_engine", return_value=engine),
@@ -298,6 +312,7 @@ class RendererCLITests(unittest.TestCase):
         verifier.close.assert_called_once()
 
     def test_chapters_only_summary_hides_chapters_that_produced_no_audio(self):
+        publish_cast_voices(self.bundle, self.config)
         engine, verifier = Mock(), Mock()
         with (patch("epub_tts_narrator.renderer.model_setup.ModelSetup.ensure"),
               patch("epub_tts_narrator.renderer.engines.create_engine", return_value=engine),
@@ -397,6 +412,7 @@ class RendererCLITests(unittest.TestCase):
         self.assertIs(assemble.call_args.args[1]["render"]["allow_review"], True)
 
     def test_failed_render_closes_verifier_and_engine_even_if_cleanup_fails(self):
+        publish_cast_voices(self.bundle, self.config)
         self.config.write_text(self.config.read_text() + '[render]\nrequire_cover=false\n')
         engine, verifier = Mock(), Mock()
         verifier.close.side_effect = RuntimeError("cleanup fixture")

@@ -351,7 +351,7 @@ class VoiceSoundRenderTests(unittest.TestCase):
         self.messages = []
 
     def render(self):
-        from epub_tts_narrator.renderer.workflow import render
+        from shared_fixtures import render_after_casting as render
         return render(self.bundle, self.config, self.engine, self.verifier, notify=self.messages.append)
 
     def checkpoint(self, number):
