@@ -67,6 +67,27 @@ class SampleSelectionTests(unittest.TestCase):
             fallback_text=FALLBACK,
         )
 
+    def test_a_line_saying_a_word_with_a_chosen_reading_is_never_a_sample(self):
+        # The designer would say the word its own way, and Drama 3 copies the sample's way into every line.
+        import json
+        from epub_tts_narrator.name_pronunciations import save_definition
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        (Path(temporary.name) / "source.json").write_text(json.dumps({"book": {"id": "book1"}}))
+        save_definition(temporary.name, "friends", None, say_as="frenz", status="confirmed", source="manual",
+                        parts_of_speech=["common_noun"])
+        data = dict(bundle(), directory=temporary.name)
+        self.assertIsNotNone(select_book_sample(bundle(), "v1", canonical_id=lambda value: value))
+        self.assertIsNone(select_book_sample(data, "v1", canonical_id=lambda value: value))
+        self.assertEqual(self.select(data)["source"]["kind"], "casting_script")
+
+    def test_a_reading_chosen_only_for_a_proper_noun_counts_only_where_the_word_is_capitalized(self):
+        from epub_tts_narrator.renderer.samples import ruled_word_in
+        words = ("~Harbor",)  # what ruled_words gives for a dictionary word's default (proper noun) reading
+        self.assertIsNone(ruled_word_in("The last boat reached the harbor before sunrise.", words))
+        self.assertEqual(ruled_word_in("We sailed for Night Harbor at dawn.", words), "Harbor")
+        self.assertEqual(ruled_word_in("Thedeim's keys", ("Thedeim",)), "Thedeim")
+
     def test_sample_is_exact_source_with_block_and_spoken_offsets(self):
         text = "   " + TEXT + "  "
         data = bundle([row(text, start=17)])

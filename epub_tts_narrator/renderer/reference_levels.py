@@ -287,7 +287,7 @@ def _repaired(store, voice_id, binding, found, plan):
                                           "from_asset_hash": binding.get("asset_hash"),
                                           "kept_clips": [clip["index"] for clip in kept],
                                           "gains_db": plan["gains"],
-                                          "noise_margins_db": [found["clips"][index]["noise_margin_db"]
+                                          "noise_margins_db": [(found["clips"][index] or {}).get("noise_margin_db")
                                                                for index in plan["keep"]]})
         candidate_id = uuid.uuid4().hex
         candidate = store.publish_candidate(voice_id, binding.get("profile"), wav, text, binding["created_with"],

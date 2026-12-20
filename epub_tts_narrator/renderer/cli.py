@@ -808,7 +808,10 @@ def _main(argv=None, *, in_shell=False):
         if args.command == "cast":
             from .audition import casting_command
             config = select_voice_designer(config, args.voice_designer)
-            # Chosen voices whose clips differ in level are joined again; noisy ones are set aside to recast.
+            # Chosen voices' samples carry the words they read (never a transcript) and say no word with a
+            # chosen reading; then clips that differ in level are joined again, noisy ones set aside to recast.
+            from . import sample_scripts
+            sample_scripts.review_book(bundle, config, notify=lambda message: print(message, file=sys.stderr))
             from .reference_levels import review_book
             review_book(bundle, config, notify=lambda message: print(message, file=sys.stderr))
             if args.action in {"generate", "generate-missing", "regenerate-all"}:
@@ -856,6 +859,8 @@ def _main(argv=None, *, in_shell=False):
             included = included_bundle(bundle, ignored, lines)
             accent_readiness.require_before_render(included, config)
             prepare_accents(included, config, config_path)
+            from . import sample_scripts
+            sample_scripts.review_book(bundle, config, notify=lambda message: print(message, file=sys.stderr))
             from .reference_levels import review_book
             review_book(bundle, config, notify=lambda message: print(message, file=sys.stderr))
         plan = make_plan(bundle, config)

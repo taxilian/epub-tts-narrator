@@ -179,6 +179,22 @@ class AddClipsTests(unittest.TestCase):
             self.directory / "rejoined.wav", gains_db=accepted["report"]["gains_db"])
         self.assertEqual(file_hash(rejoined), accepted["audio_sha256"])
 
+    def test_each_clip_keeps_the_script_it_read_whatever_the_recognizer_heard(self):
+        # The recognizer spells a name its own way; Drama 3 must be given the script, never that spelling.
+        self.first_accepted["report"]["reference_text"] = "first wurds"
+        heard = self.fake_take
+
+        def misheard(text, *args, **kwargs):
+            wav, accepted = heard(text, *args, **kwargs)
+            accepted["report"]["reference_text"] = text.replace("words", "wurds")
+            return wav, accepted
+        self.fake_take = misheard
+        _wav, accepted, clips = self.add()
+        self.assertEqual(accepted["report"]["reference_text"], "first words second words third words")
+        self.assertEqual(reference_clips.sample_text(accepted, "first words"),
+                         "first words second words third words")
+        self.assertEqual([clip["reference_text"] for clip in clips], ["first words", "second words", "third words"])
+
     def test_an_extra_clip_that_fails_verification_is_left_out(self):
         self.failing.add("second words")
         _wav, accepted, clips = self.add()

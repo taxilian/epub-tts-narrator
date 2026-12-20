@@ -387,7 +387,10 @@ def _prepare_book(book, args, *, notify=print):
     included = included_bundle(bundle, ignored, lines)
     accent_readiness.require_before_render(included, config, error=QueueError)
     prepare_accents(included, config, args.config, notify=notify)
-    # Chosen voices whose clips differ in level are joined again; noisy ones are set aside to recast.
+    # Chosen voices' samples carry the words they read and say no word with a chosen reading;
+    # then clips that differ in level are joined again, noisy ones set aside to recast.
+    from . import sample_scripts
+    sample_scripts.review_book(bundle, config, notify=notify)
     from .reference_levels import review_book
     review_book(bundle, config, notify=notify)
     plan = make_plan(bundle, config)

@@ -492,6 +492,14 @@ def _prune_voices(bundle, store, work, plan):
         loaded = store.load(voice["id"])
         if loaded is not None:
             references.add(loaded["reference_sha256"])
+    # The casting folders the current choices' recordings came from: a re-joined or re-texted take
+    # (reference_levels, sample_scripts) is a new candidate made from the same clips.
+    in_use = set()
+    for binding in current.values():
+        creation = binding.get("creation") or {}
+        in_use.add(creation.get("request_hash"))
+        in_use.update(clip.get("request_hash") for clip in creation.get("reference_clips") or []
+                      if isinstance(clip, dict))
     takes = work / "casting-candidates"
     if _present(takes):
         _directory(takes)
@@ -502,15 +510,16 @@ def _prune_voices(bundle, store, work, plan):
                 plan.keep(directory, "its hosted voice is not released yet")
                 continue
             owner = published.get(directory.name)
-            if owner is None:
+            if directory.name in in_use:
+                owner = None  # A current choice's clips were made here (their scripts live here too): kept.
+            elif owner is None:
                 request = _casting_request(directory)
                 if (request is None or not isinstance(request.get("voice_id"), str)
                         or request.get("series_id", store.series_id) != store.series_id):
                     plan.keep(directory, "unrecognized casting take")
                     continue
                 owner = (digest(request["voice_id"])[:24], request.get("nonce"))
-            key, candidate_id = owner
-            if key in current and candidate_id != current[key]["candidate_id"]:
+            if owner is not None and owner[0] in current and owner[1] != current[owner[0]]["candidate_id"]:
                 plan.remove_tree(directory, "casting_takes")
                 continue
             # A kept casting take's raw engine output is read no more once its take is recorded.

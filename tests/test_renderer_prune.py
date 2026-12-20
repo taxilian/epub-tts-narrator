@@ -206,6 +206,25 @@ class VoicesGroupTests(PruneFixture):
             self.assertTrue(kept.is_file(), kept)
         self.assertEqual(report["groups"]["voices"]["categories"]["casting_intermediates"]["files"], 2)
 
+    def test_a_rejoined_voice_keeps_the_casting_takes_its_clips_came_from(self):
+        # Given a chosen joined voice, then the same clips saved again as a new take (a level or script repair).
+        voice = self.voice_ids[0]
+        nonce = uuid.uuid4().hex
+        take = self.casting_take(voice, nonce)
+        sample = self.root / "joined-sample.wav"
+        sample.write_bytes(b"joined clips")
+        clips = [{"index": 1, "reference_text": "Reference words.", "audio_sha256": "a" * 64,
+                  "request_hash": take.name}]
+        self.store.publish_candidate(voice, {}, sample, "Reference words.", {"engine": "fixture"}, {"passed": True},
+                                     {"request_hash": "b" * 64, "reference_clips": clips}, candidate_id=nonce)
+        repaired = uuid.uuid4().hex
+        self.store.publish_candidate(voice, {}, sample, "Reference words.", {"engine": "fixture"}, {"passed": True},
+                                     {"request_hash": "b" * 64, "reference_clips": clips}, candidate_id=repaired)
+        self.store.select_candidate(voice, repaired)
+        self.prune(groups=("voices",), dry_run=False)
+        # Then the casting take the clips were made in stays: its clip scripts live there.
+        self.assertTrue((take / "casting-request.json").is_file())
+
     def test_unsettled_voice_keeps_every_recording(self):
         # Given one voice whose recast is pending, and one never chosen here.
         pending, other = self.voice_ids[:2]

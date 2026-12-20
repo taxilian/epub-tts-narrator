@@ -185,8 +185,8 @@ def add_clips(first_wav, first_accepted, scripts, *, designer, prompt, directory
     when only the first clip is used).
     """
     directory = Path(directory)
-    clips = [{"index": 1, "wav": Path(first_wav), "accepted": first_accepted,
-              "text": first_accepted["report"].get("reference_text", request["text"]),
+    # A clip's words are the script it was asked to read, never what the recognizer heard.
+    clips = [{"index": 1, "wav": Path(first_wav), "accepted": first_accepted, "text": request["text"],
               "source": request.get("sample_source")}]
     removed = _hosted_voice_removed(directory)
     missing = [index for index in range(2, len(scripts) + 2)
@@ -229,7 +229,7 @@ def add_clips(first_wav, first_accepted, scripts, *, designer, prompt, directory
             if accepted.get("engine_metadata", {}).get("description_applied") is not True:
                 raise RenderBlocked("Saved reference clip has no evidence that the voice description was applied")
             clips.append({"index": index, "wav": Path(wav), "accepted": accepted,
-                          "text": accepted["report"].get("reference_text", script["text"]), "source": script["source"]})
+                          "text": script["text"], "source": script["source"]})
     except Exception:
         _release(release, directory, notify)
         raise
@@ -289,12 +289,26 @@ def add_clips(first_wav, first_accepted, scripts, *, designer, prompt, directory
     return joined, accepted, provenance
 
 
+def sample_text(accepted, script):
+    """The words a saved sample is sent to Drama 3 with: the script it was asked to read.
+
+    Never what the recognizer heard: a transcript spells the book's names its
+    own way ("Theodame" for Thedeim), and Drama 3 would take that spelling as
+    how the voice says the name. A joined sample's text is its clips' scripts.
+    """
+    report = (accepted or {}).get("report") or {}
+    return report["expected_text"] if report.get("basis") == JOINED_BASIS else script
+
+
 def creation_metadata(clips):
     """Fields recording a joined reference's clips in a voice's creation metadata."""
     if not clips:
         return {}
+    from .sample_scripts import VERSION
     return {"reference_clips": clips, "reference_clip_pause_seconds": PAUSE_SECONDS,
-            "reference_clips_sha256": digest([clip["audio_sha256"] for clip in clips])}
+            "reference_clips_sha256": digest([clip["audio_sha256"] for clip in clips]),
+            # Each clip's ``reference_text`` is the script it read (``sample_scripts``).
+            "sample_script": {"version": VERSION}}
 
 
 def recheck(path, reference_text, verification, verifier, policy):

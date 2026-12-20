@@ -9,7 +9,7 @@ import time
 from unittest.mock import patch
 import unittest
 
-from epub_tts_narrator.audition_prompts import PROMPT_VERSION, SYSTEM
+from epub_tts_narrator.audition_prompts import AVOID_WORDS, PROMPT_VERSION, SYSTEM
 from epub_tts_narrator.audition_scripts import (
     FILENAME, VERSION, ensure_bundle_scripts, prepare_document_samples, prepare_samples, validate_extra_scripts,
     validate_script,
@@ -178,6 +178,47 @@ class AuditionScriptTests(unittest.TestCase):
             self.assertTrue(25 <= len(script["text"].split()) <= 60)
             self.assertEqual(prepared["samples"][voice_id]["source"]["kind"], "casting_script")
             self.assertIn("not a quotation", prepared["samples"][voice_id]["source"]["detail"])
+
+    def book_with_reading(self, word="river"):
+        """A bundle whose saved scripts say ``word``, a word a person chose a reading for."""
+        from epub_tts_narrator.name_pronunciations import save_definition
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        directory = Path(temporary.name)
+        data = bundle()
+        (directory / "source.json").write_text(json.dumps({"book": data["source"]["book"]}))
+        save_definition(directory, word, None, say_as="rivver", status="confirmed", source="manual",
+                        parts_of_speech=["common_noun"])
+        return dict(data, directory=str(directory), audition_scripts={
+            voice["id"]: {"text": SCRIPT, "basis": "casting", "reason": "A calm original audition."}
+            for voice in data["cast"]["voices"]})
+
+    def test_a_saved_script_saying_a_word_with_a_chosen_reading_is_written_again_without_it(self):
+        class Avoiding(Requests):
+            systems = []
+
+            def run(self, system, payload, validate, *, cancelled=None):
+                self.calls.append(deepcopy(payload))
+                self.systems.append(system)
+                return validate({"text": SCRIPT.replace("by the river", "by the water"),
+                                 "reason": "A calm original audition."})
+        requests = Avoiding()
+        result = prepare_samples(self.book_with_reading(), requests)
+        self.assertTrue(requests.calls)
+        self.assertTrue(all(call["avoid_words"] == ["river"] for call in requests.calls))
+        self.assertTrue(all(system.endswith(AVOID_WORDS) for system in requests.systems))
+        self.assertTrue(all("river" not in script["text"] for script in result["scripts"].values()))
+
+    def test_a_new_script_saying_a_word_with_a_chosen_reading_is_refused(self):
+        result = prepare_samples(self.book_with_reading(), Requests(), allow_incomplete=True)
+        self.assertTrue(result["pending"])
+        self.assertTrue(all("avoid_words" in item["error"] for item in result["pending"].values()))
+
+    def test_a_book_with_no_chosen_readings_asks_as_before(self):
+        requests = Requests()
+        prepare_document_samples(valid_document(), requests)
+        self.assertTrue(requests.calls)
+        self.assertTrue(all("avoid_words" not in call for call in requests.calls))
 
     def test_cached_scripts_replay_without_new_calls(self):
         client = Client()

@@ -1480,7 +1480,7 @@ def derive_voice_take(engine, verifier, config, base, profile, text, directory, 
     notify(f"Cloning {voice_id} from {base['voice_id']}{shift}: {direction}")
     wav, accepted = verified_take(text, generate, directory, request, verifier, config,
                                   notify=notify, purpose="reference", resume_attempt=resume_attempt)
-    reference_text = accepted["report"].get("reference_text", text)
+    reference_text = text  # the script, never the recognizer's words
     metadata = {
         **accepted.get("engine_metadata", {}),
         "method": "derived_clone", "description_applied": True,
@@ -1830,7 +1830,7 @@ def ensure_voice(store, voice_id, profile, engine, verifier, config, work, *, no
                             label=voice_id, notify=notify)
                     except reference_clips.FreshVoiceRequired as exc:
                         raise FreshGeminiVoiceRequired(str(exc)) from exc
-                reference_text = accepted["report"].get("reference_text", text)
+                reference_text = reference_clips.sample_text(accepted, text)
                 return store.publish(voice_id, profile, wav, reference_text, binding_identity,
                                      accepted["report"], {
                                  **accepted.get("engine_metadata", {}),
@@ -1897,7 +1897,7 @@ def import_voice(bundle, voice_id, audio, transcript, config, engine, verifier, 
             report = recheck(wav, transcript, verification, verifier, config["quality"])
             if not report["passed"]:
                 raise RenderBlocked("Reference recording failed verification: " + ", ".join(report["reasons"]))
-            reference_text = report.get("reference_text", transcript)
+            reference_text = transcript  # the words it says, never what the recognizer heard
             identity = engine.identity
             binding_identity = getattr(engine, "voice_binding_identity", identity)
             return store.publish(voice_id, profile, wav, reference_text, binding_identity, report,
@@ -3662,6 +3662,15 @@ def _render(bundle, config, engine, verifier, *, notify, chapters_only, voice_st
         unmade = [voice_id for voice_id in plan["voice_ids"] if store.load(store.canonical_id(voice_id)) is None]
         if unmade:
             raise RenderBlocked(missing_voices_message(bundle, unmade))
+        # A sample is sent with the words it read, never the recognizer's transcript, and says no
+        # word whose reading a person chose (sample_scripts.review_book fixes them before render).
+        from .sample_scripts import problems
+        unsafe = problems(bundle, config, store, plan["voice_ids"])
+        if unsafe:
+            raise RenderBlocked("These voices' samples cannot be sent to Drama 3 yet; open cast for this book "
+                                "(or the book that chose the voice) to fix or remake them: "
+                                + "; ".join(f"{voice_owner(bundle, voice_id)}: {reason}"
+                                            for voice_id, reason in unsafe.items()))
         voices = {}
         for voice_id in plan["voice_ids"]:
             stop_if_requested()

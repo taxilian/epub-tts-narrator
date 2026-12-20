@@ -8,7 +8,7 @@ import unicodedata
 
 from .analysis_progress import analysis_cache_directory
 from .attribution_review import _bounded_map
-from .audition_prompts import EXTRA_PROMPT_VERSION, EXTRA_SYSTEM, GROUP_MEMBER, PROMPT_VERSION, SYSTEM
+from .audition_prompts import AVOID_WORDS, EXTRA_PROMPT_VERSION, EXTRA_SYSTEM, GROUP_MEMBER, PROMPT_VERSION, SYSTEM
 from .pipeline import CachedRequests, fingerprint, write_json
 from .provider import ProviderError
 
@@ -44,6 +44,18 @@ def validate_script(value, *, require_plain_prose=True):
                          "Remove the surrounding quotation marks from each statement; preserve only "
                          "meaningful quotations within speech and normal apostrophes.")
     return {"text": text, "basis": "casting", "reason": reason}
+
+
+def _says_ruled_word(text, avoid):
+    from epub_tts_narrator.renderer.samples import ruled_word_in
+    word = ruled_word_in(text, avoid)
+    if word is not None:
+        raise ValueError(f"Audition text says {word!r}, a word in avoid_words; write it without that word")
+
+
+def _system(system, payload):
+    """The instruction for one request: the group and avoided-word paragraphs only when they apply."""
+    return system + (GROUP_MEMBER if "group_voice" in payload else "") + (AVOID_WORDS if payload.get("avoid_words") else "")
 
 
 def _normalized(text):
@@ -216,7 +228,8 @@ def _prepare_samples(bundle, requests, *, canonical_id=lambda value: value, voic
     ``extra_scripts``. A failed request leaves that voice with fewer clips.
     """
     from epub_tts_narrator.renderer.samples import (
-        MissingSampleScript, select_book_sample, select_extra_samples, select_sample)
+        MissingSampleScript, ruled_word_in, ruled_words, select_book_sample, select_extra_samples, select_sample)
+    avoid = list(ruled_words(bundle))
     if type(workers) is not int or not 1 <= workers <= 5:
         raise ValueError("Audition workers must be between one and five")
     per_voice = extra_clips.values() if isinstance(extra_clips, dict) else (extra_clips,)
@@ -249,7 +262,7 @@ def _prepare_samples(bundle, requests, *, canonical_id=lambda value: value, voic
             continue
         aliases = [value for value in profiles if canonical_id(value) == canonical]
         prior = scripts.get(canonical) or next((scripts[value] for value in aliases if value in scripts), None)
-        if prior is not None:
+        if prior is not None and ruled_word_in(prior["text"], avoid) is None:
             scripts.update({value: deepcopy(prior) for value in aliases})
             continue
         people, roles, examples = _voice_context(bundle, aliases)
@@ -263,12 +276,18 @@ def _prepare_samples(bundle, requests, *, canonical_id=lambda value: value, voic
         group_voice = _group_voice(bundle, voice)
         if group_voice is not None:
             payload["group_voice"] = group_voice
+        if avoid:
+            payload["avoid_words"] = [word.lstrip("~") for word in avoid]
         tasks.append((aliases, payload, _voice_name(people, roles, voice, bundle)))
     def create(task, cancelled):
         aliases, payload, name = task
+
+        def validate(value):
+            script = validate_script(value)
+            _says_ruled_word(script["text"], avoid)
+            return script
         try:
-            system = SYSTEM + GROUP_MEMBER if "group_voice" in payload else SYSTEM
-            script = requests.run(system, payload, validate_script, cancelled=cancelled)
+            script = requests.run(_system(SYSTEM, payload), payload, validate, cancelled=cancelled)
         except (ProviderError, ValueError) as error:
             if not allow_incomplete:
                 raise
@@ -297,7 +316,7 @@ def _prepare_samples(bundle, requests, *, canonical_id=lambda value: value, voic
                                  requests, groups, profiles, pending, extras, extra_clips,
                                  canonical_id=canonical_id, workers=workers, progress=progress,
                                  allow_incomplete=allow_incomplete,
-                                 selectors=(MissingSampleScript, select_extra_samples, select_sample))
+                                 selectors=(MissingSampleScript, select_extra_samples, select_sample), avoid=avoid)
     samples = {voice: select_sample(working, voice, canonical_id=canonical_id, fallback_text="")
                for voice in selected if voice not in pending}
     result = {"version": VERSION, "source_fingerprint": bundle["manifest"]["source_fingerprint"],
@@ -314,7 +333,7 @@ def _prepare_samples(bundle, requests, *, canonical_id=lambda value: value, voic
 
 
 def _prepare_extras(working, requests, groups, profiles, pending, extras, count, *, canonical_id,
-                    workers, progress, allow_incomplete, selectors):
+                    workers, progress, allow_incomplete, selectors, avoid=()):
     """Ask the model for the extra reference scripts the book's speech cannot supply."""
     MissingSampleScript, select_extra_samples, select_sample = selectors
     extras = deepcopy(extras)
@@ -334,8 +353,11 @@ def _prepare_extras(working, requests, groups, profiles, pending, extras, count,
         book = select_extra_samples(working, voice, canonical_id=canonical_id,
                                     exclude_segments=first["source"].get("segment_ids", []), count=wanted)
         missing = wanted - len(book)
+        from epub_tts_narrator.renderer.samples import ruled_word_in
         saved = next((extras[value] for value in [canonical, *aliases] if extras.get(value)), [])
-        if missing <= len(saved):
+        # A saved script saying a word with a chosen reading is never used (samples.prepared_extra_samples).
+        usable = [script for script in saved if ruled_word_in(script["text"], avoid) is None]
+        if missing <= len(usable):
             continue
         people, roles, examples = _voice_context(working, aliases)
         existing = [first["reference_text"], *[sample["reference_text"] for sample in book]]
@@ -347,6 +369,8 @@ def _prepare_extras(working, requests, groups, profiles, pending, extras, count,
         group_voice = _group_voice(working, voice)
         if group_voice is not None:
             payload["group_voice"] = group_voice
+        if avoid:
+            payload["avoid_words"] = [word.lstrip("~") for word in avoid]
         tasks.append((aliases, payload, _voice_name(people, roles, voice, working)))
     if not tasks:
         return extras
@@ -358,10 +382,12 @@ def _prepare_extras(working, requests, groups, profiles, pending, extras, count,
     def create(task, cancelled):
         aliases, payload, name = task
         def validate(value):
-            return validate_extra_scripts(value, count=payload["count"], existing=payload["existing_scripts"])
+            created = validate_extra_scripts(value, count=payload["count"], existing=payload["existing_scripts"])
+            for script in created:
+                _says_ruled_word(script["text"], avoid)
+            return created
         try:
-            system = EXTRA_SYSTEM + GROUP_MEMBER if "group_voice" in payload else EXTRA_SYSTEM
-            created = requests.run(system, payload, validate, cancelled=cancelled)
+            created = requests.run(_system(EXTRA_SYSTEM, payload), payload, validate, cancelled=cancelled)
         except (ProviderError, ValueError) as error:
             detail = str(error)[:2000] or type(error).__name__
             progress(f"Extra reference scripts not prepared for {name}; its voice will have fewer clips: {detail}")

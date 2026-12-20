@@ -1220,7 +1220,7 @@ class CastingSession:
                 _require_available_confirmation(report)
                 raise RenderBlocked(f"The recording shifted {pitch_words(semitones)} failed verification: "
                                     + ", ".join(report.get("reasons") or ["unknown"]))
-            reference_text = report.get("reference_text", source["reference_text"])
+            reference_text = source["reference_text"]  # the same words, shifted
             creation = {key: deepcopy(value) for key, value in (source.get("creation") or {}).items()
                         if key not in {"manual_acceptance", "pitch_shift", "copied_from_book"}}
             creation.update({
@@ -2244,7 +2244,7 @@ class CastingSession:
                     self.notify("This voice's temporary hosted voice was removed before all of its reference "
                                 "clips were made; creating a fresh voice.")
                     return self._generate_locked(voice_id, fresh=True)
-            reference_text = accepted["report"].get("reference_text", text)
+            reference_text = reference_clips.sample_text(accepted, text)
             metadata = {
                 **accepted.get("engine_metadata", {}),
                 **reference_clips.creation_metadata(clips),
@@ -2509,7 +2509,7 @@ class CastingSession:
     def _publish_attempt(self, saved, report, verifier, binding_identity, *, method, note, extra=None):
         """Save a checked attempt as a candidate (once: the same attempt and decision give the same candidate)."""
         voice_id, record, request = saved["voice_id"], saved["record"], saved["request"]
-        reference_text = report.get("reference_text", saved["text"])
+        reference_text = saved["text"]  # the script, never the recognizer's words
         from .stored_audio import audio_hash
         if file_hash(saved["path"]) != saved["original_hash"] or audio_hash(saved["wav"]) != saved["audio_hash"]:
             raise RenderBlocked("Casting attempt changed while it was being verified")
@@ -2734,10 +2734,7 @@ class CastingSession:
             if not report.get("passed"):
                 _require_available_confirmation(report)
                 raise RenderBlocked("Voice candidate failed current verification: " + ", ".join(report["reasons"]))
-            if report.get("reference_text", candidate["reference_text"]) != candidate["reference_text"]:
-                raise RenderBlocked(
-                    "The saved voice needs a corrected reference transcript. Recover its original "
-                    "attempt to preserve a new candidate with matching audio and text.")
+            # What the recognizer heard is only the check's record; the sample keeps the words it read.
         # Store the decision's evidence independently of the immutable take.
         audit = {
             "format": "audiobook-casting-acceptance", "version": 1,

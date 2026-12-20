@@ -219,6 +219,45 @@ def _safe_text(text):
     return not sample_text_problems(text)
 
 
+def ruled_words(bundle):
+    """The words a person chose a reading for (``pronounce``) that this book sees, nearest book first.
+
+    A voice sample never says one: the designer does not know the reading, so
+    it would say the word its own way, and Drama 3 copies how the sample says
+    a word into every line of that voice.
+    """
+    directory = bundle.get("directory") if isinstance(bundle, dict) else None
+    if not directory:
+        return ()
+    from ..name_pronunciations import default_parts, effective_definitions
+    try:
+        definitions = effective_definitions(directory)
+    except (OSError, ValueError):
+        return ()
+    # A reading chosen only for the proper noun (a dictionary word's default: "Harbor" in a title)
+    # never applies to "the harbor", so only a capitalized use counts; "~" marks such a word.
+    return tuple(sorted((definition["name"] if set(definition.get("parts_of_speech")
+                                                    or default_parts(definition["name"])) - {"proper_noun"}
+                         else "~" + definition["name"]) for definition in definitions.values()))
+
+
+def ruled_word_in(text, words):
+    """The first of ``words`` that ``text`` says (any form: possessive, plural, apostrophe or hyphen continuation).
+
+    A word ``ruled_words`` marks with "~" counts only when capitalized (its reading is the proper noun's).
+    """
+    from ..name_pronunciations import occurrences
+    folded = text.casefold()
+    for entry in words:
+        proper = entry.startswith("~")
+        word = entry[1:] if proper else entry
+        # Its letters before any apostrophe or hyphen must appear before the full match is worth trying.
+        lead = re.split(r"[^\w]", word.casefold(), maxsplit=1)[0]
+        if lead in folded and any(not proper or found["word"][:1].isupper() for found in occurrences(text, word)):
+            return word
+    return None
+
+
 _SHARED = contextvars.ContextVar("shared_sample_candidates", default=None)
 
 
@@ -263,11 +302,12 @@ def _candidate_data(bundle, voice_id, canonical_id):
         raise ValueError("Sample voice is not in the bundle cast")
     canonical = {item: canonical_id(item) for item in voice_ids}
     shared = _SHARED.get()
+    ruled = ruled_words(bundle)
     if shared is None:
-        return _find_candidates(bundle, voice_id, canonical, None)
+        return _find_candidates(bundle, voice_id, canonical, None, ruled)
     # The objects themselves are kept with the result, so their ids cannot be reused while it is.
     scope = (id(bundle["chapters"]), id(bundle["cast"]), id(bundle["source"]), id(bundle["manifest"]),
-             tuple(sorted(canonical.items())))
+             tuple(sorted(canonical.items())), ruled)
     rows_key = ("rows", scope)
     if rows_key not in shared:
         profiles = {voice["id"]: voice for voice in bundle["cast"]["voices"]}
@@ -275,11 +315,11 @@ def _candidate_data(bundle, voice_id, canonical_id):
                             (bundle["chapters"], bundle["cast"], bundle["source"], bundle["manifest"]))
     key = ("candidates", scope, canonical[voice_id])
     if key not in shared:
-        shared[key] = _find_candidates(bundle, voice_id, canonical, shared[rows_key][0])
+        shared[key] = _find_candidates(bundle, voice_id, canonical, shared[rows_key][0], ruled)
     return shared[key]
 
 
-def _find_candidates(bundle, voice_id, canonical, index):
+def _find_candidates(bundle, voice_id, canonical, index, ruled=()):
     book = bundle["source"]["book"]
     target = canonical[voice_id]
     source_base = {
@@ -331,6 +371,9 @@ def _find_candidates(bundle, voice_id, canonical, index):
             text = spoken[start:end]
             words = _WORDS.findall(text)
             if not _MIN_EXCERPT_WORDS <= len(words) <= _MAX_WORDS or not _safe_text(text):
+                continue
+            if ruled_word_in(text, ruled):
+                rejected["chosen_pronunciation"] += 1
                 continue
             score = (priority, original_voice != target, not _complete(text),
                      attribution["basis"] == "context", abs(len(words) - _TARGET_WORDS),
@@ -462,9 +505,13 @@ def prepared_extra_samples(bundle, voice_id, *, canonical_id, count):
     script_voice_id = next((key for key in keys if saved.get(key)), None)
     if script_voice_id is None:
         return []
-    chosen = []
-    for script in saved[script_voice_id][:count]:
+    chosen, ruled = [], ruled_words(bundle)
+    for script in saved[script_voice_id]:
+        if len(chosen) >= count:
+            break
         validate_casting_script(script)
+        if ruled_word_in(script["text"], ruled):
+            continue
         chosen.append({"reference_text": script["text"], "source": {
             **source_base, "kind": "casting_script", "basis": "casting", "voice_id": script_voice_id,
             "reason": script["reason"], "word_count": len(_WORDS.findall(script["text"])),
@@ -506,10 +553,13 @@ def select_sample(bundle, voice_id, *, canonical_id, fallback_text=None):
                     if profile["id"] not in overridden}]
     keys = list(dict.fromkeys([target, *[profile["id"] for profile in profiles]]))
     prepared = [(key, scripts[key]) for scripts in script_sets for key in keys if key in scripts]
+    ruled = ruled_words(bundle)
     for script_voice_id, script in prepared:
         if script is None:
             continue
         validate_casting_script(script)
+        if ruled_word_in(script["text"], ruled):
+            continue
         text = script["text"]
         return {"reference_text": text, "source": {
             **source_base, "kind": "casting_script", "basis": "casting", "voice_id": script_voice_id,

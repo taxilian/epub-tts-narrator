@@ -187,7 +187,7 @@ class CastingRecoveryTests(unittest.TestCase):
         self.assertEqual(len(self.session.store.list_candidates(self.voice_id)), 1)
         self.assertEqual(len(self.verifier.calls), 2)
 
-    def test_corroborated_recovery_saves_actual_transcript_without_rewriting_original_request(self):
+    def test_corroborated_recovery_keeps_the_script_as_its_text_and_the_transcript_only_as_a_record(self):
         path = self.attempt()
         original_bytes = path.read_bytes()
         original = read_json(path)
@@ -197,11 +197,13 @@ class CastingRecoveryTests(unittest.TestCase):
         self.verifier = CorroboratingReferenceVerifier(actual_text)
 
         first = self.session.recover_attempt(self.voice_id, path)
-        self.assertEqual(first["reference_text"], actual_text)
-        self.assertEqual(first["creation"]["reference_text"], actual_text)
+        # Drama 3 is sent the words the sample was asked to read, never what the recognizer heard.
+        self.assertEqual(first["reference_text"], self.text)
+        self.assertEqual(first["creation"]["reference_text"], self.text)
         self.assertEqual(first["creation"]["requested_reference_text"], self.text)
         self.assertEqual(first["creation"]["validation_key"], validation_key(
-            actual_text, self.verifier, self.config["quality"], purpose="reference"))
+            self.text, self.verifier, self.config["quality"], purpose="reference"))
+        self.assertEqual(first["verification"]["reference_text"], actual_text)
         self.assertTrue(first["verification"]["reference_text_adjusted"])
         self.assertEqual(first["verification"]["corroboration"]["decision"], "agreed_reference_transcript")
         self.assertEqual(self.session.rows()[0]["reference_text"], self.text)
@@ -220,7 +222,7 @@ class CastingRecoveryTests(unittest.TestCase):
         self.engine.create_voice.assert_not_called()
         self.designer_factory.assert_not_called()
 
-    def test_new_generation_saves_corroborated_transcript_and_retains_requested_script(self):
+    def test_new_generation_saves_its_script_and_keeps_the_corroborated_transcript_as_a_record(self):
         path = self.attempt()
         source = path.parent / read_json(path)["audio_file"]
         actual_text = self.text.replace("wind in the trees", "wind and the trees")
@@ -236,10 +238,11 @@ class CastingRecoveryTests(unittest.TestCase):
         with patch("epub_tts_narrator.renderer.workflow.normalize_clip",
                    side_effect=lambda source, destination, **kwargs: shutil.copyfile(source, destination)):
             saved = self.session.regenerate(self.voice_id)
-        self.assertEqual(saved["reference_text"], actual_text)
+        self.assertEqual(saved["reference_text"], self.text)
         self.assertEqual(saved["creation"]["requested_reference_text"], self.text)
         self.assertEqual(saved["creation"]["validation_key"], validation_key(
-            actual_text, self.verifier, self.config["quality"], purpose="reference"))
+            self.text, self.verifier, self.config["quality"], purpose="reference"))
+        self.assertEqual(saved["verification"]["reference_text"], actual_text)
         self.assertEqual(saved["verification"]["corroboration"]["decision"], "agreed_reference_transcript")
         self.assertEqual(self.session.rows()[0]["reference_text"], self.text)
         self.assertEqual(self.session.store.load(self.voice_id)["asset_hash"], saved["asset_hash"])
@@ -251,50 +254,35 @@ class CastingRecoveryTests(unittest.TestCase):
         self.assertEqual(accepted["request"]["text"], self.text)
         self.assertEqual(accepted["report"]["reference_text"], actual_text)
 
-    def test_accept_cannot_relabel_an_immutable_binding_after_transcript_correction(self):
+    def test_accept_keeps_the_script_when_the_recognizer_now_hears_other_words(self):
         original = self.session.recover_attempt(self.voice_id, self.attempt())
         audio_before = kept_audio.audio_hash(original["reference_audio"])
-        audit_directory = self.session.store.directory / "casting-acceptance"
-        audits_before = sorted(path.name for path in audit_directory.glob("*.json"))
         actual_text = self.text.replace("wind in the trees", "wind and the trees")
         self.verifier = CorroboratingReferenceVerifier(actual_text)
         # Model a reopened casting session using the updated verifier.
         self.session._verifier = self.verifier
 
-        with self.assertRaisesRegex(RenderBlocked, "corrected reference transcript"):
-            self.session.accept(self.voice_id, original["candidate_id"])
-        preserved = self.session.store.load_candidate(self.voice_id, original["candidate_id"])
-        self.assertEqual(preserved["asset_hash"], original["asset_hash"])
-        self.assertEqual(preserved["reference_text"], self.text)
-        self.assertEqual(kept_audio.audio_hash(preserved["reference_audio"]), audio_before)
-        self.assertEqual(self.session.store.load(self.voice_id)["asset_hash"], original["asset_hash"])
-        self.assertEqual(sorted(path.name for path in audit_directory.glob("*.json")), audits_before)
-        self.assertEqual(len(self.verifier.corroboration_calls), 1)
+        accepted = self.session.accept(self.voice_id, original["candidate_id"])
+        self.assertEqual(accepted["asset_hash"], original["asset_hash"])
+        self.assertEqual(accepted["reference_text"], self.text)
+        self.assertEqual(kept_audio.audio_hash(accepted["reference_audio"]), audio_before)
 
-    def test_new_transcript_decision_creates_a_separate_recovery_candidate(self):
+    def test_a_new_transcript_decision_keeps_the_one_candidate_with_its_script(self):
         path = self.attempt()
         original_bytes = path.read_bytes()
         actual_text = self.text.replace("wind in the trees", "wind and the trees")
         self.verifier = CorroboratingReferenceVerifier(actual_text)
         first = self.session.recover_attempt(self.voice_id, path)
-        self.assertEqual(first["reference_text"], actual_text)
+        self.assertEqual(first["reference_text"], self.text)
+        self.assertEqual(first["verification"]["reference_text"], actual_text)
         self.assertEqual(len(self.verifier.corroboration_calls), 1)
 
         self.verifier.text = self.text
         second = self.session.recover_attempt(self.voice_id, path)
+        self.assertEqual(second["candidate_id"], first["candidate_id"])
         self.assertEqual(second["reference_text"], self.text)
-        self.assertNotEqual(second["candidate_id"], first["candidate_id"])
-        self.assertEqual(first["reference_sha256"], second["reference_sha256"])
-        self.assertEqual(self.session.store.load_candidate(
-            self.voice_id, first["candidate_id"])["asset_hash"], first["asset_hash"])
-        self.assertEqual(self.session.store.load(self.voice_id)["asset_hash"], second["asset_hash"])
-        self.assertEqual(len(self.session.store.list_candidates(self.voice_id)), 2)
+        self.assertEqual(len(self.session.store.list_candidates(self.voice_id)), 1)
         self.assertEqual(path.read_bytes(), original_bytes)
-        self.assertEqual(len(self.verifier.corroboration_calls), 1)
-        repeated = self.session.recover_attempt(self.voice_id, path)
-        self.assertEqual(repeated["asset_hash"], second["asset_hash"])
-        self.assertEqual(len(self.session.store.list_candidates(self.voice_id)), 2)
-        self.engine.create_voice.assert_not_called()
 
     def test_other_successful_attempt_is_saved_without_changing_selection(self):
         first = self.session.recover_attempt(self.voice_id, self.attempt(1))

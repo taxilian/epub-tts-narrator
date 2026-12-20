@@ -45,6 +45,14 @@ Return exactly {"scripts":[{"text":"speech only","reason":"brief casting rationa
 """
 
 
+# Added only when the book has words a person chose a reading for (``avoid_words`` in the request),
+# so other requests keep their identity: a voice sample never says one of them.
+AVOID_WORDS = """
+Never use any word in avoid_words, in any form (possessive, plural): a person
+chose how each is said, and the voice must not learn another way of saying it.
+"""
+
+
 # Added only for a group's pool voice (``group_voice`` in the request), so other requests keep their identity.
 GROUP_MEMBER = """
 This voice is one unnamed member of a group character (group_voice: the group's
