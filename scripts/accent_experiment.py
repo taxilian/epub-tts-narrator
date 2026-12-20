@@ -9,6 +9,9 @@ renders every line again under each variant below, with the same seeds in
 every variant and on every worker, so only the variant differs:
 
 ``as-rendered``      the book's prompt as it was sent, history included
+``history-accent-only`` the book's history, but the line and every heard turn open with
+                     only the accent tag: no delivery tags, as if directions were sent
+                     only where a line needs one
 ``batched``          the same prompts, all sent at once so a worker decodes them
                      together (the others are sent one at a time)
 ``no-history``       the line's text and sampling, no chapter history
@@ -48,7 +51,11 @@ names). Nothing is verified or kept by the book: this writes only under
 (``<voice>-<NAME>``) and its own marks in the browser, so marks of one run
 never land on another run's lines. Each take is marked clear (the voice's own
 accent), faint, another accent, or none; a take an earlier page marked only
-"accent" is shown as waiting to be sorted.
+"accent" is shown as waiting to be sorted. Each take is also marked for its
+delivery against the scene shown above the line (the paragraphs before it, and
+the direction the book sent): it fits, it is too flat, or it is wrong or
+overdone. Together they say whether Drama 3 does well enough without the
+delivery tags, and what the tags cost the accent.
 
 Rerun the same command to resume; finished renders are reused. ``--dry-run``
 lists the chosen lines and the exact text each variant sends, without loading
@@ -82,13 +89,14 @@ from compare_reference_clips import keep_audio
 
 
 VERSION = 1
-VARIANTS = ("as-rendered", "batched", "no-history", "accent-last", "accent-only", "one-bracket", "strong-accent",
+VARIANTS = ("as-rendered", "history-accent-only", "batched", "no-history", "accent-last", "accent-only", "one-bracket", "strong-accent",
             "strong-only", "strong-card", "engine-sampling", "card-sampling", "accented-history", "plain-history", "other-reference",
             "first-take-only", "sample-history", "sample-then-latest", "trusted-latest")
 OPTIONAL = {"accented-history": "accented_take", "plain-history": "plain_take", "other-reference": "reference_voice",
             "trusted-latest": "accented_take"}
 LABELS = {
     "as-rendered": "As the book sent it (history included)",
+    "history-accent-only": "History, accent tag only (no delivery tags)",
     "batched": "As sent, decoded together",
     "no-history": "No history",
     "accent-last": "No history, accent tag last",
@@ -133,6 +141,20 @@ def split_text(text):
 def join_text(prefix, tags, rest):
     opening = "".join(f"[{tag}]" for tag in tags)
     return f"{prefix}{opening} {rest}" if opening else f"{prefix}{rest}"
+
+
+def accent_only_turns(history, accent):
+    """The heard turns with only their accent tag opening each: their delivery tags dropped, the audio unchanged."""
+    result = []
+    for text, codes in history:
+        prefix, tags, rest = split_text(text)
+        result.append((join_text(prefix, [tag for tag in tags if tag == accent], rest), codes))
+    return result
+
+
+def book_direction(text, accent):
+    """The delivery tags the book's line opened with, besides its accent tag."""
+    return [tag for tag in split_text(text)[1] if tag != accent]
 
 
 def variant_text(text, variant, accent):
@@ -224,9 +246,17 @@ def line(segment, clip, describe, voice_id):
     chunk = (record.get("request") or {}).get("chunk") or {}
     wire = described["wire"]
     return {"segment": segment, "clip": str(clip), "chapter": (chunk.get("segment") or {}).get("chapter_id"),
+            "block_id": (chunk.get("segment") or {}).get("block_id"),
             "words": chunk.get("spoken_text", ""), "accent": accent_of(clip, voice_id), "text": wire["text"],
             "history": wire["history"], "sampling": wire["sampling"], "confirmed": described["confirmed"],
             "book_audio": book_audio(clip, record), "heard": [heard_take(turn) for turn in described.get("heard", [])]}
+
+
+def scene_of(blocks, block_id, before=2):
+    """The line's paragraph and up to ``before`` paragraphs before it in its chapter: what its delivery is judged against."""
+    from epub_tts_narrator.source_context import scene_window
+    index = next((number for number, block in enumerate(blocks) if block["id"] == block_id), None)
+    return [] if index is None else [block["text"] for block in scene_window(blocks, index, before=before)]
 
 
 def heard_take(turn):
@@ -355,6 +385,9 @@ def requests(lines, variants, *, accented_history=None, plain_history=None, engi
             text, history, sampling, reference = item["text"], [], item["sampling"], "own"
             if variant in ("as-rendered", "batched"):
                 history = item["history"]
+            elif variant == "history-accent-only":
+                history = accent_only_turns(item["history"], accent)
+                text = variant_text(item["text"], "accent-only", accent) if accent else text
             elif variant == "accented-history":
                 history = accented_history or []
             elif variant == "plain-history":
@@ -510,7 +543,13 @@ def write_index(root, plan, plan_requests, workers, seeds):
              ".marks button.on[data-value=no]{background:#c44;color:#fff}"
              ".marks.unsorted button[data-value=clear],.marks.unsorted button[data-value=faint],"
              ".marks.unsorted button[data-value=other]{outline:2px dashed #e90}.marks .which{color:#b60;font-size:13px}body.blind .label{color:transparent;user-select:none}"
-             "#tally td,#tally th{text-align:right}#tally td:first-child{text-align:left}</style></head><body>",
+             "#tally td,#tally th,#dtally td,#dtally th{text-align:right}#tally td:first-child,#dtally td:first-child{text-align:left}"
+             ".before{color:#666;font-size:14px}.paragraph{border-left:3px solid #ccc;padding-left:8px}"
+             ".dmarks button.on[data-value=fits]{background:#2a7;color:#fff}"
+             ".dmarks button.on[data-value=flat]{background:#e90;color:#000}"
+             ".dmarks button.on[data-value=wrong]{background:#c44;color:#fff}.dmarks{margin-bottom:10px}"
+             ".dmarks:before{content:'delivery: ';font-size:12px;color:#666}.marks:before{content:'accent: ';font-size:12px;color:#666}"
+             "</style></head><body>",
              f"<h1>Accent experiment: {escape(plan['name'])}</h1>",
              "<p>Each line is rendered again under every variant with the same seeds on every worker, so only "
              "the variant differs. Seed N is the same seed in each column. The first row is the take the book "
@@ -519,8 +558,13 @@ def write_index(root, plan, plan_requests, workers, seeds):
              "there), <b>another accent</b> (British, say), or <b>none</b>. Marks are kept in this browser and "
              "counted below. A take marked only <i>accent</i> on an earlier version of this page shows dashed "
              "outlines until you say which. <label><input type='checkbox' id='blind'> Blind: hide what each row is "
-             "and shuffle the rows</label></p><h2>Tally (clear · faint · another accent · none, of marked)</h2>"
+             "and shuffle the rows</label></p>"
+             "<p>Mark each take's <b>delivery</b> too, against the paragraphs shown above the line: it <b>fits</b> "
+             "the scene, it is <b>too flat</b> (the scene asks for more), or it is <b>wrong</b> (the wrong feeling, "
+             "or overdone). The book's direction is shown for each line; a take need not follow it to fit.</p>"
+             "<h2>Accent tally (clear · faint · another accent · none, of marked)</h2>"
              "<table id='tally'></table><p id='unsorted'></p>"
+             "<h2>Delivery tally (fits · too flat · wrong, of marked)</h2><table id='dtally'></table>"
              "<p><button id='copy'>Copy the tally</button> <button id='clear'>Clear all marks</button></p>"]
     if plan.get("sample_clip"):
         clip = plan["sample_clip"]
@@ -531,8 +575,14 @@ def write_index(root, plan, plan_requests, workers, seeds):
     for request in plan_requests:
         by_line.setdefault(request["number"], []).append(request)
     for number, item in enumerate(plan["lines"], 1):
+        scene = item.get("scene") or []
+        direction = book_direction(item["text"], item["accent"]) if item.get("accent") else []
         parts.append(f"<h2>Line {number}: {escape(item['segment'])} ({escape(str(item['chapter']))})</h2>"
-                     f"<p>{escape(item['words'])}</p><table><tr><th>Variant</th><th>Sent</th>"
+                     + "".join(f"<p class='before'>{escape(text)}</p>" for text in scene[:-1])
+                     + (f"<p class='paragraph'>{escape(scene[-1])}</p>" if scene else "")
+                     + f"<p><b>Line:</b> {escape(item['words'])}</p>"
+                     + f"<p class='direction'>The book's direction: <b>{escape(', '.join(direction) or 'none')}</b></p>"
+                     + "<table><tr><th>Variant</th><th>Sent</th>"
                      + "".join(f"<th>{escape(worker)}</th>" for worker in workers) + "</tr>")
         book = (f"<audio controls preload='none' src='{escape(relative(item['book_audio'], root))}'></audio>"
                 + marks("book", "book", number, 1) if item.get("book_audio") else "missing")
@@ -593,17 +643,54 @@ def store_key(plan):
 MARKS = (("clear", "clear"), ("faint", "faint"), ("other", "another accent"), ("no", "none"))
 
 
+# How a take's delivery suits its scene.
+DELIVERY_MARKS = (("fits", "fits"), ("flat", "too flat"), ("wrong", "wrong or overdone"))
+
+
 def marks(variant, worker, number, seed):
     key = html.escape(f"{variant}|{worker}|{number}|{seed}")
     return (f"<div class='marks' data-key='{key}'>"
             + "".join(f"<button data-value='{value}'>{label}</button>" for value, label in MARKS)
-            + "<span class='which'></span></div>")
+            + "<span class='which'></span></div>"
+            + f"<div class='dmarks' data-key='{key}'>"
+            + "".join(f"<button data-value='{value}'>{label}</button>" for value, label in DELIVERY_MARKS)
+            + "</div>")
 
 
 TALLY_SCRIPT = r"""
 const ORDER = __ORDER__, LABELS = __LABELS__, WORKERS = __WORKERS__, STORE = __STORE__;
 let marks = JSON.parse(localStorage.getItem(STORE) || "{}");
-function save() { localStorage.setItem(STORE, JSON.stringify(marks)); draw(); }
+const DSTORE = STORE + ":delivery";
+let dmarks = JSON.parse(localStorage.getItem(DSTORE) || "{}");
+function save() { localStorage.setItem(STORE, JSON.stringify(marks)); localStorage.setItem(DSTORE, JSON.stringify(dmarks)); draw(); }
+const DKINDS = ["fits", "flat", "wrong"];
+function drawDelivery() {
+  document.querySelectorAll(".dmarks").forEach(box => {
+    const mark = dmarks[box.dataset.key];
+    box.querySelectorAll("button").forEach(button => button.classList.toggle("on", button.dataset.value === mark));
+  });
+  const count = {};
+  for (const [key, mark] of Object.entries(dmarks)) {
+    const [variant, worker] = key.split("|");
+    const cell = count[variant + "|" + worker] ??= {fits: 0, flat: 0, wrong: 0, all: 0};
+    cell.all++; cell[mark]++;
+  }
+  const show = cell => cell && cell.all ? DKINDS.map(kind => cell[kind]).join(" · ") + " of " + cell.all : "";
+  const rows = ["<tr><th>Variant</th>" + WORKERS.map(w => "<th>" + w + "</th>").join("") + "<th>all</th></tr>"];
+  for (const variant of ORDER) {
+    const own = variant === "book" || variant === "heard";
+    const total = {fits: 0, flat: 0, wrong: 0, all: 0};
+    const tds = WORKERS.map(worker => {
+      const cell = count[variant + "|" + worker];
+      if (cell) for (const kind in total) total[kind] += cell[kind];
+      return "<td>" + show(cell) + "</td>";
+    });
+    const all = own ? count[variant + "|book"] : total;
+    rows.push("<tr><td>" + LABELS[variant] + "</td>" + (own ? "<td colspan=" + WORKERS.length + "></td>" : tds.join(""))
+              + "<td>" + show(all) + "</td></tr>");
+  }
+  document.getElementById("dtally").innerHTML = rows.join("");
+}
 const KINDS = ["clear", "faint", "other", "no"];
 function draw() {
   document.querySelectorAll(".marks").forEach(box => {
@@ -637,6 +724,7 @@ function draw() {
               + "<td>" + show(all) + "</td></tr>");
   }
   document.getElementById("tally").innerHTML = rows.join("");
+  drawDelivery();
   document.getElementById("unsorted").innerHTML = unsorted
     ? unsorted + " takes were marked only <i>accent</i> before. <button id='next'>Go to the next one</button>" : "";
 }
@@ -646,16 +734,17 @@ document.addEventListener("click", event => {
     if (box) { box.scrollIntoView({block: "center"}); box.previousElementSibling?.focus(); }
     return;
   }
-  const box = event.target.closest(".marks");
+  const box = event.target.closest(".marks, .dmarks");
   if (!box || event.target.tagName !== "BUTTON") return;
-  const value = event.target.dataset.value;
-  if (marks[box.dataset.key] === value) delete marks[box.dataset.key]; else marks[box.dataset.key] = value;
+  const value = event.target.dataset.value, store = box.classList.contains("dmarks") ? dmarks : marks;
+  if (store[box.dataset.key] === value) delete store[box.dataset.key]; else store[box.dataset.key] = value;
   save();
 });
-document.getElementById("clear").onclick = () => { if (confirm("Clear every mark?")) { marks = {}; save(); } };
+document.getElementById("clear").onclick = () => { if (confirm("Clear every mark?")) { marks = {}; dmarks = {}; save(); } };
 document.getElementById("copy").onclick = () => {
-  const lines = [...document.querySelectorAll("#tally tr")].map(tr => [...tr.children].map(td => td.textContent).join("\t"));
-  navigator.clipboard.writeText(lines.join("\n") + "\n\n" + JSON.stringify(marks));
+  const table = id => [...document.querySelectorAll(id + " tr")].map(tr => [...tr.children].map(td => td.textContent).join("\t")).join("\n");
+  navigator.clipboard.writeText("Accent\n" + table("#tally") + "\n\nDelivery\n" + table("#dtally") + "\n\n"
+                                + JSON.stringify({accent: marks, delivery: dmarks}));
 };
 const original = new Map();
 document.getElementById("blind").onchange = event => {
@@ -722,6 +811,8 @@ def run(args):
 
     takes = voice_takes(work_dir, voice_id)
     lines = choose_lines(takes, args.lines, describe, voice_id, args.segments)
+    for item in lines:
+        item["scene"] = scene_of(bundle["source"]["blocks"], item.get("block_id"))
     if not lines:
         raise ValueError(f"{name} has no accepted take with its accent tag and a delivery tag to experiment on")
     own = store.load(voice_id)
@@ -772,7 +863,9 @@ def run(args):
         plan = read_json(root / "plan.json")
         # Older plans did not keep the takes each line heard: the lines just chosen again have them.
         heard = {item["segment"]: item["heard"] for item in lines}
-        plan["lines"] = [{**item, "heard": item.get("heard") or heard.get(item["segment"], [])} for item in plan["lines"]]
+        scenes = {item["segment"]: item["scene"] for item in lines}
+        plan["lines"] = [{**item, "heard": item.get("heard") or heard.get(item["segment"], []),
+                          "scene": item.get("scene") or scenes.get(item["segment"], [])} for item in plan["lines"]]
         if clip_note and clip_note["audio"]:
             plan["sample_clip"] = clip_note
         write_json(root / "plan.json", plan)

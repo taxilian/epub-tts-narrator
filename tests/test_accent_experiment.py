@@ -104,6 +104,26 @@ class Requests(unittest.TestCase):
         self.assertEqual(got, {1: [first[0], trusted[0]], 2: [trusted[0]], 3: [trusted[0]]})
 
 
+    def test_history_accent_only_keeps_the_heard_audio_and_drops_every_delivery_tag(self):
+        first = ("<|speaker:0|> [Scandinavian accent][warm][casual] First. [laughs] Yes.", [[1], [2]])
+        older = ("<|speaker:0|> [brisk] Older, from before the accent cue.", [[3], [4]])
+        built = experiment.requests([dict(line(1), history=[first, older])], ["history-accent-only", "as-rendered"])
+        by_variant = {request["variant"]: request for request in built}
+        stripped = by_variant["history-accent-only"]
+        self.assertEqual(stripped["text"], "<|speaker:0|> [Scandinavian accent] Where do we go? [laughs] Nowhere.")
+        self.assertEqual(stripped["history"], [("<|speaker:0|> [Scandinavian accent] First. [laughs] Yes.", [[1], [2]]),
+                                               ("<|speaker:0|> Older, from before the accent cue.", [[3], [4]])])
+        self.assertEqual(stripped["sampling"], by_variant["as-rendered"]["sampling"])
+        self.assertEqual(by_variant["as-rendered"]["history"], [first, older])
+        self.assertEqual(experiment.book_direction(TEXT, ACCENT), ["quiet", "uncertain"])
+
+    def test_a_line_is_judged_against_its_paragraph_and_the_two_before_it_in_its_chapter(self):
+        blocks = [{"id": f"b{n}", "chapter_id": "ch1" if n < 2 else "ch2", "text": f"Paragraph {n}."} for n in range(6)]
+        self.assertEqual(experiment.scene_of(blocks, "b4"), ["Paragraph 2.", "Paragraph 3.", "Paragraph 4."])
+        self.assertEqual(experiment.scene_of(blocks, "b2"), ["Paragraph 2."])
+        self.assertEqual(experiment.scene_of(blocks, "missing"), [])
+
+
 class ReferenceClips(unittest.TestCase):
     def test_a_joined_reference_is_cut_at_its_runs_of_exact_silence(self):
         import wave
@@ -205,6 +225,17 @@ class Renders(unittest.TestCase):
         self.assertEqual(page.count("data-value='faint'"), page.count("class='marks'"))
         self.assertIn('mark === "yes" ? "marked accent before: which?"', page)
         self.assertIn('"accent-marks:voice-milla:"', page)
+        # Each take's delivery is marked too, kept apart from its accent mark, and tallied in its own table.
+        self.assertEqual(page.count("class='dmarks'"), page.count("class='marks'"))
+        self.assertEqual(page.count("data-value='flat'"), page.count("class='marks'"))
+        self.assertIn("id='dtally'", page)
+        self.assertIn('STORE + ":delivery"', page)
+        self.assertIn("The book's direction: <b>quiet, uncertain</b>", page)
+        scened = {**plan, "lines": [{**plan["lines"][0], "scene": ["Before <it>.", "The line's paragraph."]},
+                                    plan["lines"][1]]}
+        scened_page = experiment.write_index(self.root, scened, self.requests, ["local"], 2).read_text()
+        self.assertIn("<p class='before'>Before &lt;it&gt;.</p>", scened_page)
+        self.assertIn("<p class='paragraph'>The line&#x27;s paragraph.</p>", scened_page)
 
         # The book's takes a line heard as history can be heard and marked too; a take redone since says so.
         heard_audio = self.root / "heard-take.flac"
