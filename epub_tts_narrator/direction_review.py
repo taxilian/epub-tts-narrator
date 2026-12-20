@@ -146,7 +146,7 @@ def review_directions(document, requests, block_ids, *, workers=1, progress=lamb
     changed = []
     for qid, direction in corrections.items():
         segment = by_qid[qid]
-        if direction and direction != segment["delivery"]["direction"]:
+        if direction != segment["delivery"]["direction"]:  # "" takes away a direction the line does not need
             segment["delivery"] = {"direction": direction, "evidence": []}
             changed.append(segment["id"])
     return revised, changed

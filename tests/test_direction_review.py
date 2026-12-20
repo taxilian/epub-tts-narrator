@@ -69,6 +69,22 @@ class DirectionReviewTests(AttributionCLIHarness):
         self.assertEqual(again.calls, [])
         self.assertIn("already reviewed", output)
 
+    def test_an_ordinary_line_loses_a_direction_it_does_not_need(self):
+        self.make_book(risk=False, prepare=self.directed)
+        published, output = self.review(Reviewer({"Hello": ""}))
+        self.assertTrue(published, output)
+        self.assertEqual(self.directions(), {"“Hello.”": "", "They left.": "furious, shouting"})
+        self.assertIn("1 corrected", output)
+
+    def test_the_rule_asks_for_a_feeling_only_and_lets_the_review_clear_one(self):
+        from epub_tts_narrator.narrator_prompts import DIRECTIONS, MARKUP, _DELIVERY
+        from epub_tts_narrator.rerun_review_prompts import DIRECTION_CHECK
+        self.assertIn('or "" when the line needs none', _DELIVERY)
+        self.assertNotIn("Give one for every spoken line", _DELIVERY)
+        for prompt in (MARKUP, DIRECTIONS, DIRECTION_CHECK):
+            self.assertIn(_DELIVERY, prompt)
+        self.assertIn('directs an ordinary line that needs none (correct it to "")', DIRECTION_CHECK)
+
     def test_a_typed_direction_is_never_sent_or_changed(self):
         def typed(document):
             self.directed(document)

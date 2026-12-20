@@ -17,7 +17,8 @@ A direction a person typed (``delivery.basis == "user"``, set by
 ``attribution_edits.edit_direction``) is theirs: refreshes keep it.
 """
 
-VERSION = 1
+# 2: a direction only for a feeling the scene shows; ordinary lines get none (DRAMA3_SAMPLING.md, 2026-12-20).
+VERSION = 2
 
 
 def current(document):
