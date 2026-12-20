@@ -644,6 +644,18 @@ class SilenceStoppedHistoryTests(unittest.TestCase):
             self.engine.synthesize("Preview words.", self.voices["v1"], path, seed=1)
         self.assertFalse(path.exists())
 
+    def test_a_verified_take_outside_a_chapter_keeps_its_stop_for_verification(self):
+        # A crowd murmur's lines are verified like a chapter's, so a stopped take is cut and kept.
+        from epub_tts_narrator.renderer.continuity import verified_outside_chapter
+        self.model = self.engine._model = SilentModel(silent=1)
+        path = self.root / "murmur-line-take.wav"
+        with verified_outside_chapter():
+            metadata = self.engine.synthesize("Murmur words.", self.voices["v1"], path, seed=1)
+        self.assertEqual(metadata["finish_reason"], "silence")
+        self.assertTrue(path.exists())
+        self.assertLess(metadata["duration_seconds"], 1.6)
+        self.assertNotIn("generated_codes", metadata, "never chapter history")
+
 
 @unittest.skipUnless(FFMPEG and FFPROBE, "FFmpeg required")
 class OtherChapterExampleTests(unittest.TestCase):

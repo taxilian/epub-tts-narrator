@@ -294,7 +294,7 @@ class HistorySynthesis:
         return {**self._compose_and_generate(engine_text, voices, output_path, seed=seed), **metadata}
 
     def _compose_and_generate(self, text, voices, output_path, *, seed):
-        from .continuity import _CONTINUATION, compose, current, generated_codes, recovery_mode
+        from .continuity import _CONTINUATION, compose, current, generated_codes, recovery_mode, verified_outside
         from .history_echo import VERSION, apply_recovery
         references, history = compose(text, voices)
         scope = current()
@@ -305,9 +305,10 @@ class HistorySynthesis:
         options = {"layout": layout} if layout != "directing" else {}
         metadata, codes, codebook_size = self._generate_wire(text, references, history, output_path,
                                                              seed=seed, **options)
-        if metadata.get("finish_reason") == "silence" and scope is None:
+        if metadata.get("finish_reason") == "silence" and scope is None and not verified_outside():
             # Outside a chapter (casting, previews) nothing verifies a take
-            # that went silent before ending, so it stays a failure.
+            # that went silent before ending, so it stays a failure; a crowd
+            # murmur's lines are verified (``continuity.verified_outside_chapter``).
             Path(output_path).unlink(missing_ok=True)
             raise EngineError("Drama 3 did not finish the text: 'silence'")
         if requested is not None:

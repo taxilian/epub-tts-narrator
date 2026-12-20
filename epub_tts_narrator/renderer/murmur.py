@@ -180,7 +180,12 @@ def ensure_bed(span, voices, engine, verifier, config, work, *, notify=print):
     """The bed loop for ``span`` (``{"key", "audio_sha256"}``), made once and cached; None if refused.
 
     ``voices`` maps voice ID to the render's loaded voice assets. With no
-    engine (``assemble``), only an already cached bed is used.
+    engine (``assemble``), only an already cached bed is used. Its lines are
+    verified like a chapter's, so a take the silence watch stopped is kept for
+    verification (``continuity.verified_outside_chapter``). A line no take of
+    which passes leaves the passage without its murmur in this render (None,
+    nothing recorded as refused), and the next render tries it again: a
+    murmur is background, never a reason to stop a book.
     """
     sample_rate = config["render"]["sample_rate"]
     texts = ([[span["line_text"]] for _ in span["voices"]] if span.get("line_text")
@@ -199,7 +204,8 @@ def ensure_bed(span, voices, engine, verifier, config, work, *, notify=print):
             return {"key": key, "audio_sha256": record["audio_sha256"]}
     if engine is None:
         return None
-    from .workflow import verified_take
+    from .continuity import verified_outside_chapter
+    from .workflow import SpeechVerificationFailed, verified_take
     notify(f"Recording the murmur of {span['name']} ({len(span['voices'])} voices)")
     lanes, takes_record = [], []
     for number, (voice_id, lane) in enumerate(zip(span["voices"], texts)):
@@ -208,12 +214,24 @@ def ensure_bed(span, voices, engine, verifier, config, work, *, notify=print):
         for text in lane:
             request = {"kind": "murmur_take", "version": RECIPE_VERSION, "engine": engine.identity,
                        "voice_asset_hash": voice["asset_hash"], "text": text, "base_seed": config["render"]["seed"]}
-            directory = Path(work) / "murmur-takes" / digest(request)
 
             def generate(path, seed, v=voice, t=text):
-                return engine.synthesize(t, v, path, seed=seed, direction="talking quietly to a neighbour")
-            wav, accepted = verified_take(text, generate, directory, request, verifier, config,
+                with verified_outside_chapter():
+                    return engine.synthesize(t, v, path, seed=seed, direction="talking quietly to a neighbour")
+            taken = None
+            for _ in range(FRESH_ROUNDS):
+                round_request, directory = _take_round(request, work)
+                try:
+                    taken = verified_take(text, generate, directory, round_request, verifier, config,
                                           notify=notify, purpose="reference")
+                    break
+                except SpeechVerificationFailed:
+                    _set_aside(directory, request, work)
+            if taken is None:
+                notify(f"No take of a line of the murmur of {span['name']} passed; the passage renders without "
+                       "its murmur this time, and the next render tries it again")
+                return None
+            wav, accepted = taken
             lane_takes.append(_samples(wav))
             takes_record.append({"voice_id": voice_id, "text_sha256": digest(text),
                                  "audio_sha256": accepted["audio_sha256"]})
@@ -242,6 +260,33 @@ def ensure_bed(span, voices, engine, verifier, config, work, *, notify=print):
                              "status": "refused", "heard_run": run, "takes": takes_record})
     notify(f"The murmur of {span['name']} stays intelligible; the passage renders without it")
     return None
+
+
+FRESH_ROUNDS = 2  # a murmur line's takes: its saved ones, then once more with new seeds in the same render
+SET_ASIDE = "-set-aside-"
+
+
+def _take_round(request, work):
+    """``(request, directory)`` of a murmur line's current round of takes.
+
+    The first round is the line's own request; each round set aside
+    (``_set_aside``) moves the next to a request naming its round, so its
+    takes have new seeds instead of replaying the same failures.
+    """
+    base = digest(request)
+    folder = Path(work) / "murmur-takes"
+    rounds = len(list(folder.glob(base + SET_ASIDE + "*"))) if folder.is_dir() else 0
+    current = dict(request, round=rounds + 1) if rounds else request
+    return current, folder / digest(current)
+
+
+def _set_aside(directory, request, work):
+    """Keep a round no take of which passed beside the line's others, under a name the next round counts."""
+    folder = Path(work) / "murmur-takes"
+    base = digest(request)
+    if directory.exists():
+        number = len(list(folder.glob(base + SET_ASIDE + "*"))) + 1
+        directory.rename(folder / f"{base}{SET_ASIDE}{number}")
 
 
 def _write(path, samples, sample_rate):

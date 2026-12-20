@@ -159,6 +159,55 @@ class MurmurWorkflowTests(unittest.TestCase):
         self.assertEqual(len(mixed), 1, "the chapter was composed with its bed")
         self.assertEqual(mixed[0]["identity"]["murmurs"][0]["bed"]["key"], beds[0].name)
 
+    def test_a_murmur_line_no_take_of_which_passes_never_stops_the_book(self):
+        from epub_tts_narrator.renderer.bundle import make_plan
+        from epub_tts_narrator.renderer.common import read_json
+        from epub_tts_narrator.renderer.workflow import render
+        from test_renderer_ensembles import EnsembleWorkflowTests, ensemble_bundle
+        from test_renderer_simultaneous import LaneEngine, LaneVerifier
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        bundle = ensemble_bundle(root, {"members": ["voice_chorus_1", "voice_chorus_2"], "mode": "unison",
+                                        "basis": "user"})
+        tag = next(row for chapter in bundle["chapters"] for row in chapter["rows"]
+                   if row["text"] == " the chorus said in unison.")
+        tag["murmur"] = {"group": "chorus", "until": tag["id"], "shape": "steady", "basis": "user"}
+        config = EnsembleWorkflowTests.config(type("Fixture", (), {"root": root})())
+
+        class FailingMurmur(LaneEngine):
+            fail = True
+
+            def synthesize(self, text, voice, path, *, seed, direction=""):
+                if self.fail and text in murmur.SENTENCES:
+                    from epub_tts_narrator.renderer.engines import EngineError
+                    raise EngineError("Drama 3 did not finish the text: 'silence'")
+                return super().synthesize(text, voice, path, seed=seed, direction=direction)
+
+        class QuietVerifier(LaneVerifier):
+            def transcribe(self, path):
+                if "murmur-bed" in str(path):
+                    return {"text": "mm hm", "segments": []}
+                return super().transcribe(path)
+        engine = FailingMurmur()
+        notes = []
+        render(bundle, config, engine, QuietVerifier(engine), notify=notes.append)
+        composed = [read_json(path) for path in (root / "work" / "chapters").glob("*/chapter.json")]
+        self.assertEqual(len(composed), len(make_plan(bundle, config)["chapters"]), "every chapter rendered")
+        self.assertFalse(any(record["identity"].get("murmurs") for record in composed))
+        self.assertTrue(any("renders without its murmur this time" in note for note in notes))
+        set_aside = [path.name for path in (root / "work" / "murmur-takes").iterdir() if "-set-aside-" in path.name]
+        self.assertTrue(set_aside and all(name.endswith(("-set-aside-1", "-set-aside-2")) for name in set_aside),
+                        "both rounds kept, renamed, never deleted")
+        self.assertFalse((root / "work" / "murmurs").exists() and any(
+            read_json(bed / "bed.json").get("status") == "refused" for bed in (root / "work" / "murmurs").iterdir()),
+            "a failed murmur is not refused for good")
+        # The next render tries it again, and this time it is mixed in.
+        engine.fail = False
+        render(bundle, config, engine, QuietVerifier(engine), notify=lambda _: None)
+        composed = [read_json(path) for path in (root / "work" / "chapters").glob("*/chapter.json")]
+        self.assertTrue(any(record["identity"].get("murmurs") for record in composed))
+
 
 if __name__ == "__main__":
     unittest.main()

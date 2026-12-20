@@ -46,6 +46,7 @@ from .stored_audio import audio_hash
 _CURRENT = ContextVar("accepted_chapter_continuity", default=None)
 # A history-echo retry's ladder rung (see history_echo); None is ordinary history.
 _RECOVERY = ContextVar("history_echo_recovery", default=None)
+_VERIFIED = ContextVar("verified_outside_chapter", default=False)
 # A take completion's kept start (take_completion): heard as the latest turn.
 _CONTINUATION = ContextVar("take_completion_turn", default=None)
 POLICY = "fish-first-latest-same-voice"
@@ -61,6 +62,25 @@ _NOT_HISTORY = {"recovery", "clip_repair", "speech_resolution", "fragment_recove
 
 def current():
     return _CURRENT.get()
+
+
+@contextmanager
+def verified_outside_chapter():
+    """Generate takes outside a chapter that are verified like a chapter's (a crowd murmur's lines).
+
+    A take the silence watch stopped is then kept, cut after its last speech,
+    for verification to decide, as in a chapter; elsewhere (casting, previews)
+    nothing verifies it, so it stays a failure.
+    """
+    token = _VERIFIED.set(True)
+    try:
+        yield
+    finally:
+        _VERIFIED.reset(token)
+
+
+def verified_outside():
+    return _VERIFIED.get()
 
 
 def recovery_mode():
