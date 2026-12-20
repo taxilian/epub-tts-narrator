@@ -869,9 +869,14 @@ class RunApp(VimKeysMixin, CapturePrintMixin, App):
         if state == "retrying":
             notes.append("This chapter is being rendered again now; its row in Chapters (2) shows its progress.")
         elif state == "failed" and running and not item.get("wanted"):
-            actions.append(("retry", "Retry now, ahead of everything waiting: the failed passage gets new takes "
-                            "(its used-up best-effort choice and repair are set aside, never deleted); every "
-                            "verified take, and any take you chose, is kept"))
+            if (item.get("record") or {}).get("unexpected"):
+                # New takes cannot help a fault in the renderer's own code; say so rather than promise them.
+                actions.append(("retry", "Retry anyway: a fault in the renderer stops it the same way until the "
+                                "renderer is fixed and the render started again"))
+            else:
+                actions.append(("retry", "Retry now, ahead of everything waiting: the failed passage gets new takes "
+                                "(its used-up best-effort choice and repair are set aside, never deleted); every "
+                                "verified take, and any take you chose, is kept"))
         if takes:
             actions.append("takes")
         history = self._history_review(review)

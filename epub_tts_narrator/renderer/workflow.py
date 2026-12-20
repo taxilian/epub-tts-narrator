@@ -99,6 +99,23 @@ class ChaptersRenderFailed(RenderBlocked):
                          f"completed chapters were retained.\n{details}")
 
 
+def unexpected_chapter_error(error, chapter_label):
+    """A chapter's unexpected error as a chapter failure: its type, message and where it happened.
+
+    Only the error's own text, type and code location (file, line, function)
+    are kept, as ``diagnostics.format_fatal`` keeps them; its speech request,
+    when it has one, still links the failure to its passage.
+    """
+    import traceback
+    frames = traceback.extract_tb(error.__traceback__) if error.__traceback__ is not None else []
+    where = f" (at {frames[-1].name}, {Path(frames[-1].filename).name}:{frames[-1].lineno})" if frames else ""
+    failure = RenderBlocked(f"{chapter_label[:1].upper()}{chapter_label[1:]} stopped on an unexpected error: "
+                            f"{type(error).__name__}: {error}{where}")
+    failure.request = getattr(error, "request", None)
+    failure.unexpected = True  # a fault in the renderer: retrying runs the same code
+    return failure
+
+
 def _failure_linkage(error):
     """Stable passage linkage for a chapter failure whose speech request survived.
 
@@ -3551,8 +3568,16 @@ def render(bundle, config, engine, verifier, *, notify=print, chapters_only=Fals
                              voice_store_override=voice_store_override, on_synthesis_ready=on_synthesis_ready,
                              chapter_coordinators=chapter_coordinators, queue_position=queue_position)
         except BaseException as error:
-            # A person stopping the run is not a failure of this book.
-            report_book_state(notify, book, "stopped" if isinstance(error, KeyboardInterrupt) else "failed")
+            # A person stopping the run, or cancelling or refreshing this book, is
+            # not a failure of it. A failure carries its own error (type, message,
+            # where), never the book's last log line.
+            from .interrupts import stop_requested
+            if isinstance(error, KeyboardInterrupt) or stop_requested():
+                report_book_state(notify, book, "stopped")
+            else:
+                from .diagnostics import format_fatal
+                report_book_state(notify, book, "failed",
+                                  error=format_fatal(error, configured_secrets(config)))
             raise
         report_book_state(notify, book, "done")
         return result
@@ -3687,6 +3712,25 @@ def _render(bundle, config, engine, verifier, *, notify, chapters_only, voice_st
                    f"run elapsed {format_duration(monotonic() - run_started)} "
                    f"({ready} / {spoken_total} selected chapters ready). ===")
 
+        reported_assembly = set()  # manifest indexes whose assembly failure was already shown
+
+        def assembly_failure(error, label):
+            if isinstance(error, (RenderBlocked, OSError, ChapterAudioFailed)) and not isinstance(error, VerificationUnavailable):
+                return error if isinstance(error, RenderBlocked) else RenderBlocked(f"Assembling {label} failed: {error}")
+            return unexpected_chapter_error(error, label)
+
+        def assembled(done, index, label):
+            """A chapter shows done as soon as its own assembly is saved, or failed as soon as it fails."""
+            if done.cancelled():
+                return
+            error = done.exception()
+            if error is None:
+                report_chapter_state(notify, book_key, plan["chapters"][index]["number"], "done")
+            elif isinstance(error, Exception) and not isinstance(error, VerificationUnavailable):
+                with plan_lock:
+                    reported_assembly.add(index)
+                chapter_failed(index, plan["chapters"][index], label, assembly_failure(error, label))
+
         def finish_completed(final=False):
             # Publication, notification, and checkpoint bookkeeping stay in
             # manifest order even when chapters complete out of order.
@@ -3697,19 +3741,17 @@ def _render(bundle, config, engine, verifier, *, notify, chapters_only, voice_st
                 del pending_assembly[index]
                 try:
                     composed = future.result()
-                except RenderBlocked as exc:
-                    # Assembling one chapter failed (a corrupt saved take, say):
-                    # that chapter fails like a failed render, not the book.
-                    if isinstance(exc, VerificationUnavailable):
-                        raise
-                    chapter_failed(index, plan["chapters"][index], chapter_label, exc)
-                    continue
-                except (OSError, ChapterAudioFailed) as exc:
-                    # A saved take that cannot be read, or FFmpeg failing on this
-                    # chapter's audio (its loudness, say), is this chapter's problem.
-                    # Programming and integrity errors still stop the run.
-                    chapter_failed(index, plan["chapters"][index], chapter_label,
-                                   RenderBlocked(f"Assembling {chapter_label} failed: {exc}"))
+                except VerificationUnavailable:
+                    raise
+                except Exception as exc:
+                    # Assembling one chapter failed (a corrupt saved take, FFmpeg on its
+                    # audio, or an unexpected error): that chapter fails like a failed
+                    # render, not the book. It was shown when it happened (assembled).
+                    with plan_lock:
+                        shown = index in reported_assembly
+                    if not shown:
+                        chapter_failed(index, plan["chapters"][index], chapter_label,
+                                       assembly_failure(exc, chapter_label))
                     continue
                 completed(index, composed, chapter_acceptance, chapter_label, chapter_started)
 
@@ -3731,8 +3773,13 @@ def _render(bundle, config, engine, verifier, *, notify, chapters_only, voice_st
             stop_if_requested()
             reason = safe_error_text(exc, secrets=configured_secrets(config))
             linkage = _failure_linkage(exc)
+            try:
+                passage = _failure_passage(bundle, chapter, linkage)
+            except Exception:  # where the passage sits is a convenience; the failure is still reported
+                passage = {}
             failure = {"number": chapter["number"], "error_type": type(exc).__name__,
-                       "error": reason, **linkage, **_failure_passage(bundle, chapter, linkage)}
+                       "error": reason, **linkage, **passage,
+                       **({"unexpected": True} if getattr(exc, "unexpected", False) else {})}
             with plan_lock:
                 chapter_failures[chapter["number"]] = failure
             notify(f"=== Failed {chapter_label}: {reason}; continuing remaining chapters. ===")
@@ -3741,13 +3788,36 @@ def _render(bundle, config, engine, verifier, *, notify, chapters_only, voice_st
             if retries is not None and failure.get("request_hash"):
                 # The shell can play this passage's takes and accept one a person judges good.
                 from .take_review import TakeReview
-                repair = TakeReview(work, config, verifier, failure["request_hash"],
-                                    book=bundle.get("directory"))
+                try:
+                    repair = TakeReview(work, config, verifier, failure["request_hash"],
+                                        book=bundle.get("directory"))
+                except Exception as error:  # the failure is shown and retryable without its takes
+                    notify(f"  Its takes cannot be listed: {safe_error_text(error, secrets=configured_secrets(config))}")
+            try:
+                text = _failure_text(chapter, linkage)
+            except Exception:
+                text = None
             report_chapter_failure(notify, failure, retry=(
                 None if retries is None else lambda index=chapter_index: retries.request(index)),
-                repair=repair, passage=_failure_text(chapter, linkage))
+                repair=repair, passage=text)
 
         def process(chapter_index, budget=None):
+            """One chapter. Any error of its own is shown at once as this chapter's failure and the other
+            chapters carry on; only a stop (a person's, or a book's cancel) or a verification outage ends
+            the run, and an outage is said at once too."""
+            try:
+                return process_chapter(chapter_index, budget)
+            except VerificationUnavailable as exc:
+                notify(f"=== Stopping: {safe_error_text(exc, secrets=configured_secrets(config))}; "
+                       "no further chapters start. ===")
+                raise
+            except Exception as exc:
+                chapter = plan["chapters"][chapter_index]
+                label = _chapter_label(bundle, chapter)
+                chapter_failed(chapter_index, chapter, label,
+                               exc if isinstance(exc, RenderBlocked) else unexpected_chapter_error(exc, label))
+
+        def process_chapter(chapter_index, budget=None):
             chapter = plan["chapters"][chapter_index]
             stop_if_requested()
             chapter_started = monotonic()
@@ -3841,9 +3911,8 @@ def _render(bundle, config, engine, verifier, *, notify, chapters_only, voice_st
                 future = assembly_executor.submit(compose, chapter, clips, context, chapter_acceptance)
                 # Publication bookkeeping stays in manifest order (finish_completed),
                 # but a chapter is shown done as soon as its own assembly is saved.
-                future.add_done_callback(lambda done, number=chapter["number"]: (
-                    not done.cancelled() and done.exception() is None
-                    and report_chapter_state(notify, book_key, number, "done")))
+                future.add_done_callback(lambda done, index=chapter_index, label=chapter_label: assembled(
+                    done, index, label))
                 pending_assembly[chapter_index] = (future, chapter_acceptance, chapter_label, chapter_started)
             else:
                 completed(chapter_index, composed, chapter_acceptance, chapter_label, chapter_started, reused=True)

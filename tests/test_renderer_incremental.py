@@ -96,7 +96,9 @@ class IncrementalRendererTests(unittest.TestCase):
         self.assertIn("loudness/peak targets", raised.exception.failed_chapters[0]["error"])
         self.assertTrue(self.checkpoint(2).exists(), "the other chapter still assembled")
 
-    def test_an_integrity_error_while_assembling_still_stops_the_render(self):
+    def test_an_integrity_error_while_assembling_fails_only_its_chapter_and_names_itself(self):
+        # Any error assembling one chapter is that chapter's: the others still finish, and the
+        # error is reported with its type and where it happened, not swallowed or held back.
         import epub_tts_narrator.renderer.workflow as workflow
         from epub_tts_narrator.renderer.workflow import ChaptersRenderFailed
         real_prepare = workflow.prepare_chapter
@@ -106,9 +108,12 @@ class IncrementalRendererTests(unittest.TestCase):
                 raise ValueError("Verified clip changed during chapter preparation")
             return real_prepare(chapter, *args, **kwargs)
         with patch.object(workflow, "prepare_chapter", side_effect=prepare), \
-                self.assertRaisesRegex(ValueError, "Verified clip changed") as raised:
+                self.assertRaises(ChaptersRenderFailed) as raised:
             self.run_render()
-        self.assertNotIsInstance(raised.exception, ChaptersRenderFailed)
+        self.assertEqual([chapter["number"] for chapter in raised.exception.failed_chapters], [1])
+        self.assertIn("ValueError: Verified clip changed during chapter preparation (at ", str(raised.exception))
+        self.assertTrue(any("Completed chapter 2" in message or "Chapter 2" in message and "Completed" in message
+                            for message in self.messages), self.messages)
 
     def save_revision(self):
         # Export through the normal contract/checksum path, then install the

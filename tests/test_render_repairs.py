@@ -508,6 +508,10 @@ class GlanceTests(unittest.TestCase):
         self.assertIn("unavailable", repair_hint(item("x", "VerificationUnavailable")))
         self.assertIn("another layout", repair_hint(item("history echo in take 2")))
         self.assertIn("Retry the chapter", repair_hint(item("odd")))
+        # A fault in the renderer's own code: new takes cannot help, even when its words mention a voice.
+        fault = {"kind": "chapter", "error": "Chapter 3 stopped on an unexpected error: ValueError: voice missing",
+                 "record": {"error_type": "RenderBlocked", "unexpected": True}}
+        self.assertIn("fault in the renderer", repair_hint(fault))
 
 
 class LongPassageTakesTests(unittest.IsolatedAsyncioTestCase):

@@ -2177,7 +2177,8 @@ def build_segments(source, cast, spans, labels, extras, ledger, notes=(), stats=
                 delivery = {"direction": "", "evidence": []}
                 if piece.get("delivery"):
                     # A direction is plain words; brackets are engine control syntax.
-                    piece["delivery"] = " ".join(re.sub(r"[\[\]<>{}]", " ", piece["delivery"]).split())
+                    from .spoken_text import visible_words
+                    piece["delivery"] = " ".join(re.sub(r"[\[\]<>{}]", " ", visible_words(piece["delivery"])).split())
                 if piece.get("delivery"):
                     # A direction needs no citation when the line and its paragraph make the
                     # feeling clear. A quote the model gives (a feeling from earlier in the scene)

@@ -71,13 +71,14 @@ class EquivalencePackCoverageTests(unittest.TestCase):
             with self.subTest(expected=expected, actual=actual):
                 self.assert_rejected(expected, actual)
 
-    def test_colloquial_expansions_reach_sound_review_in_both_directions(self):
+    def test_a_spoken_reduction_and_its_full_words_are_equal_in_both_directions(self):
+        # Read either way the line is right: "dunno" is often said and transcribed "don't know".
         pairs = (
+            ("I dunno how.", "I don't know how."),
             ("kinda", "kind of"),
             ("gonna", "going to"),
             ("wanna", "want to"),
             ("d'you", "do you"),
-            ("'cause", "because"),
             ("lemme", "let me"),
             ("gimme", "give me"),
             ("gotcha", "got you"),
@@ -85,7 +86,13 @@ class EquivalencePackCoverageTests(unittest.TestCase):
         for colloquial, expansion in pairs:
             for expected, actual in ((colloquial, expansion), (expansion, colloquial)):
                 with self.subTest(expected=expected, actual=actual):
-                    self.assert_review(expected, actual, "colloquial_expansion")
+                    self.assertIsNotNone(phonetic_equivalence(expected, actual))
+                    self.assertTrue(speech_coverage(expected, actual)["passed"])
+
+    def test_cause_with_its_apostrophe_reaches_sound_review_in_both_directions(self):
+        for expected, actual in (("'cause", "because"), ("because", "'cause")):
+            with self.subTest(expected=expected, actual=actual):
+                self.assert_review(expected, actual, "colloquial_expansion")
 
     def test_colloquial_expansions_reject_partial_different_missing_and_extra_words(self):
         for expected, actual in (
@@ -95,6 +102,8 @@ class EquivalencePackCoverageTests(unittest.TestCase):
             ("kinda left", "kind of"),
             ("kinda", "kind of left"),
             ("gotcha", "got you got you"),
+            ("dunno", "don't"),
+            ("dunno", "do not know"),
         ):
             with self.subTest(expected=expected, actual=actual):
                 self.assert_rejected(expected, actual)
@@ -152,7 +161,7 @@ class EquivalencePackAudioTests(unittest.TestCase):
     check = fixtures.ReferenceConsensusTests.check
 
     def test_new_nominations_require_an_affirmative_judgment(self):
-        for expected, heard in (("Mister Wolf", "Mr. Wolf"), ("I", "l"), ("kinda", "kind of")):
+        for expected, heard in (("Mister Wolf", "Mr. Wolf"), ("I", "l"), ("'cause", "because")):
             with self.subTest(expected=expected, heard=heard, judge="absent"):
                 report = self.check(fixtures.PrimaryVerifier(heard), expected=expected, purpose="speech")
                 self.assertFalse(report["passed"], report)

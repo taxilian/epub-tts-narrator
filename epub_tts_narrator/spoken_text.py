@@ -17,6 +17,22 @@ MAX_DELIVERY_CHARACTERS = 1200
 EDIT_FIELDS = frozenset({"start", "end", "original", "replacement", "direction", "reason"})
 
 
+def visible_words(text):
+    """Direction words without invisible formatting characters.
+
+    A soft hyphen, zero-width space or joiner, or byte-order mark copied from
+    the book (``purpose\u00adful``) is not part of what is said: it is dropped.
+    Line and paragraph separators and other control characters become spaces.
+    Brackets and other control syntax are left for the caller to judge.
+    """
+    if not isinstance(text, str) or not any(
+            unicodedata.category(char) in {"Cf", "Cc", "Zl", "Zp"} for char in text):
+        return text  # nothing invisible: unchanged, spacing included
+    kept = ("" if unicodedata.category(char) == "Cf" else " " if unicodedata.category(char) in {"Cc", "Zl", "Zp"}
+            else char for char in text)
+    return " ".join("".join(kept).split())
+
+
 def _plain(value, label, *, maximum=None):
     if (not isinstance(value, str) or not value.strip()
             or any(char in value for char in "[]<>")
@@ -83,7 +99,7 @@ def effective_delivery(row):
         candidates.extend(edit["direction"] for edit in row["speech_normalization"]["edits"])
     directions, seen = [], set()
     for direction in candidates:
-        value = direction.strip()
+        value = visible_words(direction).strip()
         if not value:
             continue
         # Analyzer prose can quote literal bracketed words or note numbers.

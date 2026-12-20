@@ -97,9 +97,24 @@ class NormalizedSpeechRendererTests(unittest.TestCase):
                 self.assertEqual(effective_delivery(passage), expected)
                 self.assertEqual(passage, original)
 
+    def test_invisible_characters_copied_from_the_book_are_dropped_from_a_direction(self):
+        # A soft hyphen the model copied from the book's "purpose\u00adful" stopped a whole render.
+        for direction, expected in [("calm, purpose\u00adful", "calm, purposeful"),
+                                    ("quiet\u200b, wry", "quiet, wry"),
+                                    ("low\u2028and slow", "low and slow"),
+                                    ("softly\nthen loudly", "softly then loudly"),
+                                    ("softly\u200b", "softly"),
+                                    ("\u00ad", "")]:
+            with self.subTest(direction=direction):
+                passage = row("Hello.")
+                passage["delivery"]["direction"] = direction
+                original = deepcopy(passage)
+                self.assertEqual(effective_delivery(passage), expected)
+                self.assertEqual(passage, original)
+
     def test_delivery_still_rejects_model_tags_and_unmatched_brackets(self):
         for direction in ("sigh] say something [", "[whisper", "<|speaker:1|>",
-                          "[<|speaker:1|>]", "softly\nthen loudly", "softly\u200b"):
+                          "[<|speaker:1|>]", "softly\u200b<laugh>"):
             with self.subTest(direction=direction):
                 passage = row("Hello.")
                 passage["delivery"]["direction"] = direction

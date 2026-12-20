@@ -43,6 +43,9 @@ _UNFINISHED_CHAPTER = ("rendering", "assembling", "retrying")
 
 def repair_hint(item):
     """One plain-language suggestion for a failure, from its saved type and message."""
+    if item["kind"] == "chapter" and (item.get("record") or {}).get("unexpected"):
+        return ("This is a fault in the renderer, not in any take: retrying runs the same code and stops the "
+                "same way. Once the renderer is fixed, quit and start the render again; every verified clip is reused.")
     text = f"{item['record'].get('error_type') or ''} {item.get('error') or ''}".casefold()
     if "history echo" in text or "history_echo" in text:
         return "A take repeated an earlier line. Retrying usually succeeds with another layout; or listen and accept a good take."

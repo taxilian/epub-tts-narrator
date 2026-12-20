@@ -20,7 +20,7 @@ from .phonetic_match import (
 )
 
 
-SPEECH_COVERAGE_VERSION = 16
+SPEECH_COVERAGE_VERSION = 17
 _MAX_ALIGNMENT_STATES = 20_000
 # Non-lexical vocal sounds a performance may add or leave out ("Oh,", "Ha!").
 # They carry no words, so omitting, adding or changing one is a performance

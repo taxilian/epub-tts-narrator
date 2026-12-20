@@ -18,7 +18,7 @@ import unicodedata
 from .letter_names import make_letter_name_matcher
 
 
-PHONETIC_MATCH_VERSION = 5
+PHONETIC_MATCH_VERSION = 6
 _MAX_ALIGNMENT_STATES = 20_000
 _ALPHABETIC_WORD = re.compile(r"[a-z]+(?:'[a-z]+)*\Z")
 _PROTECTED_NUMERIC = frozenset("""
@@ -57,22 +57,22 @@ either every few many more most much other same some several enough another
 # out the words. These are exact, bounded expansions, not permission to drop
 # function words or invent implied auxiliaries (e.g. "what are you"). Keep
 # them inside the alignment so surrounding names and coverage are checked too.
-# Only the original forms have established direct phonetic confirmation. New
-# near-miss expansions are review nominations in speech_coverage, never local
-# acceptance. Tokenization retains d'you but exposes leading-apostrophe 'cause
-# as "cause"; speech_coverage checks that spelling against the source span.
+# Tokenization retains d'you but exposes leading-apostrophe 'cause as
+# "cause"; speech_coverage checks that spelling against the source span.
+# A spoken reduction and its full words are the same words read either way
+# ("dunno" said, "don't know" transcribed, or the reverse), so they are equal
+# outright. "'cause" stays a review nomination: only its leading apostrophe,
+# checked against the source in speech_coverage, tells it from "cause".
 _DIRECT_COLLOQUIAL_EXPANSIONS = {
     "ya": ("you",),
     "what'cha": ("what", "you"),
     "whatcha": ("what", "you"),
     "whatchu": ("what", "you"),
-}
-_REVIEW_COLLOQUIAL_EXPANSIONS = {
+    "dunno": ("don't", "know"),
     "kinda": ("kind", "of"),
     "gonna": ("going", "to"),
     "wanna": ("want", "to"),
     "d'you": ("do", "you"),
-    "cause": ("because",),
     "lemme": ("let", "me"),
     "gimme": ("give", "me"),
     "gotcha": ("got", "you"),
@@ -83,6 +83,9 @@ _REVIEW_COLLOQUIAL_EXPANSIONS = {
     "lotta": ("lot", "of"),
     "sorta": ("sort", "of"),
     "helluva": ("hell", "of", "a"),
+}
+_REVIEW_COLLOQUIAL_EXPANSIONS = {
+    "cause": ("because",),
 }
 _COLLOQUIAL_EXPANSIONS = {
     **_DIRECT_COLLOQUIAL_EXPANSIONS,

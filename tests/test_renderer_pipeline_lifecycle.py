@@ -526,7 +526,7 @@ class PipelineLifecycleTests(unittest.TestCase):
 
         def on_event(event):
             if event.kind == "failure":
-                failures.append(event.data["record"]["error_type"])
+                failures.append((event.data["record"]["error_type"], event.data["record"]["error"]))
                 accepted.append(event.data["retry"]())
 
         bus = EventBus()
@@ -534,8 +534,54 @@ class PipelineLifecycleTests(unittest.TestCase):
         with patch.object(self.engine, "synthesize", side_effect=generate), shell_board(bus) as board:
             result = render(self.bundle, self.config, pool, self.verifier, notify=board.log)
         self.assertEqual(result["status"], "complete")
-        self.assertEqual(failures, ["SpeechVerificationFailed", "TypeError"])
+        # The retry's unexpected fault is its chapter's failure, naming the error it hit.
+        self.assertEqual([kind for kind, _ in failures], ["SpeechVerificationFailed", "RenderBlocked"])
+        self.assertIn("TypeError: fixture: an unexpected fault during the retry", failures[1][1])
         self.assertEqual(accepted, [True, True])  # the failed retry left retries open
+
+    def test_an_unexpected_error_in_a_chapter_is_shown_at_once_and_later_chapters_still_start(self):
+        # Two chapters at a time: chapter 2 raises something no chapter rule expects while
+        # chapters 3 and 4 wait. They must still start, and the error is shown when it happens
+        # with its type and where it came from, not held until the run ends.
+        from epub_tts_narrator.renderer.progress import shell_board
+        from epub_tts_narrator.run_events import EventBus
+        self._four_chapter_bundle("unexpected-error-bundle")
+        pool = self.pool_for("pipeline")
+        self.publish_voices(pool)
+        original = self.engine.synthesize
+
+        def generate(*args, **kwargs):
+            if args[0] == "The second boat crossed the harbor.":
+                raise TypeError("fixture: an unexpected fault")
+            return original(*args, **kwargs)
+
+        events = []
+
+        def on_event(event):
+            events.append(event)
+            if event.kind == "hold" and event.data["release"] is not None:
+                event.data["release"]()  # the person is done retrying: the run reports its failures
+
+        bus = EventBus()
+        bus.subscribe(on_event)
+        with patch.object(self.engine, "synthesize", side_effect=generate), shell_board(bus) as board:
+            with self.assertRaises(ChaptersRenderFailed) as raised:
+                render(self.bundle, self.config, pool, self.verifier, notify=board.log)
+        self.assertEqual([chapter["number"] for chapter in raised.exception.failed_chapters], [2])
+        checkpoints = {read_json(path)["chapter_number"]
+                       for path in (self.root / "work" / "completed-chapters").glob("*.json")}
+        self.assertEqual(checkpoints, {1, 3, 4})
+        [failure] = [event.data["record"] for event in events if event.kind == "failure"]
+        self.assertIn("TypeError: fixture: an unexpected fault (at ", failure["error"])
+        self.assertTrue(failure["unexpected"], "the shell says a retry cannot help a fault in the renderer")
+        shown = next(index for index, event in enumerate(events) if event.kind == "failure")
+        later = [index for index, event in enumerate(events)
+                 if event.kind == "chapter" and event.scope.get("chapter") == 4
+                 and (event.data or {}).get("state") == "done"]
+        self.assertTrue(later and shown < later[0], "chapter 2's error is shown before chapter 4 finishes")
+        # The book's own failure names its error, never another log line.
+        [book] = [event.data for event in events if event.kind == "book" and event.data["state"] == "failed"]
+        self.assertIn("ChaptersRenderFailed", book["error"])
 
     def test_node_activity_shows_which_block_holds_each_speech_and_verify_slot(self):
         from epub_tts_narrator.renderer.node_activity import ACTIVITY
