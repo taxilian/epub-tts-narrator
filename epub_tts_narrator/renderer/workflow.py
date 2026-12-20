@@ -451,7 +451,8 @@ def _rechecks_under_new_policy(previous, validation_key, text, *, stall_limit=No
     limit, when it is available and the pause is within its limit. Checking unchanged audio again costs one recognition,
     while a new take costs a synthesis. So may a take the phoneme check
     (``name_phonemes``) rejected under an earlier version of its rules, which
-    may hear the name as said right today. History echoes and other acoustic
+    may hear the name as said right today, or the spelling-shape check
+    (``name_shape``) under an earlier version. History echoes and other acoustic
     failures are never rechecked, and no recheck repeats.
     """
     from .history_echo import attempt_evidence
@@ -461,6 +462,13 @@ def _rechecks_under_new_policy(previous, validation_key, text, *, stall_limit=No
     if _phoneme_misread(report):
         from . import name_phonemes
         return (name_phonemes.available() and report["name_phonemes"].get("version") != name_phonemes.VERSION
+                and isinstance(previous.get("audio_file"), str)
+                and isinstance(previous.get("audio_sha256"), str)
+                and attempt_evidence(report, previous.get("engine_metadata"), text) is None)
+    if isinstance(report.get("name_shape"), dict):
+        # Rejected by an earlier version of the spelling-shape rules (name_shape), which may not reject it today.
+        from .name_shape import NAME_SHAPE_VERSION
+        return (report["name_shape"].get("version") != NAME_SHAPE_VERSION
                 and isinstance(previous.get("audio_file"), str)
                 and isinstance(previous.get("audio_sha256"), str)
                 and attempt_evidence(report, previous.get("engine_metadata"), text) is None)

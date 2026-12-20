@@ -36,7 +36,7 @@ DEFINE_ACTIONS = [
     ("e", "⌨  Edit the phonemes…"),
     ("r", "Aa Say it as another spelling…"),
     ("s", "☰  Choose the parts of speech…"),
-    ("q", "✗  Quit (your draft is kept)"),
+    ("q", "✗  Quit (a reading you did not accept is discarded)"),
 ]
 TAG_ACTIONS = [("y", "✓  Yes, this use gets the reading"), ("n", "✗  No, keep the default reading here"),
                ("", "→  Keep as labelled"), ("q", "■  Stop tagging")]
@@ -303,7 +303,7 @@ class PronounceApp(VimKeysMixin, App):
             consequence="Quit now ends at once: the step in progress is lost; every choice already saved stays.")
 
     def on_unmount(self):
-        # Closing the screen ends input, which the tool treats as quitting with its draft kept.
+        # Closing the screen ends input, which the tool treats as quitting: an unaccepted reading is discarded.
         self._interrupt()
         self.answers.put(_EOF)
 

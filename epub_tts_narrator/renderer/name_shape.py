@@ -28,11 +28,13 @@ from pathlib import Path
 import re
 import time
 
-NAME_SHAPE_VERSION = 2  # 2: a possessive heard as a name ending in s (``Marendras``)
+NAME_SHAPE_VERSION = 3  # 2: a possessive heard as a name ending in s (``Marendras``); 3: a final consonant + "le" is "-ul"
 REASON = "pronunciation_mismatch"
 _VOWELS = frozenset("aeiou")
 _DIGRAPHS = ("th", "sh", "ch", "ph", "wh", "gh", "ck")
 _POSSESSIVE = re.compile(r"['’]s$")
+# A consonant + "le" ending (tuple, table, ankle; tuples, tupled) is one syllable said "-ul": its "e" is silent.
+_SYLLABIC_LE = re.compile(r"(?<=[b-df-hj-np-tv-xz])le([sd]?)$")
 SWEEP_FILENAME = "name-shape-sweep.json"
 # 2: best-effort choices are swept too (every acceptance is read again once).
 # 3: a best-effort choice is also retired when a chosen name is missing from
@@ -69,8 +71,13 @@ def reading_shape(phonemes):
 
 
 def spelling_shape(word):
-    """The shape of a heard spelling, reading English letter groups as one sound each."""
-    letters = re.sub(r"[^a-z]", "", word.lower())
+    """The shape of a heard spelling, reading English letter groups as one sound each.
+
+    A final consonant + "le" is read as its sound, "-ul" (``tuple`` is
+    too-pul, not tu-pl-e), so a correct ``T UW1 P AH0 L`` heard as "tuple"
+    keeps its shape.
+    """
+    letters = _SYLLABIC_LE.sub(r"el\1", re.sub(r"[^a-z]", "", word.lower()))
     units, index = [], 0
     while index < len(letters):
         letter = letters[index]

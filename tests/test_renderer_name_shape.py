@@ -50,6 +50,16 @@ class ShapeTests(unittest.TestCase):
         self.assertEqual(reading_shape(READING), [1, 1, 2, 0])
         self.assertEqual(spelling_shape("Sendera"), [1, 2, 1, 0])
 
+    def test_a_final_consonant_and_le_is_one_syllable_said_ul(self):
+        # "Tupul" read too-pul is transcribed "tuple" when it is right: its "e" is silent, not a vowel.
+        for heard in ("tuple", "Tuple", "toople", "tupul", "topple"):
+            with self.subTest(heard=heard):
+                self.assertFalse(rearranged("T UW1 P AH0 L", heard))
+        self.assertEqual(spelling_shape("tuple"), [1, 1, 1])
+        self.assertFalse(rearranged("T UW1 P AH0 L Z", "tuples"))
+        self.assertFalse(rearranged("T UW1 P AH0 L D", "tupled"))
+        self.assertEqual(spelling_shape("Kyle"), spelling_shape("Kile"), "a vowel before le is no syllabic ending")
+
     def test_what_the_shape_cannot_judge_is_left_alone(self):
         # Other consonants, a dropped syllable or another word: the ordinary checks decided these.
         for heard in ("Zira", "Sandra", "sending", "Cinderius"):
@@ -204,6 +214,54 @@ class SweepTests(unittest.TestCase):
         self.assertTrue((stale / "accepted.json").exists())
         self.assertFalse((old / "accepted.json").exists())
 
+
+
+
+class RecheckTests(unittest.TestCase):
+    """A take the shape check rejected under earlier rules is checked again on its saved audio, not remade."""
+    TEXT = "Tupul nodded slowly."
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.directory = Path(temporary.name) / "render-work" / "clips" / ("a" * 64)
+        self.directory.mkdir(parents=True)
+        self.generated = []
+        self.request = {"chunk": {"spoken_text": self.TEXT, "expressive_direction": "",
+                                  "expressive_performance": performance(self.TEXT, "Tupul", "T UW1 P AH0 L")}}
+
+    def take(self, *, earlier_rules):
+        from unittest import mock
+        from test_renderer_stall_recovery import config, write_take
+        from epub_tts_narrator.renderer import name_shape
+        from epub_tts_narrator.renderer.workflow import verified_take
+
+        def generate(path, seed):
+            self.generated.append(path)
+            write_take(path, 0.1)
+            return {"seed": seed}
+
+        def earlier(report, expected_text, performance, *, purpose="speech"):
+            # What version 2 decided: "tuple" heard as the name rearranged.
+            return {**report, "passed": False, "reasons": [REASON],
+                    "name_shape": {"version": 2, "words": [{"text": "Tupul", "heard": "tuple"}]}}
+        verifier = consensus.PrimaryVerifier("Tuple nodded slowly.")
+        with mock.patch("epub_tts_narrator.renderer.workflow.normalize_clip",
+                        side_effect=lambda raw, wav, **kw: Path(wav).write_bytes(Path(raw).read_bytes())), \
+                mock.patch.object(name_shape, "apply", side_effect=earlier if earlier_rules else name_shape.apply):
+            return verified_take(self.TEXT, generate, self.directory, self.request, verifier, config(),
+                                 purpose="speech", notify=lambda _: None)
+
+    def test_a_correct_take_rejected_under_earlier_rules_is_accepted_without_a_new_take(self):
+        from epub_tts_narrator.renderer.workflow import SpeechVerificationFailed
+        with self.assertRaises(SpeechVerificationFailed):
+            self.take(earlier_rules=True)
+        made = len(self.generated)
+        _, accepted = self.take(earlier_rules=False)
+        self.assertEqual(len(self.generated), made, "nothing new was synthesized")
+        self.assertEqual(accepted["attempt"], 1)
+        self.assertEqual(read_json(self.directory / "attempt-001.json")["policy_recheck"]["previous_report"]["reasons"],
+                         [REASON])
 
 if __name__ == "__main__":
     unittest.main()

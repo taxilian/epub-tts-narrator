@@ -2,8 +2,7 @@
 
 Flow for ``pronounce BOOK WORD``:
 
-1. Start from your unconfirmed draft, this book's or an inherited confirmed
-   choice, ``--phonemes``, a description of the sound, or a model guess
+1. Start from this book's or an inherited confirmed choice, ``--phonemes``, a description of the sound, or a model guess
    (``fish-phoneme-tags`` rules). ``--as`` (or ``S`` in the menu) chooses the
    parts of speech that get the reading; the default is every part of speech
    for an invented spelling and proper nouns for an ordinary English word.
@@ -16,7 +15,10 @@ Flow for ``pronounce BOOK WORD``:
    book never does.
 4. Accept, ask the model to revise from your description, ask for a different
    guess, edit the phonemes yourself, or change the parts of speech; repeat
-   until accepted. Each step is checkpointed as a draft. On accept, the
+   until accepted. Each step is saved as a draft for this session only:
+   leaving without accepting (Q, closing the screen, end of input, an
+   interruption) discards it, so the word keeps its confirmed reading and no
+   unaccepted reading is ever kept. On accept, the
    configured recognizer transcribes the accepted test sentence once, and how
    it spells the word there is saved as a trusted heard variant
    (``heard_variants.py``) so renders do not reject that spelling.
@@ -31,7 +33,7 @@ from pathlib import Path
 import re
 import sys
 
-from ..name_pronunciations import (PART_LABELS, book_occurrences, default_parts, describe_parts,
+from ..name_pronunciations import (FILENAME, PART_LABELS, book_occurrences, default_parts, describe_parts,
                                    effective_definitions, form_phonemes, in_dictionary, local_definition,
                                    local_draft, load_local, mention_key, name_key, normalize_phonemes, occurrences,
                                    parse_parts, parts_for, plural_spelling, save_decisions, save_definition,
@@ -45,7 +47,7 @@ MENU = ("A: accept   P: play again   B: play the default (untagged) reading   "
         "I [text]: tell the model how it should sound   N: different model guess   "
         "E [phonemes]: edit phonemes yourself (| splits groups: M AY1 L | K IY1)   "
         "R [spelling]: say it as another spelling (e.g. mile-key)   "
-        "S [parts]: choose the parts of speech that get it   Q: quit (your draft is kept)")
+        "S [parts]: choose the parts of speech that get it   Q: quit (nothing accepted is discarded)")
 MAX_SAMPLE_SENTENCE = 200
 MAX_SAMPLE_SENTENCES = 3
 _SENTENCE_END = re.compile(r"[.!?…]+[\"'”’)\]]*(?=\s|$)")
@@ -280,8 +282,31 @@ class NameTool:
         found = book_occurrences(self.source, name)
         if not found:
             raise ValueError(f"{name} does not occur in this book's source text")
+        self.discard_leftover_drafts()
         effective = effective_definitions(self.directory).get(key)
-        draft = local_draft(self.directory, name)
+        draft = None  # an unaccepted reading never outlives its session
+        try:
+            return self._define(name, key, found, effective, draft, phonemes=phonemes, sound=sound, parts=parts,
+                                say_as=say_as)
+        finally:
+            if local_draft(self.directory, name) is not None:
+                # Left without accepting: the word keeps its confirmed reading (or the engine's).
+                from ..name_pronunciations import discard_draft
+                discard_draft(self.directory, name)
+                self.say(f"Discarded the reading of {name} you did not accept.")
+
+    def discard_leftover_drafts(self):
+        """Drop unaccepted readings an earlier session left (older versions kept them), saying which."""
+        from ..name_pronunciations import discard_draft
+        if not (self.directory / FILENAME).exists():
+            return
+        for draft in list(load_local(self.directory)["drafts"].values()):
+            discard_draft(self.directory, draft["name"])
+            self.say(f"Discarded an unaccepted reading of {draft['name']} from an earlier session "
+                     f"({describe_reading(reading_of(draft))}); only accepted readings are kept.")
+
+    def _define(self, name, key, found, effective, draft, *, phonemes, sound, parts, say_as):
+        from ..name_pronunciation_model import guess
         chosen_parts = parts
         parts = (parts or (draft or {}).get("parts_of_speech") or (effective or {}).get("parts_of_speech")
                  or default_parts(name))
@@ -300,10 +325,6 @@ class NameTool:
             current, respelling = {"phonemes": result["phonemes"]}, result["respelling"]
             self._save(name, current, source="model_revision", respelling=respelling, instruction=sound, parts=parts)
             last_source = "model_revision"
-        elif draft is not None:
-            current, respelling = reading_of(draft), draft["respelling"]
-            last_source = draft["history"][-1]["source"]
-            self.say(f"Resuming your unconfirmed choice for {name}.")
         elif effective is not None:
             current, respelling = reading_of(effective), effective["respelling"]
             last_source = "inherited" if effective["inherited"] else effective["history"][-1]["source"]
@@ -369,7 +390,7 @@ class NameTool:
                     self._learn_heard(name, current)
                     return current
                 if verb in {"q", "quit"}:
-                    self.say(f"No change confirmed for {name}; your draft is kept for the next run.")
+                    self.say(f"No change confirmed for {name}.")
                     return None
                 if verb in {"p", "play"}:
                     self.play(name, current, parts=parts)
@@ -569,9 +590,6 @@ class NameTool:
                 tagged = sum(bool(item["use"]) for item in state["decided"])
                 self.say(f"{definition['name']}: {describe_reading(reading_of(definition))} for {describe_parts(definition['parts_of_speech'])} "
                          f"({origin}); {tagged} tagged uses; {status}")
-            if key in drafts:
-                self.say(f"{drafts[key]['name']}: unconfirmed draft {describe_reading(reading_of(drafts[key]))} "
-                         f"for {describe_parts(drafts[key]['parts_of_speech'])}")
 
     def close(self):
         if self.player is not None:
@@ -689,7 +707,7 @@ def _run_tool(bundle, config, args, *, name, sound, parts, analysis_config, inpu
         tool.say("Rendering uses the tagged reading for every tagged use; re-render chapters to hear it.")
         return 0 if ready else 2
     except EOFError:
-        tool.say("Closed; your draft and tagging progress are saved.")
+        tool.say("Closed; tagging progress is saved, and a reading you did not accept was discarded.")
         return 0
     finally:
         tool.close()

@@ -798,16 +798,31 @@ class InteractiveToolTests(unittest.TestCase):
                 self.run_tool([], FakeModel(), sound="MAH-ruh", **extra)
         self.assertEqual(self.engine.calls, [])
 
-    def test_quit_keeps_the_draft_and_rerun_resumes_without_a_new_guess(self):
+    def test_quitting_without_accepting_keeps_no_unaccepted_reading(self):
         model = FakeModel(guesses=[{"phonemes": "M AE1 R AH0"}])
         self.assertEqual(self.run_tool(["Q"], model), 0)
         self.assertEqual(effective_definitions(self.directory), {})
-        self.assertEqual(local_draft(self.directory, "Mara")["phonemes"], "M AE1 R AH0")
-        again = FakeModel()
-        self.assertEqual(self.run_tool(["A"], again), 0)
-        self.assertEqual(effective_definitions(self.directory)["mara"]["phonemes"], "M AE1 R AH0")
-        self.assertEqual(again.payloads, [])  # Labels made before listening are reused.
         self.assertIsNone(local_draft(self.directory, "Mara"))
+        self.assertTrue(any("Discarded the reading of Mara you did not accept" in line for line in self.output))
+
+    def test_closing_without_accepting_keeps_the_confirmed_reading(self):
+        self.assertEqual(self.run_tool(["A"], FakeModel(guesses=[{"phonemes": "M AE1 R AH0"}])), 0)
+        # A respelling tried, then the screen closed (end of input) before it was accepted.
+        self.assertEqual(self.run_tool(["R mahrah"], FakeModel()), 0)
+        self.assertIsNone(local_draft(self.directory, "Mara"))
+        self.assertEqual(effective_definitions(self.directory)["mara"]["phonemes"], "M AE1 R AH0")
+        self.assertNotIn("say_as", effective_definitions(self.directory)["mara"])
+
+    def test_an_unaccepted_reading_an_earlier_session_left_is_discarded_never_resumed(self):
+        save_definition(self.directory, "Mara", None, say_as="mahrah", status="draft", source="manual",
+                        parts_of_speech=["proper_noun"])
+        model = FakeModel(guesses=[{"phonemes": "M AE1 R AH0"}])
+        self.assertEqual(self.run_tool(["A"], model), 0)
+        self.assertTrue(any("Discarded an unaccepted reading of Mara from an earlier session" in line
+                            for line in self.output))
+        self.assertEqual(effective_definitions(self.directory)["mara"]["phonemes"], "M AE1 R AH0",
+                         "the tool started afresh, not from the leftover reading")
+        self.assertEqual(load_local(self.directory)["drafts"], {})
 
     def test_invalid_manual_phonemes_are_refused_and_the_loop_continues(self):
         model = FakeModel(guesses=[{"phonemes": "M AE1 R AH0"}])
