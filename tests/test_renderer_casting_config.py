@@ -49,6 +49,18 @@ class CastingConfigTests(unittest.TestCase):
             with self.subTest(value=value), self.assertRaisesRegex(ValueError, "casting.reference_clips"):
                 self.load(f"[casting]\nreference_clips={value}\n")
 
+    def test_elevenlabs_designs_with_voice_design_v4_unless_set_and_refuses_what_v4_does_not_take(self):
+        self.assertEqual(self.load()["elevenlabs"]["model"], "eleven_ttv_v4")
+        for text, message in (("guidance_scale=8.0\n", "2.5 through 7.5"),
+                              ("loudness=0.5\n", "loudness is not supported")):
+            with self.subTest(text=text):
+                with self.assertRaisesRegex(ValueError, message):
+                    self.load("[elevenlabs]\n" + text)
+                config = self.load('[elevenlabs]\nmodel="eleven_ttv_v3"\n' + text)
+                self.assertEqual(config["elevenlabs"]["model"], "eleven_ttv_v3")
+        with self.assertRaisesRegex(ValueError, "eleven_ttv_v4, eleven_ttv_v3 or eleven_multilingual_ttv_v2"):
+            self.load('[elevenlabs]\nmodel="eleven_ttv_v5"\n')
+
 
 if __name__ == "__main__":
     unittest.main()

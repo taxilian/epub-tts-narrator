@@ -1196,7 +1196,7 @@ Fewer clips are kept in these cases:
 - **A clip fails verification:** that clip is left out.
 - **The joined recording fails an audio check:** the voice keeps its first clip alone.
 
-Gemini and ElevenLabs keep one voice across several scripts within one creation. Gemini creates a hosted voice for the creation. ElevenLabs uses its chosen preview as the first clip, then saves that preview as a temporary voice in your ElevenLabs account, speaks the other clips with it (`eleven_v3` for `eleven_ttv_v3`, `eleven_multilingual_v2` for `eleven_multilingual_ttv_v2`), and deletes it once the clips are made. This needs the API key's `voices_read` and `voices_write` permissions (plus Text to Speech and Voice Generation); a key without them keeps one clip and says why before anything is saved to the account. A crash can leave the temporary voice behind (named `Audiobook voice …`): the next ElevenLabs creation in the same book deletes leftovers more than an hour old. The local designer would design a different voice for each clip, so its voices keep one clip. A creation interrupted after its hosted voice was deleted cannot add matching clips, so the next run starts that voice again with a fresh hosted voice and records every clip from it. Derived voices (age or condition changes) are cloned from their main voice's saved reference, so they hear all of its clips.
+Gemini and ElevenLabs keep one voice across several scripts within one creation. Gemini creates a hosted voice for the creation. ElevenLabs uses its chosen preview as the first clip, then saves that preview as a temporary voice in your ElevenLabs account, speaks the other clips with it (`eleven_v4` for `eleven_ttv_v4`, `eleven_v3` for `eleven_ttv_v3`, `eleven_multilingual_v2` for `eleven_multilingual_ttv_v2`), and deletes it once the clips are made. This needs the API key's `voices_read` and `voices_write` permissions (plus Text to Speech and Voice Generation); a key without them keeps one clip and says why before anything is saved to the account. A crash can leave the temporary voice behind (named `Audiobook voice …`): the next ElevenLabs creation in the same book deletes leftovers more than an hour old. The local designer would design a different voice for each clip, so its voices keep one clip. A creation interrupted after its hosted voice was deleted cannot add matching clips, so the next run starts that voice again with a fresh hosted voice and records every clip from it. Derived voices (age or condition changes) are cloned from their main voice's saved reference, so they hear all of its clips.
 
 With `[voice_design] type = "engine"`, the character description conditions Drama 3's scene system prompt and the sample script supplies its single named line. Several sentences may occupy that line. No reference recording is required to create the initial voice; later synthesis clones the saved recording. State vocal presentation, age range, accent, pitch, and a few stable traits clearly. Keep the reference at an ordinary speaking pace with one clean, dry voice, and avoid conflicting performances in one description. Word verification cannot judge whether every vocal trait sounds right; use the audition menu for that.
 
@@ -1244,10 +1244,9 @@ through its API; a free account returns `feature_not_available`:
 ```toml
 [elevenlabs]
 api_key = "YOUR_ELEVENLABS_API_KEY"
-model = "eleven_ttv_v3"
+model = "eleven_ttv_v4"
 timeout_seconds = 180.0
 guidance_scale = 5.0
-loudness = 0.0
 ```
 
 Open casting normally and enter `G11 5` to replace voice 5, or `G11` to
@@ -1280,8 +1279,15 @@ sample script must contain 100–1000 characters. Unsupported lengths produce
 an actionable error without truncating or rewriting your script.
 ElevenLabs returns the script it spoke; previews are kept only when it has the
 same words as yours (spacing may differ, since ElevenLabs trims it).
-`eleven_multilingual_ttv_v2` is also supported;
-`guidance_scale` accepts 0–100 and `loudness` accepts -1–1.
+The default model is Voice Design v4 (`eleven_ttv_v4`), whose voices speak
+extra reference clips with Eleven v4. `guidance_scale` accepts 2.5–7.5 with it,
+and it takes no `loudness` (the voice description says how loud the voice is),
+so setting one is refused before any request. `eleven_ttv_v3` and
+`eleven_multilingual_ttv_v2` are also supported; with them `guidance_scale`
+accepts 0–100 and `loudness` -1–1. Voices already designed keep their
+recordings; changing the model changes only new designs, and an unfinished
+design resumes only under the model it started with. The API key needs the
+Voice Generation permission; a key without it is told so.
 
 Casting prints the API error message and response details, including the
 HTTP status, model, and any field validation errors. Network errors

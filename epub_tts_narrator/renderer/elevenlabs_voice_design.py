@@ -40,14 +40,33 @@ _API = "https://api.elevenlabs.io"
 _ENDPOINT = _API + "/v1/text-to-voice/design?output_format=pcm_24000"
 _MAX_RESPONSE = 64 * 1024 * 1024
 _RATE = 24000
-MODELS = {"eleven_ttv_v3", "eleven_multilingual_ttv_v2"}
+MODELS = {"eleven_ttv_v4", "eleven_ttv_v3", "eleven_multilingual_ttv_v2"}
+DEFAULT_MODEL = "eleven_ttv_v4"
+MODEL_WORDS = "eleven_ttv_v4, eleven_ttv_v3 or eleven_multilingual_ttv_v2"
 # The speech model that speaks a saved voice designed by each design model.
-SPEECH_MODELS = {"eleven_ttv_v3": "eleven_v3", "eleven_multilingual_ttv_v2": "eleven_multilingual_v2"}
+SPEECH_MODELS = {"eleven_ttv_v4": "eleven_v4", "eleven_ttv_v3": "eleven_v3",
+                 "eleven_multilingual_ttv_v2": "eleven_multilingual_v2"}
+# Voice Design v4 takes no loudness (the description says how loud) and a narrower guidance scale.
+NO_LOUDNESS = {"eleven_ttv_v4"}
+GUIDANCE_RANGE = {"eleven_ttv_v4": (2.5, 7.5)}
+
+
+def check_settings(model, guidance_scale, loudness):
+    """The error for settings a design model does not take, or None."""
+    low, high = GUIDANCE_RANGE.get(model, (0, 100))
+    if model in GUIDANCE_RANGE and not low <= guidance_scale <= high:
+        return f"elevenlabs.guidance_scale must be from {low} through {high} with {model}"
+    if model in NO_LOUDNESS and loudness:
+        return (f"elevenlabs.loudness is not supported with {model}; remove it (the voice description says "
+                "how loud the voice is)")
+    return None
 VOICE_STATE = "elevenlabs-voice.json"
 VOICE_PENDING = "elevenlabs-voice-pending.json"
 VOICE_DELETED = "elevenlabs-voice-cleanup.json"
 # A temporary voice left this long by a creation that never finished is a crash's leftover.
 LEFTOVER_SECONDS = 3600
+_GENERATION = ("The ElevenLabs API key needs the voice_generation permission to design voices. "
+               "Edit the key's permissions at elevenlabs.io (Developers, API keys)")
 _PERMISSIONS = ("The ElevenLabs API key needs the voices_read and voices_write permissions to make extra "
                 "reference clips: they save the chosen preview as a temporary voice and delete it afterwards. "
                 "Edit the key's permissions at elevenlabs.io (Developers, API keys)")
@@ -143,18 +162,21 @@ def _same_script(requested, returned):
 class ElevenLabsVoiceDesigner:
     capabilities = {"voice_design": True}
 
-    def __init__(self, api_key, *, model="eleven_ttv_v3", timeout_seconds=180,
+    def __init__(self, api_key, *, model=DEFAULT_MODEL, timeout_seconds=180,
                  guidance_scale=5.0, loudness=0.0):
         if (not isinstance(api_key, str) or not 1 <= len(api_key) <= 4096
                 or not api_key.isascii() or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in api_key)):
             raise ElevenLabsVoiceError("elevenlabs.api_key must be configured in the local config file")
         if not isinstance(model, str) or model not in MODELS:
-            raise ElevenLabsVoiceError("elevenlabs.model must be eleven_ttv_v3 or eleven_multilingual_ttv_v2")
+            raise ElevenLabsVoiceError("elevenlabs.model must be " + MODEL_WORDS)
         for name, value, low, high in (("timeout_seconds", timeout_seconds, 1, 600),
                                       ("guidance_scale", guidance_scale, 0, 100),
                                       ("loudness", loudness, -1, 1)):
             if type(value) not in (int, float) or not math.isfinite(value) or not low <= value <= high:
                 raise ElevenLabsVoiceError(f"elevenlabs.{name} must be from {low} through {high}")
+        problem = check_settings(model, guidance_scale, loudness)
+        if problem:
+            raise ElevenLabsVoiceError(problem)
         self._api_key = api_key
         self.model, self.timeout_seconds = model, float(timeout_seconds)
         self.guidance_scale, self.loudness = float(guidance_scale), float(loudness)
@@ -162,10 +184,13 @@ class ElevenLabsVoiceDesigner:
 
     @property
     def identity(self):
-        return {"engine": "elevenlabs_voice_design", "adapter_version": 1,
-                "model": self.model, "output_format": "pcm_24000",
-                "guidance_scale": self.guidance_scale, "loudness": self.loudness,
-                "auto_generate_text": False, "should_enhance": False}
+        identity = {"engine": "elevenlabs_voice_design", "adapter_version": 1,
+                    "model": self.model, "output_format": "pcm_24000",
+                    "guidance_scale": self.guidance_scale, "loudness": self.loudness,
+                    "auto_generate_text": False, "should_enhance": False}
+        if self.model in NO_LOUDNESS:
+            del identity["loudness"]
+        return identity
 
     def _detail(self, value):
         if isinstance(value, bytes):
@@ -173,7 +198,12 @@ class ElevenLabsVoiceDesigner:
         return safe_error_text(value, secrets=(self._api_key,))
 
     def _post(self, payload):
-        return self._send("POST", _ENDPOINT, payload, action="voice design")
+        try:
+            return self._send("POST", _ENDPOINT, payload, action="voice design")
+        except ElevenLabsVoiceError as exc:
+            if _missing_permission(exc):
+                raise ElevenLabsVoiceError(_GENERATION, status=exc.status) from None
+            raise
 
     def _send(self, method, url, payload=None, *, action, audio=False):
         """One API request: JSON back, or raw bytes when ``audio``."""
@@ -223,10 +253,13 @@ class ElevenLabsVoiceDesigner:
                     or not 1 <= len(record["previews"]) <= 10):
                 raise ElevenLabsVoiceError("ElevenLabs preview cache belongs to a different prompt or script")
             return record
-        result = self._post({"voice_description": description, "text": text,
+        request = {"voice_description": description, "text": text,
             "model_id": self.model, "seed": seed % (2 ** 31),
             "auto_generate_text": False, "stream_previews": False, "should_enhance": False,
-            "guidance_scale": self.guidance_scale, "loudness": self.loudness})
+            "guidance_scale": self.guidance_scale, "loudness": self.loudness}
+        if self.model in NO_LOUDNESS:
+            del request["loudness"]
+        result = self._post(request)
         if not _same_script(text, result.get("text")):
             raise ElevenLabsVoiceError("ElevenLabs changed the words of the requested preview script; no voice was saved")
         previews = result.get("previews")

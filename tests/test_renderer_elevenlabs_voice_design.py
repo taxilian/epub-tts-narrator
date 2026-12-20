@@ -50,7 +50,10 @@ class ElevenLabsDesignTests(unittest.TestCase):
         sent = post.call_args.args[0]
         self.assertEqual(sent["voice_description"], PROMPT)
         self.assertEqual(sent["text"], TEXT)
-        self.assertEqual(sent["model_id"], "eleven_ttv_v3")
+        self.assertEqual(sent["model_id"], "eleven_ttv_v4", "Voice Design v4 is the default")
+        self.assertNotIn("loudness", sent, "v4 takes no loudness")
+        self.assertNotIn("loudness", result["designer"])
+        self.assertEqual(sent["guidance_scale"], 5.0)
         self.assertEqual(sent["seed"], 0x7FFFFFFF)
         for key in ("auto_generate_text", "stream_previews", "should_enhance"):
             self.assertIs(sent[key], False)
@@ -63,6 +66,32 @@ class ElevenLabsDesignTests(unittest.TestCase):
             self.assertEqual(audio.readframes(2400), b"\x01\x00" * 2400)
         for file in self.root.glob("*.json"):
             self.assertNotIn(KEY, file.read_text())
+
+    def test_older_design_models_keep_their_loudness_request_and_identity(self):
+        designer = ElevenLabsVoiceDesigner(KEY, model="eleven_ttv_v3", guidance_scale=20.0, loudness=.25)
+        with patch.object(designer, "_post", return_value=response()) as post:
+            result = self.create(designer=designer)
+        sent = post.call_args.args[0]
+        self.assertEqual((sent["model_id"], sent["loudness"], sent["guidance_scale"]), ("eleven_ttv_v3", .25, 20.0))
+        self.assertEqual(result["designer"], {
+            "engine": "elevenlabs_voice_design", "adapter_version": 1, "model": "eleven_ttv_v3",
+            "output_format": "pcm_24000", "guidance_scale": 20.0, "loudness": .25,
+            "auto_generate_text": False, "should_enhance": False})
+
+    def test_v4_refuses_settings_it_does_not_take_before_any_request(self):
+        for settings, message in (({"guidance_scale": 8.0}, "2.5 through 7.5"),
+                                  ({"loudness": .5}, "loudness is not supported")):
+            with self.subTest(settings=settings), self.assertRaisesRegex(ElevenLabsVoiceError, message):
+                ElevenLabsVoiceDesigner(KEY, **settings)
+        ElevenLabsVoiceDesigner(KEY, model="eleven_ttv_v3", guidance_scale=8.0, loudness=.5)
+
+    def test_a_key_without_voice_generation_says_which_permission_is_missing(self):
+        error = urllib.error.HTTPError("https://api.elevenlabs.io", 401, "Unauthorized", {},
+                                       io.BytesIO(b'{"detail": {"status": "missing_permissions"}}'))
+        with patch.object(self.designer._opener, "open", side_effect=error), \
+             self.assertRaisesRegex(ElevenLabsVoiceError, "voice_generation permission"):
+            self.create()
+        self.assertFalse(self.output.exists())
 
     def test_retries_and_restart_consume_saved_alternatives_before_new_api_request(self):
         with patch.object(self.designer, "_post", return_value=response()) as post:
@@ -245,7 +274,8 @@ class ElevenLabsClipVoiceTests(unittest.TestCase):
         self.assertEqual([call[1] for call in speech],
                          ["https://api.elevenlabs.io/v1/text-to-speech/hostedVoice1?output_format=pcm_24000"] * 2)
         self.assertEqual([(call[2]["text"], call[2]["model_id"], call[2]["seed"]) for call in speech],
-                         [("Second clip words.", "eleven_v3", 11), ("Third clip words.", "eleven_v3", 2 ** 32 - 1)])
+                         [("Second clip words.", "eleven_v4", 11), ("Third clip words.", "eleven_v4", 2 ** 32 - 1)],
+                         "a Voice Design v4 voice speaks with Eleven v4")
         self.assertEqual((first["description_applied"], first["reference_text"], first["generated_voice_id"]),
                          (True, "Second clip words.", "preview_0"))
         with wave.open(str(self.creation / "clip-2-take.wav"), "rb") as audio:

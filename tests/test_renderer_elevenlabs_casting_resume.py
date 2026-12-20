@@ -256,7 +256,7 @@ class ElevenLabsCastingResumeTests(unittest.TestCase):
                 if change == "source":
                     bundle["manifest"]["source_fingerprint"] = "different-source-fingerprint"
                 elif change == "designer":
-                    config["elevenlabs"]["guidance_scale"] = 8.0
+                    config["elevenlabs"]["guidance_scale"] = 6.0
                 restarted = self.session(config=config, bundle=bundle,
                                          engine_model="changed-local-model" if change == "engine" else None)
                 before = len(self.posts)
