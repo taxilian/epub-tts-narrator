@@ -17,7 +17,7 @@ from test_renderer_reference_clips import write_tone
 ENGINE = {"engine": "fixture"}
 
 
-class RestoreTests(unittest.TestCase):
+class SampleFixture(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
@@ -77,6 +77,13 @@ class RestoreTests(unittest.TestCase):
         self.clip_take("f" * 64, 2, "e" * 64, "b" * 64, "Is Torlon available?")
         return self.saved_voice(" ".join(clip["reference_text"] for clip in clips), clips)
 
+    def trimmed(self):
+        done = review_book(self.bundle, self.config, store=self.store, notify=self.notes.append)
+        return done["restored"], done["trimmed"], done["remake"], done["unknown"]
+
+
+
+class RestoreTests(SampleFixture):
     def test_a_joined_sample_is_saved_again_with_every_clips_script_and_selected(self):
         old = self.joined_voice()
         restored, unknown = self.restore()
@@ -112,10 +119,6 @@ class RestoreTests(unittest.TestCase):
         saved = self.saved_voice("Lord Thedeim gave us the keys to the east gate.")
         self.assertEqual(self.restore(), ([], []))
         self.assertEqual(self.store.load("mara")["asset_hash"], saved["asset_hash"])
-
-    def trimmed(self):
-        done = review_book(self.bundle, self.config, store=self.store, notify=self.notes.append)
-        return done["restored"], done["trimmed"], done["remake"], done["unknown"]
 
     def test_a_joined_sample_whose_extra_clip_lost_its_script_keeps_only_its_first_clip(self):
         # The first clip's script is the voice's requested text, so it survives the lost casting take.
@@ -178,3 +181,67 @@ class RestoreTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PersonCorrectionTests(SampleFixture):
+    """A person corrects the words a saved sample is sent with (cast T)."""
+
+    def correct(self, texts):
+        from epub_tts_narrator.renderer.samples import ruled_words
+        from epub_tts_narrator.renderer.sample_scripts import corrected
+        lock = self.store.lock()
+        try:
+            return corrected(self.store, "mara", self.store.load("mara"), texts, ruled=ruled_words(self.bundle))
+        finally:
+            lock.rmdir()
+
+    def test_a_clips_words_are_corrected_on_the_same_recording_and_kept_by_later_repairs(self):
+        from epub_tts_narrator.renderer.sample_scripts import clips_of
+        old = self.joined_voice()
+        self.restore()
+        self.correct(["Lord Thedeim gave us the keys to the east gate.", "Is Torlan available?"])
+        current = self.store.load("mara")
+        self.assertEqual([clip["text"] for clip in clips_of(current)],
+                         ["Lord Thedeim gave us the keys to the east gate.", "Is Torlan available?"])
+        self.assertEqual(current["reference_text"],
+                         "Lord Thedeim gave us the keys to the east gate. Is Torlan available?")
+        self.assertEqual(current["creation"]["sample_script"]["basis"], "user")
+        # What the recognizer first heard stays beside it.
+        self.assertEqual(current["creation"]["sample_script"]["heard_text"], old["reference_text"])
+        self.assertEqual(audio_hash(current["reference_audio"]), audio_hash(old["reference_audio"]))
+        # The casting folder's script never replaces a person's words.
+        self.assertEqual(self.trimmed(), ([], [], [], []))
+        self.assertEqual(self.store.load("mara")["asset_hash"], current["asset_hash"])
+
+    def test_a_clip_left_out_joins_the_rest_again(self):
+        self.joined_voice()
+        self.restore()
+        self.correct(["Lord Thedeim gave us the keys to the east gate.", ""])
+        current = self.store.load("mara")
+        self.assertEqual(current["reference_text"], "Lord Thedeim gave us the keys to the east gate.")
+        self.assertEqual([clip["index"] for clip in current["creation"]["reference_clips"]], [1])
+
+    def test_words_with_a_chosen_reading_unchanged_words_and_no_clip_are_refused(self):
+        self.joined_voice()
+        self.restore()
+        self.choose_reading("Torlan")
+        with self.assertRaisesRegex(ValueError, "Clip 2 says 'Torlan'.*Leave that clip out"):
+            self.correct(["Lord Thedeim gave us the keys to the east gate.", "Is Torlan available?"])
+        with self.assertRaisesRegex(ValueError, "Nothing changed"):
+            self.correct(["Lord Thedeim gave us the keys to the east gate.", "Is Torlon available?"])
+        with self.assertRaisesRegex(ValueError, "keep at least one"):
+            self.correct(["", " "])
+        with self.assertRaisesRegex(ValueError, "one text per clip"):
+            self.correct(["Lord Thedeim gave us the keys to the east gate."])
+
+    def test_one_clip_plays_on_its_own(self):
+        from epub_tts_narrator.renderer.reference_levels import read_samples
+        from epub_tts_narrator.renderer.sample_scripts import clip_audio
+        from epub_tts_narrator.renderer.stored_audio import materialize
+        self.joined_voice()
+        path = clip_audio(self.store.load("mara"), 1, self.root / "previews", "mara")
+        self.assertIn("mara", path.name)
+        self.assertIn("sample-clip", path.name)
+        with materialize(path) as wav:
+            samples, rate = read_samples(wav)
+        self.assertAlmostEqual(len(samples) / rate, 1.0, delta=0.05)

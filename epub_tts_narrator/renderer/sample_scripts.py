@@ -136,14 +136,20 @@ def _state(binding, folders, ruled):
     return ("ok",)
 
 
-def _restored(owner, voice_id, binding, scripts):
-    """The same recording saved again with its scripts as its text, selected."""
-    creation = binding.get("creation") or {}
+def _restored(owner, voice_id, binding, scripts, *, basis=None, select=True, creation=None):
+    """The same recording saved again with its scripts as its text, selected (``select``); returns the candidate ID.
+
+    ``basis="user"`` records a person's correction; ``creation`` replaces the record's own.
+    """
+    creation = creation if creation is not None else (binding.get("creation") or {})
     text = _joined(scripts)
-    candidate_id = digest({"sample_script": VERSION, "asset_hash": binding["asset_hash"], "text": text})[:32]
+    identity = {"sample_script": VERSION, "asset_hash": binding["asset_hash"], "text": text}
+    if basis is not None:
+        identity["basis"] = basis
+    candidate_id = digest(identity)[:32]
     existing = next((item for item in owner.list_candidates(voice_id) if item["candidate_id"] == candidate_id), None)
     if existing is None:
-        metadata = _with_scripts(creation, binding, scripts)
+        metadata = _with_scripts(creation, binding, scripts, basis=basis)
         metadata["reference_text"] = text
         verification = deepcopy(binding.get("verification") or {})
         if verification.get("basis") == "joined_verified_clips":
@@ -152,27 +158,36 @@ def _restored(owner, voice_id, binding, scripts):
         owner.publish_candidate(voice_id, deepcopy(binding.get("profile")), binding["reference_audio"], text,
                                 deepcopy(binding["created_with"]), verification, metadata,
                                 candidate_id=candidate_id)
-    return owner.select_candidate(voice_id, candidate_id, expected_asset_hash=binding["asset_hash"])
+    if select:
+        owner.select_candidate(voice_id, candidate_id, expected_asset_hash=binding["asset_hash"])
+    return candidate_id
 
 
-def _with_scripts(creation, binding, scripts):
-    """``creation`` with each known clip's script as its text, the heard words kept beside it."""
+def _with_scripts(creation, binding, scripts, *, basis=None):
+    """``creation`` with each known clip's script as its text, the heard words kept beside it.
+
+    The heard words are the recognizer's, kept from the first repair: a later
+    correction replaces only the text.
+    """
     metadata = deepcopy(creation)
+    earlier = creation.get("sample_script") or {}
     metadata["sample_script"] = {
-        "version": VERSION, "heard_text": binding["reference_text"],
+        "version": VERSION, "heard_text": earlier.get("heard_text", binding["reference_text"]),
         "from_candidate_id": binding.get("candidate_id"), "from_asset_hash": binding["asset_hash"]}
+    if basis is not None:
+        metadata["sample_script"]["basis"] = basis
     if creation.get("reference_clips"):
         metadata["reference_clips"] = [
-            dict(clip, reference_text=script, heard_text=clip.get("reference_text")) if script is not None
-            else dict(clip)
+            dict(clip, reference_text=script, heard_text=clip.get("heard_text", clip.get("reference_text")))
+            if script is not None else dict(clip)
             for clip, script in zip(creation["reference_clips"], scripts)]
     return metadata
 
 
-def _trimmed(owner, voice_id, binding, scripts, keep):
+def _trimmed(owner, voice_id, binding, scripts, keep, *, basis=None):
     """The recording joined again from the clips in ``keep`` with their scripts (``reference_levels``), selected."""
     from .reference_levels import _repaired, check_binding, matched_gains
-    scripted = dict(binding, creation=_with_scripts(binding.get("creation") or {}, binding, scripts))
+    scripted = dict(binding, creation=_with_scripts(binding.get("creation") or {}, binding, scripts, basis=basis))
     try:
         found = check_binding(scripted)
         if not found["split"]:
@@ -183,6 +198,103 @@ def _trimmed(owner, voice_id, binding, scripts, keep):
         return _repaired(owner, voice_id, scripted, found, {"keep": keep, "gains": gains})
     except (OSError, EOFError, ValueError, wave.Error) as exc:
         return None, str(exc)
+
+
+# A person's review (cast T) -------------------------------------------------------------------------
+
+
+def clips_of(binding):
+    """What a saved sample is sent to Drama 3 with, clip by clip: ``[{"index", "text", "heard", "source"}]``.
+
+    ``heard`` is what the recognizer heard when the sample was first repaired
+    (``None`` when not recorded or the same); a one-clip sample is one clip.
+    """
+    creation = binding.get("creation") or {}
+    clips = creation.get("reference_clips") or []
+    heard = (creation.get("sample_script") or {}).get("heard_text")
+    if not clips:
+        return [{"index": 1, "text": binding["reference_text"],
+                 "heard": heard if heard and heard != binding["reference_text"] else None,
+                 "source": creation.get("sample_source")}]
+    return [{"index": clip.get("index", number + 1), "text": clip.get("reference_text") or "",
+             "heard": (clip.get("heard_text") if clip.get("heard_text") not in (None, clip.get("reference_text"))
+                       else None),
+             "source": clip.get("sample_source")}
+            for number, clip in enumerate(clips)]
+
+
+def clip_audio(binding, position, directory, voice_id):
+    """A listening copy of one clip (0-based ``position``) of a saved sample, kept as FLAC under ``directory``."""
+    from .audio_naming import descriptive_audio_filename
+    from .reference_levels import check_binding, read_samples, write_wav
+    from .stored_audio import audio_present, materialize, store_quietly
+    clips = (binding.get("creation") or {}).get("reference_clips") or []
+    if len(clips) <= 1:
+        return binding["reference_audio"]
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    target = directory / descriptive_audio_filename("sample-clip", voice_id, f"{binding['asset_hash'][:12]}-{position + 1}",
+                                                    suffix=".wav")
+    if audio_present(target):
+        return target
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix=".sample-clip-", dir=directory) as temporary:
+        with materialize(binding["reference_audio"], directory=Path(temporary)) as recording:
+            found = check_binding(dict(binding, reference_audio=recording))
+            if not found["split"]:
+                raise ValueError("Its clips cannot be told apart in the recording; play the whole sample")
+            samples, rate = read_samples(recording)
+            start, end = found["ranges"][position]
+            partial = Path(temporary) / target.name
+            write_wav(partial, samples[start:end], rate)
+            partial.replace(target)
+    store_quietly(target)
+    return target
+
+
+def corrected(owner, voice_id, binding, texts, *, ruled=(), source=None):
+    """Save a person's correction of the words a saved sample says; returns the new candidate ID.
+
+    ``texts``: one per clip, ``""`` leaves that clip out (the rest joined
+    again). The recording is unchanged otherwise; the old candidate stays
+    among the takes. A text saying a word a person chose a reading for is
+    refused: the clip would teach the voice another way to say it.
+    ``source``: the unshifted recording a pitch-shifted sample was made from
+    (a candidate of ``owner``), corrected too, so shifting it again keeps the words.
+    """
+    from .samples import ruled_word_in
+    clips = clips_of(binding)
+    if len(texts) != len(clips):
+        raise ValueError("Give one text per clip")
+    texts = [" ".join(text.split()) for text in texts]
+    if not any(texts):
+        raise ValueError("Every clip is left out: keep at least one, or make the voice again (g)")
+    for number, text in enumerate(texts, 1):
+        word = ruled_word_in(text, ruled)
+        if word:
+            raise ValueError(f"{'Clip ' + str(number) if len(clips) > 1 else 'The sample'} says {word!r}, a word "
+                             "whose reading you chose: the voice would learn its own way of saying it. "
+                             + ("Leave that clip out (empty text), or make the voice again (g)" if len(clips) > 1
+                                else "Make the voice again (g)"))
+    if texts == [clip["text"] for clip in clips]:
+        raise ValueError("Nothing changed")
+    shift = (binding.get("creation") or {}).get("pitch_shift")
+    keep = [index for index, text in enumerate(texts) if text]
+    if len(keep) < len(texts):
+        if isinstance(shift, dict):
+            raise ValueError("Its recording is pitch-shifted, so no clip can be left out here: set its pitch back "
+                             "to 0 (E), leave the clip out, then shift it again")
+        candidate, problem = _trimmed(owner, voice_id, binding, [text or None for text in texts], keep,
+                                      basis="user")
+        if candidate is None:
+            raise ValueError(f"The clips could not be joined without it: {problem}")
+        return candidate["candidate_id"]
+    creation = None
+    if isinstance(shift, dict) and source is not None and len(clips_of(source)) == len(texts):
+        unshifted = _restored(owner, voice_id, source, texts, basis="user", select=False)
+        creation = deepcopy(binding.get("creation") or {})
+        creation["pitch_shift"]["source"] = dict(creation["pitch_shift"]["source"], candidate_id=unshifted)
+    return _restored(owner, voice_id, binding, texts, basis="user", creation=creation)
 
 
 def problems(bundle, config, store, voice_ids):

@@ -60,32 +60,49 @@ def keeps_one_voice(designer_identity):
     return isinstance(designer_identity, dict) and designer_identity.get("engine") in SEVERAL_CLIP_DESIGNERS
 
 
-def plan_scripts(config, designer_identity, bundle, voice_id, canonical_id, first_source):
+def plan_scripts(config, designer_identity, bundle, voice_id, canonical_id, first_source, chosen=()):
     """The extra clips' scripts for one creation request, as ``[{"text", "source"}]``.
 
     The count is the voice's own casting choice (``voice_clip_counts``), else
     ``casting.reference_clips``. Empty when that count is one clip, the designer cannot keep one voice,
     there is no book to choose from, or the character has neither more suitable
-    speech nor prepared invented scripts.
+    speech nor prepared invented scripts. ``chosen``: a person's scripts for clips 2 and on (cast ``s``),
+    used first.
     """
-    if (not isinstance(bundle, dict) or not {"cast", "chapters"} <= set(bundle)
-            or not keeps_one_voice(designer_identity)):
+    if not keeps_one_voice(designer_identity):
+        return []
+    return planned_scripts(config, bundle, voice_id, canonical_id, first_source, chosen)
+
+
+def planned_scripts(config, bundle, voice_id, canonical_id, first_source, chosen=()):
+    """``plan_scripts`` for a designer that keeps one voice: what the next generation's extra clips read."""
+    if not isinstance(bundle, dict) or not {"cast", "chapters"} <= set(bundle):
         return []
     from .voice_clip_counts import clip_choice
     wanted = clip_choice(bundle, config, voice_id, canonical_id=canonical_id)[0] - 1
     if wanted < 1:
         return []
+    picked = [{"text": text, "source": {"kind": "user"}} for text in list(chosen)[:wanted]]
+    if len(picked) == wanted:
+        return picked
     from .samples import prepared_extra_samples, select_extra_samples
     present = next((voice["id"] for voice in bundle["cast"]["voices"]
                     if canonical_id(voice["id"]) == canonical_id(voice_id)), None)
     if present is None:
-        return []
+        return picked
     exclude = (first_source or {}).get("segment_ids", []) if isinstance(first_source, dict) else []
     samples = select_extra_samples(bundle, present, canonical_id=canonical_id,
                                    exclude_segments=exclude, count=wanted)
     # Book speech first; invented scripts prepared with the auditions fill the rest.
-    samples += prepared_extra_samples(bundle, present, canonical_id=canonical_id, count=wanted - len(samples))
-    return [{"text": sample["reference_text"], "source": deepcopy(sample["source"])} for sample in samples]
+    samples += prepared_extra_samples(bundle, present, canonical_id=canonical_id, count=wanted)
+    taken = {item["text"] for item in picked}
+    for sample in samples:
+        if len(picked) == wanted:
+            break
+        if sample["reference_text"] not in taken:
+            taken.add(sample["reference_text"])
+            picked.append({"text": sample["reference_text"], "source": deepcopy(sample["source"])})
+    return picked
 
 
 def _hosted_voice_removed(directory):

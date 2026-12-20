@@ -457,6 +457,62 @@ class CastAppTests(unittest.IsolatedAsyncioTestCase):
                           self.session.calls)
             self.assertFalse([call for call in self.session.calls if call[0] in {"shift_pitch", "regenerate"}])
 
+    async def test_T_plays_each_clip_corrects_its_words_and_leaves_one_out(self):
+        from epub_tts_narrator.renderer.sample_text_tui import SampleTextScreen
+        from epub_tts_narrator.tui_widgets import TextEditScreen
+        async with self.app.run_test(size=(160, 45)) as pilot:
+            await self.select(pilot, "v-ava")
+            await pilot.press("T")
+            self.assertIsInstance(self.app.screen, SampleTextScreen)
+            await pilot.press("down", "p")
+            for _ in range(40):
+                if self.player.started:
+                    break
+                await pilot.pause(0.05)
+            self.assertEqual(self.player.started, ["/previews/v-ava-sample-clip-2.flac"], "p plays one clip alone")
+            await pilot.press("space", "up", "e")
+            self.assertIsInstance(self.app.screen, TextEditScreen)
+            editor = self.app.screen.query_one("#editor")
+            editor.text = "Lord Thedeim gave us the keys."
+            await pilot.press("ctrl+s")
+            self.assertIsInstance(self.app.screen, SampleTextScreen)
+            await pilot.press("down", "x")              # clip 2 left out
+            await pilot.press("ctrl+s")
+            self.assertIsInstance(self.app.screen, ConfirmScreen, "every line of the voice is rendered again")
+            await pilot.press("y")
+            await self.settle(pilot)
+            self.assertNotIsInstance(self.app.screen, SampleTextScreen)
+            self.assertIn(("correct_sample_text", ("v-ava", ["Lord Thedeim gave us the keys.", ""]),
+                           {"expected_candidate_id": "accepted-take"}), self.session.calls)
+
+    async def test_s_edits_every_clips_script_when_the_voice_is_made_from_several(self):
+        from epub_tts_narrator.renderer.sample_text_tui import ScriptsScreen
+        from epub_tts_narrator.tui_widgets import TextEditScreen
+        self.session.next_clip_scripts = ["First clip words.", "Second clip words.", "Third clip words."]
+        async with self.app.run_test(size=(160, 45)) as pilot:
+            await self.select(pilot, "v-ava")
+            await pilot.press("s")
+            self.assertIsInstance(self.app.screen, ScriptsScreen, "every clip's script, not only the first")
+            await pilot.press("down", "down", "e")
+            self.assertIsInstance(self.app.screen, TextEditScreen)
+            self.app.screen.query_one("#editor").text = "A third clip the person wrote."
+            await pilot.press("ctrl+s")
+            await pilot.press("ctrl+s")
+            await self.settle(pilot)
+            self.assertNotIsInstance(self.app.screen, ScriptsScreen)
+            self.assertIn(("set_next_scripts", ("v-ava", ["First clip words.", "Second clip words.",
+                                                          "A third clip the person wrote."]), {}),
+                          self.session.calls)
+
+    async def test_T_closes_without_saving_when_nothing_changed(self):
+        from epub_tts_narrator.renderer.sample_text_tui import SampleTextScreen
+        async with self.app.run_test(size=(160, 45)) as pilot:
+            await self.select(pilot, "v-ava")
+            await pilot.press("T", "x", "x", "escape")
+            await self.settle(pilot)
+            self.assertNotIsInstance(self.app.screen, SampleTextScreen)
+            self.assertFalse([call for call in self.session.calls if call[0] == "correct_sample_text"])
+
     async def test_E_asks_before_a_pitch_change_that_needs_new_takes(self):
         from epub_tts_narrator.renderer.voice_effects_tui import EffectsScreen
         async with self.app.run_test(size=(160, 45)) as pilot:

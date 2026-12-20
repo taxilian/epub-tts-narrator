@@ -262,6 +262,50 @@ class CastingTests(unittest.TestCase):
         self.assertEqual(selected["creation"]["requested_description"], description)
         self.assertEqual(path.read_bytes(), original)
 
+    def test_every_clips_script_for_the_next_generation_is_shown_and_kept(self):
+        config = deepcopy(self.config)
+        config["casting"]["reference_clips"] = 3
+        session = self.new_session(config=config)
+        self.addCleanup(session.close)
+        first = [clip["text"] for clip in session.next_scripts(self.voice_id)["clips"]]
+        first[0] = "The first clip the person wrote, also long enough for a sample."
+        session.set_next_scripts(self.voice_id, first)
+        # The book line clip 1 read is free again for a later clip.
+        view = session.next_scripts(self.voice_id)
+        self.assertTrue(view["several"])
+        texts = [clip["text"] for clip in view["clips"]]
+        self.assertEqual(texts[0], first[0])
+        texts[1:] = [f"Clip {number} the person wrote, long enough to be heard as this voice."
+                     for number in range(2, len(texts) + 1)]
+        session.set_next_scripts(self.voice_id, texts)
+        resumed = self.new_session(config=config)
+        self.addCleanup(resumed.close)
+        again = resumed.next_scripts(self.voice_id)["clips"]
+        # The person's scripts stay where they put them; a clip still free takes what the book offers.
+        self.assertEqual([clip["text"] for clip in again[:len(texts)]], texts)
+        self.assertTrue(all(clip["yours"] for clip in again[:len(texts)]))
+        self.assertLessEqual(len(again), 3)
+        with self.assertRaisesRegex(ValueError, "one script per clip"):
+            resumed.set_next_scripts(self.voice_id, [clip["text"] for clip in again] + ["One too many."])
+
+    def test_a_person_corrects_the_words_of_the_accepted_sample_on_the_same_recording(self):
+        take = self.session.generate(self.voice_id)
+        self.session.accept(self.voice_id, take["candidate_id"])
+        selected = self.session.store.load(self.voice_id)
+        view = self.session.sample_clips(self.voice_id)
+        self.assertTrue(view["editable"])
+        self.assertEqual([clip["text"] for clip in view["clips"]], [selected["reference_text"]])
+        words = "Corrected words this recording says."
+        with self.assertRaisesRegex(ValueError, "accepted take changed"):
+            self.session.correct_sample_text(self.voice_id, [words], expected_candidate_id="another-take")
+        self.session.correct_sample_text(self.voice_id, [words], expected_candidate_id=view["candidate_id"])
+        current = self.session.store.load(self.voice_id)
+        self.assertEqual(current["reference_text"], words)
+        self.assertEqual(current["reference_sha256"], selected["reference_sha256"], "the same recording")
+        self.assertEqual(current["creation"]["sample_script"]["basis"], "user")
+        self.assertEqual(self.session.sample_clip_audio(self.voice_id, 0), current["reference_audio"])
+        self.assertFalse((self.session.store.directory / ".lock").exists())
+
     def test_historical_selected_description_is_hidden_without_changing_provenance(self):
         description = "An adult woman portraying a girl with a light, bright tone."
         legacy = AUDIOBOOK_VOICE_CONTEXT + " " + description

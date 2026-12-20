@@ -48,6 +48,21 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(len(segments), len(set(segments)))
         self.assertFalse({"s0", "s1"} & set(segments))
 
+    def test_a_persons_scripts_come_first_and_book_speech_fills_the_rest(self):
+        data = speech_bundle()
+        scripts = reference_clips.plan_scripts({"casting": {"reference_clips": 3}}, GEMINI, data, "v1",
+                                               lambda value: value, {"segment_ids": ["s0"]},
+                                               ["A clip the person wrote for this voice."])
+        self.assertEqual(scripts[0], {"text": "A clip the person wrote for this voice.", "source": {"kind": "user"}})
+        self.assertEqual([script["source"]["kind"] for script in scripts[1:]], ["book_excerpts"])
+        # More of them than clips: only as many as the voice has clips.
+        many = reference_clips.plan_scripts({"casting": {"reference_clips": 2}}, GEMINI, data, "v1",
+                                            lambda value: value, None, ["One.", "Two.", "Three."])
+        self.assertEqual([script["text"] for script in many], ["One."])
+        # A designer that cannot keep one voice still makes one clip.
+        self.assertEqual(reference_clips.plan_scripts({"casting": {"reference_clips": 3}}, {"engine": "fixture"},
+                                                      data, "v1", lambda value: value, None, ["One."]), [])
+
     def test_invented_scripts_fill_only_the_clips_book_speech_cannot(self):
         invented = [{"text": text, "basis": "casting", "reason": "Same manner, new subject."} for text in (
             "The lanterns along the harbor wall are lit early tonight, and the fog is rolling in slowly. "

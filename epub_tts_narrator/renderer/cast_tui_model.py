@@ -486,6 +486,49 @@ def pronounce_command(session, row, word, config_path=None, *, plain=False):
     return argv + (["--plain"] if plain else [])
 
 
+class SampleTextDraft:
+    """The words one voice's accepted sample is sent to Drama 3 with, clip by clip, as cast ``T`` edits them.
+
+    ``view`` is ``CastingSession.sample_clips``. A clip's text ``""`` leaves
+    that clip out of the sample (the rest joined again on save).
+    """
+
+    def __init__(self, view):
+        self.view = view
+        self.clips = view["clips"]
+        self.original = [clip["text"] for clip in self.clips]
+        self.texts = list(self.original)
+        self._kept = {}
+
+    @property
+    def changed(self):
+        return self.texts != self.original
+
+    def left_out(self, position):
+        return not self.texts[position]
+
+    def set_text(self, position, text):
+        self.texts[position] = " ".join(text.split())
+
+    def toggle_left_out(self, position):
+        """Leave a clip out, or put it back with the words it had."""
+        if self.texts[position]:
+            self._kept[position] = self.texts[position]
+            self.texts[position] = ""
+        else:
+            self.texts[position] = self._kept.pop(position, self.original[position])
+
+    def summary(self):
+        lines = []
+        for position, (old, new) in enumerate(zip(self.original, self.texts)):
+            name = f"Clip {position + 1}" if len(self.texts) > 1 else "The sample"
+            if not new:
+                lines.append(f"{name} is left out.")
+            elif new != old:
+                lines.append(f"{name}'s words are changed.")
+        return lines or ["Nothing changed."]
+
+
 class EffectsDraft:
     """One voice's pitch and sound as the effects dialog (cast ``E``) edits them, before anything is saved.
 
@@ -897,6 +940,49 @@ class CastController(LoggedJobs):
                                  lambda: self.session.update_prompt(voice_id, **{field: value}), row)
 
     # A voice's pitch and sound (the effects dialog, E) -------------------------
+
+    def sample_text(self, row):
+        """The sample text dialog's draft for ``row`` (``SampleTextDraft``); raises when it cannot be shown."""
+        if row.get("earlier_book"):
+            raise ValueError(f"{label(row)} is not in this book")
+        return SampleTextDraft(self.session.sample_clips(row["voice_id"]))
+
+    def next_scripts(self, row):
+        """The scripts dialog's draft for ``row``: every clip the next generation reads (``SampleTextDraft``)."""
+        if row.get("earlier_book"):
+            raise ValueError(f"{label(row)} is not in this book")
+        return SampleTextDraft(self.session.next_scripts(row["voice_id"]))
+
+    def several_clips(self, row):
+        """Whether ``row``'s next generation reads more than one script."""
+        return bool(self.session.next_scripts(row["voice_id"]).get("several"))
+
+    def save_next_scripts(self, row, draft):
+        """Save the next generation's scripts at once (nothing is recorded)."""
+        texts, voice_id = list(draft.texts), row["voice_id"]
+        return self._submit_save(f"Save {label(row)}'s sample scripts",
+                                 lambda: self.session.set_next_scripts(voice_id, texts), row)
+
+    def check_sample_words(self, text):
+        """Why ``text`` may not be a clip's words (it says a word whose reading a person chose), else None."""
+        from .samples import ruled_word_in, ruled_words
+        word = ruled_word_in(text, ruled_words(getattr(self.session, "bundle", None)))
+        if word:
+            return (f"It says {word!r}, a word whose reading you chose: the voice would learn its own way of "
+                    "saying it. Leave this clip out (x), or make the voice again (g)")
+        return None
+
+    def clip_audio(self, row, position):
+        """The path to play for one clip of the accepted sample (on a playback worker)."""
+        return self.session.sample_clip_audio(row["voice_id"], position)
+
+    def save_sample_text(self, row, draft):
+        """Save the corrected words as a job (it writes a new accepted take of the same recording)."""
+        texts = list(draft.texts)
+        voice_id, expected = draft.view["voice_id"], draft.view["candidate_id"]
+        return self._submit(f"Correct the words of {label(row)}'s sample",
+                            lambda: self.session.correct_sample_text(voice_id, texts,
+                                                                     expected_candidate_id=expected), row)
 
     def effects_draft(self, row):
         """The effects dialog's draft for ``row`` (``EffectsDraft``)."""

@@ -150,6 +150,34 @@ class FakeSession:
         self._call("effect_preview", voice_id, deepcopy(setting), pitch=pitch)
         return f"/previews/voice-effect-preview-{voice_id}.flac", "one of its takes in the book"
 
+    def sample_clips(self, voice_id):
+        self._call("sample_clips", voice_id)
+        return {"voice_id": voice_id, "candidate_id": "accepted-take",
+                "clips": [{"index": 1, "text": "Lord Theodame gave us the keys.", "heard": None, "source": "book"},
+                          {"index": 2, "text": "Is Torlan here?", "heard": None, "source": "book"}],
+                "editable": True, "reason": None}
+
+    next_clip_scripts = None  # a test sets several clips' scripts here
+
+    def next_scripts(self, voice_id):
+        row = next(row for row in self._rows if row["voice_id"] == voice_id)
+        texts = self.next_clip_scripts or [row.get("reference_text", "")]
+        return {"voice_id": voice_id, "several": len(texts) > 1,
+                "clips": [{"text": text, "yours": False, "source": "book_excerpt"} for text in texts]}
+
+    def set_next_scripts(self, voice_id, texts):
+        self._call("set_next_scripts", voice_id, list(texts))
+        self.next_clip_scripts = list(texts)
+        return self.next_scripts(voice_id)
+
+    def sample_clip_audio(self, voice_id, position):
+        self._call("sample_clip_audio", voice_id, position)
+        return f"/previews/{voice_id}-sample-clip-{position + 1}.flac"
+
+    def correct_sample_text(self, voice_id, texts, *, expected_candidate_id=None):
+        self._call("correct_sample_text", voice_id, list(texts), expected_candidate_id=expected_candidate_id)
+        return "corrected-take"
+
     def set_reference_clips(self, voice_id, count):
         self._call("set_reference_clips", voice_id, count)
 

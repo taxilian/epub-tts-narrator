@@ -182,7 +182,11 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
                 tooltip="Play the other of take A and the highlighted take"),
         Binding("e", "edit('prompt')", "Description",
                 tooltip="Edit the voice description (the clone direction for a derived voice)"),
-        Binding("s", "edit('reference_text')", "Script", tooltip="Edit the audition script"),
+        Binding("s", "edit('reference_text')", "Script",
+                tooltip="Edit the audition scripts the next generation reads, one per clip"),
+        Binding("T", "sample_text", "Sample text", show=False,
+                tooltip="The words the accepted sample is sent to Drama 3 with: play each clip, correct its words "
+                        "or leave it out"),
         Binding("P", "edit('pitch')", "Pitch", show=False,
                 tooltip="A changed voice's pitch shift in semitones (e.g. -5 lower), applied to the base recording "
                         "before cloning"),
@@ -630,6 +634,10 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
         row = self._require_row()
         if row is None:
             return
+        if field == "reference_text" and not row.get("derived_from"):
+            several = self._attempt(lambda: self.controller.several_clips(row))
+            if several:
+                return self._edit_scripts(row)
         title = ("Clone direction" if field == "prompt" and row.get("derived_from") else FIELDS[field])
         help_text = "Ctrl+S saves · Escape cancels"
         if field == "speech_traits":
@@ -683,6 +691,37 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
 
         def saved(draft):
             if draft is not None and self._attempt(lambda: self.controller.save_effects(row, draft)) is not None:
+                self.render_all()
+        self.push_screen(screen, saved)
+
+    def _edit_scripts(self, row):
+        """Every clip's script for the next generation (s when the voice is made from several clips)."""
+        from .sample_text_tui import ScriptsScreen
+        try:
+            screen = ScriptsScreen(self.controller, row)
+        except ValueError as exc:
+            self.notify(str(exc), severity="warning")
+            return
+
+        def saved(draft):
+            if draft is not None and self._attempt(lambda: self.controller.save_next_scripts(row, draft)) is not None:
+                self.render_all()
+        self.push_screen(screen, saved)
+
+    def action_sample_text(self):
+        row = self._require_row()
+        if row is None:
+            return
+        from .sample_text_tui import SampleTextScreen
+        try:
+            screen = SampleTextScreen(self.controller, row, self.playback)
+        except ValueError as exc:
+            self.notify(str(exc), severity="warning")
+            return
+
+        def saved(draft):
+            if draft is not None and self._attempt(lambda: self.controller.save_sample_text(row, draft)) is not None:
+                self.notify("Saving the corrected words; the log says how it went", timeout=6)
                 self.render_all()
         self.push_screen(screen, saved)
 

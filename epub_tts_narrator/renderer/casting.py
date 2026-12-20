@@ -502,6 +502,8 @@ class CastingSession:
             keys.add("sample_source")
             if "pitch" in record:
                 keys.add("pitch")  # a changed voice's chosen pitch (``pitch_shift``)
+            if "extra_scripts" in record:
+                keys.add("extra_scripts")  # a person's scripts for clips 2 and on (cast s)
         if not isinstance(record, dict) or set(record) != keys:
             raise ValueError("Invalid casting draft")
         if "pitch" in record:
@@ -521,6 +523,13 @@ class CastingSession:
                     "user", "book_excerpt", "book_excerpts", "casting_script", "fallback"}):
             raise ValueError("Invalid casting sample source")
         draft = self._sample_draft(record["prompt"], record["reference_text"], source, voice_id)
+        if "extra_scripts" in record:
+            extras = record["extra_scripts"]
+            if not isinstance(extras, list) or not all(isinstance(text, str) for text in extras):
+                raise ValueError("Invalid casting draft clip scripts")
+            for text in extras:
+                _validate_text(text, "Sample text", MAX_REFERENCE_CHARACTERS)
+            draft["extra_scripts"] = list(extras)
         return {**draft, "pitch": record["pitch"]} if "pitch" in record else draft
 
     def _save_draft(self, voice_id, draft):
@@ -1274,6 +1283,111 @@ class CastingSession:
                        pitch=pitch, ffmpeg=self.config["render"].get("ffmpeg", "ffmpeg"),
                        sample_rate=self.config["render"]["sample_rate"])
         return path, what
+
+    def next_scripts(self, voice_id):
+        """The scripts the next generation of ``voice_id`` reads, clip by clip (cast ``s``).
+
+        ``{"voice_id", "clips": [{"text", "yours", "source"}], "several"}``: clip 1 is the draft's script,
+        the rest what the next generation would choose (a person's own first); ``several`` is false when
+        the voice is made from one clip. ``source`` names where an unchosen script comes from.
+        """
+        from . import reference_clips
+        canonical = self.store.canonical_id(voice_id)
+        draft = self._draft(voice_id, self.store.load(canonical))
+        extras = reference_clips.planned_scripts(self.config, self.bundle, voice_id, self.store.canonical_id,
+                                                 draft["sample_source"], draft.get("extra_scripts", ()))
+        first = draft["sample_source"] or {}
+        clips = [{"text": draft["reference_text"], "yours": first.get("kind") == "user", "source": first.get("kind")}]
+        clips += [{"text": extra["text"], "yours": extra["source"].get("kind") == "user",
+                   "source": extra["source"].get("kind")} for extra in extras]
+        return {"voice_id": canonical, "clips": clips, "several": len(clips) > 1}
+
+    def set_next_scripts(self, voice_id, texts):
+        """Save a person's scripts for the next generation, one per clip (cast ``s``).
+
+        Clip 1 becomes the draft's script when it changed; the rest are kept as
+        the person's (``extra_scripts``) when any of them changed, so they never
+        change under them. A script saying a word whose reading a person chose is
+        refused: the designer would say it its own way.
+        """
+        from .samples import ruled_word_in, ruled_words
+        texts = [" ".join(text.split()) for text in texts]
+        ruled = ruled_words(self.bundle)
+        for number, text in enumerate(texts, 1):
+            _validate_text(text, f"Clip {number}'s script", MAX_REFERENCE_CHARACTERS)
+            word = ruled_word_in(text, ruled)
+            if word:
+                raise ValueError(f"Clip {number}'s script says {word!r}, a word whose reading you chose: the "
+                                 "designer would say it its own way, and the voice would learn that")
+        current = self.next_scripts(voice_id)["clips"]
+        if len(texts) != len(current):
+            raise ValueError("Give one script per clip")
+        with self._locked():
+            draft = self._draft(voice_id, self.store.load(self.store.canonical_id(voice_id)))
+            if texts[0] != draft["reference_text"]:
+                draft["reference_text"] = texts[0]
+                draft["sample_source"] = {"kind": "user"}
+            if texts[1:] != [clip["text"] for clip in current[1:]]:
+                draft["extra_scripts"] = texts[1:]
+            self._save_draft(voice_id, draft)
+        return self.next_scripts(voice_id)
+
+    def sample_clips(self, voice_id):
+        """What ``voice_id``'s accepted sample is sent to Drama 3 with, clip by clip (cast ``T``).
+
+        ``{"voice_id", "candidate_id", "clips": [{"index", "text", "heard", "source"}], "editable", "reason"}``:
+        ``voice_id`` is the voice owning the recording (a shared voice's own),
+        ``editable`` false with ``reason`` when the text is corrected elsewhere.
+        """
+        from .sample_scripts import clips_of
+        canonical = self.store.canonical_id(voice_id)
+        selected = self.store.load(canonical)
+        if selected is None:
+            raise ValueError(f"{self.voice_label(voice_id)} has no accepted take yet: accept one first")
+        reason = None
+        if selected.get("inherited"):
+            reason = "Its recording is an earlier book's: correct its words in that book's cast"
+        return {"voice_id": canonical, "candidate_id": selected.get("candidate_id"), "clips": clips_of(selected),
+                "editable": reason is None, "reason": reason}
+
+    def sample_clip_audio(self, voice_id, position):
+        """A listening copy of one clip (0-based) of the accepted sample; the whole sample when it has one clip."""
+        from .sample_scripts import clip_audio
+        canonical = self.store.canonical_id(voice_id)
+        selected = self.store.load(canonical)
+        if selected is None:
+            raise ValueError(f"{self.voice_label(voice_id)} has no accepted take yet")
+        return clip_audio(selected, position, self.store.directory / "sample-clip-previews", canonical)
+
+    def correct_sample_text(self, voice_id, texts, *, expected_candidate_id=None):
+        """A person's correction of the words the accepted sample says (cast ``T``); returns the new candidate ID.
+
+        ``texts``: one per clip, ``""`` leaves that clip out. The same recording
+        becomes the accepted take with these words (``sample_scripts.corrected``);
+        the old take stays among the takes. Every line of the voice is rendered
+        again, since a sample's words are part of each take.
+        """
+        from .samples import ruled_words
+        from .sample_scripts import corrected
+        self._validate_paths()
+        canonical = self.store.canonical_id(voice_id)
+        with self._locked():
+            selected = self.store.load(canonical)
+            if selected is None:
+                raise ValueError(f"{self.voice_label(voice_id)} has no accepted take yet")
+            if selected.get("inherited"):
+                raise ValueError("Its recording is an earlier book's: correct its words in that book's cast")
+            if expected_candidate_id is not None and selected.get("candidate_id") != expected_candidate_id:
+                raise ValueError("Its accepted take changed while you were editing; open its sample text again")
+            source = None
+            shift = (selected.get("creation") or {}).get("pitch_shift")
+            if isinstance(shift, dict) and not (shift.get("source") or {}).get("inherited"):
+                source = self._unshifted(canonical, selected)
+            candidate_id = corrected(self.store, canonical, selected, list(texts),
+                                     ruled=ruled_words(self.bundle), source=source)
+        self.notify(f"{self.voice_label(voice_id)}'s sample now says the words you gave; its lines are "
+                    "rendered again with it")
+        return candidate_id
 
     def _unshifted(self, voice_id, selected):
         """The recording ``selected`` was shifted from (``shift_pitch``), or ``selected`` itself when it is not shifted."""
@@ -2174,7 +2288,8 @@ class CastingSession:
         }
         from . import reference_clips
         extra_scripts = reference_clips.plan_scripts(self.config, request["designer"], self.bundle, voice_id,
-                                                     self.store.canonical_id, draft["sample_source"])
+                                                     self.store.canonical_id, draft["sample_source"],
+                                                     draft.get("extra_scripts", ()))
         if extra_scripts:
             # More clips of the same hosted voice, joined into one reference.
             request["reference_clips"] = extra_scripts
