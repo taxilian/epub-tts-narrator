@@ -363,6 +363,7 @@ class Checker:
 # ---------------------------------------------------------------- the page
 
 def write_index(root, plan):
+    from accent_experiment import SPEED_BUTTON, SPEED_SCRIPT
     root = Path(root)
 
     def rel(path):
@@ -425,8 +426,8 @@ paint();
     page = f"""<!DOCTYPE html><html><head><meta charset="utf-8"><title>Stream experiment</title>
 <style>body{{font-family:system-ui;margin:2em}} button.on{{background:#246;color:#fff}} li{{margin:.3em 0}}
 #bar{{position:sticky;top:0;background:#fff;padding:.5em 0;border-bottom:1px solid #ccc}} pre{{margin:0}}</style></head>
-<body><div id="bar"><button id="copy">Copy marks</button><pre id="tally"></pre></div>{''.join(parts)}
-<script>{script}</script></body></html>"""
+<body><div id="bar"><button id="copy">Copy marks</button> {SPEED_BUTTON}<pre id="tally"></pre></div>{''.join(parts)}
+<script>{script}{SPEED_SCRIPT}</script></body></html>"""
     path = root / "index.html"
     path.write_text(page, encoding="utf-8")
     return path

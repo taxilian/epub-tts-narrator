@@ -254,6 +254,8 @@ class Renders(unittest.TestCase):
         page = experiment.write_index(self.root, plan, self.requests, ["local", "second-mac"], 2).read_text()
         self.assertEqual(page.count("<audio"), 2 * 3 * 2 * 2)
         self.assertIn("As sent, decoded together", page)
+        self.assertIn('id="speed"', page)  # 1x/2x listening for every player
+        self.assertIn("playbackRate", page)
         self.assertIn("[Scandinavian accent] Where do we go?", page)
         # Every take (and the book's, when it has audio) can be marked accented or not; the marks are tallied per variant.
         self.assertEqual(page.count("class='marks'"), 2 * 3 * 2 * 2)  # these lines have no book audio

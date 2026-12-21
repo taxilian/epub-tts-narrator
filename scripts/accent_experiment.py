@@ -645,6 +645,30 @@ def render_shared(engines, root, name, plan_requests, references, *, seeds, seed
 
 # ---------------------------------------------------------------- the page
 
+# Listening speed on every experiment page: the button or ``>`` toggles 1x/2x for every player, pitch kept,
+# remembered by the browser (as ``>`` does wherever the renderer plays audio to a person).
+SPEED_BUTTON = '<button id="speed" title="Listening speed (>)">Speed 1x</button>'
+SPEED_SCRIPT = """
+(() => {
+  const KEY = "experiment-listening-speed";
+  let rate = Number(localStorage.getItem(KEY)) === 2 ? 2 : 1;
+  const button = document.getElementById("speed");
+  function apply() {
+    document.querySelectorAll("audio").forEach(a => { a.preservesPitch = true; a.playbackRate = rate; });
+    if (button) button.textContent = "Speed " + rate + "x";
+  }
+  function toggle() { rate = rate === 2 ? 1 : 2; localStorage.setItem(KEY, String(rate)); apply(); }
+  if (button) button.addEventListener("click", toggle);
+  document.addEventListener("keydown", e => {
+    if (e.key === ">" && !/^(INPUT|TEXTAREA)$/.test(e.target.tagName)) { e.preventDefault(); toggle(); } });
+  // A player that starts (or loads) keeps the chosen speed.
+  document.addEventListener("play", e => { e.target.playbackRate = rate; }, true);
+  document.addEventListener("loadedmetadata", e => { e.target.playbackRate = rate; }, true);
+  apply();
+})();
+"""
+
+
 def relative(path, root):
     """The page's link to ``path``: the file that holds it (a logical WAV may be kept as its FLAC)."""
     return os.path.relpath(locate(path).resolve(), Path(root).resolve())
@@ -687,7 +711,7 @@ def write_index(root, plan, plan_requests, workers, seeds):
              "<h2>Accent tally (clear · faint · another accent · none, of marked)</h2>"
              "<table id='tally'></table><p id='unsorted'></p>"
              "<h2>Delivery tally (fits · too flat · wrong, of marked)</h2><table id='dtally'></table>"
-             "<p><button id='copy'>Copy the tally</button> <button id='clear'>Clear all marks</button></p>"]
+             "<p><button id='copy'>Copy the tally</button> <button id='clear'>Clear all marks</button> " + SPEED_BUTTON + "</p>"]
     if plan.get("sample_clip"):
         clip = plan["sample_clip"]
         parts.append(f"<p>Reference clip {clip['number']} ({clip['seconds']} s), heard as history by the "
@@ -749,7 +773,7 @@ def write_index(root, plan, plan_requests, workers, seeds):
     parts.append("<script>" + TALLY_SCRIPT.replace("__ORDER__", json.dumps(order))
                  .replace("__LABELS__", json.dumps(labels)).replace("__WORKERS__", json.dumps(list(workers)))
                  .replace("__STORE__", json.dumps(store_key(plan)))
-                 + "</script></body></html>")
+                 + SPEED_SCRIPT + "</script></body></html>")
     page = root / "index.html"
     page.write_text("".join(parts), encoding="utf-8")
     return page

@@ -202,6 +202,10 @@ class Rendering(unittest.TestCase):
             page = experiment.write_index(root, plan).read_text()
             from urllib.parse import quote
             self.assertIn(f'src="renders/{quote(audio.stem)}.flac"', page)
+            # Every player can be listened to at 2x (button or ">"), pitch kept.
+            self.assertIn('id="speed"', page)
+            self.assertIn("playbackRate", page)
+            self.assertIn("preservesPitch", page)
 
     def test_separate_clips_reach_the_engine_in_order_as_one_voice_and_bind_the_take(self):
         class Engine:
