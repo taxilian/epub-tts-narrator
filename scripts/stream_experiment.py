@@ -362,6 +362,79 @@ class Checker:
 
 # ---------------------------------------------------------------- the page
 
+def sent_text(audio):
+    """What a take was sent: its record's text (the take's own request), else None."""
+    record = Path(audio).with_suffix(".json")
+    return read_json(record).get("text") if record.is_file() else None
+
+
+def grid(plan, player, marks):
+    """A run of several streams or reference forms, line by line: what each line was sent and heard, then every
+    stream's take of it, a column per reference form; then each stream's whole run."""
+    # The new way first: clips as separate references, then the joined recording beside it.
+    words = {"separate": "Clips as separate references", "joined": "Joined recording (one reference)"}
+    by = {}
+    for key in plan["arms"]:
+        arm, *rest = key.split(":")
+        form = next((part for part in rest if part in words), (plan.get("references") or ["joined"])[0])
+        stream = next((int(part[1:]) for part in rest if part.startswith("s") and part[1:].isdigit()), 1)
+        by[(arm, form, stream)] = key
+    forms = [form for form in words if any(found[1] == form for found in by)]
+    streams = sorted({found[2] for found in by})
+    arms = list(dict.fromkeys(found[0] for found in by))
+    directions = ("the book's current directions, composed as a render sends them now"
+                  if plan.get("directions") == "current" else "the text the book's own take was sent")
+    clips = {"separate": "the voice's clips, each its own [Reference N] block in order",
+             "joined": "the voice's joined recording as one reference"}
+    parts = ["<h2>What was done</h2><ul>",
+             f"<li>Every line was rendered again, in order, as {len(streams)} independent streams per reference form, "
+             f"each stream with its own seeds. Nothing in the book was used as history.</li>",
+             f"<li>Each line was sent {html.escape(directions)}: its exact text is shown under each line below, "
+             "so you can see the accent tag opens every one.</li>",
+             "<li>References: " + "; ".join(html.escape(f"{words[form]}: {clips[form]}") for form in forms) + ".</li>",
+             "<li>History: the first line heard only the references. Every later line heard its own stream's new "
+             "takes (the stream's first take and its latest), so those turns were made the same way and their "
+             "text carries the same accent tag.</li></ul>"]
+    for arm in arms:
+        first = by[(arm, forms[0], streams[0])]
+        lines = plan["results"][first]["lines"]
+        if len(arms) > 1:
+            parts.append(f"<h2>{html.escape(LABELS[arm])}</h2>")
+        for index, line in enumerate(lines):
+            if index == 0:
+                heard = "nothing: only the references"
+            elif index == 1:
+                heard = "its stream's new take of line 1"
+            else:
+                heard = f"its stream's new takes of line 1 and line {index}"
+            text = sent_text(line["audio"])
+            parts.append(f"<h3>Line {index + 1}: {html.escape(line['key'])}</h3>"
+                         + (f"<p>Sent: <code>{html.escape(text)}</code></p>" if text else "")
+                         + f"<p>Heard as history: {heard}.</p>"
+                         + "<table><tr><th>Stream</th>" + "".join(f"<th>{html.escape(words[form])}</th>" for form in forms)
+                         + "</tr>")
+            for stream in streams:
+                cells = []
+                for form in forms:
+                    key = by.get((arm, form, stream))
+                    take = plan["results"][key]["lines"][index] if key else None
+                    if take is None:
+                        cells.append("<td>missing</td>")
+                        continue
+                    note = " <i>(heard no history)</i>" if take.get("history_dropped") else ""
+                    cells.append(f"<td>{player(take['audio'])}{note}<br>{marks(key + '|' + take['key'])}</td>")
+                parts.append(f"<tr><td>{stream}</td>{''.join(cells)}</tr>")
+            parts.append("</table>")
+        parts.append("<h3>Each stream's whole run (the book's other voices between its lines)</h3><table><tr><th>Stream</th>"
+                     + "".join(f"<th>{html.escape(words[form])}</th>" for form in forms) + "</tr>")
+        for stream in streams:
+            cells = "".join(f"<td>{player(plan['results'][by[(arm, form, stream)]]['joined'])}</td>"
+                            if (arm, form, stream) in by else "<td>missing</td>" for form in forms)
+            parts.append(f"<tr><td>{stream}</td>{cells}</tr>")
+        parts.append("</table>")
+    return parts
+
+
 def write_index(root, plan):
     from accent_experiment import SPEED_BUTTON, SPEED_SCRIPT
     root = Path(root)
@@ -388,13 +461,19 @@ def write_index(root, plan):
                 parts.append(f"<li>{label} {player(path)} {marks}</li>")
         parts.append("</ol>")
     if plan.get("book_lines"):
-        parts.append("<h2>The book's takes</h2><ol>")
+        parts.append("<h2>The book's takes</h2><p>As the book has them: made before the current directions, "
+                     "hearing the book's own earlier takes.</p><ol>")
         for line in plan["book_lines"]:
             if line.get("audio"):
                 marks = buttons("book|" + line["key"], accent)
                 parts.append(f"<li>{player(line['audio'])} {marks}</li>")
         parts.append("</ol>")
-    for arm in plan["arms"]:
+    if plan.get("streams", 1) > 1 or len(plan.get("references") or []) > 1:
+        parts += grid(plan, player, lambda key: buttons(key, accent))
+        arms_shown = []
+    else:
+        arms_shown = plan["arms"]
+    for arm in arms_shown:
         result = plan["results"][arm]
         parts.append(f"<h2>{html.escape(arm_label(arm))}</h2><p>The whole run: {player(result['joined'])}</p><ol>")
         for line in result["lines"]:
@@ -424,7 +503,7 @@ document.getElementById("copy").onclick = () => navigator.clipboard.writeText(
 paint();
 """ % json.dumps(store)
     page = f"""<!DOCTYPE html><html><head><meta charset="utf-8"><title>Stream experiment</title>
-<style>body{{font-family:system-ui;margin:2em}} button.on{{background:#246;color:#fff}} li{{margin:.3em 0}}
+<style>body{{font-family:system-ui;margin:2em}} button.on{{background:#246;color:#fff}} li{{margin:.3em 0}} table{{border-collapse:collapse;margin:6px 0 18px}} td,th{{border:1px solid #ccc;padding:6px;text-align:left;vertical-align:top}} code{{white-space:pre-wrap}}
 #bar{{position:sticky;top:0;background:#fff;padding:.5em 0;border-bottom:1px solid #ccc}} pre{{margin:0}}</style></head>
 <body><div id="bar"><button id="copy">Copy marks</button> {SPEED_BUTTON}<pre id="tally"></pre></div>{''.join(parts)}
 <script>{script}{SPEED_SCRIPT}</script></body></html>"""
