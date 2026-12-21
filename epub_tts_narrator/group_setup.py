@@ -144,7 +144,7 @@ def _settable(document):
 
 
 def _wanted(document, character):
-    return suggested_voices(document, character), character["group"].get("proposed_mode") or "unison"
+    return suggested_voices(document, character), character["group"].get("proposed_mode") or "alternate"
 
 
 def _broken(document, character, voice):

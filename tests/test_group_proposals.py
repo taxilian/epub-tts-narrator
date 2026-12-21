@@ -116,6 +116,79 @@ class GroupProposalTests(unittest.TestCase):
             [("“Hail! Hail!” ", "crowd"), ("the masses repeated below me.", None)]])
         self.assertEqual(groups["crowd"]["proposed_mode"], "unison", "saying back what was said is no staggering")
 
+    def test_members_speaking_alone_make_a_pool_and_the_line_said_as_one_keeps_its_unison(self):
+        # "one of the other generals muttered" is one person, not a muttering crowd; with one line said in
+        # unison the tie goes to individuals, and that line is still heard together.
+        _, groups, lines, _ = proposed([("generals", "generals", ())], [
+            [("“If he lives,” ", "generals"), ("one of the other generals muttered.", None)],
+            [("“Yes, your Majesty,” ", "generals"), ("they all replied in unison.", None)]])
+        self.assertEqual(groups["generals"]["proposed_mode"], "pool")
+        self.assertEqual(lines["b1:0"]["slot"], 1)
+        self.assertEqual(lines["b2:0"]["mode"], "unison")
+        _, groups, _, _ = proposed([("ghosts", "dead jotun", ())], [
+            [("“She lived,” ", "ghosts"), ("another voice rumbled.", None)],
+            [("“Danger,” ", "ghosts"), ("a third said.", None)],
+            [("“Protect,” ", "ghosts"), ("another deep voice said.", None)],
+            [("“Protect!” ", "ghosts"), ("several said in unison.", None)]])
+        self.assertEqual(groups["ghosts"]["proposed_mode"], "pool", "three members speaking alone outvote one chant")
+
+    def test_plural_tags_that_never_say_how_have_the_members_take_turns(self):
+        _, groups, lines, _ = proposed([("voices", "ancient voices", ())], [
+            [("“Who comes?” ", "voices"), ("the voices said.", None)],
+            [("“A child,” ", "voices"), ("the voices whispered.", None)]])
+        self.assertEqual(groups["voices"]["proposed_mode"], "alternate")
+        self.assertEqual(lines, {}, "lines saying nothing of how get no cue of their own")
+
+    def test_a_line_whose_tag_says_how_keeps_it_when_it_is_the_groups_mode(self):
+        # So a person changing the group's mode (cast C) does not change how that line is heard.
+        _, groups, lines, _ = proposed([("farmhands", "seven masked farmhands", ())], [
+            [("“We are the Gods,” ", "farmhands"), ("they said in unison.", None)],
+            [("“Bless this house,” ", "farmhands"), ("the seven responded.", None)]])
+        self.assertEqual(groups["farmhands"]["proposed_mode"], "unison")
+        self.assertEqual(lines["b1:0"]["mode"], "unison")
+        self.assertNotIn("b2:0", lines)
+
+    def test_a_rerun_works_out_again_how_an_analysis_group_is_heard_and_never_a_persons(self):
+        def unison_proposal(basis):
+            document = build("groups", "Groups", [("voices", "ancient voices", ())], [
+                [("“Who comes?” ", "voices"), ("the voices said.", None)],
+                [("“A child,” ", "voices"), ("the voices said in unison.", None)],
+                [("“Go,” ", "voices"), ("one of the voices said.", None)],
+                [("“Stay,” ", "voices"), ("another said.", None)]])
+            document["cast"]["characters"][0]["group"] = {
+                "size": None, "scale": None, "members": [], "proposed_voices": None, "proposed_mode": "unison",
+                "basis": basis, "evidence": [{"block_id": "b1", "quote": "the voices said."}]}
+            return document
+        candidate, changes = propose_groups(unison_proposal("analysis"))
+        self.assertEqual(validate_document(candidate), [])
+        self.assertEqual(candidate["cast"]["characters"][0]["group"]["proposed_mode"], "pool")
+        self.assertEqual([(change["was"], change["group"]["proposed_mode"]) for change in changes if "was" in change],
+                         [("unison", "pool")])
+        cues = {row["id"]: row["ensemble"] for row in candidate["segments"] if "ensemble" in row}
+        self.assertEqual(cues["b2:0"]["mode"], "unison")
+        self.assertEqual((cues["b3:0"]["slot"], cues["b4:0"]["slot"]), (1, 2))
+        again, more = propose_groups(candidate)
+        self.assertEqual((again, more), (candidate, []), "idempotent")
+        from epub_tts_narrator.ensembles import validate_group_proposal_revision
+        validate_group_proposal_revision(unison_proposal("analysis"), candidate)
+        staggered = unison_proposal("analysis")
+        staggered["cast"]["characters"][0]["group"]["proposed_mode"] = "staggered"
+        kept, _ = propose_groups(staggered)
+        self.assertEqual(kept["cast"]["characters"][0]["group"]["proposed_mode"], "staggered",
+                         "only a unison is worked out again")
+        mine, _ = propose_groups(unison_proposal("user"))
+        self.assertEqual(mine["cast"]["characters"][0]["group"]["proposed_mode"], "unison", "a person's group stays")
+
+    def test_a_unison_no_tag_or_evidence_states_becomes_turns_on_a_rerun(self):
+        document = build("groups", "Groups", [("office", "office voices", ())],
+                         [[("“Congratulations!” ", "office"), ("The office erupted.", None)],
+                          [("“Well done!”", "office")]])
+        document["cast"]["characters"][0]["group"] = {
+            "size": None, "scale": None, "members": [], "proposed_voices": None, "proposed_mode": "unison",
+            "basis": "analysis", "evidence": [{"block_id": "b1", "quote": "The office erupted."}]}
+        candidate, _ = propose_groups(document)
+        self.assertEqual(candidate["cast"]["characters"][0]["group"]["proposed_mode"], "alternate")
+
     def test_a_one_person_name_needs_repeated_plural_tags(self):
         _, groups, _, _ = proposed([("nobles", "Arendish noble", ())], [
             [("“Who rules us?” ", "nobles"), ("the nobles asked.", None)]])

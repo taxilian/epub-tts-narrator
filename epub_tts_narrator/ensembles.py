@@ -273,6 +273,23 @@ def _without(record: dict[str, Any], keys) -> dict[str, Any]:
     return {key: value for key, value in record.items() if key not in keys}
 
 
+def _cues_dropped(document, candidate):
+    """The lines are as before, but for analysis line cues (``ensemble``, not a person's) taken off lines whose
+    voice no longer has an ensemble (a withdrawn group, ``group_proposals.withdraw_groups``)."""
+    if len(candidate["segments"]) != len(document["segments"]):
+        return False
+    roles = {role["id"]: role.get("voice_id") for role in candidate["cast"]["roles"]}
+    grouped = {voice["id"] for voice in candidate["cast"]["voices"] if "ensemble" in voice}
+    for before, after in zip(document["segments"], candidate["segments"]):
+        if after == before:
+            continue
+        cue = before.get("ensemble")
+        if (_without(before, {"ensemble"}) != after or not isinstance(cue, dict) or cue.get("basis") == "user"
+                or roles.get(before.get("role_id")) in grouped):
+            return False
+    return True
+
+
 def validate_ensemble_revision(document: dict[str, Any], candidate: dict[str, Any], registry=None) -> list[str]:
     """Check an ensemble revision (a person's, or analysis setting up its groups); return the pool voices it adds.
 
@@ -286,7 +303,7 @@ def validate_ensemble_revision(document: dict[str, Any], candidate: dict[str, An
     """
     from .earlier_cast import validate_taken_in
     candidate, _ = validate_taken_in(document, candidate, registry)
-    if (candidate["source"] != document["source"] or candidate["segments"] != document["segments"]
+    if (candidate["source"] != document["source"] or not _cues_dropped(document, candidate)
             or candidate["cast"]["roles"] != document["cast"]["roles"]
             or candidate["provenance"].get("series") != document["provenance"].get("series")):
         raise ValueError("Ensemble revisions must preserve the source, lines, roles and series identity")
@@ -330,10 +347,14 @@ def validate_group_proposal_revision(document: dict[str, Any], candidate: dict[s
             or len(candidate["cast"]["characters"]) != len(document["cast"]["characters"])):
         raise ValueError("Group proposals must preserve the source, voices, roles, lines and series identity")
     for before, after in zip(document["cast"]["characters"], candidate["cast"]["characters"]):
+        old, new = before.get("group"), after.get("group")
+        # Analysis may work out how its own proposal is heard again (``group_proposals._revisit``).
+        remoded = (isinstance(old, dict) and isinstance(new, dict) and old.get("basis") == new.get("basis") == "analysis"
+                   and _without(new, {"proposed_mode"}) == _without(old, {"proposed_mode"}))
         if _without(after, _CHARACTER_KEYS) != _without(before, _CHARACTER_KEYS) or (
-                after.get("group") != before.get("group")
-                and ("group" in before or after["group"].get("basis") != "analysis")):
-            raise ValueError(f"A group proposal may only add an analysis group to {before.get('id')}")
+                new != old and not remoded and ("group" in before or new.get("basis") != "analysis")):
+            raise ValueError(f"A group proposal may only add an analysis group to {before.get('id')}, "
+                             "or change how its own proposal is heard")
     for before, after in zip(document["segments"], candidate["segments"]):
         if _without(after, {"ensemble", "murmur"}) != _without(before, {"ensemble", "murmur"}):
             raise ValueError(f"A group proposal may only add a line cue with source evidence to {before.get('id')}")

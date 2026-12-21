@@ -20,12 +20,16 @@ added" on an entry the read called "Waiter") outnumbering the tags naming one
 person: then it is a ``pool`` of individuals each speaking alone.
 
 From the same tags come the proposal's size ("the seven", "two dozen"), scale
-("the throng" → crowd), voice count and mode (in unison → unison; mostly "one
-of them" → pool; "repeating", "echoed back" → staggered), and per-line
-overrides with the tag as evidence: ``lanes`` for "half of them" / "several of
-them", ``mode`` where one line differs, and pool ``slot``s ("one of the others"
-opens a new individual; "the Dryad" or "she" right after, or a further
-quotation under the same tag in the same paragraph, keeps the same one).
+("the throng" → crowd), voice count and mode (``_group_mode``: each member tag
+votes pool, whatever its verb; each plural tag votes the mode it states, in
+unison → unison, "repeating" → staggered, "muttered" → split; a plain plural
+tag, "the voices said", says nothing of how, and with no votes the members take
+turns, alternate), and per-line overrides with the tag as evidence: ``lanes``
+for "half of them" / "several of them", ``mode`` on every line whose tag states
+one (kept when a person changes the group's mode), and pool ``slot``s ("one of
+the others" opens a new individual; "the Dryad" or "she" right after, or a
+further quotation under the same tag in the same paragraph, keeps the same one).
+A rerun works out again how analysis's own proposals are heard (``_revisit``).
 
 A chorus of the scene's own characters is no group: a plural tag ("the
 companions said together") on a line whose scene has two or more other cast
@@ -53,14 +57,14 @@ from __future__ import annotations
 from copy import deepcopy
 import re
 
-from .ensembles import MAX_VOICES, proposed_voices
+from .ensembles import MAX_VOICES, ensemble, proposed_voices
 from .person_choices import chosen as person_chose
 from .names import DETERMINERS, names_in, personal_name
 from .source_context import scene_window
 from .group_cues import COLLECTIVE_NOUNS, _WORD, _plural_noun, subject_kind, tag_subject
 from .speech_cues import SPOKEN, _clauses
 
-VERSION = 1
+VERSION = 2  # 2: a group's mode from every tag (members vote pool; a plain plural tag never unison)
 NUMBERS = {"two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
            "eleven": 11, "twelve": 12, "dozen": 12, "both": 2, "pair": 2, "twins": 2}
 _CROWD = re.compile(r"\b(?:crowd|throng|multitude|legions?|hundreds|thousands|host|army|everyone|everybody|"
@@ -75,8 +79,10 @@ _STAGGER = re.compile(r"\b(?:repeating|echo(?:ed|ing) (?:back|again)|swell(?:ed|
 _TALK = re.compile(r"\b(?:mutter(?:ed|ing)|grumbl(?:ed|ing)|babbl(?:e|ed|ing)|chatter(?:ed|ing)|"
                    r"clamou?r(?:ed|ing)?|jeer(?:ed|ing)|heckl(?:ed|ing)|overlapping|over (?:one another|each other)|"
                    r"all talking|talking at once)\b", re.IGNORECASE)
-_UNISON = re.compile(r"\b(?:in unison|as one|in chorus|together|chorused|intoned|chanted|all at once)\b",
-                     re.IGNORECASE)
+# Several saying the same words at once: said so outright, or a chorus or a mass of voices, or saying back
+# what was said ("the masses repeated").
+_UNISON = re.compile(r"\b(?:in unison|as one|in chorus|chorus|together|chorused|intoned|chanted|all at once|"
+                     r"mass of voices|repeated)\b", re.IGNORECASE)
 _PRONOUN = re.compile(r"^(?:he|she|it)$", re.IGNORECASE)
 
 
@@ -286,8 +292,13 @@ def propose_groups(document, settled=(), solo=()):
             lines.setdefault(role["character_id"], []).append(row)
     changes = []
     for character in cast["characters"]:
-        if ("group" in character or "ensemble" in voices.get(character["voice_id"], {})
-                or character["id"] in solo):
+        if character["id"] in solo:
+            continue
+        if isinstance(character.get("group"), dict):
+            _revisit(character, voices.get(character["voice_id"], {}), lines.get(character["id"], []), tags, texts,
+                     changes)
+            continue
+        if "group" in character or "ensemble" in voices.get(character["voice_id"], {}):
             continue
         rows = lines.get(character["id"], [])
         if not rows or _personal(character["name"], text) or any(row["id"] in waiting for row in rows):
@@ -326,17 +337,7 @@ def propose_groups(document, settled=(), solo=()):
             continue
         size = _size(heads)
         scale = _scale(heads, size)
-        # The way most of its tags say it speaks; one line said otherwise gets its own mode below.
-        stated = [mode for row in rows for _, _, clause in tags[row["id"]] if (mode := _tag_mode(clause))]
-        order = ("staggered", "unison", "split")
-        if anonymous:
-            mode = "pool"
-        elif stated:
-            mode = max(order, key=lambda name: (stated.count(name), -order.index(name)))
-        elif counted["member"] > counted["plural"]:
-            mode = "pool"
-        else:
-            mode = "unison"
+        mode = "pool" if anonymous else _group_mode(rows, tags, own) or "alternate"
         group = {"size": size, "scale": scale, "members": [], "proposed_voices": proposed_voices(size, scale),
                  "proposed_mode": mode, "basis": "analysis", "evidence": evidence[:3]}
         character["group"] = group
@@ -345,6 +346,62 @@ def propose_groups(document, settled=(), solo=()):
         _line_cues(rows, tags, texts, group, _own_words(character) if anonymous else own, changes)
     propose_murmurs(candidate, changes)
     return candidate, changes
+
+
+# A tag naming one member speaking alone: "one of the guards", "another", "a third", "a voice".
+_ONE_MEMBER = re.compile(r"^(?:one\b|another\b|someone\b|somebody\b|a (?:voice|second|third|fourth|fifth|sixth)\b)",
+                         re.IGNORECASE)
+# How a group's lines are heard when tags say it, most likely first on a tie: one member at a time, then
+# the modes a plural tag states outright.
+_MODE_ORDER = ("pool", "unison", "staggered", "split")
+
+
+def _line_mode(kind, head, clause):
+    """How one tag says its line is heard: ``pool`` for one member speaking alone (whatever its verb: "one of
+    the generals muttered" is one person), the mode a plural tag states ("in unison", "repeating",
+    "muttered"), else None (a plain plural tag, "the voices said", says nothing of how)."""
+    if kind == "member":
+        return "pool"
+    if kind == "plural":
+        return _tag_mode(f"{head} {clause}")
+    return None
+
+
+def _group_mode(rows, tags, own):
+    """The mode most of a group's tags say its lines are heard in (``_line_mode``, one vote per tag; a tie
+    goes to ``_MODE_ORDER``), else None. Tags that never say how ("the voices said", "they shouted") are no
+    evidence the group speaks as one: callers then have its members take turns (``alternate``)."""
+    votes = [mode for row in rows for kind, head, clause in tags.get(row["id"], [])
+             if (mode := _line_mode(_effective(kind, head, own), head, clause))]
+    if not votes:
+        return None
+    return max(_MODE_ORDER, key=lambda name: (votes.count(name), -_MODE_ORDER.index(name)))
+
+
+def _revisit(character, voice, rows, tags, texts, changes):
+    """A group proposed before (a rerun, ``VERSION``): analysis's own mode worked out again, its lines' cues added.
+
+    A unison proposal's mode follows ``_group_mode`` while the analysis's setup (or none) is what is heard; a
+    unison its tags and evidence never state becomes ``alternate`` (its members taking turns). Other modes stand. A person's group (``basis:
+    "user"``, or a person's ensemble on its voice) keeps its mode. Every line whose tag says how it is said
+    gets that as its own cue (``_line_cues``) unless it has one, a person's line choice included."""
+    group = character["group"]
+    own = _own_words(character)
+    chosen = ensemble(voice) or {}
+    # Only a unison is worked out again: the earlier rules and the group check leaned to it. Another mode an
+    # earlier proposal stated (a muttering crowd, a staggered greeting) stands.
+    if (group.get("basis") == "analysis" and chosen.get("basis", "analysis") == "analysis"
+            and group.get("proposed_mode") == "unison"):
+        mode = _group_mode(rows, tags, own)
+        if mode is None and not any(_tag_mode(item.get("quote", "")) for item in group.get("evidence", [])):
+            mode = "alternate"
+        if mode is not None and mode != group.get("proposed_mode"):
+            changes.append({"character_id": character["id"], "name": character["name"],
+                            "was": group.get("proposed_mode"), "group": deepcopy(dict(group, proposed_mode=mode))})
+            group["proposed_mode"] = mode
+    heard = chosen.get("mode") or group.get("proposed_mode")
+    if heard and heard != "single":
+        _line_cues(rows, tags, texts, dict(group, proposed_mode=heard), own, changes)
 
 
 def add_line_cues(document, character_ids):
@@ -407,21 +464,19 @@ def _line_cues(rows, tags, texts, group, own, changes):
             if group["proposed_mode"] != "pool":
                 override["mode"] = "pool"
             override["slot"] = previous_slot
-        elif group["proposed_mode"] == "pool":
-            if kind == "plural" and _UNISON.search(text):
-                override["mode"] = "unison"
-            elif kind == "member" and re.match(r"^(?:one|another|someone|somebody|a voice)", head, re.IGNORECASE):
-                slot += 1
-                override["slot"] = slot
-            elif slot and previous is not None and (kind == "member" or _PRONOUN.match(head)):
-                # "the Dryad offered", "she said" right after: the same individual.
-                override["slot"] = slot
-        elif kind == "member" and re.match(r"^(?:one of|another|someone|somebody)", head, re.IGNORECASE):
-            override["mode"] = "pool"
+        elif kind == "member" and _ONE_MEMBER.match(head):
+            # One individual speaking alone ("another added"), whatever the group's mode.
+            if group["proposed_mode"] != "pool":
+                override["mode"] = "pool"
             slot += 1
             override["slot"] = slot
-        elif kind == "plural" and (line := _tag_mode(text)) and line != group["proposed_mode"]:
-            # This line's own tag says how it is said ("muttered" in a chanting crowd, "as one" in a talking one).
+        elif group["proposed_mode"] == "pool" and slot and previous is not None and (
+                kind == "member" or _PRONOUN.match(head)):
+            # "the Dryad offered", "she said" right after: the same individual.
+            override["slot"] = slot
+        elif kind == "plural" and (line := _tag_mode(text)):
+            # This line's own tag says how it is said ("in unison", "muttered"): kept even when it is the
+            # group's mode, so a person changing the group's mode (cast C) does not lose it.
             override["mode"] = line
         previous, previous_tag, previous_slot = row["id"], (row["block_id"], clause), override.get("slot")
         if override and not person_chose(row, "ensemble"):
@@ -571,6 +626,12 @@ def withdraw_groups(directory, document, solo, receipt, progress=print):
     for character in candidate["cast"]["characters"]:
         if character["id"] in ids:
             del character["group"]
+    # The analysis's line cues for its lines go with the group; a person's line choice stays theirs.
+    roles = {role["id"]: role.get("character_id") for role in candidate["cast"]["roles"]}
+    for row in candidate["segments"]:
+        if (roles.get(row.get("role_id") or "") in ids and isinstance(row.get("ensemble"), dict)
+                and row["ensemble"].get("basis") != "user" and not person_chose(row, "ensemble")):
+            del row["ensemble"]
     voices = []
     for voice in candidate["cast"]["voices"]:
         if voice.get("member_of") in leads:
@@ -606,10 +667,16 @@ def review_groups(directory, progress=print, settled=()):
     if withdrawn:
         document, registry, receipt = read_for_revision(directory)
     candidate, changes = propose_groups(document, settled, solo)
-    groups = [change["name"] for change in changes if "character_id" in change]
+    groups = [change["name"] for change in changes if "character_id" in change and "was" not in change]
+    revised = [f"{change['name']} ({change['was']} → {change['group']['proposed_mode']})"
+               for change in changes if "was" in change]
     if not changes:
         return bool(withdrawn)
     publish({directory: candidate}, "group-proposals", receipt, progress=progress, label="groups")
+    if revised:
+        progress(f"How {len(revised)} group(s) the analysis proposed are heard, worked out again from their tags: "
+                 + ", ".join(revised) + ". Their setups follow next unless you chose them; the cast screen (C) "
+                 "changes that, and L lists each group's lines.")
     shown = ", ".join(groups[:6]) + (f" and {len(groups) - 6} more" if len(groups) > 6 else "")
     if groups:
         progress(f"The book's tags show {len(groups)} group(s) that could be heard as several voices: {shown}. "

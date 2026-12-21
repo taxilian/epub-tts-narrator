@@ -44,9 +44,14 @@ class SubjectTests(unittest.TestCase):
                 ("the two said in unison.", "plural"), ("those behind Mara exclaimed.", "plural"),
                 ("Those assembled at the hall’s edge responded,", "plural"), ("these two whispered.", "plural"),
                 ("one of the others observed,", "member"), ("another man roared.", "member"),
-                ("someone shouted.", "member"), ("the other finished.", "member"),
+                ("someone shouted.", "member"), ("a third said.", "member"), ("the second finished.", "member"),
+                ("the second merchant said.", "singular"), ("mouth-less voices chanted.", "plural"),
+                ("voices whispered.", "plural"), ("the third mantled man said.", "singular"), ("the other finished.", "member"),
                 ("she said.", "singular"), ("the voice promised.", "singular"), ("Mara said.", "singular"),
-                ("Mara waved.", None), ("The twins smiled.", None)):
+                ("Mara waved.", None), ("The twins smiled.", None),
+                # A clause with its own subject after a comma: the verb is that subject's, not the others'.
+                ("The others shake their heads, so he continues.", None),
+                ("the others, still kneeling and swaying, intoned", "plural")):
             with self.subTest(clause):
                 self.assertEqual(subject_kind(clause), expected)
 

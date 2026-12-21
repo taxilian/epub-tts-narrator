@@ -32,12 +32,20 @@ _GROUP_VERBS = ("roared|roars|bellowed|bellows|boomed|booms|promised|promises|ch
 _VERB = re.compile(rf"\b(?:{SPEECH_VERBS}|{_GROUP_VERBS})\b", re.IGNORECASE)
 _INVERTED = re.compile(rf"^(?:{SPEECH_VERBS}|{_GROUP_VERBS})\s+", re.IGNORECASE)
 _WORD = re.compile(r"[^\W\d_][\w'’-]*")
+# A clause with a subject of its own after a comma ("…, so he continues", "…, and the guard said").
+_NEW_SUBJECT = re.compile(r"\b(?:[Aa]nd|[Bb]ut|[Ss]o|[Oo]r|[Yy]et|[Tt]hen|[Ww]hile|[Bb]efore|[Aa]fter|[Uu]ntil|"
+                          r"[Bb]ecause|[Ww]hen)\s+(?:he|she|it|they|we|I|you|the|a|an|his|her|their|[A-Z][\w'’-]*)\b")
 _JOINT = re.compile(r"\b(?:in unison|as one|in chorus|together|all at once|simultaneously)\b", re.IGNORECASE)
 _PLURAL_START = re.compile(
     r"^(?:they|we|those|these|both|all|everyone|everybody|several|many|some of|a few|half of|the others|the rest|"
     r"the (?:two|three|four|five|six|seven|eight|nine|ten|dozen|pair|twins?|whole|assembled|gathered))(?=[\s,.;:!?]|$)",
     re.IGNORECASE)
-_MEMBER_START = re.compile(r"^(?:one of|another|someone|somebody|a voice|one\b|the (?:first|second|third|other)\b)",
+# One unnamed member: "one of them", "another", "a third", "the other", or a bare ordinal of them ("the second
+# finished"). An ordinal with its own noun ("the second merchant", "the second ghost") names one particular
+# person, the same one each time: never a new member.
+_MEMBER_START = re.compile(r"^(?:one of|another|someone|somebody|a voice|one\b|the other\b|"
+                           r"a (?:second|third|fourth|fifth|sixth)\b|"
+                           r"the (?:first|second|third|fourth|fifth|sixth)(?=\s*(?:[,.;:!?]|$|of\b)))",
                            re.IGNORECASE)
 _SINGULAR_PRONOUN = re.compile(r"^(?:he|she|i)\b", re.IGNORECASE)
 COLLECTIVE_NOUNS = frozenset("""crowd throng chorus choir council assembly mob congregation company group gathering
@@ -99,7 +107,12 @@ def tag_subject(clause):
         after = text[inverted.end() + len(head):]
     else:
         head, after = text[:verb.start()], text[verb.end():]
-        head = head.split(",")[0] if _MEMBER_START.match(head) or _PLURAL_START.match(head) else head
+        if (_MEMBER_START.match(head) or _PLURAL_START.match(head)) and "," in head:
+            # "the others, still kneeling, chanted": the verb is theirs. "The others shake their heads, so he
+            # continues": a new clause with its own subject comes between, and the verb is its subject's.
+            if _NEW_SUBJECT.search(head.split(",", 1)[1]):
+                return None
+            head = head.split(",")[0]
         if "," in head:
             return None
     if not inverted and not _tag_ending(text[verb.start():verb.end()], after):
@@ -128,7 +141,10 @@ def subject_kind(clause):
         # "the Father of the Gods", "the man with white eyes": the head noun comes first.
         words = [word.casefold() for word in _WORD.findall(
             re.split(r"\b(?:of|with|from|in|on|at|who|that)\b", head, flags=re.IGNORECASE)[0])]
-    if (_PLURAL_START.match(head) or _NAME_PAIR.match(head) or _AFTER_VERB_JOINT.match(after)
+    # "the guards", "a crowd", and a lowercase plural with no article ("mouth-less voices chanted"); a
+    # capitalized name ("Weylin Fellas") is never several people by its spelling.
+    bare = words and head[:1].islower() and words[0] not in _ARTICLES and _plural_noun(words[-1])
+    if (_PLURAL_START.match(head) or _NAME_PAIR.match(head) or _AFTER_VERB_JOINT.match(after) or bare
             or (words and words[0] in _ARTICLES and (words[-1] in COLLECTIVE_NOUNS or _plural_noun(words[-1])))):
         return "plural"
     if _ARRIVING.match(_LEAD.sub("", clause.strip()).strip(" ,;:—–-\"“”")):

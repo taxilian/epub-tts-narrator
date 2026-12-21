@@ -114,6 +114,9 @@ class GroupCheckTests(unittest.TestCase):
         self.assertEqual((quote, how), ("over a dozen people blinking and asking", "staggered"))
         from epub_tts_narrator.rerun_review_prompts import GROUP_CHECK
         self.assertIn('"staggered"', GROUP_CHECK)
+        self.assertIn('"alternate"', GROUP_CHECK, "members taking turns is an answer, not only unison")
+        from epub_tts_narrator.group_check import HOW
+        self.assertIn("alternate", HOW)
 
     def test_a_role_name_with_one_unnamed_members_tag_is_asked_about_with_its_other_lines(self):
         waiter = [("waiter", "Waiter", ())]

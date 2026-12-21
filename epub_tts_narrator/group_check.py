@@ -27,7 +27,7 @@ from pathlib import Path
 import sys
 
 BATCH = 25
-HOW = ("unison", "staggered", "split", "pool")
+HOW = ("unison", "staggered", "split", "alternate", "pool")
 
 
 def unclear(document, settled=(), solo=()):
