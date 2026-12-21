@@ -108,7 +108,8 @@ class CurrentTakes(unittest.TestCase):
                                          {"chunk_id": "c2", "audio_sha256": "s2"}]}
             takes = experiment.current_takes(folder, "ch0001", checkpoint)
             self.assertEqual([take["clip"] for take in takes], [str(clips / "first"), str(clips / "second")])
-            self.assertEqual(takes[0]["reference_sha256"], "ref")
+            # The take's whole voice conditioning, so a voice of clips is compared as its clips.
+            self.assertEqual(takes[0]["voice_identity"], {"reference_sha256": "ref"})
             self.assertTrue(takes[0]["single"])
             checkpoint["acceptance"].append({"chunk_id": "c3", "audio_sha256": "s3"})
             with self.assertRaisesRegex(ValueError, "1 of the chapter's 3 published takes"):

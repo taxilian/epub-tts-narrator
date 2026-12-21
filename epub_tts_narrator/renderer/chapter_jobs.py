@@ -29,7 +29,7 @@ import time
 from .audio_naming import descriptive_audio_filename
 from .chapter_executor import MAX_PARALLEL_CHAPTERS
 from .chapter_protocol import (
-    FAILED_PARAGRAPH_FIELD, PROTOCOL, failed_paragraph_suffix, is_artifact_name,
+    FAILED_PARAGRAPH_FIELD, PROTOCOL, binding_assets, failed_paragraph_suffix, is_artifact_name,
     require_hash, validate_spec, validate_voice_manifest,
 )
 from .chapter_sessions import ClientSessions, require_session_id
@@ -212,7 +212,9 @@ class ChapterJobs:
                 # rebuilt effects (steep bands, line noise, rooms) and lines' equipment effects ringing on).
                 "voice_effects": VOICE_EFFECTS_VERSION,
                 # Chapters carrying ``line_overlaps`` (line_overlap) are mixed with them.
-                "line_overlaps": 1}
+                "line_overlaps": 1,
+                # A voice of several clips is bound to its clips' assets, each sent as its own reference.
+                "reference_clips": 1}
 
     def open_session(self, session_id):
         self.sessions.open(session_id)
@@ -267,6 +269,15 @@ class ChapterJobs:
             raise ValueError("Registered voice failed its integrity check")
         return {"asset_hash": asset_id, "reference_audio": str(audio),
                 "reference_text": manifest["reference_text"]}
+
+    def _bound_voice(self, binding):
+        """The voice a binding names: one registered recording, or a voice of several clips (``reference_parts``)."""
+        if isinstance(binding, str):
+            return self._voice(binding)
+        clips = [self._voice(asset_id) for asset_id in binding]
+        return {"asset_hash": digest({"clips": list(binding)}), "clip_assets": list(binding),
+                "clips": [{"reference_audio": clip["reference_audio"], "reference_text": clip["reference_text"],
+                           "reference_file": Path(clip["reference_audio"]).name} for clip in clips]}
 
     def ensure_voices(self, ids):
         if not isinstance(ids, list) or len(ids) > 2048:
@@ -439,7 +450,7 @@ class ChapterJobs:
             return self.status(identifier)
         if spec["renderer_fingerprint"] != self.fingerprint:
             raise ValueError("The server renderer changed; fetch capabilities before submitting")
-        if self.ensure_voices(list(spec["voice_bindings"].values())):
+        if self.ensure_voices(binding_assets(spec["voice_bindings"])):
             raise ValueError("Register every referenced voice before submitting the chapter")
         with self._condition, self._connect() as db:
             existing = db.execute("SELECT * FROM jobs WHERE id=?", (identifier,)).fetchone()
@@ -720,7 +731,7 @@ class ChapterJobs:
                 if row["renderer"] != self.fingerprint:
                     raise ValueError("Server renderer changed since submission; resubmit with current capabilities")
                 spec = validate_spec(json.loads(row["spec"]))
-                voices = {voice: self._voice(asset) for voice, asset in spec["voice_bindings"].items()}
+                voices = {voice: self._bound_voice(asset) for voice, asset in spec["voice_bindings"].items()}
                 with self._condition:
                     budget = self._job_budgets.get(job_id)
                 with scoped_stop_condition(

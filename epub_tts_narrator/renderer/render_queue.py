@@ -388,7 +388,7 @@ def _prepare_book(book, args, *, notify=print):
     accent_readiness.require_before_render(included, config, error=QueueError)
     prepare_accents(included, config, args.config, notify=notify)
     # Chosen voices' samples carry the words they read and say no word with a chosen reading;
-    # then clips that differ in level are joined again, noisy ones set aside to recast.
+    # (a voice saved joined is kept as its clip files first); then clips that differ in level are brought to one level, noisy ones left out or set aside to recast.
     from . import sample_scripts
     sample_scripts.review_book(bundle, config, notify=notify)
     from .reference_levels import review_book

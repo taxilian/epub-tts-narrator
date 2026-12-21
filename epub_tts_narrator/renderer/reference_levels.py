@@ -8,27 +8,26 @@ its design request (asked for at about -24 LUFS), its other clips from ordinary
 speech in that voice (louder), and the noise between words differs from
 request to request.
 
-``measure`` reads a clip in 20 ms frames, leaving out digital silence (the
-pauses a join inserts): its speech level is the 90th percentile frame, its
-noise floor the 5th (the short gaps between and inside words, which even
-dense speech has; longer frames mistake dense speech for noise), and its
-noise margin the difference. A clip whose margin is under ``MIN_NOISE_MARGIN_DB`` fails a
-voice sample's check as ``background_noise`` (``quality``; the margin is part
-of a sample's validation key, never of a chapter take's). Joined clips are
-brought to the quietest clip's speech level before they are joined
-(``matched_gains``: attenuation only, so nothing clips and no noise is
-raised).
+``measure`` reads a clip in 20 ms frames, leaving out digital silence: its
+speech level is the 90th percentile frame, its noise floor the 5th (the short
+gaps between and inside words, which even dense speech has; longer frames
+mistake dense speech for noise), and its noise margin the difference. A clip
+whose margin is under ``MIN_NOISE_MARGIN_DB`` fails a voice sample's check as
+``background_noise`` (``quality``; the margin is part of a sample's validation
+key, never of a chapter take's). A voice's clips are brought to the quietest
+clip's speech level (``matched_gains``: attenuation only, so nothing clips
+and no noise is raised), each still its own file (``reference_parts``).
 
 ``review_book`` applies both to a book's chosen voices (the cast tool and
-every render run it first): a joined voice whose clips differ in level is
-joined again at matched levels from its own recording (when they differ by
-more than ``REPAIR_LEVEL_GAP_DB``), a noisy clip is left
-out when the voice has clean ones, and a voice with no clean clip is set
-aside for recasting (``VoiceStore.invalidate``). Recordings are measured
-without the voices' lock and nothing is written unless a voice changes; the
-results are then remembered per recording in the voice store
-(``reference-checks.json``), so a book whose voices all pass is measured on
-each start (with numpy when the renderer has it, else stdlib) and left untouched.
+every render run it first): a voice whose clips differ in level by more than
+``REPAIR_LEVEL_GAP_DB`` is saved again with its clips at matched levels, a
+noisy clip is left out when the voice has clean ones, and a voice with no
+clean clip is set aside for recasting (``VoiceStore.invalidate``).
+Recordings are measured without the voices' lock and nothing is written
+unless a voice changes; the results are then remembered per recording in the
+voice store (``reference-checks.json``), so a book whose voices all pass is
+measured on each start (with numpy when the renderer has it, else stdlib) and
+left untouched.
 """
 
 from __future__ import annotations
@@ -50,7 +49,7 @@ MIN_NOISE_MARGIN_DB = 35.0
 # Audio with no quiet moments at all (a steady tone) shows no noise floor to measure.
 MIN_GAP_DB = 6.0
 LEVEL_TOLERANCE_DB = 1.0
-# A chosen voice is joined again only when its clips' speech levels differ by more than this:
+# A chosen voice is saved again at matched levels only when its clips' speech levels differ by more than this:
 # its lines all render again, which a small difference does not justify (new joins always match).
 REPAIR_LEVEL_GAP_DB = 4.0
 REASON = "background_noise"
@@ -132,38 +131,6 @@ def describe(measured):
             f"(at least {MIN_NOISE_MARGIN_DB:.0f} is needed)")
 
 
-def split_joined(samples, rate, count, pause_seconds):
-    """A joined recording's clips as ``[(start, end)]``, or None when its pauses do not show exactly ``count`` clips.
-
-    A join inserts ``pause_seconds`` of digital silence between clips; where a
-    clip ends or starts in silence of its own, the whole silent run is set
-    apart, which changes no clip's speech.
-    """
-    pause = round(rate * pause_seconds)
-    numpy = _numpy()
-    if numpy is not None:
-        silent = numpy.frombuffer(array("h", samples).tobytes(), dtype="<i2") == 0
-        edges = numpy.flatnonzero(numpy.diff(numpy.concatenate(([0], silent.view(numpy.int8), [0]))))
-        runs = [(int(begin), int(end)) for begin, end in zip(edges[::2], edges[1::2]) if end - begin >= pause]
-        if len(runs) != count - 1:
-            return None
-        edges = [0, *(edge for run in runs for edge in run), len(samples)]
-        return [(edges[index], edges[index + 1]) for index in range(0, len(edges), 2)]
-    runs, start = [], None
-    for index, value in enumerate(samples):
-        if value == 0:
-            if start is None:
-                start = index
-        elif start is not None:
-            if index - start >= pause:
-                runs.append((start, index))
-            start = None
-    if len(runs) != count - 1:
-        return None
-    edges = [0, *(edge for run in runs for edge in run), len(samples)]
-    return [(edges[index], edges[index + 1]) for index in range(0, len(edges), 2)]
-
-
 def matched_gains(levels):
     """Gain in dB per clip bringing each to the quietest clip's speech level (0 within ``LEVEL_TOLERANCE_DB``)."""
     target = min(levels)
@@ -175,16 +142,6 @@ def scaled(samples, gain_db):
         return samples
     factor = 10 ** (gain_db / 20)
     return array("h", (max(-32768, min(32767, round(value * factor))) for value in samples))
-
-
-def joined_samples(parts, rate, pause_seconds):
-    silence = array("h", bytes(2 * round(rate * pause_seconds)))
-    result = array("h")
-    for number, part in enumerate(parts):
-        if number:
-            result.extend(silence)
-        result.extend(part)
-    return result
 
 
 def write_wav(path, samples, rate):
@@ -214,16 +171,15 @@ def _voices_in_book(bundle):
 
 
 def check_binding(binding):
-    """``{"clips": [measure...], "split": bool}`` for a saved voice's recording."""
-    samples, rate = read_samples(binding["reference_audio"])
-    creation = binding.get("creation") or {}
-    recorded = creation.get("reference_clips") or []
-    ranges = None
-    if len(recorded) > 1:
-        ranges = split_joined(samples, rate, len(recorded), creation.get("reference_clip_pause_seconds", 0.5))
-    parts = [samples[start:end] for start, end in ranges] if ranges else [samples]
-    return {"clips": [measure(part, rate) for part in parts], "split": ranges is not None,
-            "rate": rate, "ranges": ranges}
+    """``{"clips": [measure...], "split": bool}`` for a saved voice: each of its clip files measured, or its one
+    recording (``split`` true when it has several clip files)."""
+    from .reference_parts import clips as voice_clips
+    parts = voice_clips(binding)
+    measured, rate = [], None
+    for part in parts:
+        samples, rate = read_samples(part["reference_audio"])
+        measured.append(measure(samples, rate))
+    return {"clips": measured, "split": len(parts) > 1, "rate": rate}
 
 
 def kept_noise(binding):
@@ -254,43 +210,49 @@ def plan_repair(binding, found):
 
 
 def _repaired(store, voice_id, binding, found, plan):
-    """Publish and select the voice's recording rejoined from its clean clips at matched levels."""
+    """Publish and select the voice kept as its clean clips at matched levels, each still its own file."""
     from .common import write_json
-    from .reference_clips import JOINED_BASIS
-    samples, _ = read_samples(binding["reference_audio"])
-    rate, ranges = found["rate"], found["ranges"]
+    from .reference_clips import CLIPS_BASIS
+    from .reference_parts import clips as voice_clips
+    parts = voice_clips(binding)
     creation = deepcopy(binding.get("creation") or {})
     recorded = creation.get("reference_clips") or []
-    pause = creation.get("reference_clip_pause_seconds", 0.5)
-    kept = [recorded[index] for index in plan["keep"]]
-    parts = [scaled(samples[ranges[index][0]:ranges[index][1]], gain)
-             for index, gain in zip(plan["keep"], plan["gains"])]
-    text = " ".join(clip["reference_text"].strip() for clip in kept)
+    kept = [recorded[index] for index in plan["keep"] if index < len(recorded)]
     verification = deepcopy(binding["verification"])
     with tempfile.TemporaryDirectory(prefix=".relevel-", dir=store.directory) as temporary:
         from .audio_naming import descriptive_audio_filename
-        wav = Path(temporary) / descriptive_audio_filename("level-matched-reference", voice_id, suffix=".wav")
-        write_wav(wav, joined_samples(parts, rate, pause), rate)
         from .quality import acoustic_check
-        metrics, reasons = acoustic_check(wav, None)
-        if reasons:
-            return None, "the rejoined recording failed an audio check (" + ", ".join(reasons) + ")"
-        if verification.get("basis") == JOINED_BASIS:
+        recording, checked = [], []
+        for number, (index, gain) in enumerate(zip(plan["keep"], plan["gains"]), 1):
+            samples, rate = read_samples(parts[index]["reference_audio"])
+            wav = Path(temporary) / descriptive_audio_filename(
+                f"level-matched-reference-clip-{number}", voice_id, suffix=".wav")
+            write_wav(wav, scaled(samples, gain), rate)
+            metrics, reasons = acoustic_check(wav, None)
+            if reasons:
+                return None, f"clip {index + 1} failed an audio check at the matched level (" + ", ".join(reasons) + ")"
+            recording.append({"audio": wav, "text": parts[index]["reference_text"]})
+            checked.append({"index": index + 1, "metrics": metrics, "gain_db": gain})
+        verification.update(passed=True, reasons=[], basis=CLIPS_BASIS, checked_clips=checked)
+        if isinstance(verification.get("clips"), list):
             verification["clips"] = [verification["clips"][index] for index in plan["keep"]
-                                     if index < len(verification.get("clips", []))]
-        verification.update(passed=True, reasons=[], metrics=metrics, expected_text=text, reference_text=text,
-                            basis=JOINED_BASIS)
+                                     if index < len(verification["clips"])]
         from .common import digest
-        creation.update(reference_clips=kept, reference_text=text,
-                        reference_clips_sha256=digest([clip["audio_sha256"] for clip in kept]),
-                        reference_levels={"version": VERSION, "from_candidate": binding.get("candidate_id"),
-                                          "from_asset_hash": binding.get("asset_hash"),
-                                          "kept_clips": [clip["index"] for clip in kept],
-                                          "gains_db": plan["gains"],
-                                          "noise_margins_db": [(found["clips"][index] or {}).get("noise_margin_db")
-                                                               for index in plan["keep"]]})
+        if kept:
+            creation.update(reference_clips=kept,
+                            reference_clips_sha256=digest([clip["audio_sha256"] for clip in kept]))
+        if len(recording) == 1:
+            creation["reference_text"] = recording[0]["text"]
+        else:
+            creation.pop("reference_text", None)
+        creation["reference_levels"] = {"version": VERSION, "from_candidate": binding.get("candidate_id"),
+                                        "from_asset_hash": binding.get("asset_hash"),
+                                        "kept_clips": [index + 1 for index in plan["keep"]],
+                                        "gains_db": plan["gains"],
+                                        "noise_margins_db": [(found["clips"][index] or {}).get("noise_margin_db")
+                                                             for index in plan["keep"]]}
         candidate_id = uuid.uuid4().hex
-        candidate = store.publish_candidate(voice_id, binding.get("profile"), wav, text, binding["created_with"],
+        candidate = store.publish_candidate(voice_id, binding.get("profile"), recording, None, binding["created_with"],
                                             verification, creation, candidate_id=candidate_id)
     write_json(store.directory / "casting-acceptance" / (uuid.uuid4().hex + ".json"), {
         "format": "audiobook-casting-acceptance", "version": 1, "series_id": store.series_id,
@@ -374,9 +336,9 @@ def review_book(bundle, config, *, store=None, notify=print):
             dropped = len(found["clips"]) - len(plan["keep"])
             (done["trimmed"] if dropped else done["relevelled"]).append(voice_id)
             result["outcome"] = "trimmed" if dropped else "relevelled"
-            notify(f"Voice check: {_owner(bundle, voice_id)}'s recording was "
-                   + (f"joined again without {dropped} noisy clip(s)" if dropped else "joined again")
-                   + " at matched levels; its lines render again with it.")
+            notify(f"Voice check: {_owner(bundle, voice_id)}'s clips were "
+                   + (f"kept without {dropped} noisy clip(s)" if dropped else "brought")
+                   + " to matched levels; its lines render again with them.")
             checks["recordings"][candidate["asset_hash"]] = {"outcome": "ok", "version": VERSION}
         # Only with a change: every recording measured now is remembered with it.
         checks["recordings"].update(measured)

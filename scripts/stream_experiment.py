@@ -36,10 +36,10 @@ restart point as two unlabelled excerpts, one from ``one-take`` and one from
 ``--directions current`` sends each line as a render would send it now: its
 text, the book's current direction and the voice's accent cue, composed from
 the current plan (the book's take may have been directed under older rules);
-the default sends the book's take's own text. ``--references joined separate``
-runs every arm once per reference form: the joined recording, or the voice's
-clips as separate references (one ``[Reference N]`` each, in order).
-``--streams N`` runs every arm N times as independent streams with their own
+the default sends the book's take's own text. Every take is made from the
+voice as the voice store keeps it, as a render sends it: a voice recorded as
+several clips is sent as those clips, each its own ``[Reference N]`` block in
+order. ``--streams N`` runs every arm N times as independent streams with their own
 seeds, so a line's result is not one seed's luck.
 
 Renders go to ``--workers`` (``local`` is this Mac's ``serve`` worker, started
@@ -253,8 +253,8 @@ def render_take(engine, root, name, item, heard, *, seed, reference):
     key = digest({"text": item["text"], "history": digest([[text, codes] for text, codes in heard]),
                   "sampling": item["sampling"], "reference": reference_identity(reference), "seed": seed,
                   "version": VERSION})
-    # Separate clips are several references of one voice, all speaker 0, in their order.
-    voices = [{**clip, "speaker": 0} for clip in ([reference] if isinstance(reference, dict) else reference)]
+    # The voice as stored, speaker 0: the engine sends a voice of several clips as those clips, in order.
+    voices = [{**reference, "speaker": 0}]
     folder = Path(root) / "renders"
     output = folder / descriptive_audio_filename(f"{item['key']}-seed-{seed}-{key[:10]}", name, suffix=".wav")
     record_path, codes_path = output.with_suffix(".json"), output.with_suffix(".codes.json")
@@ -322,15 +322,14 @@ class Slots:
             self.ready.notify()
 
 
-def arm_key(arm, reference, stream, *, references, streams):
-    """An arm's key in the plan: the arm, with its reference form and stream number when there are several."""
-    return arm + (f":{reference}" if len(references) > 1 else "") + (f":s{stream}" if streams > 1 else "")
+def arm_key(arm, stream, *, streams):
+    """An arm's key in the plan: the arm, with its stream number when there are several streams."""
+    return arm + (f":s{stream}" if streams > 1 else "")
 
 
 def arm_label(key):
     arm, *rest = key.split(":")
-    words = {"joined": "joined recording", "separate": "clips as separate references"}
-    extra = [words.get(part, f"stream {part[1:]}" if part.startswith("s") else part) for part in rest]
+    extra = [f"stream {part[1:]}" if part.startswith("s") else part for part in rest]
     return LABELS[arm] + (f" ({', '.join(extra)})" if extra else "")
 
 
@@ -345,11 +344,12 @@ class Checker:
             mx.set_default_device(mx.cpu)
         from accent_check import FeatureCache, Models, load_audio, reference_windows
         from accent_experiment import reference_clips
+        from epub_tts_narrator.renderer.reference_parts import recording_sha256
         self.models, self.load_audio = Models(), load_audio
         self.cache = FeatureCache(Path(root) / "features.json", self.models.identity())
-        clips, _rate = reference_clips(record)
-        self.windows = self.cache.get(f"reference:{record['reference_sha256']}", lambda: reference_windows(
-            [load_audio(record["reference_audio"], start, end) for _text, start, end in clips], self.models.features))
+        # Windows cut from each of the voice's clips, every clip read whole from its own file.
+        self.windows = self.cache.get(f"reference:{recording_sha256(record)}", lambda: reference_windows(
+            [load_audio(clip["audio"]) for clip in reference_clips(record)], self.models.features))
         self.cache.save()
 
     def __call__(self, take):
@@ -368,35 +368,38 @@ def sent_text(audio):
     return read_json(record).get("text") if record.is_file() else None
 
 
+def reference_words(count):
+    """What every take of a run was made from, in words: the voice's one recording, or its clips."""
+    if count is None:
+        return "the voice as the voice store keeps it"
+    if count == 1:
+        return "the voice's one recording, as one reference"
+    return f"the voice's {count} clips, each its own [Reference N] block, in order"
+
+
 def grid(plan, player, marks):
-    """A run of several streams or reference forms, line by line: what each line was sent and heard, then every
-    stream's take of it, a column per reference form; then each stream's whole run."""
-    # The new way first: clips as separate references, then the joined recording beside it.
-    words = {"separate": "Clips as separate references", "joined": "Joined recording (one reference)"}
+    """A run of several streams, line by line: what each line was sent and heard, then every stream's take of
+    it; then each stream's whole run."""
     by = {}
     for key in plan["arms"]:
         arm, *rest = key.split(":")
-        form = next((part for part in rest if part in words), (plan.get("references") or ["joined"])[0])
         stream = next((int(part[1:]) for part in rest if part.startswith("s") and part[1:].isdigit()), 1)
-        by[(arm, form, stream)] = key
-    forms = [form for form in words if any(found[1] == form for found in by)]
-    streams = sorted({found[2] for found in by})
+        by[(arm, stream)] = key
+    streams = sorted({found[1] for found in by})
     arms = list(dict.fromkeys(found[0] for found in by))
     directions = ("the book's current directions, composed as a render sends them now"
                   if plan.get("directions") == "current" else "the text the book's own take was sent")
-    clips = {"separate": "the voice's clips, each its own [Reference N] block in order",
-             "joined": "the voice's joined recording as one reference"}
     parts = ["<h2>What was done</h2><ul>",
-             f"<li>Every line was rendered again, in order, as {len(streams)} independent streams per reference form, "
+             f"<li>Every line was rendered again, in order, as {len(streams)} independent streams, "
              f"each stream with its own seeds. Nothing in the book was used as history.</li>",
              f"<li>Each line was sent {html.escape(directions)}: its exact text is shown under each line below, "
              "so you can see the accent tag opens every one.</li>",
-             "<li>References: " + "; ".join(html.escape(f"{words[form]}: {clips[form]}") for form in forms) + ".</li>",
+             f"<li>References: {html.escape(reference_words(plan.get('reference_clips')))}.</li>",
              "<li>History: the first line heard only the references. Every later line heard its own stream's new "
              "takes (the stream's first take and its latest), so those turns were made the same way and their "
              "text carries the same accent tag.</li></ul>"]
     for arm in arms:
-        first = by[(arm, forms[0], streams[0])]
+        first = by[(arm, streams[0])]
         lines = plan["results"][first]["lines"]
         if len(arms) > 1:
             parts.append(f"<h2>{html.escape(LABELS[arm])}</h2>")
@@ -411,26 +414,23 @@ def grid(plan, player, marks):
             parts.append(f"<h3>Line {index + 1}: {html.escape(line['key'])}</h3>"
                          + (f"<p>Sent: <code>{html.escape(text)}</code></p>" if text else "")
                          + f"<p>Heard as history: {heard}.</p>"
-                         + "<table><tr><th>Stream</th>" + "".join(f"<th>{html.escape(words[form])}</th>" for form in forms)
-                         + "</tr>")
+                         + "<table><tr><th>Stream</th><th>Take</th></tr>")
             for stream in streams:
-                cells = []
-                for form in forms:
-                    key = by.get((arm, form, stream))
-                    take = plan["results"][key]["lines"][index] if key else None
-                    if take is None:
-                        cells.append("<td>missing</td>")
-                        continue
-                    note = " <i>(heard no history)</i>" if take.get("history_dropped") else ""
-                    cells.append(f"<td>{player(take['audio'])}{note}<br>{marks(key + '|' + take['key'])}</td>")
-                parts.append(f"<tr><td>{stream}</td>{''.join(cells)}</tr>")
+                key = by.get((arm, stream))
+                take = plan["results"][key]["lines"][index] if key else None
+                if take is None:
+                    parts.append(f"<tr><td>{stream}</td><td>missing</td></tr>")
+                    continue
+                note = " <i>(heard no history)</i>" if take.get("history_dropped") else ""
+                parts.append(f"<tr><td>{stream}</td><td>{player(take['audio'])}{note}<br>"
+                             f"{marks(key + '|' + take['key'])}</td></tr>")
             parts.append("</table>")
-        parts.append("<h3>Each stream's whole run (the book's other voices between its lines)</h3><table><tr><th>Stream</th>"
-                     + "".join(f"<th>{html.escape(words[form])}</th>" for form in forms) + "</tr>")
+        parts.append("<h3>Each stream's whole run (the book's other voices between its lines)</h3>"
+                     "<table><tr><th>Stream</th><th>Run</th></tr>")
         for stream in streams:
-            cells = "".join(f"<td>{player(plan['results'][by[(arm, form, stream)]]['joined'])}</td>"
-                            if (arm, form, stream) in by else "<td>missing</td>" for form in forms)
-            parts.append(f"<tr><td>{stream}</td>{cells}</tr>")
+            cell = (f"<td>{player(plan['results'][by[(arm, stream)]]['joined'])}</td>"
+                    if (arm, stream) in by else "<td>missing</td>")
+            parts.append(f"<tr><td>{stream}</td>{cell}</tr>")
         parts.append("</table>")
     return parts
 
@@ -468,7 +468,7 @@ def write_index(root, plan):
                 marks = buttons("book|" + line["key"], accent)
                 parts.append(f"<li>{player(line['audio'])} {marks}</li>")
         parts.append("</ol>")
-    if plan.get("streams", 1) > 1 or len(plan.get("references") or []) > 1:
+    if plan.get("streams", 1) > 1:
         parts += grid(plan, player, lambda key: buttons(key, accent))
         arms_shown = []
     else:
@@ -572,7 +572,7 @@ def run(args):
     if RESTARTING & set(arms) and not expanded:
         raise ValueError("The split-at and best-restart arms need --split-at lines")
     renders = (sum(1 if arm in ("one-take", "split-at") else args.candidates for arm in arms) * len(lines)
-               * len(args.references) * args.streams)
+               * args.streams)
     print(f"{name} ({voice_id}), {args.chapter}: {len(lines)} lines, from {lines[0]['key']} to {lines[-1]['key']}; "
           f"arms {', '.join(arms)}; about {renders} renders before sharing and splits")
     if args.dry_run:
@@ -585,16 +585,8 @@ def run(args):
     record = voice_store(bundle, config).load(voice_id)
     if record is None:
         raise ValueError(f"{name} has no selected voice recording")
-    references = {}
-    for form in args.references:
-        if form == "joined":
-            references[form] = reference_of(record)
-        else:
-            from accent_experiment import separate_clips
-            clips = separate_clips(record, root, name)
-            if clips is None:
-                raise ValueError(f"{name}'s recording is one clip: it has no separate clips to send")
-            references[form] = clips
+    from epub_tts_narrator.renderer.reference_parts import clip_count
+    reference = reference_of(record)
     checker = Checker(root, record, device=args.check_on) if CHECKED & set(arms) else None
     engines = worker_engines(config, list(args.workers))
     from accent_experiment import worker_rows
@@ -609,7 +601,7 @@ def run(args):
         with checking:  # one check at a time: its models and feature cache are shared
             return checker(take)
 
-    def renderer(key, reference, stream):
+    def renderer(key, stream):
         def render(index, item, heard, candidate, fresh):
             seed = (seed_base + index * 1000 + candidate * 100 + (50 if fresh else 0) + (stream - 1) * 7) % 2**32
             worker = slots.take()
@@ -632,12 +624,12 @@ def run(args):
         return render
 
     gate = {"match": args.gate_match, "foreign": args.gate_foreign}
-    runs = [(arm_key(arm, form, stream, references=args.references, streams=args.streams), arm, form, stream)
-            for arm in arms for form in args.references for stream in range(1, args.streams + 1)]
+    runs = [(arm_key(arm, stream, streams=args.streams), arm, stream)
+            for arm in arms for stream in range(1, args.streams + 1)]
 
     def one(entry):
-        key, arm, form, stream = entry
-        return key, {"lines": run_arm(arm, lines, render=renderer(key, references[form], stream),
+        key, arm, stream = entry
+        return key, {"lines": run_arm(arm, lines, render=renderer(key, stream),
                                       score=scored if checker else None, candidates=args.candidates,
                                       gate=gate, split_at=expanded)}
     from concurrent.futures import ThreadPoolExecutor
@@ -649,7 +641,7 @@ def run(args):
             close = getattr(engine, "close", None)
             if callable(close):
                 close()
-    keys_of = {key: arm for key, arm, _form, _stream in runs}
+    keys_of = {key: arm for key, arm, _stream in runs}
     first, last = lines[0]["key"], lines[-1]["key"]
     starts = {}
     for arm in keys_of:
@@ -674,7 +666,7 @@ def run(args):
     plan = {"format": "stream-experiment", "version": VERSION, "book": str(Path(args.book).resolve()),
             "voice_id": voice_id, "name": name, "chapter": args.chapter, "run": args.run,
             "run_id": f"{Path(args.book).resolve()}|{voice_id}|{args.run}", "arms": list(keys_of),
-            "directions": args.directions, "references": list(args.references), "streams": args.streams,
+            "directions": args.directions, "reference_clips": clip_count(record), "streams": args.streams,
             "book_lines": [{"key": item["key"], "audio": item["book_audio"]} for item in lines],
             "candidates": args.candidates, "gate": gate, "split_at": sorted(expanded),
             "lines": [item["key"] for item in lines], "results": results, "restarts": restarts}
@@ -701,8 +693,6 @@ def main(argv=None):
                         help="'local' and/or [[render_pool.workers]] names; streams share them")
     parser.add_argument("--directions", choices=("book-take", "current"), default="book-take",
                         help="each line's text: the book take's own (default) or as a render would send it now")
-    parser.add_argument("--references", nargs="+", choices=("joined", "separate"), default=["joined"],
-                        help="the voice's recording joined, its clips as separate references, or both (each its own arm)")
     parser.add_argument("--streams", type=int, default=1, help="independent streams of every arm, each with its own seeds")
     parser.add_argument("--run", default="streams", help="name of this run: its own folder and marks")
     parser.add_argument("--config", default=None)

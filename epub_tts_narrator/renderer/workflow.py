@@ -1456,13 +1456,14 @@ def derive_voice_take(engine, verifier, config, base, profile, text, directory, 
     request, metadata) for publication.
     """
     from .pitch_shift import METHOD as PITCH_METHOD, pitch_words, shifted_reference, valid_pitch
+    from .reference_parts import recording_sha256
     derived = profile["derived_from"]
     direction = derived_direction(derived, instruction, accent)
     semitones = pitch if pitch is not None else derived.get("pitch")
     semitones = semitones if valid_pitch(semitones) else None
     request = {"kind": "derive_voice", "version": DERIVED_VOICE_VERSION, "engine": engine.identity,
                "series_id": series_id, "voice_id": voice_id, "profile": profile, "text": text,
-               "base": {"voice_id": base["voice_id"], "reference_sha256": base["reference_sha256"]},
+               "base": {"voice_id": base["voice_id"], "reference_sha256": recording_sha256(base)},
                "direction": direction, "base_seed": config["render"]["seed"]}
     if semitones is not None:
         request.update(pitch=semitones, pitch_method=PITCH_METHOD)
@@ -1484,7 +1485,7 @@ def derive_voice_take(engine, verifier, config, base, profile, text, directory, 
     metadata = {
         **accepted.get("engine_metadata", {}),
         "method": "derived_clone", "description_applied": True,
-        "derived_from": {"voice_id": base["voice_id"], "reference_sha256": base["reference_sha256"],
+        "derived_from": {"voice_id": base["voice_id"], "reference_sha256": recording_sha256(base),
                          "kind": derived["kind"], "direction": direction,
                          # The change as written (the cast menu's ``e`` starts from it).
                          "instruction": instruction if isinstance(instruction, str) and instruction.strip()
@@ -1666,7 +1667,8 @@ def ensure_voice(store, voice_id, profile, engine, verifier, config, work, *, no
         cloned = existing.get("creation", {}).get("derived_from")
         if isinstance(cloned, dict):
             base = store.load(cloned.get("voice_id"))
-            if base is not None and base.get("reference_sha256") != cloned.get("reference_sha256"):
+            from .reference_parts import same_recording
+            if base is not None and not same_recording(base, cloned.get("reference_sha256")):
                 # References are never implicitly replaced; say how to re-clone.
                 notify(f"Note: {voice_id} was cloned from an earlier recording of {cloned['voice_id']}. "
                        f"Regenerate {voice_id} in the casting menu (G) to clone it from the current one.")
@@ -1760,7 +1762,7 @@ def ensure_voice(store, voice_id, profile, engine, verifier, config, work, *, no
         extra_scripts = reference_clips.plan_scripts(config, request["designer"], bundle, voice_id,
                                                      store.canonical_id, sample_source)
         if extra_scripts:
-            # More clips of the same hosted voice, joined into one reference.
+            # More clips of the same hosted voice, each kept as its own file (reference_clips).
             request["reference_clips"] = extra_scripts
         notify(f"Creating persistent reference voice {voice_id}")
         gemini = request["designer"].get("engine") == "gemini_voice_design"
@@ -1821,24 +1823,25 @@ def ensure_voice(store, voice_id, profile, engine, verifier, config, work, *, no
                         raise FreshGeminiVoiceRequired(
                             "Interrupted reference audio has no saved voice-description binding")
                     raise RenderBlocked("Saved generation has no evidence that the voice description was applied")
-                clips = []
+                clips, recording = [], [{"audio": wav, "text": text}]
                 if request.get("reference_clips"):
                     try:
-                        wav, accepted, clips = reference_clips.add_clips(
+                        recording, accepted, clips = reference_clips.add_clips(
                             wav, accepted, request["reference_clips"], designer=source, prompt=prompt,
                             directory=directory, request=request, verifier=verifier, config=config,
                             label=voice_id, notify=notify)
                     except reference_clips.FreshVoiceRequired as exc:
                         raise FreshGeminiVoiceRequired(str(exc)) from exc
-                reference_text = reference_clips.sample_text(accepted, text)
-                return store.publish(voice_id, profile, wav, reference_text, binding_identity,
+                reference_text = " ".join(clip["text"] for clip in recording)  # every clip's script, for the key
+                return store.publish(voice_id, profile, recording, None, binding_identity,
                                      accepted["report"], {
                                  **accepted.get("engine_metadata", {}),
                                  **reference_clips.creation_metadata(clips),
                                  "description_applied": True, "designer": designer_identity(source),
                                  "engine": engine.identity,
                                  "requested_description": prompt,
-                                 "requested_reference_text": text, "reference_text": reference_text,
+                                 "requested_reference_text": text,
+                                 **({"reference_text": reference_text} if len(recording) == 1 else {}),
                                  **({"sample_source": sample_source} if sample_source is not None else {}),
                                  "verifier": verifier.identity, "quality": config["quality"],
                                  "validation_key": make_validation_key(
@@ -1863,9 +1866,12 @@ def ensure_voice(store, voice_id, profile, engine, verifier, config, work, *, no
 def import_voice(bundle, voice_id, audio, transcript, config, engine, verifier, *, verification=None):
     """Save a supplied recording as a voice's reference after verifying it.
 
-    ``verification`` is the source voice's saved report when the recording is
-    another book's voice; a joined multi-clip reference then passes the
-    acoustic gates instead of being transcribed whole (``reference_clips.recheck``).
+    ``audio`` is one recording read with ``transcript``, or (``transcript``
+    None) another book's voice's clips ``[{"audio", "text"}]``, each
+    normalized and kept as its own file. ``verification`` is the source voice's
+    saved report when the recording is another book's voice: its clips, whose
+    words were verified when they were made, pass the acoustic gates; an older
+    joined reference too (``reference_clips.recheck``).
     """
     from .book_context import resolve_book_config, voice_store
     config = resolve_book_config(bundle, config)
@@ -1875,7 +1881,8 @@ def import_voice(bundle, voice_id, audio, transcript, config, engine, verifier, 
     profiles = {voice["id"]: voice for voice in bundle["cast"]["voices"]}
     if voice_id not in profiles:
         raise ValueError("Voice ID is not in the bundle cast")
-    if not transcript.strip():
+    clips = list(audio) if isinstance(audio, (list, tuple)) else [{"audio": audio, "text": transcript}]
+    if any(not isinstance(clip.get("text"), str) or not clip["text"].strip() for clip in clips):
         raise ValueError("A reference recording needs its exact transcript")
     store = voice_store(bundle, config)
     lock = store.lock()
@@ -1890,20 +1897,33 @@ def import_voice(bundle, voice_id, audio, transcript, config, engine, verifier, 
         if existing is not None and not existing.get("inherited"):
             raise ValueError("Voice already exists; immutable bindings cannot be replaced by import")
         with tempfile.TemporaryDirectory(prefix=".import-", dir=store.directory) as temp:
-            wav = Path(temp) / descriptive_audio_filename(
-                "import-normalized-reference", voice_id, Path(audio).stem, suffix=".wav")
-            normalize_clip(audio, wav, sample_rate=config["render"]["sample_rate"], ffmpeg=config["render"]["ffmpeg"])
-            from .reference_clips import recheck
-            report = recheck(wav, transcript, verification, verifier, config["quality"])
+            from .stored_audio import materialize
+            recording = []
+            for number, clip in enumerate(clips, 1):
+                wav = Path(temp) / descriptive_audio_filename(
+                    "import-normalized-reference" + (f"-clip-{number}" if len(clips) > 1 else ""), voice_id,
+                    Path(clip["audio"]).stem, suffix=".wav")
+                with materialize(clip["audio"]) as source:  # another book's clip may be kept as FLAC
+                    normalize_clip(source, wav, sample_rate=config["render"]["sample_rate"],
+                                   ffmpeg=config["render"]["ffmpeg"])
+                recording.append({"audio": wav, "text": clip["text"]})  # its words, never the recognizer's
+            from .reference_clips import recheck, recheck_voice
+            if len(recording) == 1:
+                report = recheck(recording[0]["audio"], recording[0]["text"], verification, verifier,
+                                 config["quality"])
+            else:
+                report = recheck_voice({"clips": [{"reference_audio": str(clip["audio"]), "reference_text": clip["text"],
+                                                   "reference_sha256": None} for clip in recording]},
+                                       verifier, config["quality"], verification=verification or {})
             if not report["passed"]:
                 raise RenderBlocked("Reference recording failed verification: " + ", ".join(report["reasons"]))
-            reference_text = transcript  # the words it says, never what the recognizer heard
+            text = " ".join(clip["text"] for clip in recording)
             identity = engine.identity
             binding_identity = getattr(engine, "voice_binding_identity", identity)
-            return store.publish(voice_id, profile, wav, reference_text, binding_identity, report,
+            return store.publish(voice_id, profile, recording, None, binding_identity, report,
                                  {"method": "supplied_reference", "description_applied": False,
-                                  "engine": identity,
-                                  "requested_reference_text": transcript, "reference_text": reference_text,
+                                  "engine": identity, "requested_reference_text": recording[0]["text"],
+                                  **({"reference_text": text} if len(recording) == 1 else {}),
                                   "verifier": verifier.identity, "quality": config["quality"]})
     finally:
         lock.rmdir()

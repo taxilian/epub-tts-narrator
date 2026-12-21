@@ -158,6 +158,11 @@ def corpus_body(bundle, config, cases, warmup, packed_voices, *, seed, sample):
 def pack_voices(voices, output, ffmpeg):
     """Lossless FLAC transfer copies with portable relative corpus paths."""
     from epub_tts_narrator.renderer.chapter_client import _voice_assets
+    several = sorted(voice_id for voice_id, voice in voices.items() if voice.get("clips"))
+    if several:
+        # A corpus packs one recording per voice; a voice of several clips is never joined into one.
+        raise ValueError("This corpus packs one recording per voice, and these voices are kept as several "
+                         "clip files: " + ", ".join(several))
     bindings, assets = _voice_assets(voices, output, ffmpeg)
     packed = {}
     for voice_id, voice in sorted(voices.items()):

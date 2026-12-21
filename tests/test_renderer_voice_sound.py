@@ -458,7 +458,7 @@ class ShiftPitchTests(unittest.TestCase):
         self.narrator = next(role["voice_id"] for role in self.first["cast"]["roles"] if role["id"] == "narrator_main")
         transcripts = self.fixture.transcripts
 
-        def transform(source, target, semitones):
+        def transform(source, target, semitones, median=None):
             # The fixture's recordings have no voiced speech (test_voice_pitch tests the transform itself):
             # a quieter copy stands in, which the fixture recognizer hears as the same words.
             data = samples(source)

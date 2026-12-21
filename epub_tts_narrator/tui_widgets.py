@@ -1163,14 +1163,26 @@ class Playback:
         from_any_thread(self._application(), function, *args)
 
     def _loop(self, token, source):
-        """Start ``source`` (a path, or a function returning one) and wait: True when it played to its end."""
+        """Start ``source`` (a path or a list of paths played one after another, or a function returning
+        either: a voice's clips) and wait: True when it played to its end."""
         with self._start_lock:  # One start at a time, so a replaced take never starts after its replacement.
             if not self._current(token):
                 return False
             path = source() if callable(source) else source
             if not self._current(token):
                 return False
-            self.player.start(path)
+        paths = list(path) if isinstance(path, (list, tuple)) else [path]
+        for item in paths:
+            with self._start_lock:
+                if not self._current(token):
+                    return False
+                self.player.start(item)
+            if not self._wait(token):
+                return False
+        return True
+
+    def _wait(self, token):
+        """Wait for the started file: True when it played to its end, False when stopped or replaced."""
         while True:
             with self._lock:
                 current, stopped = token == self._token, self._stopped

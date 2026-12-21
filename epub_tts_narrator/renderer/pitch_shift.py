@@ -21,6 +21,7 @@ a clone made another way is marked for cloning again.
 
 from __future__ import annotations
 
+from contextlib import ExitStack
 from pathlib import Path
 import wave
 
@@ -55,45 +56,79 @@ LOWERED_INTONATION = 0.6
 
 
 def shifted_reference(base, semitones, directory, ffmpeg=None):
-    """``base`` (a loaded voice) with its reference recording transformed ``semitones`` away, for cloning.
+    """``base`` (a loaded voice) with its recording transformed ``semitones`` away, for cloning.
 
-    The copy is written once into ``directory`` with a name saying what it is
+    A voice of one recording gets one shifted copy; a voice of several clips
+    gets each clip shifted as its own file (``reference_parts``), all moved from
+    one middle pitch measured over every clip, so they stay one voice. Each copy
+    is written once into ``directory`` with a name saying what it is
     (``<voice>-reference-lowered-4-semitones.wav``) and reused while its source
-    recording and ``METHOD`` are the same. The returned voice keeps the base's
-    transcript and points at the copy, bound by the copy's own checksum.
+    and ``METHOD`` are the same. The returned voice keeps the base's scripts and
+    points at the copies, bound by their own checksums.
     ``ffmpeg`` is unused (kept for callers of the first version).
     """
     if not valid_pitch(semitones):
         raise ValueError(f"A changed voice's pitch must be a nonzero whole number of semitones up to {PITCH_LIMIT} either way")
-    source = Path(base["reference_audio"])
-    direction = "lowered" if semitones < 0 else "raised"
-    directory = Path(directory) / digest({"reference_sha256": base["reference_sha256"], "pitch": semitones,
-                                          "method": METHOD})
-    directory.mkdir(parents=True, exist_ok=True)
-    target = directory / descriptive_audio_filename(
-        f"reference-{direction}-{abs(semitones)}-semitones", base["voice_id"], suffix=".wav")
+    from .reference_parts import clips as voice_clips, recording_sha256
     from .stored_audio import audio_hash, audio_present, materialize, store_quietly
-    if not audio_present(target):
-        partial = target.with_name(f".{target.stem}-in-progress.wav")
+    parts = voice_clips(base)
+    direction = "lowered" if semitones < 0 else "raised"
+    folder = Path(directory) / digest({"reference_sha256": recording_sha256(base), "pitch": semitones,
+                                       "method": METHOD})
+    folder.mkdir(parents=True, exist_ok=True)
+    purpose = f"reference-{direction}-{abs(semitones)}-semitones"
+    targets = [folder / descriptive_audio_filename(
+        purpose if len(parts) == 1 else f"{purpose}-clip-{number}-of-{len(parts)}", base["voice_id"], suffix=".wav")
+        for number in range(1, len(parts) + 1)]
+    if not all(audio_present(target) for target in targets):
         try:
-            with materialize(source) as recording:  # the base recording may be kept as FLAC
-                _transform(recording, partial, semitones)
-            partial.replace(target)
+            with ExitStack() as stack:
+                sources = [stack.enter_context(materialize(part["reference_audio"])) for part in parts]
+                median = middle_pitch(sources)  # one pitch for the whole voice
+                for source, target in zip(sources, targets):
+                    if audio_present(target):
+                        continue
+                    partial = target.with_name(f".{target.stem}-in-progress.wav")
+                    try:
+                        _transform(source, partial, semitones, median)
+                        partial.replace(target)
+                    finally:
+                        partial.unlink(missing_ok=True)
+                    store_quietly(target)  # kept as its exact FLAC; engines read it through ``stored_audio``
         except Exception as error:
-            partial.unlink(missing_ok=True)
             raise ValueError(f"Could not shift {base['voice_id']}'s reference recording {pitch_words(semitones)}: "
                              f"{type(error).__name__}: {error}") from None
-        store_quietly(target)  # kept as its exact FLAC; engines read it through ``stored_audio``
-    checksum = audio_hash(target)
-    shifted = dict(base, reference_audio=str(target.resolve()), reference_sha256=checksum,
-                   reference_file=target.name, pitch_shift={"semitones": semitones, "method": METHOD,
-                                                            "source_sha256": base["reference_sha256"]})
+    shifted_parts = [dict(part, reference_audio=str(target.resolve()), reference_sha256=audio_hash(target),
+                          reference_file=target.name) for part, target in zip(parts, targets)]
+    if len(parts) == 1:
+        shifted = dict(base, **shifted_parts[0])
+    else:
+        shifted = dict(base, clips=shifted_parts)
+    shifted["pitch_shift"] = {"semitones": semitones, "method": METHOD, "source_sha256": recording_sha256(base)}
     shifted["asset_hash"] = digest({"base_asset_hash": base.get("asset_hash"), "pitch": semitones,
-                                    "method": METHOD, "reference_sha256": checksum})
+                                    "method": METHOD, "reference_sha256": recording_sha256(shifted)})
     return shifted
 
 
-def _transform(source, target, semitones):
+def middle_pitch(paths):
+    """The median voiced pitch (Hz) over every recording in ``paths``, as one voice."""
+    import numpy as np
+    import parselmouth
+    voiced = []
+    for path in paths:
+        sound = parselmouth.Sound(str(path))
+        if sound.n_channels > 1:
+            sound = sound.convert_to_mono()
+        frequencies = sound.to_pitch(pitch_floor=60, pitch_ceiling=600).selected_array["frequency"]
+        voiced.append(frequencies[frequencies > 0])
+    voiced = np.concatenate(voiced) if voiced else np.array([])
+    if voiced.size < 10:
+        raise ValueError("the recording has too little voiced speech to measure its pitch")
+    return float(np.median(voiced))
+
+
+def _transform(source, target, semitones, median=None):
+    """Shift ``source`` into ``target``; ``median``: the voice's middle pitch, else measured from ``source``."""
     import numpy as np
     import parselmouth
     from parselmouth.praat import call
@@ -102,11 +137,8 @@ def _transform(source, target, semitones):
     sound = parselmouth.Sound(str(source))
     if sound.n_channels > 1:
         sound = sound.convert_to_mono()
-    frequencies = sound.to_pitch(pitch_floor=60, pitch_ceiling=600).selected_array["frequency"]
-    voiced = frequencies[frequencies > 0]
-    if voiced.size < 10:
-        raise ValueError("the recording has too little voiced speech to measure its pitch")
-    median = float(np.median(voiced))
+    if median is None:
+        median = middle_pitch([source])
     import warnings
     with warnings.catch_warnings():
         # Praat warns and returns the recording unchanged when it finds no voiced speech: never clone from that.

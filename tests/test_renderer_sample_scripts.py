@@ -7,7 +7,6 @@ import uuid
 
 from epub_tts_narrator.name_pronunciations import save_definition
 from epub_tts_narrator.renderer.common import write_json
-from epub_tts_narrator.renderer.reference_clips import join_wavs
 from epub_tts_narrator.renderer.sample_scripts import problems, review_book
 from epub_tts_narrator.renderer.stored_audio import audio_hash
 from epub_tts_narrator.renderer.voices import VoiceStore
@@ -32,10 +31,13 @@ class SampleFixture(unittest.TestCase):
                        "cast": {"voices": [{"id": "mara"}], "roles": [], "characters": [
                            {"id": "c1", "name": "Mara", "voice_id": "mara"}]}}
         self.store = VoiceStore(self.book / "voices", "fixture-series")
-        # Two clips joined with the half-second pause a joined sample has.
-        clips = [write_tone(self.root / f"clip-{index}-of-mara.wav", 1, rate=44100, value=value)
-                 for index, value in ((1, 3000), (2, 3000))]
-        self.wav = join_wavs(clips, self.root / "joined-sample-of-mara.wav")
+        # Two clips joined with the half-second pause of a sample saved before clips were kept apart.
+        import wave
+        self.wav = self.root / "joined-sample-of-mara.wav"
+        tone = (3000).to_bytes(2, "little", signed=True) * 44100
+        with wave.open(str(self.wav), "wb") as audio:
+            audio.setparams((1, 2, 44100, 0, "NONE", "not compressed"))
+            audio.writeframes(tone + bytes(2 * 22050) + tone)
         self.notes = []
 
     def clip_take(self, first_hash, index, request_hash, audio, script):
@@ -45,7 +47,7 @@ class SampleFixture(unittest.TestCase):
         write_json(path, {"request_hash": request_hash, "audio_sha256": audio, "request": {"text": script}})
 
     def saved_voice(self, heard, clips=None, requested="Lord Thedeim gave us the keys to the east gate."):
-        """A voice saved the old way: its text is what the recognizer heard."""
+        """A voice saved the old way: its text is what the recognizer heard; several clips joined in one file."""
         creation = {"method": "casting_candidate", "requested_reference_text": requested,
                     "reference_text": heard, "description_applied": True}
         report = {"passed": True, "reference_text": heard}
@@ -81,32 +83,49 @@ class SampleFixture(unittest.TestCase):
         done = review_book(self.bundle, self.config, store=self.store, notify=self.notes.append)
         return done["restored"], done["trimmed"], done["remake"], done["unknown"]
 
+    def split(self):
+        done = review_book(self.bundle, self.config, store=self.store, notify=self.notes.append)
+        return done["split"], done["left"]
+
+    def clip_seconds(self, voice):
+        from epub_tts_narrator.renderer.reference_levels import read_samples
+        from epub_tts_narrator.renderer.reference_parts import clips
+        from epub_tts_narrator.renderer.stored_audio import materialize
+        seconds = []
+        for clip in clips(voice):
+            with materialize(clip["reference_audio"]) as wav:
+                samples, rate = read_samples(wav)
+            seconds.append(round(len(samples) / rate, 2))
+        return seconds
+
 
 
 class RestoreTests(SampleFixture):
-    def test_a_joined_sample_is_saved_again_with_every_clips_script_and_selected(self):
+    def test_a_joined_sample_is_kept_as_its_clip_files_each_with_its_script_and_selected(self):
+        from epub_tts_narrator.renderer.reference_parts import scripts
         old = self.joined_voice()
-        restored, unknown = self.restore()
-        self.assertEqual((restored, unknown), (["mara"], []))
+        self.assertEqual(self.split(), (["mara"], []))
         current = self.store.load("mara")
-        self.assertEqual(current["reference_text"],
-                         "Lord Thedeim gave us the keys to the east gate. Is Torlon available?")
+        self.assertEqual(scripts(current), ["Lord Thedeim gave us the keys to the east gate.", "Is Torlon available?"])
+        self.assertEqual(self.clip_seconds(current), [1.0, 1.0], "the two clips the recording joined")
         self.assertEqual([clip["reference_text"] for clip in current["creation"]["reference_clips"]],
                          ["Lord Thedeim gave us the keys to the east gate.", "Is Torlon available?"])
         self.assertEqual(current["creation"]["reference_clips"][1]["heard_text"], "Is Torlan available?")
         self.assertEqual(current["creation"]["sample_script"]["heard_text"], old["reference_text"])
-        self.assertEqual(current["verification"]["expected_text"], current["reference_text"])
-        # The same recording; the old candidate stays as it was.
-        self.assertEqual(audio_hash(current["reference_audio"]), audio_hash(old["reference_audio"]))
+        # The old candidate stays as it was.
         self.assertEqual(self.store.load_candidate("mara", old["candidate_id"])["reference_text"],
                          old["reference_text"])
-        self.assertTrue(self.notes)
+        # Its lines were sent the recognizer's words with the clips: they render again with the scripts.
+        self.assertEqual(self.notes, ["Voice clips: Mara (mara)'s recording, saved as 2 clips joined, is now kept "
+                                      "as 2 separate clip files; its lines render again with them, since its clips "
+                                      "were sent with other words than the scripts they read."])
 
     def test_restoring_twice_changes_nothing_more(self):
         self.joined_voice()
-        self.restore()
+        self.split()
         selected = self.store.load("mara")
         self.assertEqual(self.restore(), ([], []))
+        self.assertEqual(self.split(), ([], []))
         self.assertEqual(self.store.load("mara")["asset_hash"], selected["asset_hash"])
         self.assertEqual(problems(self.bundle, self.config, self.store, ["mara"]), {})
 
@@ -124,17 +143,19 @@ class RestoreTests(SampleFixture):
         # The first clip's script is the voice's requested text, so it survives the lost casting take.
         self.joined_voice()
         (self.work / "casting-candidates" / ("f" * 64) / "clip-2" / "accepted.json").unlink()
-        self.assertEqual(self.trimmed(), ([], ["mara"], [], []))
+        self.assertEqual(self.split(), (["mara"], []))
         current = self.store.load("mara")
         self.assertEqual(current["reference_text"], "Lord Thedeim gave us the keys to the east gate.")
+        self.assertEqual(self.clip_seconds(current), [1.0], "one clip is one file")
         self.assertEqual([clip["index"] for clip in current["creation"]["reference_clips"]], [1])
+        self.assertIn("now kept as one clip (1 left out: the words it read are not recorded)", self.notes[0])
         self.assertEqual(problems(self.bundle, self.config, self.store, ["mara"]), {})
 
     def test_a_clip_take_that_is_not_the_one_the_sample_joined_is_not_trusted(self):
         self.joined_voice()
         self.clip_take("f" * 64, 2, "e" * 64, "c" * 64, "Some other words entirely.")
         self.assertIn("mara", problems(self.bundle, self.config, self.store, ["mara"]))
-        self.assertEqual(self.trimmed(), ([], ["mara"], [], []))
+        self.assertEqual(self.split(), (["mara"], []))
         self.assertEqual(self.store.load("mara")["reference_text"], "Lord Thedeim gave us the keys to the east gate.")
 
     def test_a_sample_with_no_known_script_is_named_and_left_unchanged(self):
@@ -151,8 +172,10 @@ class RestoreTests(SampleFixture):
             saved = self.store.select_candidate("mara", candidate_id)
         finally:
             lock.rmdir()
-        self.assertEqual(self.trimmed(), ([], [], [], ["mara"]))
+        done = review_book(self.bundle, self.config, store=self.store, notify=self.notes.append)
+        self.assertEqual((done["left"], done["unknown"]), (["mara"], ["mara"]))
         self.assertEqual(self.store.load("mara")["asset_hash"], saved["asset_hash"])
+        self.assertIn("it is used as one recording, one clip", self.notes[0])
 
     def test_render_is_told_which_samples_still_hold_a_transcript(self):
         self.joined_voice()
@@ -163,9 +186,10 @@ class RestoreTests(SampleFixture):
         old = self.joined_voice()
         self.choose_reading()
         done = review_book(self.bundle, self.config, store=self.store, notify=self.notes.append)
-        self.assertEqual((done["restored"], done["trimmed"], done["remake"]), ([], ["mara"], []))
+        self.assertEqual((done["split"], done["restored"], done["trimmed"], done["remake"]), (["mara"], [], ["mara"], []))
         current = self.store.load("mara")
         self.assertEqual(current["reference_text"], "Is Torlon available?")
+        self.assertEqual(self.clip_seconds(current), [1.0])
         self.assertEqual([clip["index"] for clip in current["creation"]["reference_clips"]], [2])
         self.assertNotEqual(audio_hash(current["reference_audio"]), audio_hash(old["reference_audio"]))
         self.assertEqual(problems(self.bundle, self.config, self.store, ["mara"]), {})
@@ -196,26 +220,27 @@ class PersonCorrectionTests(SampleFixture):
             lock.rmdir()
 
     def test_a_clips_words_are_corrected_on_the_same_recording_and_kept_by_later_repairs(self):
+        from epub_tts_narrator.renderer.reference_parts import clips
         from epub_tts_narrator.renderer.sample_scripts import clips_of
         old = self.joined_voice()
-        self.restore()
+        self.split()
+        before = self.store.load("mara")
         self.correct(["Lord Thedeim gave us the keys to the east gate.", "Is Torlan available?"])
         current = self.store.load("mara")
         self.assertEqual([clip["text"] for clip in clips_of(current)],
                          ["Lord Thedeim gave us the keys to the east gate.", "Is Torlan available?"])
-        self.assertEqual(current["reference_text"],
-                         "Lord Thedeim gave us the keys to the east gate. Is Torlan available?")
         self.assertEqual(current["creation"]["sample_script"]["basis"], "user")
         # What the recognizer first heard stays beside it.
         self.assertEqual(current["creation"]["sample_script"]["heard_text"], old["reference_text"])
-        self.assertEqual(audio_hash(current["reference_audio"]), audio_hash(old["reference_audio"]))
+        self.assertEqual([audio_hash(clip["reference_audio"]) for clip in clips(current)],
+                         [audio_hash(clip["reference_audio"]) for clip in clips(before)], "the same clips")
         # The casting folder's script never replaces a person's words.
         self.assertEqual(self.trimmed(), ([], [], [], []))
         self.assertEqual(self.store.load("mara")["asset_hash"], current["asset_hash"])
 
-    def test_a_clip_left_out_joins_the_rest_again(self):
+    def test_a_clip_left_out_leaves_the_others_as_they_are(self):
         self.joined_voice()
-        self.restore()
+        self.split()
         self.correct(["Lord Thedeim gave us the keys to the east gate.", ""])
         current = self.store.load("mara")
         self.assertEqual(current["reference_text"], "Lord Thedeim gave us the keys to the east gate.")
@@ -223,7 +248,7 @@ class PersonCorrectionTests(SampleFixture):
 
     def test_words_with_a_chosen_reading_unchanged_words_and_no_clip_are_refused(self):
         self.joined_voice()
-        self.restore()
+        self.split()
         self.choose_reading("Torlan")
         with self.assertRaisesRegex(ValueError, "Clip 2 says 'Torlan'.*Leave that clip out"):
             self.correct(["Lord Thedeim gave us the keys to the east gate.", "Is Torlan available?"])
@@ -239,9 +264,10 @@ class PersonCorrectionTests(SampleFixture):
         from epub_tts_narrator.renderer.sample_scripts import clip_audio
         from epub_tts_narrator.renderer.stored_audio import materialize
         self.joined_voice()
-        path = clip_audio(self.store.load("mara"), 1, self.root / "previews", "mara")
+        self.split()
+        path = Path(clip_audio(self.store.load("mara"), 1))
         self.assertIn("mara", path.name)
-        self.assertIn("sample-clip", path.name)
+        self.assertIn("reference-clip-2-of-2", path.name)
         with materialize(path) as wav:
             samples, rate = read_samples(wav)
         self.assertAlmostEqual(len(samples) / rate, 1.0, delta=0.05)

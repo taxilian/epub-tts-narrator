@@ -435,24 +435,13 @@ class GeminiCastingIntegrationTests(unittest.TestCase):
         self.assertEqual(session.rows()[0]["prompt"], prompt)
 
     def clip_session(self, calls, responses):
-        """A three-clip casting session whose joined recordings the fixture recognizer knows."""
-        from epub_tts_narrator.renderer import reference_clips
-        from shared_fixtures import pcm_hash
-        original = reference_clips.join_wavs
-
-        def join_and_register(paths, output, **kwargs):
-            joined = original(paths, output, **kwargs)
-            self.transcripts[pcm_hash(joined)] = " ".join(self.transcripts[pcm_hash(path)] for path in paths)
-            return joined
-        joining = patch.object(reference_clips, "join_wavs", side_effect=join_and_register)
-        joining.start()
-        self.addCleanup(joining.stop)
+        """A three-clip casting session."""
         config = deepcopy(self.config)
         config["casting"]["reference_clips"] = 3
         designer = self.remote_designer(responses, calls)
         return self.session(config=config, designer_factory=lambda _: designer)
 
-    def test_three_reference_clips_come_from_one_hosted_voice_and_are_saved_joined(self):
+    def test_three_reference_clips_come_from_one_hosted_voice_and_are_saved_as_three_files(self):
         calls = []
         session = self.clip_session(calls, [{"id": "voice_clips_fixture"}])
         script = "I will meet you at the gate."
@@ -467,16 +456,19 @@ class GeminiCastingIntegrationTests(unittest.TestCase):
         spoken = [payload["input"][0]["content"][0]["text"] for endpoint, payload in calls if endpoint == "/interactions"]
         self.assertEqual(spoken[0], script)
         self.assertEqual([clip["reference_text"] for clip in clips], spoken)
-        self.assertEqual(selected["reference_text"], " ".join(spoken))
+        from epub_tts_narrator.renderer.reference_parts import clips as voice_clips, scripts
+        self.assertEqual(scripts(selected), spoken)
         # Extra clips are other book speech of the same character, never one segment twice.
         segments = [clip["sample_source"]["segment_ids"] for clip in clips[1:]]
         flat = [segment for group in segments for segment in group]
         self.assertEqual(len(flat), len(set(flat)))
-        # The saved reference is every clip in order with half-second pauses.
-        import wave
-        with kept_audio.open_wave(selected["reference_audio"]) as audio:
-            rate, frames = audio.getframerate(), audio.getnframes()
-        self.assertEqual(frames, len(clips) * rate + (len(clips) - 1) * rate // 2)
+        # The saved reference is every clip in order, each its own file: never one joined recording.
+        self.assertNotIn("reference_audio", selected)
+        saved = voice_clips(selected)
+        self.assertEqual(len({clip["reference_audio"] for clip in saved}), len(clips))
+        for clip in saved:
+            with kept_audio.open_wave(clip["reference_audio"]) as audio:
+                self.assertGreater(audio.getnframes(), 0)
         self.assertEqual(selected["creation"]["requested_reference_text"], script)
 
     def test_one_reference_clip_setting_keeps_the_single_recording(self):

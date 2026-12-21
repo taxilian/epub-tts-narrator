@@ -12,9 +12,11 @@ casting selections:
 3. Renders the test lines and one shared sentence through the local ``serve``
    worker on ``server.port`` (the one renders and pronunciation previews share,
    started if none is running) under three conditions: ``saved`` (the book's
-   selected reference), ``one`` (new clip 1) and ``all`` (every new clip joined
-   into one reference with half-second pauses). There is no chapter history,
-   and each line uses one seed in every condition, so only the references differ.
+   selected voice as the voice store keeps it: its one recording, or its clips),
+   ``one`` (new clip 1) and ``all`` (every new clip, each its own file, sent as
+   its own ``[Reference N]`` block in order, as a render sends a voice of
+   several clips). There is no chapter history, and each line uses one seed in
+   every condition, so only the references differ. Nothing is joined.
 4. Writes ``index.html`` beside the audio for side-by-side listening.
 
 ``score`` optionally adds speaker-verification similarity from a local WavLM
@@ -52,12 +54,12 @@ from epub_tts_narrator.renderer.stored_audio import audio_hash, audio_present, l
 
 VERSION = 1
 CONDITIONS = ("saved", "one", "all")
-CONDITION_LABELS = {"saved": "Saved reference (1 clip)", "one": "New clip 1 only", "all": "All new clips, joined"}
+CONDITION_LABELS = {"saved": "The book's saved voice", "one": "New clip 1 only",
+                    "all": "All new clips, each its own reference"}
 SHARED_TEXT = ("I told you before, and I'll tell you again: we leave at first light, "
                "whether the others are ready or not.")
 LINE_MIN_WORDS, LINE_MAX_WORDS, LINE_TARGET_WORDS = 6, 30, 14
 RENDER_ATTEMPTS = 3
-JOIN_PAUSE_SECONDS = 0.5
 
 
 # ---------------------------------------------------------------- selection
@@ -277,38 +279,26 @@ def _float_to_pcm16(path):
 # ---------------------------------------------------------------- renders
 
 def reference_voice(binding):
+    """A saved voice or one experiment clip as the engine is given it: one recording, or a voice of several
+    clips (each its own file and script), which the engine sends as separate references in order."""
+    from epub_tts_narrator.renderer.reference_parts import clips
+    if binding.get("clips"):
+        return {"kind": "reference", "clips": clips(binding)}
     return {"kind": "reference", "reference_audio": binding["reference_audio"],
             "reference_text": binding["reference_text"], "reference_sha256": binding["reference_sha256"]}
 
 
-def join_clips(clips, folder, name, *, pause_seconds=JOIN_PAUSE_SECONDS):
-    """Every clip in order as one reference, with a short pause between them.
-
-    Drama 3 was trained both on several clips joined into one reference and on
-    separate reference blocks (technical report, Appendix A, Figure 8). One
-    joined reference works with a running ``serve`` worker as it is.
-    """
-    from epub_tts_narrator.renderer.reference_clips import join_wavs
-    from epub_tts_narrator.renderer.reference_levels import clip_gains
-    output = Path(folder) / descriptive_audio_filename("joined-reference", name, f"{len(clips)}-clips", suffix=".wav")
-    text = " ".join(clip["reference_text"].strip() for clip in clips)
-    record_path = output.with_suffix(".json")
-    paths = [clip["reference_audio"] for clip in clips]
-    # Joined as a render joins a voice's clips (clips read in either kept form): level-matched to the
-    # quietest one. Gains join the binding only when they change the audio, so earlier unchanged joins are kept.
-    gains = clip_gains(paths)
-    binding = digest([clip["reference_sha256"] for clip in clips] + [pause_seconds]
-                     + ([{"gains_db": gains}] if any(gains) else []))
-    if audio_present(output) and record_path.is_file() and read_json(record_path).get("binding_sha256") == binding:
-        return {"reference_audio": str(output.resolve()), "reference_text": text, "reference_sha256": audio_hash(output)}
-    join_wavs(paths, output, pause_seconds=pause_seconds, gains_db=gains)
-    checksum = keep_audio(output)
-    write_json(record_path, {"binding_sha256": binding, "audio_sha256": checksum})
-    return {"reference_audio": str(output.resolve()), "reference_text": text, "reference_sha256": checksum}
+def clips_voice(clips):
+    """Every new clip in order as one voice of several clips: each kept in its own file with its script,
+    sent by the engine as its own reference (``reference_parts.expand``). Nothing is joined or written."""
+    return {"kind": "reference", "clips": [
+        {"reference_audio": clip["reference_audio"], "reference_file": Path(clip["reference_audio"]).name,
+         "reference_sha256": clip["reference_sha256"], "reference_text": clip["reference_text"].strip()}
+        for clip in clips]}
 
 
-def condition_references(saved, clips, joined):
-    return {"saved": reference_voice(saved), "one": reference_voice(clips[0]), "all": reference_voice(joined)}
+def condition_references(saved, clips):
+    return {"saved": reference_voice(saved), "one": reference_voice(clips[0]), "all": clips_voice(clips)}
 
 
 def render_name(plan, condition, number):
@@ -322,7 +312,7 @@ def render_line(engine, voice, text, output, seed):
 
 
 def render_voice(engine, plan, folder, references, *, seed_base, sampling, notify=print):
-    from accent_experiment import NoTake, take_with_retries
+    from accent_experiment import NoTake, reference_identity, take_with_retries
     from epub_tts_narrator.renderer.engines import EngineError
     results = {}
     for condition in CONDITIONS:
@@ -331,7 +321,7 @@ def render_voice(engine, plan, folder, references, *, seed_base, sampling, notif
         for number, line in enumerate(plan["lines"], 1):
             wav = out / render_name(plan, condition, number)
             record_path = wav.with_suffix(".json")
-            binding = {"text": line["text"], "reference": references[condition]["reference_sha256"],
+            binding = {"text": line["text"], "reference": reference_identity(references[condition]),
                        "sampling": sampling, "engine": engine.identity}
             if record_path.is_file() and audio_present(wav):
                 record = read_json(record_path)
@@ -364,6 +354,12 @@ def relative(path, root):
     return os.path.relpath(locate(path).resolve(), Path(root).resolve())
 
 
+def saved_clips(saved):
+    """The book's saved voice's clips, each its own file (one for a voice of one recording)."""
+    from epub_tts_narrator.renderer.reference_parts import clips
+    return clips(saved)
+
+
 def write_index(root, voices, scores=None):
     """One page: each voice's designer audio, then every line under every condition."""
     root = Path(root)
@@ -376,16 +372,20 @@ def write_index(root, voices, scores=None):
              "audio{width:220px}.text{max-width:360px}.num{text-align:right}</style></head><body>",
              "<h1>Reference clip comparison</h1>",
              "<p>Each line uses one seed in every condition and no chapter history, so only the "
-             "references differ. <b>saved</b> is the book's selected reference; <b>one</b> and "
-             "<b>all</b> use clips from one new hosted voice.</p>"]
+             "references differ. <b>saved</b> is the book's selected voice as it is stored; <b>one</b> and "
+             "<b>all</b> use clips from one new hosted voice. A voice of several clips is sent as those clips, "
+             "each its own reference, in order; nothing is joined.</p>"]
     if scores:
         parts.append(score_tables(scores))
     for voice in voices:
         plan, folder = voice["plan"], Path(voice["folder"])
         parts.append(f"<h2>{escape(plan['name'])}</h2><p class='text'>{escape(plan['description'])}</p>")
         parts.append("<table><tr><th>Designer audio</th><th>Script</th></tr>")
-        parts.append(f"<tr><td><audio controls preload='none' src='{escape(relative(voice['saved']['reference_audio'], root))}'>"
-                     f"</audio><br>saved reference</td><td class='text'>{escape(voice['saved']['reference_text'])}</td></tr>")
+        saved = saved_clips(voice["saved"])
+        for number, clip in enumerate(saved, 1):
+            label = "saved reference" if len(saved) == 1 else f"saved reference, clip {number} of {len(saved)}"
+            parts.append(f"<tr><td><audio controls preload='none' src='{escape(relative(clip['reference_audio'], root))}'>"
+                         f"</audio><br>{label}</td><td class='text'>{escape(clip['reference_text'] or '')}</td></tr>")
         for clip in voice["clips"]:
             parts.append(f"<tr><td><audio controls preload='none' src='{escape(relative(clip['reference_audio'], root))}'>"
                          f"</audio><br>new clip {clip['index']}</td><td class='text'>{escape(clip['reference_text'])}</td></tr>")
@@ -448,7 +448,7 @@ def summarize_scores(voices, embed):
     designer = []
     for voice in voices:
         plan, folder = voice["plan"], Path(voice["folder"])
-        saved = embed(voice["saved"]["reference_audio"])
+        saved = centroid([embed(clip["reference_audio"]) for clip in saved_clips(voice["saved"])])
         new = centroid([embed(clip["reference_audio"]) for clip in voice["clips"]])
         designer.append(new)
         targets = {"saved": saved, "one": new, "all": new}
@@ -565,9 +565,8 @@ def run(args):
         narrators = {role["voice_id"] for role in bundle["cast"]["roles"] if role["kind"] == "narration"}
         for plan, saved in selected:
             folder = voice_directory(root, plan)
-            joined = join_clips(clips[plan["voice_id"]], folder, plan["name"])
             sampling = {} if plan["voice_id"] in narrators else overrides
-            render_voice(engine, plan, folder, condition_references(saved, clips[plan["voice_id"]], joined),
+            render_voice(engine, plan, folder, condition_references(saved, clips[plan["voice_id"]]),
                          seed_base=session.config["render"]["seed"], sampling=sampling)
         scores_path = root / "scores.json"
         page = write_index(root, load_voices(root), read_json(scores_path) if scores_path.is_file() else None)

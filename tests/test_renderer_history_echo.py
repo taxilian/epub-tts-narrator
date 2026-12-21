@@ -125,20 +125,20 @@ class LadderTests(unittest.TestCase):
     def test_rungs_an_engine_or_request_cannot_use_are_skipped_in_order(self):
         history = [(tagged("Second words."), [[1]])]
         both = {"directing", "streaming"}
-        self.assertEqual(apply_recovery(None, tagged("Sal."), history, both, kind="narration"),
+        self.assertEqual(apply_recovery(None, tagged("Sal."), history, both.__contains__, kind="narration"),
                          (None, tagged("Sal."), history, "directing"))
-        self.assertEqual(apply_recovery("streaming", tagged("Sal."), history, both, kind="narration")[0::3],
+        self.assertEqual(apply_recovery("streaming", tagged("Sal."), history, both.__contains__, kind="narration")[0::3],
                          ("streaming", "streaming"))
         # No streaming support, a bracketed control, or several voices: no history next.
-        self.assertEqual(apply_recovery("streaming", tagged("Sal."), history, {"directing"}, kind=None)[0], "none")
-        self.assertEqual(apply_recovery("streaming", tagged("[calm] Sal."), history, both, kind=None)[0], "none")
+        self.assertEqual(apply_recovery("streaming", tagged("Sal."), history, {"directing"}.__contains__, kind=None)[0], "none")
+        self.assertEqual(apply_recovery("streaming", tagged("[calm] Sal."), history, both.__contains__, kind=None)[0], "none")
         mixed = "<|speaker:0|> Sal. <|speaker:1|> Vee."
-        self.assertEqual(apply_recovery("role_tag", mixed, history, both, kind=None)[0::2], ("none", []))
-        self.assertEqual(apply_recovery("none", tagged("Sal."), history, both, kind=None)[2], [])
+        self.assertEqual(apply_recovery("role_tag", mixed, history, both.__contains__, kind=None)[0::2], ("none", []))
+        self.assertEqual(apply_recovery("none", tagged("Sal."), history, both.__contains__, kind=None)[2], [])
         # continuity.compose leaves the chapter's turns out for "none"; the take heard none.
-        self.assertEqual(apply_recovery("none", tagged("Sal."), [], both, kind=None)[0], "none")
+        self.assertEqual(apply_recovery("none", tagged("Sal."), [], both.__contains__, kind=None)[0], "none")
         # Without history a ladder rung has nothing to recover from.
-        self.assertIsNone(apply_recovery("role_tag", tagged("Sal."), [], both, kind=None)[0])
+        self.assertIsNone(apply_recovery("role_tag", tagged("Sal."), [], both.__contains__, kind=None)[0])
         self.assertEqual(LADDER, ("role_tag", "streaming", "none"))
 
 
@@ -317,8 +317,8 @@ class EchoEngine(Drama3MLXEngine):
 
     streaming_echoes = False
 
-    def _streaming_segment(self, model, text, voice, kept, seed):
-        self.streaming_calls.append({"text": text, "kept": [turn for turn, _ in kept], "voice": voice["voice_id"]})
+    def _streaming_segment(self, model, text, clips, kept, seed):
+        self.streaming_calls.append({"text": text, "kept": [turn for turn, _ in kept], "voice": clips[0]["voice_id"]})
         history = kept if self.streaming_echoes else []
         options = {"previous_takes": history, "streaming": True}
         return next(model.generate(text, **options))
@@ -521,7 +521,7 @@ class TransportLayoutTests(unittest.TestCase):
 
     def test_a_server_refuses_a_layout_its_engine_cannot_build(self):
         client = self.clients["plain"]
-        client._history_layouts = frozenset({"directing", "streaming"})  # a stale or forged advertisement
+        client._advertisement = dict(client.advertised(), history_layouts=frozenset({"directing", "streaming"}))  # a stale or forged advertisement
         with self.assertRaisesRegex(EngineError, "400"):
             client._generate_wire(tagged("Sal nodded."), [self.voice], [(tagged("Earlier."), [[1] * 2] * 10)],
                                   self.root / "take.wav", seed=7, layout="streaming")

@@ -23,9 +23,9 @@ from __future__ import annotations
 
 from copy import deepcopy
 from pathlib import Path
-import wave
 
 from .common import digest, read_json
+from .reference_parts import clip_count as clip_files, clips as voice_clips, scripts as voice_scripts, stored_recording
 
 
 VERSION = 1
@@ -105,6 +105,9 @@ def clip_scripts(binding, folders):
 
     ``restored`` is false when the sample already holds its scripts as its text.
     """
+    if binding.get("clips"):
+        # Kept as its clips, each saved with the script it read (``reference_parts``).
+        return voice_scripts(binding), False
     creation = binding.get("creation") or {}
     clips = creation.get("reference_clips") or []
     if (creation.get("sample_script") or {}).get("version") == VERSION:
@@ -136,26 +139,47 @@ def _state(binding, folders, ruled):
     return ("ok",)
 
 
-def _restored(owner, voice_id, binding, scripts, *, basis=None, select=True, creation=None):
+def _restored(owner, voice_id, binding, scripts, *, basis=None, select=True, creation=None, keep=None):
     """The same recording saved again with its scripts as its text, selected (``select``); returns the candidate ID.
 
-    ``basis="user"`` records a person's correction; ``creation`` replaces the record's own.
+    A voice kept as its clips is saved again clip by clip, each with its own
+    script; ``keep`` (0-based clip positions) leaves the others out. A voice of
+    one recording keeps it, with its script (an older joined one: every clip's
+    script, the words it says). ``basis="user"`` records a person's correction;
+    ``creation`` replaces the record's own.
     """
     creation = creation if creation is not None else (binding.get("creation") or {})
-    text = _joined(scripts)
+    recording = stored_recording(binding)
+    if len(recording) > 1:
+        keep = list(range(len(recording))) if keep is None else list(keep)
+        recording = [dict(recording[index], text=scripts[index]) for index in keep]
+    else:
+        recording = [dict(recording[0], text=_joined(scripts))]
+    text = " ".join(clip["text"] for clip in recording)
     identity = {"sample_script": VERSION, "asset_hash": binding["asset_hash"], "text": text}
+    if len(recording) > 1 or keep is not None:
+        identity["clips"] = [clip["text"] for clip in recording]
     if basis is not None:
         identity["basis"] = basis
     candidate_id = digest(identity)[:32]
     existing = next((item for item in owner.list_candidates(voice_id) if item["candidate_id"] == candidate_id), None)
     if existing is None:
         metadata = _with_scripts(creation, binding, scripts, basis=basis)
-        metadata["reference_text"] = text
         verification = deepcopy(binding.get("verification") or {})
+        if keep is not None and metadata.get("reference_clips"):
+            metadata["reference_clips"] = [metadata["reference_clips"][index] for index in keep
+                                           if index < len(metadata["reference_clips"])]
+            if isinstance(verification.get("clips"), list):
+                verification["clips"] = [verification["clips"][index] for index in keep
+                                         if index < len(verification["clips"])]
+        if len(recording) == 1:
+            metadata["reference_text"] = text
+        else:
+            metadata.pop("reference_text", None)
         if verification.get("basis") == "joined_verified_clips":
             verification["heard_text"] = verification.get("reference_text")
             verification["expected_text"] = verification["reference_text"] = text
-        owner.publish_candidate(voice_id, deepcopy(binding.get("profile")), binding["reference_audio"], text,
+        owner.publish_candidate(voice_id, deepcopy(binding.get("profile")), recording, None,
                                 deepcopy(binding["created_with"]), verification, metadata,
                                 candidate_id=candidate_id)
     if select:
@@ -172,7 +196,7 @@ def _with_scripts(creation, binding, scripts, *, basis=None):
     metadata = deepcopy(creation)
     earlier = creation.get("sample_script") or {}
     metadata["sample_script"] = {
-        "version": VERSION, "heard_text": earlier.get("heard_text", binding["reference_text"]),
+        "version": VERSION, "heard_text": earlier.get("heard_text", " ".join(voice_scripts(binding))),
         "from_candidate_id": binding.get("candidate_id"), "from_asset_hash": binding["asset_hash"]}
     if basis is not None:
         metadata["sample_script"]["basis"] = basis
@@ -185,19 +209,17 @@ def _with_scripts(creation, binding, scripts, *, basis=None):
 
 
 def _trimmed(owner, voice_id, binding, scripts, keep, *, basis=None):
-    """The recording joined again from the clips in ``keep`` with their scripts (``reference_levels``), selected."""
-    from .reference_levels import _repaired, check_binding, matched_gains
-    scripted = dict(binding, creation=_with_scripts(binding.get("creation") or {}, binding, scripts, basis=basis))
+    """The voice saved again with only the clips in ``keep`` (each its own file, with its script), selected.
+
+    Returns ``(candidate, problem)``. A voice whose clips are not kept as separate files cannot leave one out.
+    """
+    if clip_files(binding) < 2:
+        return None, "its clips are not kept as separate files"
     try:
-        found = check_binding(scripted)
-        if not found["split"]:
-            return None, "its clips could not be told apart in the recording"
-        measured = [found["clips"][index] for index in keep]
-        gains = (matched_gains([item["speech_dbfs"] for item in measured]) if all(measured)
-                 else [0.0] * len(keep))
-        return _repaired(owner, voice_id, scripted, found, {"keep": keep, "gains": gains})
-    except (OSError, EOFError, ValueError, wave.Error) as exc:
+        candidate_id = _restored(owner, voice_id, binding, scripts, basis=basis, keep=keep)
+    except (OSError, ValueError) as exc:
         return None, str(exc)
+    return owner.load_candidate(voice_id, candidate_id), None
 
 
 # A person's review (cast T) -------------------------------------------------------------------------
@@ -206,50 +228,30 @@ def _trimmed(owner, voice_id, binding, scripts, keep, *, basis=None):
 def clips_of(binding):
     """What a saved sample is sent to Drama 3 with, clip by clip: ``[{"index", "text", "heard", "source"}]``.
 
-    ``heard`` is what the recognizer heard when the sample was first repaired
-    (``None`` when not recorded or the same); a one-clip sample is one clip.
+    One entry per clip file (``reference_parts``): a voice of one recording is
+    one clip, even an older one joined from several. ``heard`` is what the
+    recognizer heard when the sample was first repaired (``None`` when not
+    recorded or the same).
     """
     creation = binding.get("creation") or {}
-    clips = creation.get("reference_clips") or []
+    recorded = creation.get("reference_clips") or []
     heard = (creation.get("sample_script") or {}).get("heard_text")
-    if not clips:
-        return [{"index": 1, "text": binding["reference_text"],
-                 "heard": heard if heard and heard != binding["reference_text"] else None,
+    if not binding.get("clips"):
+        text = binding["reference_text"]
+        return [{"index": 1, "text": text, "heard": heard if heard and heard != text else None,
                  "source": creation.get("sample_source")}]
-    return [{"index": clip.get("index", number + 1), "text": clip.get("reference_text") or "",
-             "heard": (clip.get("heard_text") if clip.get("heard_text") not in (None, clip.get("reference_text"))
-                       else None),
-             "source": clip.get("sample_source")}
-            for number, clip in enumerate(clips)]
+    result = []
+    for number, text in enumerate(voice_scripts(binding)):
+        clip = recorded[number] if number < len(recorded) else {}
+        result.append({"index": number + 1, "text": text,
+                       "heard": clip.get("heard_text") if clip.get("heard_text") not in (None, text) else None,
+                       "source": clip.get("sample_source")})
+    return result
 
 
-def clip_audio(binding, position, directory, voice_id):
-    """A listening copy of one clip (0-based ``position``) of a saved sample, kept as FLAC under ``directory``."""
-    from .audio_naming import descriptive_audio_filename
-    from .reference_levels import check_binding, read_samples, write_wav
-    from .stored_audio import audio_present, materialize, store_quietly
-    clips = (binding.get("creation") or {}).get("reference_clips") or []
-    if len(clips) <= 1:
-        return binding["reference_audio"]
-    directory = Path(directory)
-    directory.mkdir(parents=True, exist_ok=True)
-    target = directory / descriptive_audio_filename("sample-clip", voice_id, f"{binding['asset_hash'][:12]}-{position + 1}",
-                                                    suffix=".wav")
-    if audio_present(target):
-        return target
-    import tempfile
-    with tempfile.TemporaryDirectory(prefix=".sample-clip-", dir=directory) as temporary:
-        with materialize(binding["reference_audio"], directory=Path(temporary)) as recording:
-            found = check_binding(dict(binding, reference_audio=recording))
-            if not found["split"]:
-                raise ValueError("Its clips cannot be told apart in the recording; play the whole sample")
-            samples, rate = read_samples(recording)
-            start, end = found["ranges"][position]
-            partial = Path(temporary) / target.name
-            write_wav(partial, samples[start:end], rate)
-            partial.replace(target)
-    store_quietly(target)
-    return target
+def clip_audio(binding, position, directory=None, voice_id=None):
+    """One clip's own file (0-based ``position``) of a saved sample, for listening."""
+    return voice_clips(binding)[position]["reference_audio"]
 
 
 def corrected(owner, voice_id, binding, texts, *, ruled=(), source=None):
@@ -280,21 +282,23 @@ def corrected(owner, voice_id, binding, texts, *, ruled=(), source=None):
         raise ValueError("Nothing changed")
     shift = (binding.get("creation") or {}).get("pitch_shift")
     keep = [index for index, text in enumerate(texts) if text]
-    if len(keep) < len(texts):
-        if isinstance(shift, dict):
-            raise ValueError("Its recording is pitch-shifted, so no clip can be left out here: set its pitch back "
-                             "to 0 (E), leave the clip out, then shift it again")
-        candidate, problem = _trimmed(owner, voice_id, binding, [text or None for text in texts], keep,
-                                      basis="user")
-        if candidate is None:
-            raise ValueError(f"The clips could not be joined without it: {problem}")
-        return candidate["candidate_id"]
+    trimmed = len(keep) < len(texts)
+    if trimmed and clip_files(binding) < 2:
+        raise ValueError("Its clips are not kept as separate files, so none can be left out: make the voice "
+                         "again (g)")
     creation = None
     if isinstance(shift, dict) and source is not None and len(clips_of(source)) == len(texts):
-        unshifted = _restored(owner, voice_id, source, texts, basis="user", select=False)
+        # The unshifted recording keeps the same clips and words, so shifting it again keeps them.
+        unshifted = _restored(owner, voice_id, source, texts, basis="user", select=False,
+                              keep=keep if trimmed and clip_files(source) > 1 else None)
         creation = deepcopy(binding.get("creation") or {})
         creation["pitch_shift"]["source"] = dict(creation["pitch_shift"]["source"], candidate_id=unshifted)
-    return _restored(owner, voice_id, binding, texts, basis="user", creation=creation)
+    elif isinstance(shift, dict) and trimmed:
+        raise ValueError("Its recording is pitch-shifted and the recording it was shifted from is not this "
+                         "book's, so no clip can be left out here: set its pitch back to 0 (E), leave the clip "
+                         "out, then shift it again")
+    return _restored(owner, voice_id, binding, [text or None for text in texts] if trimmed else texts,
+                     basis="user", creation=creation, keep=keep if trimmed else None)
 
 
 def problems(bundle, config, store, voice_ids):
@@ -322,11 +326,13 @@ def review_book(bundle, config, *, store=None, notify=print):
     """Make every chosen voice's sample safe to send to Drama 3, model-free.
 
     A sample holding the recognizer's transcript is saved again with its
-    scripts; a joined sample's clips that say a word a person chose a reading
-    for are left out (the rest joined again at matched levels); a sample all
+    scripts; a sample's clips that say a word a person chose a reading
+    for are left out (the rest kept as they are); a sample all
     of whose clips say one, or whose scripts are lost, is set aside to be made
     again in cast. Each voice is fixed in the book that chose it, under that
-    book's voice lock. Returns ``{"restored", "trimmed", "remake", "unknown"}`` (voice IDs).
+    book's voice lock. A voice saved joined is kept as its clips first
+    (``clip_split``). Returns ``{"restored", "trimmed", "remake", "unknown",
+    "split", "left"}`` (voice IDs).
     """
     from .book_context import voice_store
     from .reference_levels import _voices_in_book
@@ -335,6 +341,10 @@ def review_book(bundle, config, *, store=None, notify=print):
     if not isinstance(bundle, dict) or not isinstance(bundle.get("cast"), dict):
         return done
     store = store if store is not None else voice_store(bundle, config)
+    # A voice saved as several clips joined in one recording is first kept as its clip files, each with
+    # the script it read, so a clip can be left out below without touching the others.
+    from .clip_split import review_book as keep_clips_apart
+    done.update(keep_clips_apart(bundle, config, store=store, notify=notify))
     folders, ruled = _work_dirs(bundle, config), ruled_words(bundle)
     wanted = {}
     for voice_id in dict.fromkeys(store.canonical_id(voice_id) for voice_id in _voices_in_book(bundle)):
@@ -386,9 +396,8 @@ def review_book(bundle, config, *, store=None, notify=print):
                            "again in cast.")
                     continue
                 done["trimmed"].append(voice_id)
-                notify(f"Voice samples: {name}'s sample was joined again from its {len(state[2])} clip(s) "
-                       f"with a known script and no word whose reading you chose ({len(state[1]) - len(state[2])} "
-                       "left out).")
+                notify(f"Voice samples: {name}'s sample keeps its {len(state[2])} clip(s) with a known script "
+                       f"and no word whose reading you chose ({len(state[1]) - len(state[2])} left out).")
         finally:
             lock.rmdir()
     if done["restored"]:

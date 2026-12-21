@@ -189,6 +189,19 @@ def _short(text, limit=60):
     return text if len(text) <= limit else text[:limit - 1] + "…"
 
 
+def clip_count(voice):
+    """How many clip files a saved take has."""
+    from .reference_parts import clip_count as files
+    return files(voice)
+
+
+def clip_paths(voice):
+    """What to play for a saved take: its one recording, or its clips one after another."""
+    from .reference_parts import clips
+    paths = [clip["reference_audio"] for clip in clips(voice)]
+    return paths[0] if len(paths) == 1 else paths
+
+
 def candidate_rows(row):
     """The voice's takes for the comparison table, newest last, with the accepted one marked.
 
@@ -200,16 +213,16 @@ def candidate_rows(row):
     for candidate in row.get("candidates", []):
         creation = candidate.get("creation", {})
         designer = creation.get("designer") or candidate.get("created_with") or {}
-        clips = creation.get("reference_clips")
         result.append({
             "candidate_id": candidate["candidate_id"],
             "accepted": bool(candidate.get("selected")),
             "created": str(creation.get("created_at") or "")[:16].replace("T", " "),
             "designer": str(designer.get("engine") or "").replace("_voice_design", ""),
-            "clips": len(clips) if isinstance(clips, list) and clips else 1,
+            # The clip files it has, never what it was made from (an older joined take is one file).
+            "clips": clip_count(candidate),
             "verified": ("chosen" if is_manual_acceptance(candidate)
                          else "yes" if (candidate.get("verification") or {}).get("passed") is True else "recheck"),
-            "audio": candidate.get("reference_audio"),
+            "audio": clip_paths(candidate),
         })
     for take in row.get("rejected", []):
         # A sample that failed verification: listen, and accept it if it sounds right (accept_rejected).
@@ -224,8 +237,8 @@ def candidate_rows(row):
         result.insert(0, {
             "candidate_id": selected.get("candidate_id", "inherited"),
             "accepted": True, "created": str(creation.get("created_at") or "")[:16].replace("T", " "),
-            "designer": "inherited", "clips": len(creation.get("reference_clips") or []) or 1,
-            "verified": "yes", "audio": selected.get("reference_audio"),
+            "designer": "inherited", "clips": clip_count(selected),
+            "verified": "yes", "audio": clip_paths(selected),
         })
     return result
 
@@ -259,7 +272,11 @@ def detail_sections(row, rows, status, note):
     else:
         script_source = str(source.get("kind") or "")
     clips = row.get("reference_clips") or {}
-    clip_text = f"{clips.get('count', 1)} ({'this voice' if clips.get('source') == 'voice' else 'default'})"
+    accepted = row.get("selected")
+    clip_text = (f"accepted take: {clip_count(accepted)} clip file{'s' if clip_count(accepted) != 1 else ''}; "
+                 if accepted else "")
+    clip_text += (f"next generation: {clips.get('count', 1)} "
+                  f"({'this voice' if clips.get('source') == 'voice' else 'default'})")
     if not clips.get("designer_records_several", False):
         clip_text += "; the current designer records one clip"
     from .character_notes import description_conflict, summary
@@ -809,7 +826,7 @@ class CastController(LoggedJobs):
             if not row.get("candidates") and not row.get("rejected"):
                 raise ValueError(f"{label(row)} has no voice yet: press g to generate it")
             raise ValueError(f"{label(row)} has no accepted take yet: Tab to its takes to play or accept one")
-        return row["selected"]["reference_audio"]
+        return clip_paths(row["selected"])
 
     def mark_compare(self, row, candidate_id):
         self.compare = (row["voice_id"], candidate_id)

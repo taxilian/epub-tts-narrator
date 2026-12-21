@@ -234,11 +234,16 @@ A request may give one voice as several references (separate clips of the
 same voice, each with that voice's speaker tag, in order): a worker's
 `/health` says how many it takes for one speaker as `references_per_speaker`
 (3); a worker that does not say takes one, and the client refuses to send it
-more, asking for the worker to be updated and restarted.
+more, asking for the worker to be updated and restarted. The client asks a
+worker's `/health` once, before its first request, whatever sends it (a
+render, `pronounce`, cast auditions; `fish_http.FishHTTPEngine.advertised`),
+so a worker's abilities are never assumed.
 Rendering sends every voice recorded from several clips this way
-(`renderer/reference_parts.py`), so update and restart every `serve` worker
-before rendering. A remote chapter service registers a voice as one recording
-and keeps sending the joined recording.
+(`renderer/reference_parts.py`: a voice's clips are kept as separate files,
+never joined), so update and restart every `serve` worker before rendering. A
+remote chapter service registers each clip file as its own asset (a voice
+binding names a list of 2–8 clip asset hashes) and must advertise
+`reference_clips` 1; the client refuses an older service for such a voice.
 
 For Linux recognition, `verification.type = "faster_whisper"` uses a local
 CTranslate2 Whisper model directory containing `config.json`, `model.bin`, and

@@ -75,8 +75,9 @@ class ImportTests(unittest.TestCase):
                     or {"reference_audio": f"/new/{voice}.wav"})):
             counts = voice_transfer.import_voices(new, {}, {}, Path("/books/old"), "engine", "verifier",
                                                   output=lines.append)
-        self.assertEqual(sorted(imported), [("n1", "/v/mara-reference.wav", "Hi."),
-                                            ("vn", "/v/narrator-reference.wav", "Once.")])
+        # Each voice's recording travels as its clips (one here), each with its script.
+        self.assertEqual(sorted(imported), [("n1", [{"audio": "/v/mara-reference.wav", "text": "Hi."}], None),
+                                            ("vn", [{"audio": "/v/narrator-reference.wav", "text": "Once."}], None)])
         self.assertEqual(traits, [("n1", "Light Irish accent.")])
         # The source voice's saved verification travels with it, so a joined
         # multi-clip reference is rechecked by its audio, not transcribed whole.

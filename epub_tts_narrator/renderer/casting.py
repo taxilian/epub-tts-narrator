@@ -18,6 +18,8 @@ import uuid
 
 from .audio_naming import validate_audio_filename
 from ..changed_voices import names as changed_names
+from .reference_parts import (clip_count as clip_files, clips as voice_clips, recording_sha256, same_recording,
+                              scripts as voice_scripts, stored_recording)
 from .common import digest, file_hash, read_json, write_json
 from .diagnostics import configured_secrets, safe_error_text
 from .quality import validate_audio, validation_key, text_confirmation_unavailable
@@ -471,7 +473,7 @@ class CastingSession:
         path = self._draft_path(voice_id)
         if not path.exists() and not path.is_symlink():
             creation = selected.get("creation", {}) if selected else {}
-            text = (creation.get("requested_reference_text", selected["reference_text"])
+            text = (creation.get("requested_reference_text", voice_scripts(selected)[0])
                     if selected else self.config["voices"]["reference_text"])
             prompt = creation.get("requested_description")
             derived = profile.get("derived_from") if isinstance(profile.get("derived_from"), dict) else None
@@ -808,9 +810,10 @@ class CastingSession:
                 "characters": [name], "roles": [], "description": voice.get("description", ""),
                 "speech_traits": "", "accent": "", "accent_book": book, "accent_automatic": False,
                 "accent_source": "", "accent_notes_changed": False,
-                "reference_clips": {"count": len((selected or {}).get("creation", {}).get("reference_clips") or [])
-                                    or 1, "source": "earlier book", "designer_records_several": False},
-                "prompt": voice.get("description", ""), "reference_text": (selected or {}).get("reference_text", ""),
+                "reference_clips": {"count": clip_files(selected) if selected else 1,
+                                    "source": "earlier book", "designer_records_several": False},
+                "prompt": voice.get("description", ""),
+                "reference_text": voice_scripts(selected)[0] if selected else "",
                 "sample_source": {"kind": "earlier_book", "book": book}, "accent_suggestion": "",
                 "notes": {}, "pronunciations": [], "notes_source": "",
                 "selected": selected, "regeneration": None, "candidates": [], "rejected": [], "notice": "",
@@ -871,7 +874,7 @@ class CastingSession:
                 draft = {
                     "prompt": voice_prompt_description(creation.get(
                         "requested_description", _default_voice_prompt(self._profile(voice_id)))),
-                    "reference_text": selected["reference_text"] if selected else "",
+                    "reference_text": voice_scripts(selected)[0] if selected else "",
                     "sample_source": {"kind": "unprepared", "reason": str(exc)},
                 }
             characters = [character["name"] for character in cast["characters"]
@@ -886,7 +889,7 @@ class CastingSession:
                 clone_pending = not isinstance(cloned, dict) or cloned.get("voice_id") is None
                 base_now = self.store.load(derived.get("voice_id"))
                 clone_stale = bool(not clone_pending and base_now
-                                   and cloned.get("reference_sha256") != base_now.get("reference_sha256"))
+                                   and not same_recording(base_now, cloned.get("reference_sha256")))
                 # Its recording was cloned at another pitch shift than the one set now (P, or the analysis's),
                 # or shifted with an earlier transform (pitch_shift.METHOD).
                 from .pitch_shift import METHOD as PITCH_METHOD
@@ -1150,7 +1153,7 @@ class CastingSession:
         binding = source["binding"]
         with self._locked():
             selected = self.store.load(voice_id)
-            if selected is not None and selected.get("reference_sha256") == binding.get("reference_sha256"):
+            if selected is not None and recording_sha256(selected) == recording_sha256(binding):
                 raise ValueError(f"This voice already uses that recording of {source['label']}")
             candidate = self._copy_recording(voice_id, deepcopy(profile), source, directory, source_voice_id)
             accepted = self._accept_locked(voice_id, candidate["candidate_id"])
@@ -1171,7 +1174,7 @@ class CastingSession:
         binding = source["binding"]
         self.notify(f"Copying {source['label']}'s voice from {source['book']}")
         return self.store.publish_candidate(
-            voice_id, profile, binding["reference_audio"], binding["reference_text"],
+            voice_id, profile, stored_recording(binding), None,
             deepcopy(binding["created_with"]), deepcopy(binding["verification"]),
             copied_creation(source, directory, source_voice_id), candidate_id=uuid.uuid4().hex)
 
@@ -1190,9 +1193,8 @@ class CastingSession:
         voice using another voice's recording stops sharing first.
         """
         from .pitch_shift import METHOD, PITCH_LIMIT, pitch_words, recording_pitch, shifted_reference, valid_pitch
-        from .reference_clips import recheck
+        from .reference_clips import recheck_voice
         from .speech_traits import accent_cues, earlier_book, save_accent
-        from .stored_audio import materialize
         self._validate_paths()
         profile = self._copyable(voice_id)
         if semitones != 0 and not valid_pitch(semitones):
@@ -1210,7 +1212,7 @@ class CastingSession:
             if semitones == 0:
                 if source.get("inherited"):
                     self.store.withdraw(voice_id, selected["asset_hash"],
-                                        recording_sha256=source["reference_sha256"])
+                                        recording_sha256=recording_sha256(source))
                 else:
                     self._accept_locked(voice_id, source["candidate_id"])
                 self._samples.clear()
@@ -1222,27 +1224,26 @@ class CastingSession:
             shifted = shifted_reference(source, semitones, self.store.directory / "pitch-shifted-references")
             verifier = self._get_verifier()
             self.notify("Checking the shifted recording")
-            with materialize(shifted["reference_audio"]) as recording:
-                report = recheck(recording, source["reference_text"], source.get("verification"), verifier,
-                                 self.config["quality"])
+            # A voice of several clips is shifted clip by clip, each kept as its own file (pitch_shift).
+            report = recheck_voice(shifted, verifier, self.config["quality"], verification=source.get("verification"))
             if not report.get("passed"):
                 _require_available_confirmation(report)
                 raise RenderBlocked(f"The recording shifted {pitch_words(semitones)} failed verification: "
                                     + ", ".join(report.get("reasons") or ["unknown"]))
-            reference_text = source["reference_text"]  # the same words, shifted
+            reference_text = " ".join(voice_scripts(source))  # the same words, shifted
             creation = {key: deepcopy(value) for key, value in (source.get("creation") or {}).items()
                         if key not in {"manual_acceptance", "pitch_shift", "copied_from_book"}}
             creation.update({
                 "pitch_shift": {"semitones": semitones, "method": METHOD, "source": {
                     "candidate_id": None if source.get("inherited") else source.get("candidate_id"),
                     "inherited": bool(source.get("inherited")), "asset_hash": source["asset_hash"],
-                    "reference_sha256": source["reference_sha256"]}},
+                    "reference_sha256": recording_sha256(source)}},
                 "validation_key": validation_key(reference_text, verifier, self.config["quality"],
                                                  purpose="reference"),
                 "verifier": verifier.identity, "quality": deepcopy(self.config["quality"]),
                 "created_at": datetime.now(timezone.utc).isoformat()})
             candidate = self.store.publish_candidate(
-                voice_id, deepcopy(profile), shifted["reference_audio"], reference_text,
+                voice_id, deepcopy(profile), stored_recording(shifted), None,
                 deepcopy(source["created_with"]), report, creation, candidate_id=uuid.uuid4().hex)
             self._accept_locked(voice_id, candidate["candidate_id"])
             if accent is not None and earlier_book(self.bundle, self.config, voice_id, store=self.store) is None:
@@ -1277,8 +1278,10 @@ class CastingSession:
         source = listening_take(self.config["render"].get("work_dir"), voice_id, selected["asset_hash"])
         what = "one of its takes in the book"
         if source is None:
-            source, what = (selected["reference_audio"],
-                            "its recording (no take in the book is spoken from this recording yet)")
+            source, what = (voice_clips(selected)[0]["reference_audio"],
+                            "its recording (no take in the book is spoken from this recording yet)"
+                            if clip_files(selected) == 1 else
+                            "the first of its clips (no take in the book is spoken from this recording yet)")
         path = preview(source, self.store.directory / "voice-effect-previews", voice_id, setting or None,
                        pitch=pitch, ffmpeg=self.config["render"].get("ffmpeg", "ffmpeg"),
                        sample_rate=self.config["render"]["sample_rate"])
@@ -1351,7 +1354,7 @@ class CastingSession:
                 "editable": reason is None, "reason": reason}
 
     def sample_clip_audio(self, voice_id, position):
-        """A listening copy of one clip (0-based) of the accepted sample; the whole sample when it has one clip."""
+        """One clip's own file (0-based) of the accepted sample; its one recording when it has one clip."""
         from .sample_scripts import clip_audio
         canonical = self.store.canonical_id(voice_id)
         selected = self.store.load(canonical)
@@ -1419,7 +1422,7 @@ class CastingSession:
         with self._locked():
             selected = self.store.load(voice_id)
             if (selected is not None and not selected.get("inherited")
-                    and selected.get("reference_sha256") == binding.get("reference_sha256")):
+                    and recording_sha256(selected) == recording_sha256(binding)):
                 return selected
             candidate = self._copy_recording(voice_id, deepcopy(binding.get("profile")), source, directory, voice_id)
             return self._accept_locked(voice_id, candidate["candidate_id"])
@@ -2291,7 +2294,7 @@ class CastingSession:
                                                      self.store.canonical_id, draft["sample_source"],
                                                      draft.get("extra_scripts", ()))
         if extra_scripts:
-            # More clips of the same hosted voice, joined into one reference.
+            # More clips of the same hosted voice, each kept as its own file (reference_clips).
             request["reference_clips"] = extra_scripts
         directory = Path(self.config["render"]["work_dir"]) / "casting-candidates" / digest(request)
         try:
@@ -2348,10 +2351,10 @@ class CastingSession:
                 return self._generate_locked(voice_id, fresh=True)
             if accepted.get("engine_metadata", {}).get("description_applied") is not True:
                 raise RenderBlocked("Saved generation has no evidence that the voice description was applied")
-            clips = []
+            clips, recording = [], [{"audio": wav, "text": text}]
             if request.get("reference_clips"):
                 try:
-                    wav, accepted, clips = reference_clips.add_clips(
+                    recording, accepted, clips = reference_clips.add_clips(
                         wav, accepted, request["reference_clips"], designer=designer, prompt=prompt,
                         directory=directory, request=request, verifier=verifier, config=self.config,
                         label=profile.get("name") or voice_id, notify=self.notify)
@@ -2359,7 +2362,7 @@ class CastingSession:
                     self.notify("This voice's temporary hosted voice was removed before all of its reference "
                                 "clips were made; creating a fresh voice.")
                     return self._generate_locked(voice_id, fresh=True)
-            reference_text = reference_clips.sample_text(accepted, text)
+            reference_text = " ".join(clip["text"] for clip in recording)  # every clip's script, for the key
             metadata = {
                 **accepted.get("engine_metadata", {}),
                 **reference_clips.creation_metadata(clips),
@@ -2368,7 +2371,7 @@ class CastingSession:
                 "requested_description": prompt,
                 "requested_reference_text": text,
                 "sample_source": deepcopy(draft["sample_source"]),
-                "reference_text": reference_text,
+                **({"reference_text": reference_text} if len(recording) == 1 else {}),
                 "description_applied": True,
                 "voice_design_supported": True,
                 "designer": designer_identity(designer),
@@ -2380,10 +2383,10 @@ class CastingSession:
                                                  purpose="reference"),
             }
             candidate = self.store.publish_candidate(
-                voice_id, deepcopy(profile), wav, reference_text, binding_identity,
+                voice_id, deepcopy(profile), recording, None, binding_identity,
                 accepted["report"], metadata, candidate_id=nonce)
-            # The voice store has its own WAV now; this workspace's takes, clips and joined
-            # source are kept as exact FLAC for listening and recovery.
+            # The voice store has its own copies now; this workspace's takes and clips
+            # are kept as exact FLAC for listening and recovery.
             store_casting_workspace(directory)
             return candidate
         finally:
@@ -2833,7 +2836,7 @@ class CastingSession:
         self._check_engine(created, getattr(engine, "voice_binding_identity", identity))
         creation = candidate.get("creation", {})
         key = (creation.get("validation_key") if manual else
-               validation_key(candidate["reference_text"], verifier, self.config["quality"], purpose="reference"))
+               validation_key(" ".join(voice_scripts(candidate)), verifier, self.config["quality"], purpose="reference"))
         if manual:
             # A person listened and chose it although it failed verification.
             report = candidate["verification"]
@@ -2843,9 +2846,8 @@ class CastingSession:
             report = candidate["verification"]
         else:
             self.notify("Rechecking it against the current verification settings")
-            from .reference_clips import recheck
-            report = recheck(candidate["reference_audio"], candidate["reference_text"],
-                             candidate.get("verification"), verifier, self.config["quality"])
+            from .reference_clips import recheck_voice
+            report = recheck_voice(candidate, verifier, self.config["quality"])
             if not report.get("passed"):
                 _require_available_confirmation(report)
                 raise RenderBlocked("Voice candidate failed current verification: " + ", ".join(report["reasons"]))
@@ -2855,7 +2857,9 @@ class CastingSession:
             "format": "audiobook-casting-acceptance", "version": 1,
             "series_id": self.store.series_id, "voice_id": voice_id,
             "candidate_id": candidate_id, "asset_hash": candidate["asset_hash"],
-            "reference_sha256": audio_hash(candidate["reference_audio"]),
+            # One recording's checksum, or each of a voice's clips', as the files are now.
+            "reference_sha256": (audio_hash(candidate["reference_audio"]) if clip_files(candidate) == 1
+                                 else [audio_hash(clip["reference_audio"]) for clip in voice_clips(candidate)]),
             "previous_asset_hash": selected["asset_hash"] if selected else None,
             "engine": identity, "verifier": verifier.identity if verifier is not None else creation.get("verifier"),
             "quality": self.config["quality"],

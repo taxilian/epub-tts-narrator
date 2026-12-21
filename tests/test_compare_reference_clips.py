@@ -169,6 +169,13 @@ class ClipTests(unittest.TestCase):
         self.assertEqual(self.designer.folders, [])
 
 
+def sent(voice):
+    """What a request's voice names: its one recording's checksum, or each clip's, in order."""
+    if voice.get("clips"):
+        return [clip["reference_sha256"] for clip in voice["clips"]]
+    return voice["reference_sha256"]
+
+
 class FakeServeClient:
     """The serve client's boundary: records each request's reference and seed."""
 
@@ -178,7 +185,7 @@ class FakeServeClient:
         self.calls, self.fail_first = [], fail_first
 
     def synthesize(self, text, voice, output_path, *, seed):
-        self.calls.append({"text": text, "reference": voice["reference_sha256"], "seed": seed})
+        self.calls.append({"text": text, "reference": sent(voice), "seed": seed})
         if self.fail_first:
             self.fail_first -= 1
             raise EngineError("Drama 3 returned no audio frames")
@@ -194,32 +201,27 @@ def write_tone(path, seconds, rate=24000, value=0.25):
             "reference_sha256": file_hash(path)}
 
 
-class JoinTests(unittest.TestCase):
-    def test_clips_join_in_order_with_half_second_pauses_and_their_transcripts_in_order(self):
-        import soundfile
+class ClipsVoiceTests(unittest.TestCase):
+    def test_all_clips_are_one_voice_of_their_own_files_and_scripts_in_order_and_nothing_is_joined(self):
         with tempfile.TemporaryDirectory() as temp:
             clips = [write_tone(Path(temp) / f"clip-{index}.wav", index, value=0.1 * index) for index in (1, 2, 3)]
-            joined = experiment.join_clips(clips, temp, "Mara")
-            # Kept as its exact FLAC: the record names the WAV, the disk holds the FLAC.
-            kept = locate(joined["reference_audio"])
-            self.assertEqual(kept.suffix, ".flac")
-            self.assertFalse(Path(joined["reference_audio"]).exists())
-            self.assertEqual(joined["reference_sha256"], audio_hash(joined["reference_audio"]))
-            audio, rate = soundfile.read(kept, dtype="float32")
-            self.assertEqual(len(audio), rate * (1 + 2 + 3) + 2 * rate // 2)
-            self.assertAlmostEqual(float(audio[rate + rate // 4]), 0.0)
-            self.assertAlmostEqual(float(audio[-1]), 0.3, places=3)
-            self.assertEqual(joined["reference_text"], "words of clip-1 words of clip-2 words of clip-3")
-            self.assertIn("Mara", Path(joined["reference_audio"]).name)
-            self.assertEqual(soundfile.info(kept).subtype, "PCM_16")
-            again = experiment.join_clips(clips, temp, "Mara")
-            self.assertEqual(again, joined)
+            before = sorted(Path(temp).iterdir())
+            voice = experiment.clips_voice(clips)
+            self.assertEqual(sorted(Path(temp).iterdir()), before)  # no file written
+        self.assertEqual(voice["kind"], "reference")
+        self.assertNotIn("reference_audio", voice)
+        self.assertEqual([(clip["reference_audio"], clip["reference_sha256"], clip["reference_text"])
+                          for clip in voice["clips"]],
+                         [(clip["reference_audio"], clip["reference_sha256"], clip["reference_text"].strip())
+                          for clip in clips])
+        self.assertEqual([clip["reference_file"] for clip in voice["clips"]], ["clip-1.wav", "clip-2.wav", "clip-3.wav"])
 
-    def test_clips_of_different_sample_rates_are_refused_instead_of_joined(self):
-        with tempfile.TemporaryDirectory() as temp:
-            clips = [write_tone(Path(temp) / "clip-1.wav", 1), write_tone(Path(temp) / "clip-2.wav", 1, rate=44100)]
-            with self.assertRaisesRegex(ValueError, "one sample format and rate"):
-                experiment.join_clips(clips, temp, "Mara")
+    def test_a_saved_voice_of_several_clips_is_given_to_the_engine_as_its_clips(self):
+        saved = {"kind": "reference", "voice_id": "v1", "creation": {}, "clips": [
+            {"reference_audio": f"/clip-{n}.wav", "reference_file": f"clip-{n}.wav", "reference_sha256": str(n) * 64,
+             "reference_text": f"clip {n}"} for n in (1, 2)]}
+        self.assertEqual(experiment.reference_voice(saved), {"kind": "reference", "clips": saved["clips"]})
+        self.assertEqual(experiment.saved_clips(experiment.reference_voice(saved)), saved["clips"])
 
 
 class RenderTests(unittest.TestCase):
@@ -232,9 +234,8 @@ class RenderTests(unittest.TestCase):
         voice = {"kind": "reference", "reference_audio": "/a.wav"}
         self.clips = [dict(voice, index=index, reference_text=f"clip {index}", reference_sha256=str(index))
                       for index in (1, 2, 3)]
-        self.references = experiment.condition_references(
-            dict(voice, reference_text="saved", reference_sha256="s"), self.clips,
-            dict(voice, reference_text="clip 1 clip 2 clip 3", reference_sha256="joined"))
+        self.references = experiment.condition_references(dict(voice, reference_text="saved", reference_sha256="s"),
+                                                          self.clips)
 
     def render(self, engine):
         return experiment.render_voice(engine, self.plan, self.folder, self.references, seed_base=5,
@@ -249,7 +250,8 @@ class RenderTests(unittest.TestCase):
             by_text.setdefault(call["text"], []).append(call)
         for calls in by_text.values():
             self.assertEqual(len({call["seed"] for call in calls}), 1)
-            self.assertEqual([call["reference"] for call in calls], ["s", "1", "joined"])
+            # "all" is every clip, each its own reference, in order.
+            self.assertEqual([call["reference"] for call in calls], ["s", "1", ["1", "2", "3"]])
         # Codes and other bulky metadata are not kept in the render record.
         self.assertNotIn("codes", results[("all", 1)])
         self.assertEqual(results[("all", 1)]["finish_reason"], "eos")
@@ -264,7 +266,7 @@ class RenderTests(unittest.TestCase):
         resumed = FakeServeClient()
         self.render(resumed)
         self.assertEqual(resumed.calls, [])
-        self.references["all"] = dict(self.references["all"], reference_sha256="other")
+        self.references["all"] = experiment.clips_voice(self.clips[:2])
         with self.assertRaisesRegex(ValueError, "made from other inputs"):
             self.render(FakeServeClient())
 
@@ -274,7 +276,7 @@ class RenderTests(unittest.TestCase):
 
         class FloatEngine(FakeServeClient):
             def synthesize(self, text, voice, output_path, *, seed):
-                self.calls.append({"text": text, "reference": voice["reference_sha256"], "seed": seed})
+                self.calls.append({"text": text, "reference": sent(voice), "seed": seed})
                 soundfile.write(output_path, np.full(2400, 0.25, dtype=np.float32), 24000, subtype="FLOAT")
                 return {"finish_reason": "eos"}
 

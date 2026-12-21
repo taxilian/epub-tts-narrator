@@ -103,6 +103,11 @@ def prepare(args):
     cases = select_cases(plan["chapters"], voices, seed=args.seed)
     chosen = {case["voice_asset"] for case in cases}
     selected = {v["asset_hash"]: v for v in voices.values() if v["asset_hash"] in chosen}
+    several = sorted(v["voice_id"] for v in selected.values() if v.get("clips"))
+    if several:
+        # A corpus packs one recording per voice; a voice of several clips is never joined into one.
+        raise ValueError("This benchmark packs one recording per voice, and these voices are kept as several "
+                         "clip files: " + ", ".join(several))
     output.mkdir(parents=True)
     bindings, assets = _voice_assets(selected, output, config["render"]["ffmpeg"])
     packed = {}

@@ -321,21 +321,41 @@ class VoiceStore:
         # A discriminated binding allows future engines with preset voice IDs.
         if record.get("kind") != "reference":
             raise ValueError("This engine requires a reference voice; preset bindings need a compatible backend")
-        if (not isinstance(record.get("reference_text"), str) or not record["reference_text"].strip()
-                or not isinstance(record.get("verification"), dict)
+        if (not isinstance(record.get("verification"), dict)
                 or record.get("verification", {}).get("passed") is not True):
             raise ValueError("Persisted reference voice has no verified transcript")
-        filename = validate_audio_filename(record.get("reference_file", "reference.wav"), suffix=".wav")
         from .stored_audio import audio_hash, locate
-        # The recording is kept as its exact FLAC (``stored_audio``); older stores hold the WAV.
+        # Every recording is kept as its exact FLAC (``stored_audio``); older stores hold the WAV.
         # ``reference_audio`` names the WAV either way: engines read it through ``stored_audio``.
+        loaded = dict(record, candidate_id=candidate_id, asset_hash=digest(record), inherited=False,
+                      voice_directory=str(self.directory.resolve()))
+        if "clips" in record:
+            # A voice recorded as several clips keeps each clip as its own file, with the script it read.
+            clips = record["clips"]
+            if (not isinstance(clips, list) or len(clips) < 2 or any(key in record for key in
+                                                                     ("reference_file", "reference_sha256", "reference_text"))):
+                raise ValueError("Invalid voice clips: a voice of several clips names each clip and nothing else")
+            loaded["clips"] = []
+            for clip in clips:
+                if (not isinstance(clip, dict) or not isinstance(clip.get("text"), str) or not clip["text"].strip()
+                        or not isinstance(clip.get("sha256"), str)):
+                    raise ValueError("Persisted reference clip has no script or checksum")
+                path = folder.resolve() / validate_audio_filename(clip.get("file"), suffix=".wav")
+                self._regular_file(locate(path))
+                if audio_hash(path) != clip["sha256"]:
+                    raise ValueError("Persisted voice reference changed; refusing to regenerate or replace it")
+                loaded["clips"].append({"reference_audio": str(path), "reference_file": path.name,
+                                        "reference_sha256": clip["sha256"], "reference_text": clip["text"]})
+            return loaded
+        if not isinstance(record.get("reference_text"), str) or not record["reference_text"].strip():
+            raise ValueError("Persisted reference voice has no verified transcript")
+        filename = validate_audio_filename(record.get("reference_file", "reference.wav"), suffix=".wav")
         path = folder.resolve() / filename
         self._regular_file(locate(path))
         if audio_hash(path) != record.get("reference_sha256"):
             raise ValueError("Persisted voice reference changed; refusing to regenerate or replace it")
-        return dict(record, candidate_id=candidate_id, reference_audio=str(path),
-                    asset_hash=digest(record), inherited=False,
-                    voice_directory=str(self.directory.resolve()))
+        loaded["reference_audio"] = str(path)
+        return loaded
 
     def _read_selection(self, voice_id):
         path = self._selection_path(voice_id)
@@ -552,20 +572,32 @@ class VoiceStore:
             if marker is not None or binding is not None:
                 inherited = binding
                 break
-        expected = local.get("reference_sha256") if recording_sha256 is None else recording_sha256
-        if inherited is None or inherited.get("reference_sha256") != expected:
+        from .reference_parts import recording_sha256 as recording_of
+        expected = recording_of(local) if recording_sha256 is None else recording_sha256
+        if inherited is None or recording_of(inherited) != expected:
             raise ValueError("No earlier book has this recording; this book keeps its own choice")
         self._selection_path(voice_id).unlink()
         return self.load(voice_id)
 
     def _publish(self, voice_id, profile, wav_path, reference_text, engine_identity,
                  report, metadata, *, candidate_id):
+        """``wav_path``: one recording read with ``reference_text``, or a list of clips
+        ``[{"audio": path, "text": script}]``, each kept as its own file (``reference_text`` None)."""
+        clips = None
+        if isinstance(wav_path, (list, tuple)):
+            clips = [dict(clip) for clip in wav_path]
+            if reference_text is not None or not clips or any(
+                    not isinstance(clip.get("text"), str) or not clip["text"].strip() for clip in clips):
+                raise ValueError("Every reference clip is saved with the script it read")
+            if len(clips) == 1:
+                wav_path, reference_text, clips = clips[0]["audio"], clips[0]["text"], None
         if (not isinstance(report, dict) or report.get("passed") is not True or
-                not isinstance(reference_text, str) or not reference_text.strip()):
+                (clips is None and (not isinstance(reference_text, str) or not reference_text.strip()))):
             raise ValueError("Only a verified reference with an exact transcript can be saved")
         from .stored_audio import locate, materialize
         # A take kept as its exact FLAC (``stored_audio``) is saved as its WAV: engines read it by path.
-        self._regular_file(locate(Path(wav_path)))
+        for path in ([clip["audio"] for clip in clips] if clips else [wav_path]):
+            self._regular_file(locate(Path(path)))
         destination = self._candidate_folder(voice_id, candidate_id)
         self._check_directory(destination)
         if destination.exists():
@@ -580,17 +612,32 @@ class VoiceStore:
                         display_name = profile[key]
                         break
             context = (voice_id, display_name) if display_name else (voice_id,)
-            filename = descriptive_audio_filename("reference", *context, suffix=".wav")
-            with materialize(wav_path, directory=stage) as source:
-                shutil.copyfile(source, stage / filename)
             record = {
                 "format": "audiobook-voice", "version": 1, "kind": "reference",
                 "series_id": self.series_id, "voice_id": voice_id, "profile": profile,
-                "reference_text": reference_text, "reference_file": filename,
-                "reference_sha256": file_hash(stage / filename),
+            }
+            if clips is None:
+                filename = descriptive_audio_filename("reference", *context, suffix=".wav")
+                with materialize(wav_path, directory=stage) as source:
+                    shutil.copyfile(source, stage / filename)
+                record.update(reference_text=reference_text, reference_file=filename,
+                              reference_sha256=file_hash(stage / filename))
+                files = [(filename, record["reference_sha256"])]
+            else:
+                record["clips"], files = [], []
+                for number, clip in enumerate(clips, 1):
+                    filename = descriptive_audio_filename(f"reference-clip-{number}-of-{len(clips)}", *context,
+                                                          suffix=".wav")
+                    with materialize(clip["audio"], directory=stage) as source:
+                        shutil.copyfile(source, stage / filename)
+                    checksum = file_hash(stage / filename)
+                    record["clips"].append({"file": filename, "sha256": checksum,
+                                            "text": " ".join(clip["text"].split())})
+                    files.append((filename, checksum))
+            record.update({
                 "created_with": engine_identity, "creation": metadata, "verification": report,
                 "description_applied": metadata.get("description_applied", False),
-            }
+            })
             if candidate_id != self.LEGACY_CANDIDATE:
                 record["candidate_id"] = candidate_id
             write_json(stage / "voice.json", record)
@@ -598,12 +645,15 @@ class VoiceStore:
             from .stored_audio import locate, store_quietly
             # Kept as exact FLAC: the record still names the WAV and binds the WAV's checksum
             # (a WAV FLAC cannot hold exactly stays as it is).
-            store_quietly(stage / filename, expected_sha256=record["reference_sha256"])
-            recording = locate(stage / filename)
+            recordings = []
+            for filename, checksum in files:
+                store_quietly(stage / filename, expected_sha256=checksum)
+                recordings.append(locate(stage / filename))
             # Reserve first, then publish manifest last, without overwriting.
             destination.mkdir()
             try:
-                os.link(recording, destination / recording.name)
+                for recording in recordings:
+                    os.link(recording, destination / recording.name)
                 os.link(stage / "voice.sha256", destination / "voice.sha256")
                 os.link(stage / "voice.json", destination / "voice.json")
             except BaseException:

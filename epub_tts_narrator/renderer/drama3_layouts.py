@@ -16,7 +16,7 @@ consecutive chunks of one recording (technical report, appendix A, figure 10):
     <|im_start|>assistant
     <|voice|>
 
-The voice's reference recording is the first round, then the same history
+The voice's reference clips are the first rounds (one for a voice of one recording), then the same history
 takes, then the new line. Text is plain script words (no speaker tags or
 bracketed controls), so it serves one voice without delivery controls. A
 history-echo retry uses it; ordinary takes keep Fish's layout. Rows use the
@@ -31,9 +31,12 @@ TURN_SEPARATOR = "<|endofturn|>"
 
 
 def streaming_segments(text, reference, history):
-    """Prompt segments (strings and code arrays) for the streaming layout."""
+    """Prompt segments (strings and code arrays) for the streaming layout.
+
+    ``reference``: the voice's one reference, or its clips in order (``reference_parts``), each a round."""
     from .history_echo import plain_text
-    rounds = [(plain_text(reference.text), reference.codes)]
+    references = reference if isinstance(reference, (list, tuple)) else [reference]
+    rounds = [(plain_text(item.text), item.codes) for item in references]
     rounds += [(plain_text(turn_text), codes) for turn_text, codes in history]
     rounds = [(words, codes) for words, codes in rounds if words]
     target = plain_text(text)

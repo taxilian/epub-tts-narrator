@@ -69,9 +69,8 @@ class HTTPHistoryTests(unittest.TestCase):
     def test_health_check_requires_the_history_protocol(self):
         self.client.check_continuity()
         with patch.object(type(self.client), "_get_json", return_value={"protocol": "fish-inline-reference-wav-v1"}):
-            self.client._history_checked = False
             with self.assertRaisesRegex(EngineError, "does not support chapter history"):
-                self.client.check_continuity()
+                self.client.recheck_continuity()
 
     def test_stock_fish_and_sglang_protocols_are_rejected(self):
         from epub_tts_narrator.renderer.fish_http import FishHTTPEngine

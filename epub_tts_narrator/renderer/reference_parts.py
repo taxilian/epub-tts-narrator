@@ -1,143 +1,125 @@
-"""A voice recorded from several clips is sent to Drama 3 as those clips, each its own reference.
+"""A voice's reference clips: each kept as its own file and sent to Drama 3 as its own reference.
 
-Designed voices keep up to three clips joined into one recording with
-exact digital silence between them (``reference_clips.join_wavs``). Drama 3
-was trained both on joined clips and on separate ``[Reference N]`` blocks for
-one speaker (its report, Appendix A); a listening test (2026-12-20, Teemo,
-``scripts/accent_experiment.py`` and ``scripts/stream_experiment.py``) kept
-the voice's accent no worse with separate blocks, often better, so every
-request sends such a voice's clips separately, in order, all with the
-voice's speaker tag.
+A designed voice may be recorded as up to three clips (``reference_clips``).
+The voice store keeps every clip as a separate file with the script it read
+(``voice.json`` ``clips``: ``[{"file", "sha256", "text"}]``); a voice of one
+clip keeps its one recording (``reference_file``, ``reference_sha256``,
+``reference_text``). Nothing is ever stored joined: what the cast tool says a
+voice has is the files it has.
 
-Only the joined recording is kept by the voice store. The clips are cut back
-out of it at its joining pauses (runs of zero samples at least the recorded
-pause long), which gives exactly the level-matched clips the recording
-joined, and each is sent with the script it read (its record's
-``creation.reference_clips[].reference_text``). The cut clips are kept as
-FLAC under the voice store's ``reference-clips`` folder, bound to the
-recording's checksum, and cut again when the recording changes.
+Drama 3 was trained both on joined clips and on separate ``[Reference N]``
+blocks for one speaker (its report, Appendix A); a listening test (2026-12-20,
+Teemo, ``scripts/accent_experiment.py`` and ``scripts/stream_experiment.py``)
+kept the voice's accent no worse with separate blocks, often better, so every
+request sends a voice's clips separately, in order, all with the voice's
+speaker tag. A voice of one clip is sent as that one clip.
 
-``sent_clips`` decides, from the record alone, whether a voice is sent as
-clips; ``speech_identity.voice_conditioning_identity`` adds their words to a
-take's identity, so a take made from the joined recording is never reused as
-one made from the clips. A pitch-shifted copy (``pitch_shift``) is sent as
-one recording: its silences are no longer exact. A remote chapter service
-registers a voice as one recording (``chapter_jobs``), so it keeps sending
-the joined recording.
+A loaded voice of several clips has ``clips``: ``[{"reference_audio",
+"reference_file", "reference_sha256", "reference_text"}]`` and none of those
+fields itself, so code that would read one file of it fails instead of
+sending one clip of three. ``clips`` gives any voice's clips; ``recording_sha256``
+identifies its whole recording (one file's checksum, or its clips' together).
+
+Voices saved before clips were kept apart hold one joined file;
+``clip_split`` keeps their clips as separate files (cast and render run it
+first). Its records say what they were cut from (``creation.split_from``), and
+a take made from those exact clips since rendering began sending them apart
+keeps its identity (``identity``); a clone made from the joined recording was
+made from this one (``same_recording``).
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
-from pathlib import Path
-import threading
-import wave
 
-from .audio_naming import descriptive_audio_filename
-from .common import digest, read_json, write_json
+from .common import digest
 
 VERSION = 1
-FOLDER = "reference-clips"
-_LOCK = threading.Lock()
-_CUT = {}
+CLIP_FIELDS = ("reference_audio", "reference_file", "reference_sha256", "reference_text")
 
 
-def sent_clips(voice):
-    """The scripts of the clips ``voice`` is sent as, in order, or None when it is sent as one recording."""
-    if not isinstance(voice, Mapping) or voice.get("kind", "reference") != "reference" or voice.get("pitch_shift"):
-        return None
-    clips = (voice.get("creation") or {}).get("reference_clips") or []
-    if len(clips) < 2:
-        return None
-    texts = [" ".join(str((clip or {}).get("reference_text") or "").split()) for clip in clips]
-    if not all(texts):
-        raise ValueError(f"Voice {voice.get('voice_id', '')} has a reference clip without its script; "
-                         "review its clips in cast (T)")
-    return texts
+def clips(voice):
+    """A loaded voice's clips in order, each ``{"reference_audio", "reference_file", "reference_sha256",
+    "reference_text"}``: its stored clips, or its one recording."""
+    if not isinstance(voice, Mapping):
+        raise ValueError("A voice's clips need a saved voice")
+    if voice.get("clips"):
+        return [dict(clip) for clip in voice["clips"]]
+    return [{key: voice.get(key) for key in CLIP_FIELDS}]
 
 
-def cut_points(samples, count, pause_samples):
-    """``[(start, end)]`` of ``count`` clips joined by runs of at least ``pause_samples`` zero samples."""
-    import numpy as np
-    zero = np.concatenate(([False], np.asarray(samples) == 0, [False])).astype(np.int8)
-    edges = np.flatnonzero(np.diff(zero))
-    gaps = [(int(start), int(end)) for start, end in zip(edges[0::2], edges[1::2])
-            if end - start >= pause_samples and start > 0 and end < len(samples)]
-    if len(gaps) != count - 1:
-        raise ValueError(f"the recording should join {count} clips with silence, but {len(gaps)} joining pauses "
-                         "were found")
-    bounds = [0, *[edge for gap in gaps for edge in gap], len(samples)]
-    return [(bounds[2 * index], bounds[2 * index + 1]) for index in range(count)]
+def clip_count(voice):
+    """How many clip files a loaded voice has (1 for a voice of one recording)."""
+    return len(clips(voice))
 
 
-def _folder(voice):
-    base = voice.get("voice_directory") or Path(voice["reference_audio"]).parent
-    return Path(base) / FOLDER / digest({"reference_sha256": voice["reference_sha256"], "version": VERSION})[:24]
+def scripts(voice):
+    """The script of each of a voice's clips, in order."""
+    return [" ".join(str(clip.get("reference_text") or "").split()) for clip in clips(voice)]
 
 
-def _cut(voice, texts):
-    import numpy as np
-    from .stored_audio import audio_hash, audio_present, open_wave, store_quietly
-    folder = _folder(voice)
-    marker = folder / "clips.json"
-    name = voice.get("voice_id") or "voice"
-    files = [folder / descriptive_audio_filename(f"reference-clip-{number}-of-{len(texts)}", name, suffix=".wav")
-             for number in range(1, len(texts) + 1)]
-    if marker.is_file() and all(audio_present(path) for path in files):
-        saved = read_json(marker)
-        hashes = saved.get("clips_sha256") or []
-        if (saved.get("reference_sha256") == voice["reference_sha256"] and len(hashes) == len(files)
-                and all(audio_hash(path) == checksum for path, checksum in zip(files, hashes))):
-            return list(zip(files, hashes))
-    pause = float((voice.get("creation") or {}).get("reference_clip_pause_seconds", 0.5))
-    with open_wave(voice["reference_audio"]) as source:  # a recording may be kept as FLAC
-        if source.getsampwidth() != 2 or source.getnchannels() != 1:
-            raise ValueError("only 16-bit mono recordings can be cut into their clips")
-        rate = source.getframerate()
-        samples = np.frombuffer(source.readframes(source.getnframes()), dtype="<i2")
-    bounds = cut_points(samples, len(texts), round(rate * pause))
-    folder.mkdir(parents=True, exist_ok=True)
-    hashes = []
-    for path, (start, end) in zip(files, bounds):
-        partial = path.with_name(f".{path.stem}-in-progress.wav")
-        with wave.open(str(partial), "wb") as target:
-            target.setnchannels(1)
-            target.setsampwidth(2)
-            target.setframerate(rate)
-            target.writeframes(samples[start:end].tobytes())
-        partial.replace(path)
-        store_quietly(path)  # kept as its exact FLAC; engines read it through ``stored_audio``
-        hashes.append(audio_hash(path))
-    write_json(marker, {"reference_sha256": voice["reference_sha256"], "version": VERSION,
-                        "clips_sha256": hashes, "bounds": [list(pair) for pair in bounds]})
-    return list(zip(files, hashes))
+def recording_sha256(voice):
+    """One checksum for a voice's whole recording: its one file's, or its clips' together, in order."""
+    if voice.get("clips"):
+        return digest({"clips": [clip["reference_sha256"] for clip in voice["clips"]]})
+    return voice.get("reference_sha256", voice.get("reference_audio_sha256"))
+
+
+def same_recording(voice, checksum):
+    """True when ``checksum`` (a ``recording_sha256`` recorded earlier) names ``voice``'s recording: its own,
+    or the joined recording its clips were cut from exactly (``clip_split``), which held these same clips."""
+    if checksum is None:
+        return False
+    if checksum == recording_sha256(voice):
+        return True
+    split = (voice.get("creation") or {}).get("split_from")
+    return isinstance(split, Mapping) and bool(split.get("exact")) and split.get("reference_sha256") == checksum
+
+
+def stored_recording(voice):
+    """A loaded voice's clips as the voice store saves them again: ``[{"audio", "text"}]`` (one for one recording)."""
+    return [{"audio": clip["reference_audio"], "text": clip["reference_text"]} for clip in clips(voice)]
 
 
 def separate_references(voice):
-    """The references ``voice`` is sent as: its clips in order (each a copy of the voice pointing at one
-    clip, with that clip's script), or the voice itself when it is sent as one recording."""
-    texts = sent_clips(voice)
-    if texts is None:
+    """The references ``voice`` is sent as: one per clip, each a copy of the voice pointing at that clip
+    with its script, or the voice itself when it has one recording."""
+    if not isinstance(voice, Mapping) or not voice.get("clips"):
         return [voice]
-    key = (voice["reference_sha256"], str(voice["reference_audio"]))
-    from .stored_audio import audio_present
-    with _LOCK:
-        if key not in _CUT or not all(audio_present(path) for path, _checksum in _CUT[key]):
-            try:
-                _CUT[key] = _cut(voice, texts)
-            except (OSError, EOFError, ValueError, wave.Error) as exc:
-                raise ValueError(f"Voice {voice.get('voice_id', '')}'s recording could not be cut into its "
-                                 f"{len(texts)} clips ({exc}); make it again in cast") from None
-        clips = _CUT[key]
-    return [dict(voice, reference_audio=str(path.resolve()), reference_file=path.name, reference_text=text,
-                 reference_sha256=checksum, reference_clip={"number": number, "of": len(texts)})
-            for number, ((path, checksum), text) in enumerate(zip(clips, texts), 1)]
+    stored = clips(voice)
+    base = {key: value for key, value in voice.items() if key != "clips"}
+    return [dict(base, **clip, reference_clip={"number": number, "of": len(stored)})
+            for number, clip in enumerate(stored, 1)]
 
 
 def expand(references):
-    """Every reference of a request with each voice recorded from several clips replaced by its clips,
-    in order, keeping its speaker."""
+    """Every reference of a request with each voice of several clips replaced by its clips, in order,
+    keeping its speaker."""
     result = []
     for reference in references:
         result += separate_references(reference)
     return result
+
+
+def identity(voice):
+    """The part of a take's identity naming the recording it was made from (no file access)."""
+    import re
+    from .speech_identity import _text
+
+    def checksum(value):
+        if not isinstance(value, str) or re.fullmatch(r"[0-9a-f]{64}", value) is None:
+            raise ValueError("Speech identity requires the reference audio checksum")
+        return value
+    if not voice.get("clips"):
+        return {"reference_sha256": checksum(voice.get("reference_sha256", voice.get("reference_audio_sha256"))),
+                "reference_text": _text(voice.get("reference_text"), "reference_text")}
+    split = (voice.get("creation") or {}).get("split_from")
+    if isinstance(split, Mapping) and split.get("exact"):
+        # These clips are byte for byte what rendering cut from the joined recording ``split_from``
+        # names and sent apart (2026-12-20 to 21); takes made from them then were made from these files.
+        return {"reference_sha256": checksum(split.get("reference_sha256")),
+                "reference_text": _text(split.get("reference_text"), "reference_text"),
+                "sent_as_clips": {"version": VERSION, "scripts": scripts(voice)}}
+    return {"clips": [{"reference_sha256": checksum(clip["reference_sha256"]),
+                       "reference_text": _text(clip["reference_text"], "reference_text")}
+                      for clip in clips(voice)]}

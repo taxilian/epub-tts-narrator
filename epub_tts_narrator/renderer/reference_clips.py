@@ -1,12 +1,13 @@
-"""Several clips of one designed voice, joined into that voice's saved reference.
+"""Several clips of one designed voice, each kept as its own file.
 
 Drama 3 clones a voice more closely from more reference speech (its technical
 report: speaker similarity 0.605 from one clip, 0.633 from three), and Fish
 recommends two or three clips of 15–20 seconds. Drama 3 was trained both on
 several clips joined into one reference and on separate reference blocks
-(Appendix A, Figure 8). The voice store keeps the joined recording; rendering
-sends its clips again as separate references, cut back out at the joining
-pauses (``reference_parts``).
+(Appendix A, Figure 8). The voice store keeps every clip as its own file with
+the script it read, and rendering sends each as its own reference
+(``reference_parts``). Nothing is joined: a voice the cast tool says has three
+clips has three files.
 
 Casting and automatic voice creation ask the voice designer for the first clip
 as before (the voice's audition script), then for up to two more clips of the
@@ -14,23 +15,23 @@ same voice speaking other book excerpts by the same character, or, when the
 book has too few, scripts the text model wrote in that character's style while
 the auditions were prepared (``audition_scripts``). Every clip is
 verified like any reference (a clip with background noise fails, see
-``reference_levels``), and the clips are joined in order with a short pause,
-each brought to the quietest clip's speech level first. The joined recording passes the same hard acoustic gates as any take;
-its words are the verified clips' words, so it is not transcribed again (a
-long recording mostly measures the recognizer: invented closing words, other
-spellings of names). Its report records ``basis: joined_verified_clips`` and
-each clip's audio checksum and take request.
+``reference_levels``), and each is brought to the quietest clip's speech level
+(a clip that needs it is kept as its own level-matched file) and passes the
+hard acoustic gates again at that level. The voice's report records
+``basis: verified_clips`` and each clip's audio checksum and take request.
 
 The Gemini and ElevenLabs designers keep one voice across several scripts:
 Gemini one hosted voice per creation request, ElevenLabs the chosen preview
 saved as a temporary voice that speaks the other clips and is deleted once
 they are made (``release_clip_voice``). The local designer would design a new
 voice for each clip, so its voices keep one clip. A character without enough clean book
-speech and no prepared invented scripts keeps fewer clips. An extra clip that fails verification is left out,
-and a joined recording that fails an acoustic gate leaves the first clip alone
-as the reference. Once the hosted voice is deleted (an interrupted creation),
+speech and no prepared invented scripts keeps fewer clips. An extra clip that fails verification is left out.
+Once the hosted voice is deleted (an interrupted creation),
 missing clips cannot come from the same voice, so creation starts again with a
 fresh voice (``FreshVoiceRequired``).
+
+Voices saved before clips were kept apart hold one joined recording
+(``basis: joined_verified_clips``); ``clip_split`` keeps their clips as files.
 """
 
 from __future__ import annotations
@@ -45,8 +46,9 @@ from .common import digest, read_json
 from .workflow import RenderBlocked, SpeechVerificationFailed, verified_take
 
 
-PAUSE_SECONDS = 0.5
-JOINED_BASIS = "joined_verified_clips"
+PAUSE_SECONDS = 0.5  # the pause older voices' joined recordings put between clips (``clip_split``)
+JOINED_BASIS = "joined_verified_clips"  # an older voice's one joined recording
+CLIPS_BASIS = "verified_clips"  # a voice kept as its clips, each verified and kept as its own file
 
 
 class FreshVoiceRequired(RenderBlocked):
@@ -148,52 +150,6 @@ def _release(release, directory, notify):
         notify("  Deleted the temporary voice used for reference clips; the recording stays local.")
 
 
-def join_wavs(paths, output, *, pause_seconds=PAUSE_SECONDS, gains_db=None):
-    """Concatenate mono PCM WAVs of one format with silence between them (stdlib only).
-
-    ``gains_db``: one gain per clip (``reference_levels.clip_gains``), applied before joining."""
-    from .stored_audio import open_wave, stored_path
-    params = None
-    frames = []
-    for path in paths:
-        with open_wave(path) as source:  # a clip take may be kept as its exact FLAC
-            current = source.getparams()
-            if current.nchannels != 1:
-                raise ValueError("Reference clips must be mono to be joined")
-            if params is not None and (current.sampwidth, current.framerate) != (params.sampwidth, params.framerate):
-                raise ValueError("Reference clips must share one sample format and rate to be joined")
-            params = current
-            data = source.readframes(source.getnframes())
-            gain = (gains_db or [0.0] * len(paths))[len(frames)]
-            if gain:
-                if current.sampwidth != 2:
-                    raise ValueError("Only 16-bit reference clips can be level-matched")
-                from .reference_levels import scaled
-                from array import array
-                import sys
-                samples = array("h")
-                samples.frombytes(data)
-                if sys.byteorder != "little":
-                    samples.byteswap()
-                samples = scaled(samples, gain)
-                if sys.byteorder != "little":
-                    samples.byteswap()
-                data = samples.tobytes()
-            frames.append(data)
-    silence = b"\0" * (round(params.framerate * pause_seconds) * params.sampwidth)
-    output = Path(output)
-    output.parent.mkdir(parents=True, exist_ok=True)
-    staged = output.with_name("." + output.name + ".partial")
-    with wave.open(str(staged), "wb") as target:
-        target.setnchannels(1)
-        target.setsampwidth(params.sampwidth)
-        target.setframerate(params.framerate)
-        target.writeframes(silence.join(frames))
-    os.replace(staged, output)
-    stored_path(output).unlink(missing_ok=True)  # an older join kept as FLAC is replaced, never read instead
-    return output
-
-
 def add_clips(first_wav, first_accepted, scripts, *, designer, prompt, directory, request, verifier, config,
               label, notify=print):
     """The joined reference for this creation, or the first clip alone.
@@ -254,88 +210,93 @@ def add_clips(first_wav, first_accepted, scripts, *, designer, prompt, directory
     # Not on an interruption: rerunning reuses the temporary voice for the missing clips.
     _release(release, directory, notify)
     if len(clips) == 1:
-        return first_wav, first_accepted, []
-    joined_directory = directory / "joined"
-    joined = joined_directory / descriptive_audio_filename(
-        "joined-reference-source", label, f"{len(clips)}-clips", suffix=".wav")
-    from .stored_audio import audio_hash, audio_present, store_quietly
+        return [{"audio": Path(first_wav), "text": request["text"]}], first_accepted, []
+    from .stored_audio import audio_hash
     hashes = [audio_hash(clip["wav"]) for clip in clips]
-    marker = joined.with_suffix(".json")
-    from .reference_levels import VERSION as LEVELS_VERSION, clip_gains
-    saved = read_json(marker) if marker.is_file() else {}
-    if not (audio_present(joined) and saved.get("clips_sha256") == hashes and saved.get("levels_version") == LEVELS_VERSION):
-        # Each clip is a separate request (an ElevenLabs voice's first clip is quieter than its others):
-        # the clips are brought to the quietest one's speech level, so the reference keeps one level.
-        gains = clip_gains([clip["wav"] for clip in clips])
-        join_wavs([clip["wav"] for clip in clips], joined, gains_db=gains)
-        from .common import write_json
-        saved = {"clips_sha256": hashes, "pause_seconds": PAUSE_SECONDS, "levels_version": LEVELS_VERSION,
-                 "gains_db": gains}
-        write_json(marker, saved)
-    store_quietly(joined)  # kept as its exact FLAC, like every take
-    gains = saved["gains_db"]
-    text = " ".join(clip["text"].strip() for clip in clips)
-    # Every word was verified clip by clip, and joining only adds silence
-    # between unchanged PCM; transcribing the long recording again mostly
-    # measures the recognizer (invented closing words, other name spellings).
-    # The joined recording still passes every hard acoustic gate.
+    # Each clip is a separate request (an ElevenLabs voice's first clip is quieter than its others):
+    # each is brought to the quietest one's speech level, so the voice keeps one level. A clip that
+    # needs a gain is kept as its own level-matched file beside its take; nothing is ever joined.
+    from .reference_levels import clip_gains
+    gains = clip_gains([clip["wav"] for clip in clips])
     from .quality import acoustic_check
-    try:
-        metrics, reasons = acoustic_check(joined, config.get("quality"))
-    except (OSError, EOFError, ValueError, wave.Error) as exc:
-        metrics, reasons = {}, [f"invalid_audio: {exc}"]
-    if reasons:
-        notify("  The joined reference clips failed an audio check (" + ", ".join(reasons)
-               + "); the voice is saved with its first clip only.")
-        return first_wav, first_accepted, []
-    provenance = [{"index": clip["index"], "reference_text": clip["text"], "audio_sha256": hashes[number],
-                   "request_hash": clip["accepted"].get("request_hash"),
+    recording, checked = [], []
+    for clip, gain, checksum in zip(clips, gains, hashes):
+        path = Path(clip["wav"]) if not gain else level_matched(clip["wav"], gain, label, clip["index"])
+        try:
+            metrics, reasons = acoustic_check(path, config.get("quality"))
+        except (OSError, EOFError, ValueError, wave.Error) as exc:
+            metrics, reasons = {}, [f"invalid_audio: {exc}"]
+        if reasons:
+            if clip["index"] == 1:
+                notify("  The first reference clip failed an audio check at the matched level ("
+                       + ", ".join(reasons) + "); the voice is saved with its first clip as made.")
+                return [{"audio": Path(first_wav), "text": request["text"]}], first_accepted, []
+            notify(f"  Reference clip {clip['index']} failed an audio check at the matched level ("
+                   + ", ".join(reasons) + "); the voice is saved without it.")
+            continue
+        recording.append({"audio": path, "text": clip["text"]})
+        checked.append((clip, gain, checksum, metrics))
+    if len(recording) == 1:
+        return [{"audio": Path(first_wav), "text": request["text"]}], first_accepted, []
+    provenance = [{"index": clip["index"], "reference_text": clip["text"], "audio_sha256": checksum,
+                   "request_hash": clip["accepted"].get("request_hash"), "gain_db": gain,
                    **({"sample_source": deepcopy(clip["source"])} if clip["source"] is not None else {})}
-                  for number, clip in enumerate(clips)]
-    joined_request = dict(request, text=text, joined_clips=hashes, joined_pause_seconds=PAUSE_SECONDS,
-                          joined_gains_db=gains)
-    joined_request.pop("sample_source", None)
-    report = {"passed": True, "purpose": "reference", "basis": JOINED_BASIS,
-              "expected_text": text, "reference_text": text, "reasons": [], "metrics": metrics,
-              "clips": [{"index": clip["index"], "audio_sha256": clip["audio_sha256"],
-                         "request_hash": clip["request_hash"]} for clip in provenance],
-              "pause_seconds": PAUSE_SECONDS, "gains_db": gains}
+                  for clip, gain, checksum, _metrics in checked]
+    report = {"passed": True, "purpose": "reference", "basis": CLIPS_BASIS, "reasons": [],
+              "clips": [{"index": clip["index"], "audio_sha256": checksum, "metrics": metrics,
+                         "request_hash": clip["accepted"].get("request_hash"), "gain_db": gain}
+                        for clip, gain, checksum, metrics in checked]}
     accepted = {"report": report, "seed": clips[0]["accepted"].get("seed"),
-                "request_hash": digest(joined_request), "audio_sha256": audio_hash(joined),
+                "request_hash": digest({"clips": [item["request_hash"] for item in report["clips"]]}),
                 "engine_metadata": {**clips[0]["accepted"].get("engine_metadata", {}),
-                                    "joined_reference_clips": len(clips)}}
-    return joined, accepted, provenance
+                                    "reference_clips": len(recording)}}
+    return recording, accepted, provenance
+
+
+def level_matched(path, gain_db, label, index):
+    """A clip brought ``gain_db`` (attenuation) toward the voice's other clips, kept beside its take as FLAC."""
+    from .reference_levels import read_samples, scaled, write_wav
+    from .stored_audio import audio_present, store_quietly
+    samples, rate = read_samples(path)
+    target = Path(path).parent / descriptive_audio_filename(
+        "level-matched-reference-clip", label, f"clip-{index}", f"{gain_db:+.2f}-db".replace(".", "-"), suffix=".wav")
+    if not audio_present(target):
+        staged = target.with_name(f".{target.stem}-in-progress.wav")
+        write_wav(staged, scaled(samples, gain_db), rate)
+        os.replace(staged, target)
+        store_quietly(target)  # kept as its exact FLAC, like every take
+    return target
 
 
 def sample_text(accepted, script):
-    """The words a saved sample is sent to Drama 3 with: the script it was asked to read.
+    """The words a saved sample of one recording is sent to Drama 3 with: the script it was asked to read.
 
     Never what the recognizer heard: a transcript spells the book's names its
     own way ("Theodame" for Thedeim), and Drama 3 would take that spelling as
-    how the voice says the name. A joined sample's text is its clips' scripts.
+    how the voice says the name. A voice of several clips keeps each clip's
+    script with that clip (``reference_parts``).
     """
-    report = (accepted or {}).get("report") or {}
-    return report["expected_text"] if report.get("basis") == JOINED_BASIS else script
+    return script
 
 
 def creation_metadata(clips):
-    """Fields recording a joined reference's clips in a voice's creation metadata."""
+    """Fields recording where a voice's clips came from in its creation metadata (empty for one clip)."""
     if not clips:
         return {}
     from .sample_scripts import VERSION
-    return {"reference_clips": clips, "reference_clip_pause_seconds": PAUSE_SECONDS,
+    return {"reference_clips": clips,
             "reference_clips_sha256": digest([clip["audio_sha256"] for clip in clips]),
             # Each clip's ``reference_text`` is the script it read (``sample_scripts``).
             "sample_script": {"version": VERSION}}
 
 
 def recheck(path, reference_text, verification, verifier, policy):
-    """A saved reference's report under the current settings.
+    """A saved recording's report under the current settings.
 
-    A joined reference (``basis: joined_verified_clips``) passes the current
-    acoustic gates and keeps its clips' verification evidence; its words were
-    verified clip by clip and are not transcribed again. So does a sample a
-    person accepted although it failed verification. Any other reference
+    An older joined reference (``basis: joined_verified_clips``) passes the
+    current acoustic gates and keeps its clips' verification evidence; its words
+    were verified clip by clip and are not transcribed again. So does a sample a
+    person accepted although it failed verification. Any other recording
     is verified in full.
     """
     # A person's choice of a sample that failed its word check (casting ``accept_rejected``)
@@ -350,10 +311,33 @@ def recheck(path, reference_text, verification, verifier, policy):
     return validate_audio(path, reference_text, verifier, policy, purpose="reference")
 
 
+def recheck_voice(voice, verifier, policy, *, verification=None):
+    """A saved voice's report under the current settings: its one recording (``recheck``), or each of its
+    clips, whose words were verified when it was made, through the current acoustic gates."""
+    from .reference_parts import clips as voice_clips
+    from .stored_audio import materialize
+    verification = voice.get("verification") if verification is None else verification
+    parts = voice_clips(voice)
+    if len(parts) == 1:
+        with materialize(parts[0]["reference_audio"]) as recording:
+            return recheck(recording, parts[0]["reference_text"], verification, verifier, policy)
+    from .quality import acoustic_check
+    report = deepcopy(verification) if isinstance(verification, dict) else {}
+    reasons, checked = [], []
+    for number, part in enumerate(parts, 1):
+        with materialize(part["reference_audio"]) as recording:
+            metrics, failed = acoustic_check(recording, policy)
+        checked.append({"index": number, "audio_sha256": part["reference_sha256"], "metrics": metrics,
+                        "reasons": failed})
+        reasons += [f"clip {number}: {reason}" for reason in failed]
+    report.update(passed=not reasons, reasons=reasons, basis=CLIPS_BASIS, purpose="reference", checked_clips=checked)
+    return report
+
+
 def clip_count(voice):
-    """How many reference clips a saved voice's recording joins (1 for an ordinary recording)."""
-    creation = (voice or {}).get("creation") or {}
-    return len(creation.get("reference_clips") or []) or 1
+    """How many clip files a saved voice has (1 for a voice of one recording)."""
+    from .reference_parts import clip_count as files
+    return files(voice or {})
 
 
 def clip_summary(voice, config):

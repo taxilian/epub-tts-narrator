@@ -11,6 +11,7 @@ import threading
 import time
 import unicodedata
 
+from .reference_parts import clips as voice_clips
 from . import playback_speed
 from .workflow import VerificationUnavailable
 from .model_setup import ModelSetup, ModelSetupError
@@ -283,10 +284,11 @@ def _prepare_playback_samples(player, rows, output, *, include_candidates=False,
         if include_candidates:
             voices.extend(row["candidates"])
         for voice in voices:
-            source = str(Path(voice["reference_audio"]).resolve())
-            if source not in seen:
-                seen.add(source)
-                samples.append((row, source))
+            for clip in voice_clips(voice):  # a voice's one recording, or each of its clips
+                source = str(Path(clip["reference_audio"]).resolve())
+                if source not in seen:
+                    seen.add(source)
+                    samples.append((row, source))
     if samples:
         output(f"Preparing voice playback: {len(samples)} sample(s).")
     failed = 0
@@ -366,7 +368,10 @@ def run_casting(session, player, *, input_fn=None, output=print, playback_fn=Non
 
     def play(row, voice):
         say(f"Playing {_label(row)}. Press any key to stop.")
-        playback_fn(player, voice["reference_audio"])
+        # A voice of several clips plays them one after another; a key stops them all.
+        for clip in voice_clips(voice):
+            if not playback_fn(player, clip["reference_audio"]):
+                break
 
     def selected_row(rows, value):
         if value:
@@ -868,7 +873,7 @@ def casting_command(args, bundle, config):
             candidate = session.regenerate(args.voice_id)
             from .reference_clips import clip_summary
             print(f"Voice saved and selected: {candidate['candidate_id']} ({clip_summary(candidate, session.config)})\n"
-                  f"{candidate['reference_audio']}")
+                  + "\n".join(clip["reference_audio"] for clip in voice_clips(candidate)))
         elif action == "generate-missing":
             print(f"Prepared {len(session.generate_missing())} voices for use.")
         elif action == "prepare-samples":
@@ -920,7 +925,8 @@ def casting_command(args, bundle, config):
         elif action == "recover":
             candidate = session.recover_attempt(args.voice_id, attempt_file, select=not keep_unselected)
             status = "saved without changing the active voice" if keep_unselected else "saved and selected"
-            print(f"Recovered voice {status}: {candidate['candidate_id']}\n{candidate['reference_audio']}")
+            print(f"Recovered voice {status}: {candidate['candidate_id']}\n"
+                  + "\n".join(clip["reference_audio"] for clip in voice_clips(candidate)))
         elif action == "play":
             if row.get("regeneration") and not args.candidate_id:
                 raise ValueError("No active voice after bulk regeneration; use G, GG, or G11 in casting to retry")
@@ -930,8 +936,9 @@ def casting_command(args, bundle, config):
             if candidate is None:
                 raise ValueError("No matching voice sample; generate one first")
             print(f"Playing {args.voice_id}: {candidate['candidate_id']}")
-            player.start(candidate["reference_audio"])
-            player.wait()
+            for clip in voice_clips(candidate):  # its clips one after another
+                player.start(clip["reference_audio"])
+                player.wait()
         return 0
     finally:
         player.stop()

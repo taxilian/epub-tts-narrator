@@ -1,4 +1,4 @@
-"""Several clips of one designed voice become its joined, verified reference."""
+"""Several clips of one designed voice become its verified reference, each clip kept as its own file."""
 
 from epub_tts_narrator.renderer import stored_audio as kept_audio
 from copy import deepcopy
@@ -101,25 +101,6 @@ class PlanTests(unittest.TestCase):
                                                               {"segment_ids": ["s0"]}), [])
 
 
-class JoinTests(unittest.TestCase):
-    def test_clips_join_in_order_with_half_second_pauses(self):
-        with tempfile.TemporaryDirectory() as temp:
-            paths = [write_tone(Path(temp) / f"clip-{index}.wav", index, value=100 * index) for index in (1, 2)]
-            joined = reference_clips.join_wavs(paths, Path(temp) / "out" / "joined.wav")
-            with kept_audio.open_wave(joined) as audio:
-                frames = audio.readframes(audio.getnframes())
-                rate = audio.getframerate()
-        samples = [int.from_bytes(frames[index:index + 2], "little", signed=True) for index in range(0, len(frames), 2)]
-        self.assertEqual(len(samples), rate * 3 + rate // 2)
-        self.assertEqual((samples[0], samples[rate + rate // 4], samples[-1]), (100, 0, 200))
-
-    def test_clips_of_different_rates_are_refused(self):
-        with tempfile.TemporaryDirectory() as temp:
-            paths = [write_tone(Path(temp) / "a.wav", 1), write_tone(Path(temp) / "b.wav", 1, rate=44100)]
-            with self.assertRaisesRegex(ValueError, "one sample format and rate"):
-                reference_clips.join_wavs(paths, Path(temp) / "joined.wav")
-
-
 class AddClipsTests(unittest.TestCase):
     """The clip loop with generation and verification stood in by ``verified_take``."""
 
@@ -154,45 +135,41 @@ class AddClipsTests(unittest.TestCase):
                 request=self.request, verifier=None, config={"render": {"max_attempts": 4}}, label="Mara",
                 notify=lambda message: None)
 
-    def test_every_clip_is_joined_from_verified_clips_without_transcribing_the_long_recording(self):
-        wav, accepted, clips = self.add()
+    def test_every_clip_is_kept_as_its_own_verified_file_with_its_script(self):
+        recording, accepted, clips = self.add()
         report = accepted["report"]
-        self.assertEqual(report["reference_text"], "first words second words third words")
-        self.assertEqual((report["passed"], report["basis"], report["reasons"]), (True, "joined_verified_clips", []))
+        self.assertEqual([clip["text"] for clip in recording], ["first words", "second words", "third words"])
+        self.assertEqual(len({Path(clip["audio"]) for clip in recording}), 3, "three clips are three files")
+        self.assertEqual((report["passed"], report["basis"], report["reasons"]), (True, "verified_clips", []))
         self.assertEqual([clip["audio_sha256"] for clip in report["clips"]], [clip["audio_sha256"] for clip in clips])
         self.assertEqual([clip["index"] for clip in clips], [1, 2, 3])
-        # Only the two extra clips were generated and verified; the joined recording was not transcribed.
+        # Only the two extra clips were generated and verified; nothing is joined or transcribed again.
         self.assertEqual([text for text, _attempts in self.calls], ["second words", "third words"])
-        self.assertEqual(accepted["audio_sha256"], kept_audio.audio_hash(wav))
-        with kept_audio.open_wave(wav) as audio:
-            self.assertEqual(audio.getnframes(), 3 * 44100 + 2 * 22050)
+        for clip in recording:
+            with kept_audio.open_wave(clip["audio"]) as audio:
+                self.assertEqual(audio.getnframes(), 44100)
 
-    def test_a_saved_voices_clips_kept_as_flac_give_the_same_joined_reference(self):
-        # Given a voice whose clips were joined, then its casting workspace kept as exact FLAC once saved.
+    def test_a_saved_voices_clips_kept_as_flac_give_the_same_clips(self):
+        # Given a voice made of clips, then its casting workspace kept as exact FLAC once saved.
         from epub_tts_narrator.renderer.flac_migration import wavs
         from epub_tts_narrator.renderer.stored_audio import audio_exists, store
-        wav, accepted, clips = self.add()
+        recording, accepted, clips = self.add()
         for path in wavs(self.directory):
             store(path)
-        self.assertFalse(wav.exists())
-        self.assertTrue(audio_exists(wav))
+        self.assertTrue(all(audio_exists(clip["audio"]) for clip in recording))
 
         def kept_take(text, generate, directory, request, verifier, config, *, notify, purpose):
             return Path(directory) / "accepted-take.wav", {
                 "report": {"passed": True, "reference_text": text}, "request_hash": "h-" + text,
                 "engine_metadata": {"description_applied": True}}
-        # Then adding the clips again reads them in their kept form: the same joined reference and evidence.
+        # Then adding the clips again reads them in their kept form: the same clips and evidence.
         with patch.object(reference_clips, "verified_take", kept_take):
             again = reference_clips.add_clips(
                 self.first, self.first_accepted, self.scripts, designer=None, prompt="p", directory=self.directory,
                 request=self.request, verifier=None, config={"render": {"max_attempts": 4}}, label="Mara",
                 notify=lambda message: None)
-        self.assertEqual((again[0], again[1]["audio_sha256"], again[2]), (wav, accepted["audio_sha256"], clips))
-        # And a join made again from FLAC clips is the same recording.
-        rejoined = reference_clips.join_wavs([clip_path for clip_path in (
-            self.first, self.directory / "clip-2" / "accepted-take.wav", self.directory / "clip-3" / "accepted-take.wav")],
-            self.directory / "rejoined.wav", gains_db=accepted["report"]["gains_db"])
-        self.assertEqual(file_hash(rejoined), accepted["audio_sha256"])
+        self.assertEqual((again[0], again[2]), (recording, clips))
+        self.assertEqual(again[1]["report"]["clips"], accepted["report"]["clips"])
 
     def test_each_clip_keeps_the_script_it_read_whatever_the_recognizer_heard(self):
         # The recognizer spells a name its own way; Drama 3 must be given the script, never that spelling.
@@ -204,23 +181,22 @@ class AddClipsTests(unittest.TestCase):
             accepted["report"]["reference_text"] = text.replace("words", "wurds")
             return wav, accepted
         self.fake_take = misheard
-        _wav, accepted, clips = self.add()
-        self.assertEqual(accepted["report"]["reference_text"], "first words second words third words")
-        self.assertEqual(reference_clips.sample_text(accepted, "first words"),
-                         "first words second words third words")
+        recording, _accepted, clips = self.add()
+        self.assertEqual([clip["text"] for clip in recording], ["first words", "second words", "third words"])
         self.assertEqual([clip["reference_text"] for clip in clips], ["first words", "second words", "third words"])
 
     def test_an_extra_clip_that_fails_verification_is_left_out(self):
         self.failing.add("second words")
-        _wav, accepted, clips = self.add()
+        recording, _accepted, clips = self.add()
         self.assertEqual([clip["index"] for clip in clips], [1, 3])
-        self.assertEqual(accepted["report"]["reference_text"], "first words third words")
+        self.assertEqual([clip["text"] for clip in recording], ["first words", "third words"])
 
-    def test_a_joined_recording_that_fails_an_audio_check_leaves_the_first_clip_alone(self):
+    def test_a_first_clip_that_fails_an_audio_check_at_its_matched_level_leaves_it_alone(self):
         with patch("epub_tts_narrator.renderer.quality.acoustic_check",
                    return_value=({"duration_seconds": 4.0}, ["internal_silence_stall"])):
             wav, accepted, clips = self.add()
-        self.assertEqual((wav, accepted, clips), (self.first, self.first_accepted, []))
+        self.assertEqual((wav, accepted, clips),
+                         ([{"audio": self.first, "text": "first words"}], self.first_accepted, []))
 
     def test_missing_clips_after_the_hosted_voice_was_removed_need_a_fresh_voice(self):
         for name in ("gemini-voice-cleanup.json", "elevenlabs-voice-cleanup.json"):
@@ -278,7 +254,7 @@ class ClipVoiceDesignerTests(AddClipsTests):
                 directory=self.directory, request=self.request, verifier=None,
                 config={"render": {"max_attempts": 4}}, label="Mara", notify=self.notes.append)
 
-    def test_every_clip_is_joined_from_verified_clips_without_transcribing_the_long_recording(self):
+    def test_every_clip_is_kept_as_its_own_verified_file_with_its_script(self):
         _wav, accepted, clips = self.add()
         self.assertEqual([clip["index"] for clip in clips], [1, 2, 3])
         # Each extra clip continues the first clip's preview, then the temporary voice is deleted once.
@@ -289,7 +265,8 @@ class ClipVoiceDesignerTests(AddClipsTests):
     def test_a_key_that_cannot_delete_voices_keeps_one_clip_and_says_why(self):
         self.designer = self.Designer(refuse="needs the voices_write permission")
         wav, accepted, clips = self.add()
-        self.assertEqual((wav, accepted, clips), (self.first, self.first_accepted, []))
+        self.assertEqual((wav, accepted, clips),
+                         ([{"audio": self.first, "text": "first words"}], self.first_accepted, []))
         self.assertEqual(self.designer.spoken, [])
         self.assertTrue(any("voices_write" in note for note in self.notes))
 
@@ -338,8 +315,10 @@ class RecheckTests(unittest.TestCase):
 class SummaryTests(unittest.TestCase):
     def test_the_summary_names_the_clip_count_and_says_when_a_gemini_voice_kept_fewer(self):
         config = {"casting": {"reference_clips": 3}}
-        three = {"creation": {"designer": GEMINI, "reference_clips": [{}, {}, {}]}}
-        one = {"creation": {"designer": GEMINI}}
+        three = {"creation": {"designer": GEMINI, "reference_clips": [{}, {}, {}]},
+                 "clips": [{"reference_audio": f"clip-{number}.wav", "reference_text": "words"} for number in (1, 2, 3)]}
+        # A voice saved joined before clips were kept apart is one file: one clip, whatever it was made from.
+        one = {"creation": {"designer": GEMINI, "reference_clips": [{}, {}, {}]}}
         local = {"creation": {"designer": {"engine": "drama3_mlx"}}}
         self.assertEqual(reference_clips.clip_summary(three, config), "3 reference clips")
         self.assertTrue(reference_clips.clip_summary(one, config).startswith("1 reference clip (fewer than the 3"))
@@ -367,15 +346,6 @@ class AutomaticCreationTests(unittest.TestCase):
         self.store = VoiceStore(self.root / "voices", "fixture-series")
         self.bundle = speech_bundle()
         self.profile = {"id": "v1", "description": "A warm, clear adult voice.", "traits": []}
-        original = reference_clips.join_wavs
-
-        def join_and_register(paths, output, **kwargs):
-            joined = original(paths, output, **kwargs)
-            self.transcripts[pcm_hash(joined)] = " ".join(self.transcripts[pcm_hash(path)] for path in paths)
-            return joined
-        joining = patch.object(reference_clips, "join_wavs", side_effect=join_and_register)
-        joining.start()
-        self.addCleanup(joining.stop)
 
     def ensure(self):
         lock = self.store.lock()
@@ -386,13 +356,15 @@ class AutomaticCreationTests(unittest.TestCase):
         finally:
             lock.rmdir()
 
-    def test_render_time_creation_saves_clips_of_one_hosted_voice_joined(self):
+    def test_render_time_creation_saves_clips_of_one_hosted_voice_apart(self):
         selected = self.ensure()
         clips = selected["creation"]["reference_clips"]
         self.assertGreaterEqual(len(clips), 2)
         self.assertEqual(self.remote.events, [("create", "voice_fixture_1")]
                          + [("synthesize", "voice_fixture_1")] * len(clips) + [("delete", "voice_fixture_1")])
-        self.assertEqual(selected["reference_text"], " ".join(clip["reference_text"] for clip in clips))
+        from epub_tts_narrator.renderer.reference_parts import clip_count, scripts
+        self.assertEqual(clip_count(selected), len(clips))
+        self.assertEqual(scripts(selected), [clip["reference_text"] for clip in clips])
 
     def test_an_interruption_between_clips_starts_again_with_one_fresh_voice(self):
         original, made = self.remote.create_voice, []

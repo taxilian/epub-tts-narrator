@@ -183,8 +183,9 @@ def prepare_comparison(bundle, config, chapter_number, directory):
     root = _directory(root)
     lock = acquire_directory_lock(root / ".comparison.lock")
     try:
-        voices = {voice_id: {key: item[key] for key in
-                            ("voice_id", "candidate_id", "asset_hash", "reference_sha256")}
+        from .reference_parts import clips as voice_clips, recording_sha256
+        voices = {voice_id: {**{key: item[key] for key in ("voice_id", "candidate_id", "asset_hash")},
+                             "reference_sha256": recording_sha256(item)}
                   for voice_id, item in selected.items()}
         inputs = {"bundle_hash": bundle["bundle_hash"], "source_fingerprint": plan["source_fingerprint"],
                   "chapter_number": chapter_number, "series_id": plan["series_id"],
@@ -231,11 +232,12 @@ def prepare_comparison(bundle, config, chapter_number, directory):
             if key in copied:
                 continue
             copied.add(key)
-            source = Path(item["reference_audio"]).parent
+            parts = voice_clips(item)
+            source = Path(parts[0]["reference_audio"]).parent
             target = store._candidate_folder(*key)
             from .stored_audio import locate
-            # The recording as it is kept (its exact FLAC, or an older store's WAV).
-            for name in (locate(item["reference_audio"]).name, "voice.json", "voice.sha256"):
+            # Each recording file as it is kept (its exact FLAC, or an older store's WAV).
+            for name in (*(locate(part["reference_audio"]).name for part in parts), "voice.json", "voice.sha256"):
                 destination = target / name
                 inventory[str(destination.relative_to(root))] = _copy(source / name, destination)
             if item["candidate_id"] != VoiceStore.LEGACY_CANDIDATE:

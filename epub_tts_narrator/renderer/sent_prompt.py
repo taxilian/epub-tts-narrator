@@ -215,12 +215,13 @@ def describe(clip_directory, *, voice_names=None):
         if speaker not in tags:
             continue
         reference = references.get(asset) or {}
+        clips = ((reference.get("sent_as_clips") or {}).get("scripts")
+                 or [clip.get("reference_text") or "" for clip in reference.get("clips") or []])
         transcript = reference.get("reference_text")
-        if transcript is None:
+        if transcript is None and not clips:
             note = (note + " " if note else "") + f"The reference transcript of speaker {speaker} is not recorded."
             transcript = ""
-        clips = (reference.get("sent_as_clips") or {}).get("scripts")
-        if clips:
+        if len(clips) > 1:
             # Sent as its clips, each its own reference with the voice's speaker tag (reference_parts).
             prompt_references += [(f"<|speaker:{speaker}|> {script}",
                                    Audio(f"{label(asset)}'s reference clip {number} of {len(clips)}"))
@@ -234,8 +235,9 @@ def describe(clip_directory, *, voice_names=None):
                      for words, turn in history]
     if layout == "streaming":
         from .drama3_layouts import streaming_segments
-        reference = SimpleNamespace(text=prompt_references[0][0] if prompt_references else "",
-                                    codes=prompt_references[0][1] if prompt_references else Audio("reference"))
+        # One voice: each of its clips is a round, in order.
+        reference = ([SimpleNamespace(text=words, codes=audio) for words, audio in prompt_references]
+                     or [SimpleNamespace(text="", codes=Audio("reference"))])
         segments = streaming_segments(text, reference, history_parts)
     else:
         segments = directing_segments(text, prompt_references, history_parts)

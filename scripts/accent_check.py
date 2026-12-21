@@ -3,7 +3,8 @@
 
 Nothing here knows any accent by name, and nothing is tuned to a book: every
 take is compared with the voice's own reference, cut into windows about as
-long as the take (``accent_experiment.reference_clips``), using two local models:
+long as the take from each of its clips, every clip read whole from its own
+file (``accent_experiment.reference_clips``), using two local models:
 
 ``match``    how closely an English-variety classifier
              (``dima806/english_accents_classification``: us, england, indian,
@@ -251,6 +252,7 @@ def summary(scores):
 def run(args):
     from accent_experiment import reference_clips
     from compare_reference_clips import resolve_voice, voice_name
+    from epub_tts_narrator.renderer.reference_parts import recording_sha256
     from epub_tts_narrator.config import resolve_config_path
     from epub_tts_narrator.renderer.book_context import resolve_book_config, voice_store
     from epub_tts_narrator.renderer.bundle import load_bundle
@@ -277,10 +279,9 @@ def run(args):
     cache = FeatureCache(root / "features.json", models.identity())
     print(f"{name} ({voice_id}): {len(takes)} takes against its reference")
     try:
-        clips, rate = reference_clips(record)
-        reference_key = f"reference:{record['reference_sha256']}"
+        reference_key = f"reference:{recording_sha256(record)}"
         windows = cache.get(reference_key, lambda: reference_windows(
-            [load_audio(record["reference_audio"], start, end) for _text, start, end in clips], models.features))
+            [load_audio(clip["audio"]) for clip in reference_clips(record)], models.features))
         scores = {}
         for count, (key, path) in enumerate(sorted(takes.items()), 1):
             features = cache.get(f"take:{audio_hash(path)}", lambda path=path: models.features(load_audio(path)))

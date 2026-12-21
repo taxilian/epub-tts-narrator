@@ -809,7 +809,7 @@ def _main(argv=None, *, in_shell=False):
             from .audition import casting_command
             config = select_voice_designer(config, args.voice_designer)
             # Chosen voices' samples carry the words they read (never a transcript) and say no word with a
-            # chosen reading; then clips that differ in level are joined again, noisy ones set aside to recast.
+            # chosen reading (a voice saved joined is kept as its clip files first); then clips that differ in level are brought to one level, noisy ones left out or set aside to recast.
             from . import sample_scripts
             sample_scripts.review_book(bundle, config, notify=lambda message: print(message, file=sys.stderr))
             from .reference_levels import review_book
@@ -939,6 +939,7 @@ def _main(argv=None, *, in_shell=False):
                 print(f"Completed audiobook: {config['render']['output_dir']}")
             return 0
         store = voice_store(bundle, config)
+        from .reference_parts import clips as voice_clips
         if args.command == "voices":
             output = []
             for voice in bundle["cast"]["voices"]:
@@ -947,7 +948,9 @@ def _main(argv=None, *, in_shell=False):
                                "saved": saved is not None,
                                "inherited": saved.get("inherited", False) if saved else False,
                                "voice_directory": saved.get("voice_directory") if saved else None,
-                               "reference_audio": saved["reference_audio"] if saved else None,
+                               "reference_audio": ([clip["reference_audio"] for clip in voice_clips(saved)]
+                                                   if saved and saved.get("clips") else
+                                                   saved["reference_audio"] if saved else None),
                                "description_applied": saved.get("description_applied") if saved else None})
             print(json.dumps(output, ensure_ascii=False, indent=2))
             return 0

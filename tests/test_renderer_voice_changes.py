@@ -167,7 +167,7 @@ class DerivedVoiceCastingTests(unittest.TestCase):
         # The fixture engine's recordings have no voiced speech; test_voice_pitch tests the transform itself.
         import shutil
         patcher = patch("epub_tts_narrator.renderer.pitch_shift._transform",
-                        lambda source, target, semitones: shutil.copyfile(source, target))
+                        lambda source, target, semitones, median=None: shutil.copyfile(source, target))
         patcher.start()
         self.addCleanup(patcher.stop)
         voice = next(row for row in self.bundle["cast"]["voices"] if row["id"] == "voice_mara_young")

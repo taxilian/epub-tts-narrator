@@ -44,6 +44,11 @@ def require_hash(value, label="SHA256"):
     return value
 
 
+def binding_assets(bindings):
+    """Every asset ID voice bindings name, in order."""
+    return [asset for value in bindings.values() for asset in ([value] if isinstance(value, str) else value)]
+
+
 def validate_voice_manifest(manifest):
     if (not isinstance(manifest, dict) or set(manifest) != {"version", "audio_sha256", "reference_text"}
             or type(manifest.get("version")) is not int or manifest["version"] != 1):
@@ -219,8 +224,15 @@ def validate_spec(spec):
     if (not isinstance(bindings, dict) or len(bindings) > 2048
             or any(not isinstance(key, str) or not key for key in bindings)):
         raise ValueError("Invalid voice bindings")
-    for asset_id in bindings.values():
-        require_hash(asset_id, "Voice asset")
+    for value in bindings.values():
+        # One recording's asset, or the assets of a voice's clips in order (``reference_parts``).
+        if isinstance(value, list):
+            if not 2 <= len(value) <= 8 or len(set(value)) != len(value):
+                raise ValueError("Invalid voice clip bindings")
+            for asset_id in value:
+                require_hash(asset_id, "Voice asset")
+        else:
+            require_hash(value, "Voice asset")
     chapter = spec["chapter"]
     if not isinstance(chapter, dict):
         raise ValueError("Invalid chapter")

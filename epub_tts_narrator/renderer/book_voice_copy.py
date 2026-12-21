@@ -31,6 +31,8 @@ from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
 
+from .reference_parts import recording_sha256
+
 
 def series_books(directory):
     """``[(path, position)]``: this book's series, oldest book first, ``position`` 0 for this book.
@@ -101,7 +103,7 @@ def voice_options(bundle, config, voice_id, *, store, books=None):
     ours = {name.casefold() for character in bundle["cast"]["characters"] if character.get("voice_id") == voice_id
             for name in [character["name"], *character.get("aliases", [])]}
     current = store.load(voice_id)
-    current_sha = (current or {}).get("reference_sha256")
+    current_sha = recording_sha256(current) if current else None
     options = []
     for path, position in (series_books(here) if books is None else books):
         if path == here:
@@ -112,7 +114,7 @@ def voice_options(bundle, config, voice_id, *, store, books=None):
             if voice.get("derived_from"):
                 continue
             binding = theirs.load(voice["id"])
-            if binding is None or binding.get("inherited") or binding.get("reference_sha256") == current_sha:
+            if binding is None or binding.get("inherited") or recording_sha256(binding) == current_sha:
                 continue
             names = {name.casefold() for character in other["cast"]["characters"]
                      if character.get("voice_id") == voice["id"]
@@ -121,7 +123,7 @@ def voice_options(bundle, config, voice_id, *, store, books=None):
             options.append({"directory": str(path), "book": _title(other, path), "position": position,
                             "voice_id": voice["id"], "label": _label(other, voice["id"]),
                             "character_id": character["id"] if character else None,
-                            "reference_sha256": binding.get("reference_sha256"), "same_name": bool(ours & names)})
+                            "reference_sha256": recording_sha256(binding), "same_name": bool(ours & names)})
     options.sort(key=lambda option: (not option["same_name"], option["position"], option["label"].casefold()))
     return options
 
@@ -165,7 +167,7 @@ def copied_creation(source, directory, voice_id):
     creation["copied_from_book"] = {
         "version": 1, "book": source["book"], "directory_name": Path(directory).name,
         "voice_id": voice_id, "character": source["label"], "candidate_id": binding.get("candidate_id"),
-        "asset_hash": binding.get("asset_hash"), "reference_sha256": binding.get("reference_sha256"),
+        "asset_hash": binding.get("asset_hash"), "reference_sha256": recording_sha256(binding),
     }
     return creation
 

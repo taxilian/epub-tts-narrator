@@ -179,9 +179,9 @@ class NoHistoryAfterToneTests(unittest.TestCase):
             none = composed("reading", frozenset())
         self.assertEqual([text for text, _ in history], ["<|speaker:0|> Marendra"])
         self.assertEqual(len(everything), 2)
-        self.assertEqual(apply_recovery("reading", "t", history, (), kind=None)[0], "reading")
+        self.assertEqual(apply_recovery("reading", "t", history, ().__contains__, kind=None)[0], "reading")
         self.assertEqual(none, [])
-        self.assertEqual(apply_recovery("reading", "t", none, (), kind=None)[:3], ("none", "t", []))
+        self.assertEqual(apply_recovery("reading", "t", none, ().__contains__, kind=None)[:3], ("none", "t", []))
 
 
 @unittest.skipUnless(importlib.util.find_spec("numpy"), "requires numpy (renderer environment)")

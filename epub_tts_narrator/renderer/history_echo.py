@@ -205,12 +205,13 @@ def role_tagged(text, kind):
     return f"{prefix}[{role}] {body.lstrip()}"
 
 
-def apply_recovery(requested, text, history, layouts, *, kind, continuation=False):
+def apply_recovery(requested, text, history, builds, *, kind, continuation=False):
     """``(applied, text, history, layout)`` for the requested rung or the first usable one after it.
 
     With ``continuation`` the last history turn is a take completion's kept
     start (``continuity.compose``): it is what the new words continue, so no
-    rung ever drops it.
+    rung ever drops it. ``builds(layout)`` says whether the engine builds a
+    layout, asked only when a rung needs one beyond Fish's own.
     """
     chapter_turns = len(history) - (1 if continuation and history else 0)
     if requested == "reading":
@@ -228,7 +229,7 @@ def apply_recovery(requested, text, history, layouts, *, kind, continuation=Fals
     for mode in LADDER[LADDER.index(requested):]:
         if mode == "role_tag" and single:
             return mode, role_tagged(text, kind), history, "directing"
-        if (mode == "streaming" and single and "streaming" in layouts
+        if (mode == "streaming" and single and builds("streaming")
                 and "[" not in SPEAKER_TAG.sub("", text)):
             return mode, text, history, "streaming"
         if mode == "none":

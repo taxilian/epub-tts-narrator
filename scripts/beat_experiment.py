@@ -26,8 +26,9 @@ A new beat starts at a paragraph where:
 
 Two arms are rendered, both from the same seeds, so they share every take
 whose request is the same: ``chapter`` (one stream per voice per chapter, as a
-render does) and ``beats``. Ensemble takes, and voices whose recording is not
-the one the book's take used, keep the book's own take in both. ``index.html``
+render does) and ``beats``. Ensemble takes, and voices whose recording (one file,
+or its clips sent as separate references) is not what the book's take was made
+from, keep the book's own take in both. ``index.html``
 plays each arm's whole chapter as A and B in a hidden order, asks which has
 the restarts and how each sounds, and gives each beat start as two
 unlabelled excerpts (one from each arm) to mark whether a join is heard.
@@ -190,7 +191,7 @@ def current_takes(work_dir, chapter_id, checkpoint):
             "key": f"{segment.get('id')}@{start}", "segment": segment.get("id"), "block": segment.get("block_id"),
             "voice_id": segment.get("voice_id"), "clip": str(clip), "audio": book_audio(clip, record),
             "single": accent_experiment.is_single(record, chunk),
-            "reference_sha256": _reference_sha(record), "break_after": segment.get("break_after"),
+            "voice_identity": _voice_identity(record), "break_after": segment.get("break_after"),
             "sequence": segment.get("sequence", 0), "start": start, "seconds": len(chunk.get("spoken_text", "")) / CHARS_PER_SECOND}
     takes = sorted(found.values(), key=lambda item: (item["sequence"], item["start"]))
     for item, following in zip(takes, takes[1:]):
@@ -202,11 +203,13 @@ def current_takes(work_dir, chapter_id, checkpoint):
     return takes
 
 
-def _reference_sha(record):
+def _voice_identity(record):
+    """The voice conditioning a take records (``speech_identity.voice_conditioning_identity``): its one
+    recording, or its clips; a several-voice take's first reference."""
     identity = (record.get("request") or {}).get("synthesis_identity") or {}
     voice = identity.get("voice") if isinstance(identity.get("voice"), dict) else \
-        next(iter(identity.get("references") or []), {})
-    return (voice or {}).get("reference_sha256")
+        next(iter(identity.get("references") or []), None)
+    return voice if isinstance(voice, dict) else None
 
 
 def checkpoint_of(work_dir, manifest, chapter_id):
@@ -327,7 +330,8 @@ def run(args):
     store = voice_store(bundle, config)
 
     takes = current_takes(work_dir, args.chapter, checkpoint)
-    references, kept = {}, collections.Counter()
+    from epub_tts_narrator.renderer.speech_identity import voice_conditioning_identity
+    references, identities, kept = {}, {}, collections.Counter()
     for take in takes:
         if not take["single"] or take["voice_id"] is None:
             kept["ensemble, several voices or a whole-paragraph take"] += 1
@@ -336,9 +340,11 @@ def run(args):
         if voice not in references:
             record = store.load(voice)
             references[voice] = reference_of(record) if record else None
-        reference = references[voice]
-        if reference is None or reference["reference_sha256"] != take["reference_sha256"]:
-            kept["voice recording not the one the book used"] += 1
+            identities[voice] = voice_conditioning_identity(record) if record else None
+        # The book's take must have been made from this voice exactly as a render sends it now: the same
+        # recording or clips, with the same scripts, sent the same way.
+        if references[voice] is None or identities[voice] != take["voice_identity"]:
+            kept["voice recording, or how it is sent, not what the book's take used"] += 1
             continue
         take["render"] = True
     rendered = sum(1 for take in takes if take.get("render"))

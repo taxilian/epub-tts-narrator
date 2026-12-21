@@ -268,6 +268,11 @@ class HistorySynthesis:
     """
 
     history_layouts = frozenset({"directing"})
+
+    def builds_layout(self, layout) -> bool:
+        """Whether this engine builds ``layout``; an HTTP client asks its worker (``fish_http``)."""
+        return layout in self.history_layouts
+
     # Main-token rules (``main_token.py``) this engine can draw; a ``serve``
     # worker advertises them so a controller knows whether to ask.
     main_token_rules = frozenset()
@@ -303,7 +308,7 @@ class HistorySynthesis:
         scope = current()
         requested = recovery_mode() if scope is not None else None
         applied, text, history, layout = apply_recovery(
-            requested, text, history, self.history_layouts, kind=scope.get("kind") if scope else None,
+            requested, text, history, self.builds_layout, kind=scope.get("kind") if scope else None,
             continuation=scope is not None and _CONTINUATION.get() is not None)
         options = {"layout": layout} if layout != "directing" else {}
         metadata, codes, codebook_size = self._generate_wire(text, references, history, output_path,
@@ -599,13 +604,15 @@ class Drama3MLXEngine(HistorySynthesis):
 
     history_layouts = frozenset({"directing", "streaming"})
 
-    def _streaming_segment(self, model: Any, text: str, voice: dict[str, Any], kept: list, seed: int) -> Any:
+    def _streaming_segment(self, model: Any, text: str, voice: list[dict[str, Any]], kept: list, seed: int) -> Any:
         """One take in the streaming-continuation layout (see ``drama3_layouts``)."""
         import mlx.core as mx
         from drama3_mlx.model import Segment
         from .drama3_layouts import streaming_rows
         from .mlx_drama3_decode import generate_frames_watched, silence_watch
-        rows = streaming_rows(text, self._reference(voice), kept, model.tokenizer, model.model.config)
+        # A voice of several clips gives one round per clip, in order (reference_parts).
+        rows = streaming_rows(text, [self._reference(clip) for clip in voice], kept, model.tokenizer,
+                              model.model.config)
         if self._scheduler is not None:
             return self._batched_segment(model, text, rows, seed, frame_budget(text, self.max_new_tokens or 2048))
         from .main_token import requested
@@ -700,10 +707,10 @@ class Drama3MLXEngine(HistorySynthesis):
             import numpy as np
             for selected, kept in candidates(text, references, history):
                 if layout == "streaming":
-                    if len(selected) != 1:
-                        raise EngineError("The streaming history layout serves exactly one voice, as one reference")
+                    if len({reference["speaker"] for reference in selected}) != 1:
+                        raise EngineError("The streaming history layout serves exactly one voice")
                     try:
-                        segment = self._streaming_segment(model, text, selected[0], kept, seed)
+                        segment = self._streaming_segment(model, text, selected, kept, seed)
                     except Exception as exc:
                         if type(exc).__name__ != "PromptTooLongError":
                             raise
@@ -881,19 +888,21 @@ def format_dialogue(turns: list[dict[str, Any]]) -> tuple[str, list[dict[str, An
         voice = turn["voice"]
         if voice.get("kind") != "reference":
             raise EngineError("Drama 3 dialogue requires saved reference voices")
-        transcript = _text(voice.get("reference_text"), "reference_text")
-        reference_path = voice.get("reference_audio")
-        if not isinstance(reference_path, str) or not Path(reference_path).is_absolute():
-            raise EngineError("reference_audio must be an absolute local file path")
+        # A voice of several clips is one speaker sent as all of its clips (reference_parts).
+        from .reference_parts import clips as voice_clips
+        parts = voice_clips(voice)
+        for part in parts:
+            _text(part.get("reference_text"), "reference_text")
+            if not isinstance(part.get("reference_audio"), str) or not Path(part["reference_audio"]).is_absolute():
+                raise EngineError("reference_audio must be an absolute local file path")
         asset_hash = voice.get("asset_hash")
-        checksum = voice.get("reference_sha256", voice.get("reference_audio_sha256"))
         if any(value is not None and not isinstance(value, str)
-               for value in (asset_hash, checksum)):
+               for value in (asset_hash, *(part.get("reference_sha256") for part in parts))):
             raise EngineError("saved voice reference identifiers must be text")
         # Conditioning follows the reference content, not profile or selection
         # metadata. Aliases and revised descriptions of identical references
         # must retain the same speaker tag and natural adjacent-turn joins.
-        key = (checksum or reference_path, transcript)
+        key = tuple((part.get("reference_sha256") or part["reference_audio"], part["reference_text"]) for part in parts)
         if key not in speaker_keys:
             if len(voices) >= DRAMA3_MAX_SPEAKERS:
                 raise EngineError("Drama 3 dialogue supports at most 16 distinct voices per request")

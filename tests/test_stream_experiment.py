@@ -207,7 +207,7 @@ class Rendering(unittest.TestCase):
             self.assertIn("playbackRate", page)
             self.assertIn("preservesPitch", page)
 
-    def test_separate_clips_reach_the_engine_in_order_as_one_voice_and_bind_the_take(self):
+    def test_a_clip_voice_reaches_the_engine_as_one_voice_with_its_clips_and_each_clip_binds_the_take(self):
         class Engine:
             def __init__(self):
                 self.voices = []
@@ -220,19 +220,23 @@ class Rendering(unittest.TestCase):
                 return {"codes": [[1]], "codebook_size": 4096, "synthesis_text": text, "duration_seconds": 0.1}
 
         item = {"key": "b1@0", "text": "<|speaker:0|> [New York accent] hello there", "sampling": {}}
-        joined = {"reference_sha256": "j" * 64, "reference_text": "One. Two."}
-        clips = [{"reference_sha256": "a" * 64, "reference_text": "One."},
-                 {"reference_sha256": "b" * 64, "reference_text": "Two."}]
+        one = {"kind": "reference", "reference_sha256": "j" * 64, "reference_text": "One. Two."}
+        clips = {"kind": "reference", "clips": [{"reference_sha256": "a" * 64, "reference_text": "One."},
+                                                {"reference_sha256": "b" * 64, "reference_text": "Two."}]}
+        rescripted = {**clips, "clips": [clips["clips"][0], {**clips["clips"][1], "reference_text": "Three."}]}
         engine = Engine()
         with tempfile.TemporaryDirectory() as folder:
-            whole = experiment.render_take(engine, folder, "Teemo", item, [], seed=7, reference=joined)
+            whole = experiment.render_take(engine, folder, "Teemo", item, [], seed=7, reference=one)
             parts = experiment.render_take(engine, folder, "Teemo", item, [], seed=7, reference=clips)
             again = experiment.render_take(engine, folder, "Teemo", item, [], seed=7, reference=clips)
-        self.assertEqual(len(engine.voices), 2)
-        self.assertEqual(engine.voices[0], [{**joined, "speaker": 0}])
-        self.assertEqual(engine.voices[1], [{**clip, "speaker": 0} for clip in clips])
+            other = experiment.render_take(engine, folder, "Teemo", item, [], seed=7, reference=rescripted)
+        self.assertEqual(len(engine.voices), 3)
+        self.assertEqual(engine.voices[0], [{**one, "speaker": 0}])
+        # The engine expands the clips, in order, each its own reference with the voice's speaker.
+        self.assertEqual(engine.voices[1], [{**clips, "speaker": 0}])
         self.assertNotEqual(parts["audio"], whole["audio"])
         self.assertEqual(again["audio"], parts["audio"])
+        self.assertNotEqual(other["audio"], parts["audio"])
 
     def test_streams_take_a_free_slot_never_more_than_a_worker_decodes_at_once(self):
         import threading
@@ -257,43 +261,45 @@ class Rendering(unittest.TestCase):
             thread.join()
         self.assertEqual(most, {"local": 2, "second-mac": 1})
 
-    def test_an_arm_is_named_by_its_reference_form_and_stream_only_when_there_are_several(self):
-        key = experiment.arm_key("one-take", "separate", 2, references=["joined", "separate"], streams=3)
-        self.assertEqual(key, "one-take:separate:s2")
-        self.assertEqual(experiment.arm_key("one-take", "joined", 1, references=["joined"], streams=1), "one-take")
-        self.assertEqual(experiment.arm_label(key), experiment.LABELS["one-take"] + " (clips as separate references, stream 2)")
+    def test_an_arm_is_named_by_its_stream_only_when_there_are_several(self):
+        key = experiment.arm_key("one-take", 2, streams=3)
+        self.assertEqual(key, "one-take:s2")
+        self.assertEqual(experiment.arm_key("one-take", 1, streams=1), "one-take")
+        self.assertEqual(experiment.arm_label(key), experiment.LABELS["one-take"] + " (stream 2)")
 
     def test_a_run_of_several_streams_shows_each_line_sent_and_heard_with_every_streams_take_side_by_side(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             results = {}
-            for form in ("separate", "joined"):
-                for stream in (1, 2):
-                    key = experiment.arm_key("one-take", form, stream, references=["separate", "joined"], streams=2)
-                    takes = []
-                    for index in range(3):
-                        audio = root / "renders" / f"fixture-{form}-{stream}-{index}.wav"
-                        audio.parent.mkdir(parents=True, exist_ok=True)
-                        with wave.open(str(audio), "wb") as handle:
-                            handle.setnchannels(1), handle.setsampwidth(2), handle.setframerate(8000)
-                            handle.writeframes(b"\1\0" * 80)
-                        (audio.with_suffix(".json")).write_text(
-                            '{"text": "<|speaker:0|> [New York accent] line %d"}' % (index + 1), encoding="utf-8")
-                        takes.append({"key": f"b{index}@0", "audio": str(audio), "new_stream": index == 0,
-                                      "history_turns": min(index, 2)})
-                    results[key] = {"lines": takes, "joined": str(takes[0]["audio"])}
+            for stream in (1, 2):
+                key = experiment.arm_key("one-take", stream, streams=2)
+                takes = []
+                for index in range(3):
+                    audio = root / "renders" / f"fixture-{stream}-{index}.wav"
+                    audio.parent.mkdir(parents=True, exist_ok=True)
+                    with wave.open(str(audio), "wb") as handle:
+                        handle.setnchannels(1), handle.setsampwidth(2), handle.setframerate(8000)
+                        handle.writeframes(b"\1\0" * 80)
+                    (audio.with_suffix(".json")).write_text(
+                        '{"text": "<|speaker:0|> [New York accent] line %d"}' % (index + 1), encoding="utf-8")
+                    takes.append({"key": f"b{index}@0", "audio": str(audio), "new_stream": index == 0,
+                                  "history_turns": min(index, 2)})
+                results[key] = {"lines": takes, "joined": str(takes[0]["audio"])}
             plan = {"name": "Teemo", "chapter": "ch0017", "lines": ["b0@0", "b1@0", "b2@0"], "arms": list(results),
                     "restarts": [], "run_id": "fixture", "results": results, "directions": "current",
-                    "references": ["separate", "joined"], "streams": 2}
+                    "reference_clips": 3, "streams": 2}
             page = experiment.write_index(root, plan).read_text()
+            one_clip = experiment.write_index(root, {**plan, "reference_clips": 1}).read_text()
         self.assertIn("What was done", page)
         self.assertIn("[New York accent] line 3", page)  # the text the take was sent
         self.assertIn("Heard as history: nothing: only the references.", page)
         self.assertIn("Heard as history: its stream's new takes of line 1 and line 2.", page)
-        self.assertIn("Clips as separate references", page)
-        self.assertEqual(page.count("<audio"), 2 * 2 * 3 + 2 * 2)  # every take, then every stream's whole run
-        self.assertIn('data-key="one-take:separate:s2|b2@0"', page)  # marks keep their keys
-
+        self.assertIn("the voice&#x27;s 3 clips, each its own [Reference N] block, in order", page)
+        self.assertIn("the voice&#x27;s one recording, as one reference", one_clip)
+        self.assertNotIn("separate", page)
+        self.assertNotIn("joined recording", page)
+        self.assertEqual(page.count("<audio"), 2 * 3 + 2)  # every take, then every stream's whole run
+        self.assertIn('data-key="one-take:s2|b2@0"', page)  # marks keep their keys
 
 if __name__ == "__main__":
     unittest.main()

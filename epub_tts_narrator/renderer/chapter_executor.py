@@ -195,15 +195,23 @@ class ChapterExecutor:
         registered = {}
         for voice_id in sorted(used):
             voice = voices.get(voice_id)
-            if (not isinstance(voice, dict) or voice.get("asset_hash") != spec["voice_bindings"].get(voice_id)
-                    or not isinstance(voice.get("reference_text"), str) or not voice["reference_text"].strip()):
+            binding = spec["voice_bindings"].get(voice_id)
+            if not isinstance(voice, dict) or (voice.get("clip_assets") if isinstance(binding, list)
+                                               else voice.get("asset_hash")) != binding:
                 raise ValueError(f"Missing or changed registered voice: {voice_id}")
-            path = regular_file(voice["reference_audio"]).resolve()
-            reference_hash = file_hash(path)
-            if voice.get("reference_sha256", reference_hash) != reference_hash:
-                raise ValueError(f"Registered voice audio changed: {voice_id}")
-            registered[voice_id] = dict(voice, voice_id=voice_id, kind="reference",
-                                        reference_audio=str(path), reference_sha256=reference_hash)
+            # One recording, or each of a voice's clips (``reference_parts``), checked against its file.
+            parts = voice["clips"] if isinstance(binding, list) else [voice]
+            checked = []
+            for part in parts:
+                if not isinstance(part.get("reference_text"), str) or not part["reference_text"].strip():
+                    raise ValueError(f"Missing or changed registered voice: {voice_id}")
+                path = regular_file(part["reference_audio"]).resolve()
+                reference_hash = file_hash(path)
+                if part.get("reference_sha256", reference_hash) != reference_hash:
+                    raise ValueError(f"Registered voice audio changed: {voice_id}")
+                checked.append(dict(part, reference_audio=str(path), reference_sha256=reference_hash))
+            registered[voice_id] = {**voice, **({"clips": checked} if isinstance(binding, list) else checked[0]),
+                                    "voice_id": voice_id, "kind": "reference"}
         from .paragraphs import paragraph_supported
         if any(not paragraph_supported(getattr(engine, "capabilities", {}), chunk)
                for chunk in chapter["chunks"]):
@@ -220,7 +228,8 @@ class ChapterExecutor:
         context = {"version": 1, "spec_hash": digest(spec),
                    "source_fingerprint": spec["source_fingerprint"],
                    "total_chapters": spec["total_chapters"],
-                   "voice_assets": {key: registered[key]["asset_hash"] for key in sorted(used)},
+                   "voice_assets": {key: registered[key].get("clip_assets") or registered[key]["asset_hash"]
+                                    for key in sorted(used)},
                    "engine": engine_identity, "verifier": verifier_identity,
                    "quality_version": QUALITY_VERSION, "quality": deepcopy(config["quality"]),
                    "base_seed": config["render"]["seed"], "settings": chapter_settings(

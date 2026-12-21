@@ -80,10 +80,10 @@ class KeptStartTests(unittest.TestCase):
 
     def test_no_history_still_keeps_the_kept_start(self):
         history = [("chapter turn", [[1]]), ("kept start", [[2]])]
-        self.assertEqual(apply_recovery("none", "t", history, (), kind=None, continuation=True)[2], history[-1:])
-        self.assertEqual(apply_recovery("none", "t", history, (), kind=None)[2], [])
+        self.assertEqual(apply_recovery("none", "t", history, ().__contains__, kind=None, continuation=True)[2], history[-1:])
+        self.assertEqual(apply_recovery("none", "t", history, ().__contains__, kind=None)[2], [])
         # A ladder rung that cannot run falls to none, still keeping the kept start.
-        self.assertEqual(apply_recovery("streaming", "t", history, (), kind=None, continuation=True)[2][-1],
+        self.assertEqual(apply_recovery("streaming", "t", history, ().__contains__, kind=None, continuation=True)[2][-1],
                          history[-1])
 
     def test_compose_keeps_the_names_turn_and_the_kept_start(self):

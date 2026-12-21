@@ -16,6 +16,7 @@ too, unless this book set its own.
 
 from copy import deepcopy
 
+from .reference_parts import clips as voice_clips, recording_sha256, stored_recording
 from .bundle import load_bundle
 
 
@@ -95,19 +96,19 @@ def import_voices(bundle, config, global_config, source_directory, engine, verif
             output(f"  missing  {label}: no voice chosen for it in {source['directory']}")
             counts["missing"] += 1
             continue
-        if existing is not None and existing.get("reference_sha256") and existing["reference_sha256"] == saved.get("reference_sha256"):
+        if existing is not None and recording_sha256(existing) and recording_sha256(existing) == recording_sha256(saved):
             output(f"  kept     {label}: already uses that voice (inherited)")
             counts["kept"] += 1
             continue
         if dry_run:
-            output(f"  would import {label}: {saved['reference_audio']}")
+            output(f"  would import {label}: " + ", ".join(clip["reference_audio"] for clip in voice_clips(saved)))
             counts["imported"] += 1
             continue
-        result = import_voice(bundle, voice_id, saved["reference_audio"], saved["reference_text"],
+        result = import_voice(bundle, voice_id, stored_recording(saved), None,
                               config, engine, verifier, verification=saved.get("verification"))
         if their_id in their_traits and voice_id not in our_traits:
             save_speech_traits(bundle, config, voice_id, their_traits[their_id])
-        output(f"  imported {label}: {result['reference_audio']}")
+        output(f"  imported {label}: " + ", ".join(clip["reference_audio"] for clip in voice_clips(result)))
         counts["imported"] += 1
     for voice_id, label, reason in unmatched:
         output(f"  skipped  {label}: {reason}; choose it with cast")

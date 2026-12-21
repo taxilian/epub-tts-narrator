@@ -907,12 +907,12 @@ class FishHTTPTests(unittest.TestCase):
             clips.append({**self.voice, "reference_audio": str(path), "reference_text": f"Clip {number} words.",
                           "speaker": 0})
         old = FishHTTPEngine({"url": self.url, "name": "other-mac", "api_key": "private-test-key"})
-        old.check_continuity()
-        old._references_per_speaker = 1  # a worker from before several clips
+        old._advertisement = dict(old.advertised(), references_per_speaker=1)  # a worker from before several clips
         with self.assertRaisesRegex(EngineError, "update and restart audiobook-render serve"):
             old._generate_wire("<|speaker:0|> Hello.", clips, [], self.root / "old-worker-take.wav", seed=5)
-        self.client.check_continuity()
-        self.client._generate_wire("<|speaker:0|> Hello.", clips, [], self.root / "new-worker-take.wav", seed=5)
+        # A caller that never checked the worker first (pronounce, auditions) asks it before sending.
+        fresh = FishHTTPEngine({"url": self.url, "name": "local-serve", "api_key": "private-test-key"})
+        fresh._generate_wire("<|speaker:0|> Hello.", clips, [], self.root / "new-worker-take.wav", seed=5)
         self.assertEqual([text for _, text, _ in self.engine.calls[-1]["references"]],
                          ["Clip 1 words.", "Clip 2 words."])
 

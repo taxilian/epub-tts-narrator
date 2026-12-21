@@ -91,7 +91,8 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(sections["Audition script"][1], "s")
         self.assertEqual(sections["Speech traits"], ("(none)", "t"))
         self.assertEqual(sections["Shared"], ("Also the voice of Fay: a new accepted take changes theirs too", "d"))
-        self.assertEqual(sections["Reference clips"], ("3 (default)", "c"))
+        # The accepted take's clip files, then what the next generation records.
+        self.assertEqual(sections["Reference clips"], ("accepted take: 1 clip file; next generation: 3 (default)", "c"))
         derived = {title: value for title, value, _ in self.controller.details(self.row("v-ava-old"))}
         self.assertIn("Clone direction", derived)
         self.assertEqual(derived["Derived from"], "Ava (v-ava)")
@@ -174,10 +175,16 @@ class ControllerTests(unittest.TestCase):
         shown = {title: value for title, value, _ in controller.details(controller.row("v-own"))}
         self.assertTrue(shown["Shared"].startswith("Its own recording: your choice"))
 
-    def test_takes_list_marks_the_accepted_one_and_counts_joined_clips(self):
+    def test_takes_list_marks_the_accepted_one_and_counts_clip_files(self):
         takes = candidate_rows(self.row("v-ava"))
+        # c-ava-2 was made from 3 clips joined into one file: one file is one clip.
         self.assertEqual([(item["candidate_id"], item["accepted"], item["clips"]) for item in takes],
-                         [("c-ava-1", False, 1), ("c-ava-2", True, 3)])
+                         [("c-ava-1", False, 1), ("c-ava-2", True, 1)])
+        apart = dict(self.row("v-ava"), candidates=[dict(self.row("v-ava")["candidates"][0], clips=[
+            {"reference_audio": f"/voices/c-ava-clip-{number}.wav", "reference_text": "Words."}
+            for number in (1, 2, 3)])])
+        self.assertEqual([(item["clips"], item["audio"]) for item in candidate_rows(apart)][:1],
+                         [(3, [f"/voices/c-ava-clip-{number}.wav" for number in (1, 2, 3)])])
         self.assertEqual(takes[0]["designer"], "gemini")
         inherited = candidate_rows(self.row("v-dee"))
         self.assertEqual((inherited[0]["designer"], inherited[0]["accepted"]), ("inherited", True))

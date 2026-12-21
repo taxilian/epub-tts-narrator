@@ -60,6 +60,9 @@ MAX_REQUEST_SECONDS = 3600.0
 # A take that ran out of time is sent once more with twice the limit. The same
 # seed asks for the same take, so this is not a new attempt.
 TIMEOUT_RETRIES = 1
+# What every ``serve`` worker does, so asking it is needless (``FishHTTPEngine.offers``).
+BASELINE = {"history_layouts": frozenset({"directing"}), "main_token_rules": frozenset(),
+            "references_per_speaker": 1}
 PROBE_SECONDS = 10.0  # how long a quick /health check waits for any answer
 
 
@@ -287,15 +290,26 @@ class FishHTTPEngine(HistorySynthesis):
         self._reuse_lock = threading.Lock()
         self._reuse_supported = False
         self._registered_references: set[str] = set()
-        self._history_checked = False
-        # Layouts the worker's /health advertises; older servers build only Fish's.
-        self._history_layouts = frozenset({"directing"})
-        # Main-token rules it advertises; older servers draw only the vendored way.
-        self._main_token_rules = frozenset()
+        # What the worker's /health advertises, asked once by the first request that
+        # needs more than every worker does (``offers``), whichever caller sends it.
+        self._advertisement = None
 
     @property
     def history_layouts(self) -> frozenset[str]:
-        return getattr(self, "_history_layouts", frozenset({"directing"}))
+        return self.advertised()["history_layouts"]
+
+    def offers(self, ability, value) -> bool:
+        """Whether this worker offers ``value`` of ``ability`` (a key of ``advertised``).
+
+        What every ``serve`` worker does (``BASELINE``) needs no question;
+        anything beyond it is asked of the worker (``advertised``), never assumed.
+        """
+        if ability == "references_per_speaker":
+            return value <= BASELINE[ability] or value <= self.advertised()[ability]
+        return value in BASELINE[ability] or value in self.advertised()[ability]
+
+    def builds_layout(self, layout) -> bool:
+        return self.offers("history_layouts", layout)
 
     @property
     def identity(self) -> dict[str, Any]:
@@ -313,29 +327,45 @@ class FishHTTPEngine(HistorySynthesis):
                 "structured_performance": True, "single_speaker_paragraph": self.multi_speaker,
                 "unconditioned_voice_creation": False, "chapter_continuity": True}
 
-    def check_continuity(self, timeout=None) -> None:
-        """Confirm once that the worker is a history-capable ``serve`` process."""
-        if self._history_checked:
-            return
-        health = self._get_json(self.url.rsplit("/v1/", 1)[0] + "/health", timeout=timeout)
+    def _health(self, timeout=None) -> dict[str, Any]:
+        return self._get_json(self.url.rsplit("/v1/", 1)[0] + "/health", timeout=timeout)
+
+    def advertised(self, timeout=None) -> dict[str, Any]:
+        """What this worker's /health says it does, asked of it once.
+
+        The one place a worker's abilities are learned: every request and every
+        check reads them here, so no caller can send without having asked.
+        Older servers advertise less: Fish's layout only, the vendored main-token
+        draw, one reference per voice.
+        """
+        if self._advertisement is not None:
+            return self._advertisement
+        health = self._health(timeout)
         if health.get("protocol") != PROTOCOL:
             raise EngineError(f"Render worker {self.name} does not support chapter history; update and "
                               "restart audiobook-render serve on that machine")
-        layouts = health.get("history_layouts")
-        if isinstance(layouts, list) and all(isinstance(layout, str) for layout in layouts):
-            self._history_layouts = frozenset({"directing"} | ({"streaming"} & set(layouts)))
         from .main_token import RULE
-        rules = health.get("main_token_rules")
-        self._main_token_rules = (frozenset({RULE} & set(rules)) if isinstance(rules, list)
-                                  and all(isinstance(rule, str) for rule in rules) else frozenset())
+        layouts, rules = health.get("history_layouts"), health.get("main_token_rules")
         per_speaker = health.get("references_per_speaker")
-        self._references_per_speaker = per_speaker if type(per_speaker) is int and per_speaker >= 1 else 1
-        self._history_checked = True
+        self._advertisement = {
+            "history_layouts": frozenset({"directing"} | ({"streaming"} & set(layouts)))
+            if isinstance(layouts, list) and all(isinstance(layout, str) for layout in layouts)
+            else BASELINE["history_layouts"],
+            "main_token_rules": frozenset({RULE} & set(rules))
+            if isinstance(rules, list) and all(isinstance(rule, str) for rule in rules)
+            else BASELINE["main_token_rules"],
+            "references_per_speaker": per_speaker if type(per_speaker) is int and per_speaker >= 1
+            else BASELINE["references_per_speaker"]}
+        return self._advertisement
+
+    def check_continuity(self, timeout=None) -> None:
+        """Confirm once that the worker is a history-capable ``serve`` process."""
+        self.advertised(timeout=timeout)
 
     def recheck_continuity(self, timeout=PROBE_SECONDS) -> None:
         """Check again, as for a worker that was away and may have been restarted or updated."""
-        self._history_checked = False
-        self.check_continuity(timeout=timeout)
+        self._advertisement = None
+        self.advertised(timeout=timeout)
 
     def reachable(self, timeout=PROBE_SECONDS) -> bool:
         """Whether the worker gives any answer at all to a short ``/health`` request.
@@ -344,7 +374,7 @@ class FishHTTPEngine(HistorySynthesis):
         only no answer (refused connection, no route, timed out) is "not there".
         """
         try:
-            self._get_json(self.url.rsplit("/v1/", 1)[0] + "/health", timeout=timeout)
+            self._health(timeout)
         except FishHTTPError as exc:
             return exc.status is not None
         return True
@@ -356,7 +386,7 @@ class FishHTTPEngine(HistorySynthesis):
         of rendering, and any failure just means "unknown".
         """
         try:
-            health = self._get_json(self.url.rsplit("/v1/", 1)[0] + "/health", timeout=timeout)
+            health = self._health(timeout)
         except FishHTTPError:
             return None
         work = health.get("work")
@@ -378,11 +408,11 @@ class FishHTTPEngine(HistorySynthesis):
         output = Path(output_path)
         if output.exists():
             raise EngineError(f"Audio output already exists: {output}")
-        if layout not in self.history_layouts:
+        if not self.builds_layout(layout):
             raise EngineError(f"Render worker {self.name} does not build the {layout!r} history layout")
         speakers = [voice.get("speaker") for voice in references]
         most = max((speakers.count(speaker) for speaker in set(speakers)), default=0)
-        if most > 1 and most > getattr(self, "_references_per_speaker", 1):
+        if not self.offers("references_per_speaker", most):
             raise EngineError(f"Render worker {self.name} takes one reference per voice, and this request sends "
                               f"{most}; update and restart audiobook-render serve on that machine")
         wire = []
@@ -508,7 +538,7 @@ class FishHTTPEngine(HistorySynthesis):
             body["layout"] = layout
         from .main_token import requested
         main_token = requested()
-        if main_token not in getattr(self, "_main_token_rules", frozenset()):
+        if main_token is not None and not self.offers("main_token_rules", main_token):
             # An older worker draws the vendored way; the take records no rule.
             main_token = None
         if main_token is not None:
