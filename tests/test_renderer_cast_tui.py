@@ -47,6 +47,23 @@ class CastAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("A calm voice for Ava.", detail)
             self.assertEqual(self.app.query_one("#takes", DataTable).row_count, 2)
 
+    async def test_l_lists_the_voices_lines_and_how_each_is_heard(self):
+        from epub_tts_narrator.tui_widgets import DetailScreen
+        self.session.bundle = {
+            "cast": {"voices": [{"id": "v-ava"}], "characters": []},
+            "source": {"blocks": [{"id": "b1", "text": "“Over here,” Ava called."}]},
+            "chapters": [{"entry": {"title": "Chapter One"}, "rows": [
+                {"id": "s1", "block_id": "b1", "text": "“Over here,”", "kind": "dialogue", "voice_id": "v-ava",
+                 "role_id": "ava"}]}]}
+        async with self.app.run_test(size=(160, 45)) as pilot:
+            await self.select(pilot, "v-ava")
+            await pilot.press("L")
+            await pilot.pause()
+            screen = self.app.screen
+            self.assertIsInstance(screen, DetailScreen)
+            self.assertIn("1 line in 1 chapter", screen.text)
+            self.assertIn("“Over here,” Ava called.", screen.text)
+
     async def test_a_model_request_shows_the_busy_banner_the_accent_plan_uses(self):
         import threading
         from epub_tts_narrator.renderer.cast_tui_model import ASK_LANE, SAVE_LANE

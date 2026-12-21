@@ -279,7 +279,8 @@ def detail_sections(row, rows, status, note):
         *([("Recording from", row["accent_book"] + (": the character is not in this book" if row.get("earlier_book")
                                                     else ""), "")] if row.get("accent_book") else []),
         ("Characters", ", ".join(row.get("characters", [])) or "—", ""),
-        *([("Passages", str(row["passages"]), "")] if "passages" in row else []),
+        *([("Passages", str(row["passages"]) + " (L lists its lines and how each is heard)", "L")]
+          if "passages" in row else []),
         # The passage that made the voice, to find it in the book (voice_origins.describe).
         *([("Created from", row["origin"], "")] if row.get("origin") else []),
         ("Your notes", "(the group's notes: add them to the group)" if row.get("member_of") else notes_text,
@@ -735,6 +736,15 @@ class CastController(LoggedJobs):
 
     def row(self, voice_id):
         return next((row for row in [*self._rows, *self._unused] if row["voice_id"] == voice_id), None)
+
+    def lines_text(self, row):
+        """What the voice says in this book, and how each line is heard (``voice_lines``): cast L."""
+        from .voice_lines import describe
+        bundle = getattr(self.session, "bundle", None)
+        if not bundle or row.get("earlier_book"):
+            return "This voice says no line of this book."
+        names = {other["voice_id"]: label(other) for other in [*self._rows, *self._unused]}
+        return describe(bundle, row["voice_id"], names)
 
     def status(self, row):
         return voice_status(row, self.jobs.active_scopes("voice"))

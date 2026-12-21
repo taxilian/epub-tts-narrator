@@ -214,6 +214,8 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
         Binding("N", "rename", "Rename", show=False,
                 tooltip="Give this character a new name, e.g. to fix a misspelling (later books follow; "
                         "nothing is rendered again)"),
+        Binding("L", "lines", "Lines", show=False,
+                tooltip="List the voice's lines in the book and how each is heard (a group's mode per line)"),
         Binding("c", "clips", "Clips", tooltip="Reference clip count for the next generation"),
         Binding("C", "ensemble", "Several voices", show=False,
                 tooltip="Hear a group (chorus, twins, crowd) as several voices, or keep it as one"),
@@ -724,6 +726,14 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
                 self.notify("Saving the corrected words; the log says how it went", timeout=6)
                 self.render_all()
         self.push_screen(screen, saved)
+
+    def action_lines(self):
+        row = self._require_row(read_only=True)
+        if row is None:
+            return
+        text = self._attempt(lambda: self.controller.lines_text(row))
+        if text is not None:
+            self.push_screen(DetailScreen(f"{label(row)}'s lines", text))
 
     def action_notes(self):
         row = self._require_row()

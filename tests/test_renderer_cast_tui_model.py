@@ -81,7 +81,7 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(self.visible_ids(), ["v-ben", "v-ava-old", "v-cole", "v-dee", "v-fay", "v-ava", "v-eli"],
                          "ties keep the cast's own order")
         sections = {title: value for title, value, _ in self.controller.details(self.row("v-ben"))}
-        self.assertEqual(sections["Passages"], "40")
+        self.assertTrue(sections["Passages"].startswith("40 "), sections["Passages"])
         self.controller.filter.by_status = True
         self.assertEqual(self.visible_ids()[0], "v-eli", "sorting by status still puts attention first")
 
