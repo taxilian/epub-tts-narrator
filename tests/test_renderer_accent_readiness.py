@@ -67,6 +67,26 @@ class ReadinessTests(unittest.TestCase):
         save_assignments(self.bundle, self.config, {base: "Welsh accent"})
         self.assertEqual(accent_readiness.undecided(self.bundle, self.config, ["voice_older"]), [])
 
+    def test_a_character_heard_only_through_its_narration_voice_is_planned_and_then_decided(self):
+        from epub_tts_narrator.renderer.accent_assignment import voice_entries
+        # A character who tells some narration but never speaks a line of their own.
+        character = {"id": "char_teller", "name": "Teller", "aliases": [], "description": "Tells one chapter.",
+                     "voice_id": "voice_teller", "evidence": []}
+        self.bundle["cast"]["characters"].append(character)
+        self.bundle["cast"]["voices"] += [{"id": "voice_teller", "description": "Their voice", "traits": []},
+                                          {"id": "voice_tells", "description": "Their telling", "traits": []}]
+        self.bundle["cast"]["roles"].append({"id": "narrator_tells", "kind": "narration", "character_id": character["id"],
+                                             "voice_id": "voice_tells", "description": "Their chapters."})
+        self.bundle["chapters"][0]["rows"][0] = dict(self.bundle["chapters"][0]["rows"][0], voice_id="voice_tells")
+        # The accent a line is heard with is the character's, so the plan offers that voice and only it.
+        entries = voice_entries(self.bundle)
+        self.assertIn(character["voice_id"], entries)
+        self.assertNotIn("voice_tells", entries)
+        self.assertIn("also narrates the book", entries[character["voice_id"]]["about"])
+        self.assertIn("voice_tells", accent_readiness.undecided(self.bundle, self.config))
+        save_assignments(self.bundle, self.config, {character["voice_id"]: "Welsh accent"})
+        self.assertNotIn("voice_tells", accent_readiness.undecided(self.bundle, self.config))
+
     def test_without_a_text_model_or_with_assignment_off_nothing_is_required(self):
         for change in ({"provider": {}}, {"casting": dict(self.config["casting"], assign_accents=False)}):
             with self.subTest(change=change):

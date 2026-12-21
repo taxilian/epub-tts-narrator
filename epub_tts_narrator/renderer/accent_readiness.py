@@ -26,6 +26,36 @@ def applies(config):
                 and (config.get("provider") or {}).get("model"))
 
 
+def follows(profile, linked):
+    """The voice whose accent ``profile`` is heard with, or None when it needs an accent of its own.
+
+    A derived voice (a character's later state, a person's clone) follows its
+    main voice, a linked voice (``voice_bindings.linked_voices``, such as a
+    point-of-view narrator's) its character's, a pool voice its group's lead.
+    """
+    if isinstance(profile.get("derived_from"), dict):
+        return profile["derived_from"].get("voice_id")
+    return linked.get(profile.get("id")) or profile.get("member_of")
+
+
+def accent_owner(voice_id, profiles, linked):
+    """The voice at the end of ``voice_id``'s chain of ``follows``: the one whose accent decision it is heard with."""
+    seen = set()
+    while voice_id in profiles and voice_id not in seen:
+        seen.add(voice_id)
+        base = follows(profiles[voice_id], linked)
+        if not base:
+            break
+        voice_id = base
+    return voice_id
+
+
+def heard_owners(bundle, profiles, linked):
+    """The voices whose accent decision some line of the book is heard with (``accent_owner`` of every voice with lines)."""
+    speaking = {row.get("voice_id") for chapter in bundle.get("chapters", []) for row in chapter.get("rows", [])}
+    return {accent_owner(voice_id, profiles, linked) for voice_id in speaking if voice_id}
+
+
 def undecided(bundle, config, voice_ids=None):
     """The voices among ``voice_ids`` (default: the whole cast) whose accent nobody has decided yet."""
     if not (isinstance(bundle, dict) and {"directory", "cast", "source"} <= set(bundle)):
@@ -35,7 +65,6 @@ def undecided(bundle, config, voice_ids=None):
     if not applies(config):
         return []
     from .speech_traits import accent_decisions
-    speaking = {row.get("voice_id") for chapter in bundle.get("chapters", []) for row in chapter.get("rows", [])}
     decided = set(accent_decisions(bundle, config))
     from ..ensembles import unheard_lead
     from .voice_bindings import linked_voices
@@ -43,14 +72,13 @@ def undecided(bundle, config, voice_ids=None):
     linked = linked_voices(bundle["cast"], book_own_voices(bundle, config))
     from .voice_clones import cast_voices  # a voice a person cloned follows its base voice
     profiles = {profile["id"]: profile for profile in cast_voices(bundle, config)}
+    heard = heard_owners(bundle, profiles, linked)
     result = []
     for voice_id in (voice_ids if voice_ids is not None else list(profiles)):
         profile = profiles.get(voice_id, {})
-        base = (profile["derived_from"].get("voice_id") if isinstance(profile.get("derived_from"), dict)
-                # A linked voice follows the voice it is linked to; a pool voice follows its group's lead voice.
-                else linked.get(voice_id) or profile.get("member_of"))
-        target = base or voice_id
-        if target in decided or voice_id in decided or not ({voice_id, target} & speaking):
+        base = follows(profile, linked)
+        target = accent_owner(voice_id, profiles, linked)
+        if target in decided or voice_id in decided or target not in heard:
             continue
         if base is None and unheard_lead(profile) and not any(
                 other != voice_id and voice_id in (linked.get(other), row.get("member_of"))

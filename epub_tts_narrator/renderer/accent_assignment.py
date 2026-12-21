@@ -343,18 +343,20 @@ def voice_entries(bundle, parents=(), known=None):
     cast = bundle["cast"]
     from .voice_bindings import linked_voices
     from .book_aliases import own_voices
-    derived = {voice["id"] for voice in cast["voices"] if isinstance(voice.get("derived_from"), dict)}
+    from .accent_readiness import accent_owner, heard_owners
     # A linked voice takes its character's accent, unless a person gave it its own recording (cast D).
     own = own_voices([path for path in [bundle.get("directory"), *(parent.get("directory") for parent in parents)] if path])
-    derived |= set(linked_voices(cast, own))
-    used, spoken = set(), {}
+    linked = linked_voices(cast, own)
+    profiles = {voice["id"]: voice for voice in cast["voices"]}
+    # The voices whose accent is decided: every voice heard, or the voice it follows (accent_readiness).
+    owners = heard_owners(bundle, profiles, linked)
+    spoken = {}
     for chapter in bundle.get("chapters", []):
         for row in chapter.get("rows", []):
             voice_id = row.get("voice_id")
             if not voice_id:
                 continue
-            used.add(voice_id)
-            lines = spoken.setdefault(voice_id, [])
+            lines = spoken.setdefault(accent_owner(voice_id, profiles, linked), [])
             if (len(lines) <= MORE_LINES and row.get("kind") in SPOKEN_KINDS and len(row.get("text", "").split()) >= 4
                     and _clip(row["text"]) not in lines):
                 lines.append(_clip(row["text"]))
@@ -362,10 +364,11 @@ def voice_entries(bundle, parents=(), known=None):
     entries = {}
     for profile in cast["voices"]:
         voice_id = profile["id"]
-        if voice_id in derived or voice_id not in used:
+        if voice_id not in owners:
             continue
         characters = [character for character in cast["characters"] if character.get("voice_id") == voice_id]
-        roles = [role for role in cast["roles"] if role.get("voice_id") == voice_id]
+        # Its roles and those of the voices heard with its accent (a point-of-view narrator's voice).
+        roles = [role for role in cast["roles"] if accent_owner(role.get("voice_id"), profiles, linked) == voice_id]
         names = [character["name"] + (f" (also {', '.join(character['aliases'][:MAX_ALIASES])})"
                                       if character.get("aliases") else "") for character in characters]
         narrates = any(role.get("kind") == "narration" for role in roles)
