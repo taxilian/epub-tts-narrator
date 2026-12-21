@@ -276,6 +276,8 @@ def parser():
                           help="Serve health, voice, and status APIs without accepting or running chapter jobs")
     from .runpod import add_parser as add_runpod_parser
     add_runpod_parser(commands)
+    from epub_tts_narrator.web.command import add_parser as add_web_parser
+    add_web_parser(commands)
     return root
 
 
@@ -556,6 +558,9 @@ def _main(argv=None, *, in_shell=False):
         if args.command == "runpod":
             from .runpod import run_command
             return run_command(args)
+        if args.command == "web":
+            from epub_tts_narrator.web.command import run as run_web
+            return run_web(args)
         config_path = args.config
         if args.command == "serve":
             from epub_tts_narrator.config import resolve_config_path

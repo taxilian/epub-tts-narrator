@@ -171,6 +171,10 @@ DEFAULTS = {
         "request_timeout_seconds": 60.0, "idle_action": "none",
         "persistent_data": False, "runpod_pod_id": "", "runpod_api_key": "",
     },
+    # The web interface (``audiobook-render web``, WEB_DESIGN.md): loopback only. ``library``
+    # lists book roots and ``state_dir`` its own state (it holds book text), both relative to
+    # the config file.
+    "web": {"port": 8765, "library": ["runs"], "state_dir": ".web-state", "idle_render_minutes": 10},
     "chapter_storage": {
         "bucket": "", "endpoint_url": "", "region": "", "access_key_id": "",
         "secret_access_key": "", "prefix": "epub-tts-narrator",

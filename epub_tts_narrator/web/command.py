@@ -1,0 +1,62 @@
+"""``audiobook-render web``: start the web interface on this machine's loopback address."""
+
+from __future__ import annotations
+
+import os
+import sys
+
+DEV_ORIGINS = ("http://localhost:5173", "http://127.0.0.1:5173")
+
+
+def add_parser(commands):
+    from pathlib import Path
+    web = commands.add_parser("web", help="Open the web interface: read, review, cast and render books in a "
+                                          "browser on this machine")
+    web.add_argument("--config", type=Path, help="Global TOML file (default: ./epub-tts-narrator.toml); "
+                                                 "[web] lists the book folders")
+    web.add_argument("--port", type=int, help="Port on 127.0.0.1 (default: web.port, normally 8765)")
+    web.add_argument("--dev", action="store_true",
+                     help="Serve only the API, for the front end's own dev server (npm run dev in webui/)")
+    web.add_argument("--no-browser", action="store_true", help="Print the login link without opening a browser")
+    return web
+
+
+def prepare(args):
+    """The ``WebServer`` the arguments ask for (the settings checked, the state folder made private)."""
+    from dataclasses import replace
+    from epub_tts_narrator.config import resolve_config_path
+    from epub_tts_narrator.renderer.config import load_config
+    from .app import WebServer
+    from .frontend import build_problem
+    from .settings import web_settings
+    path = resolve_config_path(args.config).resolve()
+    config = load_config(path, require_verifier=False, require_engine=False)
+    settings = web_settings(config, path)
+    if args.port is not None:
+        if not 1 <= args.port <= 65535:
+            raise ValueError("--port must be from 1 through 65535")
+        settings = replace(settings, port=args.port)
+    if not args.dev and (problem := build_problem()):
+        raise ValueError(problem)
+    settings.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(settings.state_dir, 0o700)
+    return WebServer(settings, config, dev_origins=DEV_ORIGINS if args.dev else ())
+
+
+def run(args) -> int:
+    server = prepare(args)
+    from .app import create_app
+    import uvicorn
+    app = create_app(server)
+    url = server.guard.login_url()
+    if args.dev:
+        url = url.replace(f"127.0.0.1:{server.settings.port}", "localhost:5173")
+    # The link carries this run's one-time login token: it goes to this terminal only, never to a log.
+    print("Web interface: " + url, file=sys.stderr)
+    print("Keep this terminal open; Ctrl-C stops the server.", file=sys.stderr)
+    if not args.no_browser:
+        import webbrowser
+        webbrowser.open(url)
+    uvicorn.run(app, host="127.0.0.1", port=server.settings.port, log_level="warning", access_log=False,
+                server_header=False)
+    return 0

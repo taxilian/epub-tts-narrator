@@ -17,6 +17,8 @@ chapter-server = ["msgpack>=1.1,<2", "fastapi>=0.115,<1", "uvicorn[standard]>=0.
 # Released faster-whisper decoders use av.open(metadata_errors=...), removed in PyAV 19.
 # Full-screen terminal interfaces (casting); every command keeps its line interface without it.
 tui = ["textual>=8.2,<9"]
+# The web interface (audiobook-render web; WEB_DESIGN.md). The page itself is built with Node (just web-build).
+web = ["fastapi>=0.115,<1", "uvicorn[standard]>=0.30,<1"]
 cuda-verification = ["faster-whisper>=1.1,<2", "av>=11,<19", "Metaphone==0.6"]
 
 [project.scripts]
@@ -32,4 +34,5 @@ Repository = "https://github.com/taxilian/epub-tts-narrator"
 include = ["epub_tts_narrator", "epub_tts_narrator.*"]
 
 [tool.setuptools.package-data]
-epub_tts_narrator = ["data/cmudict.dict.gz", "data/CMUDICT-LICENSE", "data/CMUDICT-PROVENANCE.md"]
+epub_tts_narrator = ["data/cmudict.dict.gz", "data/CMUDICT-LICENSE", "data/CMUDICT-PROVENANCE.md",
+                     "web/static/*", "web/static/assets/*"]

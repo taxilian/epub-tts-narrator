@@ -83,3 +83,8 @@ Thumbs.db
 *~
 .omo
 .worktrees
+
+# The web interface: its state (holds book text) and the built front end.
+.web-state/
+/epub_tts_narrator/web/static/
+/webui/node_modules/

@@ -1,0 +1,70 @@
+:root {
+  color-scheme: dark;
+  --bg: #15171c;
+  --panel: #1d2027;
+  --line: #2c313b;
+  --text: #d8dbe2;
+  --quiet: #8d94a3;
+  --accent: #6fb3ff;
+  --warn: #ffb454;
+  --fail: #ff6b6b;
+  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-size: 15px;
+  background: var(--bg);
+  color: var(--text);
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+a { color: var(--accent); }
+.app { display: flex; flex-direction: column; height: 100vh; }
+.top { display: flex; align-items: center; gap: 1rem; padding: 0.5rem 1rem; border-bottom: 1px solid var(--line); background: var(--panel); }
+.brand { color: var(--text); text-decoration: none; font-weight: 600; }
+.quiet { color: var(--quiet); font-size: 0.9em; }
+.problem { color: var(--fail); padding: 0 1rem; }
+.badge { display: inline-block; margin-left: 0.4rem; padding: 0 0.4rem; border: 1px solid var(--line); border-radius: 0.6rem; font-size: 0.75rem; color: var(--quiet); font-weight: normal; }
+.badge.warn { color: var(--warn); border-color: var(--warn); }
+.badge.fail { color: var(--fail); border-color: var(--fail); }
+.button { display: inline-block; padding: 0.25rem 0.8rem; border: 1px solid var(--accent); border-radius: 0.3rem; text-decoration: none; }
+button.link { background: none; border: none; color: var(--accent); padding: 0; cursor: pointer; font: inherit; text-align: left; }
+
+.library { padding: 1rem 2rem; overflow: auto; }
+.library table { width: 100%; border-collapse: collapse; margin-bottom: 1.5rem; }
+.library th, .library td { text-align: left; padding: 0.4rem 0.6rem; border-bottom: 1px solid var(--line); vertical-align: top; }
+.library .title { font-weight: 600; }
+
+.read { display: flex; flex: 1; min-height: 0; }
+.side { width: 20rem; flex: none; overflow: auto; padding: 1rem; border-right: 1px solid var(--line); background: var(--panel); }
+.side h2 { font-size: 0.85rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--quiet); margin: 1.2rem 0 0.4rem; }
+.book-title { font-size: 1.2rem; margin: 0 0 0.2rem; }
+.search input { width: 100%; margin-top: 1rem; padding: 0.35rem 0.5rem; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 0.3rem; }
+.toggle { display: block; margin-top: 0.6rem; }
+.legend ul, .chapters ol { list-style: none; margin: 0; padding: 0; }
+.legend-role { display: flex; align-items: center; gap: 0.4rem; width: 100%; background: none; border: none; color: var(--text); padding: 0.15rem 0.2rem; cursor: pointer; font: inherit; border-radius: 0.2rem; }
+.legend-role.chosen { background: var(--line); }
+.legend-role:disabled { cursor: default; }
+.legend-role .count { margin-left: auto; color: var(--quiet); font-size: 0.8rem; }
+.narration-label { font-style: italic; }
+.swatch { display: inline-block; width: 0.75rem; height: 0.75rem; border-radius: 0.15rem; border: 1px solid var(--line); flex: none; }
+.chapters li { padding: 0.15rem 0; }
+.chapter-link .number, .chapter-title .number { color: var(--quiet); margin-right: 0.3rem; }
+
+.page { flex: 1; overflow: auto; padding: 0 2rem; }
+.chapter { max-width: 46rem; margin: 0 auto; padding: 1.5rem 0 2.5rem; border-bottom: 1px solid var(--line); }
+.chapter-title { font-size: 1.15rem; }
+.paragraph { line-height: 1.65; margin: 0 0 0.9rem; }
+.passage { cursor: pointer; border-radius: 0.15rem; outline: none; }
+.passage:hover, .passage:focus-visible { background-color: #ffffff14; }
+.passage.ignored { text-decoration: line-through; opacity: 0.5; }
+.passage.pending { border-bottom: 1px dashed var(--accent); }
+.passage.unassigned { text-decoration: underline wavy var(--warn); }
+.passage.flag-failed { text-decoration: underline wavy var(--fail); }
+.passage.flash { background-color: #6fb3ff40; transition: background-color 0.3s; }
+.passage mark { background: #ffd54a55; color: inherit; }
+.speaker-label { font-size: 0.7rem; font-weight: 600; margin-right: 0.3rem; vertical-align: 0.15em; opacity: 0.85; user-select: none; }
+
+.hover-card { position: fixed; z-index: 10; width: 22rem; max-height: 14rem; overflow: auto; padding: 0.6rem 0.8rem; background: var(--panel); border: 1px solid var(--line); border-radius: 0.4rem; box-shadow: 0 6px 24px #0008; pointer-events: none; font-size: 0.9rem; display: flex; flex-direction: column; gap: 0.25rem; }
+.hover-card.pinned { pointer-events: auto; border-color: var(--accent); }
+.hover-card .who { display: flex; align-items: center; gap: 0.3rem; }
+.hover-card .close { margin-left: auto; background: none; border: none; color: var(--quiet); font-size: 1.1rem; cursor: pointer; }
+.hover-card .flags { color: var(--warn); }
+.hover-card .ids { font-size: 0.75rem; }

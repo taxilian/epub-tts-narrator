@@ -11,3 +11,6 @@ packaging>=24.0
 msgpack>=1.1,<2
 # Full-screen terminal interfaces (casting, run shell); same pin as the tui extra.
 textual>=8.2,<9
+# The web interface (audiobook-render web); same pins as the web extra.
+fastapi>=0.115,<1
+uvicorn[standard]>=0.30,<1

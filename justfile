@@ -51,6 +51,18 @@ runpod-cleanup *args:
 test *args:
     @"{{ python }}" tests/run_detached.py "$@"
 
+# The web interface: builds the page when its source changed, then serves it on 127.0.0.1
+web *args: web-build
+    @"{{ python }}" -m epub_tts_narrator.renderer web "$@"
+
+# Build the web page (webui/ -> epub_tts_narrator/web/static) only when it is older than its source
+web-build:
+    @"{{ python }}" -m epub_tts_narrator.web.frontend >/dev/null || (cd webui && { if command -v sfw >/dev/null; then sfw npm ci --no-audit --no-fund; else npm ci --no-audit --no-fund; fi; } && npm run build && cd .. && "{{ python }}" -m epub_tts_narrator.web.frontend --record)
+
+# The web page's own checks: types, lint and its unit tests
+web-check:
+    cd webui && npm run check
+
 # Local speech server shared by render and pronounce: status (default), stop or restart
 server *args:
     @"{{ python }}" -m epub_tts_narrator.renderer local-server "$@"
