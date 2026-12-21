@@ -917,7 +917,7 @@ Each phase is a vertical slice that is useful on its own: a commit or a few, wit
 | **P4 Render** (done) | XL (riskiest) | `RunController` with `RunPolicy`, `RunApp` onto it; the render events; the run surface and all its views; the live book view; take actions inside the render worker; batched re-rendering; failure repairs; ending a render; `BRIEF_WAITS` on render and voice-store locks; the paid-Pod quote; the one-Drama-3-worker rule. |
 | **P5 Cast and accents** (done) | L | The cast worker per chain; `open_cast` and listener lists; every cast and accent flow and sub-surface; `CastApp`/`AccentScreen` onto the flows. |
 | **P6 Pronunciations and notes** (done) | M | The pronounce worker with the `NameTool` driver moved out of Textual; the pronunciation queue and its silence rule; notes and its old-notes move; their apps onto the flows. |
-| **P7 Parity and manual** | S | The parity allowlist down to its permanent exemptions; the `WEB.md` manual (SSH tunnel included); final `AGENTS.md` pass. |
+| **P7 Parity and manual** (done) | S | The parity allowlist down to its permanent exemptions; the `WEB.md` manual (SSH tunnel included); final `AGENTS.md` pass. |
 
 ## Decisions for you
 
@@ -1022,3 +1022,8 @@ Each phase is a vertical slice that is useful on its own: a commit or a few, wit
   - a confirm's No ends a flow as Escape does, in every driver
   - the cast's accent view is opened afresh on `v` (the terminal keeps it while the cast is shown); leaving it asks save/discard/stay as the terminal does
   - not checked live: opening the cast needs model-written audition scripts and a voice store, which the scratch fixture lacks; the cast's web side is covered by tests over the cast fixtures
+- P7 built (2026-12-20):
+  - `test_web_parity`: the only unconverted keys left are the render's history repairs (4 keys of `HistoryTakesScreen`); the cast's Mark A became the flow `mark`, since the page could not mark a take to compare
+  - a renderer command given `--plain` is a task job, not a screen (`shell_spec`), as `notes --plain` already was
+  - `WEB.md` is the manual; the example TOML has a commented `[web]` table
+

@@ -123,4 +123,8 @@ Events add `job_changed`, `live_changed`.
 
 - Python: `tests/run_detached.py -p "test_web*.py"` (FastAPI `TestClient`; no Node; `test_web_jobs` starts one
   real worker process on `validate`).
+- Parity: `test_web_parity` classifies every Textual binding of every screen: a registered flow, an answer from a
+  shared word list, navigation/view (the page has its own), a question driver, or `UNCONVERTED` (screen, action)
+  with its reason and `UNCONVERTED_COUNT`, which only shrinks. A new key that is none of these fails; make it a flow.
+  It also checks every subcommand is offered or in `catalog.NOT_OFFERED`, and the interactive commands' layouts.
 - Page: `just web-check` (`tsc`, ESLint, Vitest). `just web-build` rebuilds `static/` when stale.

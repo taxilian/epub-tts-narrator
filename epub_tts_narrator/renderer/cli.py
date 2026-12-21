@@ -502,6 +502,7 @@ def shell_spec(args, argv=None):
                or args.command in {"pronounce", "pronounce-name"} and not any(
                    getattr(args, name, None) for name in ("list", "export", "import_file", "remove"))
                or args.command == "pronunciations" and action == "review")
+    surface = surface and not getattr(args, "plain", False)   # --plain keeps the line prompts (wants_screen)
     return ShellSpec(title=title, layout="render" if args.command == "render" else "surface" if surface else "task",
                      graceful_render_stop=args.command == "render",
                      resumable=CAST_SHELL_ACTIONS.get(action, True) if cast_bulk else True,

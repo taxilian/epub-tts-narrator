@@ -143,6 +143,15 @@ def play(ctl, target):
 
 
 @_refusing
+def mark(ctl, target):
+    """Mark the highlighted take as A, the take ``compare`` plays against."""
+    row, take = ctl.row((target or {}).get("voice_id") or ""), (target or {}).get("take")
+    if row is None or take is None:
+        return Refused("Highlight a take in the takes table (Tab) to mark it")
+    return Run(lambda: ctl.mark_compare(row, take))
+
+
+@_refusing
 def compare(ctl, target, playing=None):
     """Play the other of take A (marked with m) and the highlighted take; ``playing``: the ``(voice_id, take)``
     now playing, so pressing it again switches to the other."""
@@ -789,6 +798,9 @@ FLOWS = registry(
              help="Generate a new voice; choose the designer", available=_in_book),
     FlowSpec("accept", "Accept", accept, scope="take", keys="a",
              help="Accept the highlighted take, a failed one too (Verified \"no\")", available=_has_take),
+    FlowSpec("mark", "Mark A", mark, scope="take", keys="m", show=False,
+             help="Mark the highlighted take as A for comparison",
+             available=lambda ctl, target=None: not target or target.get("take") is not None),
     FlowSpec("compare", "Compare", compare, scope="take", keys="x", show=False,
              help="Play the other of take A and the highlighted take",
              available=lambda ctl, target=None: not target or target.get("take") is not None),

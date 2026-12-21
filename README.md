@@ -227,6 +227,7 @@ For an existing environment, rerun only the install command to update missing de
 
 | Document | Contents |
 |---|---|
+| [WEB.md](WEB.md) | The web interface: start it, reach it over SSH, what each page does |
 | [RENDERER.md](RENDERER.md) | Renderer install, config, casting, rendering, verification, caching |
 | [REMOTE_RENDERING.md](REMOTE_RENDERING.md) | Chapter servers, remote workers, Runpod deployment |
 | [ANALYSIS.md](ANALYSIS.md) | How analysis works: stages, consensus passes, corrections, cost controls |

@@ -141,3 +141,12 @@ bracketed_text = "Give this bracketed text a slight, audible change in delivery 
 # [casting]
 # gemini_concurrency = 4      # 1-8; 1 disables parallel Gemini casting
 # elevenlabs_concurrency = 4  # 1-8; at most your ElevenLabs plan's concurrent requests
+
+# The web interface (`audiobook-render web`, `just web`; WEB.md): served on
+# 127.0.0.1 only, opened with a one-time login link it prints. `library` lists
+# the folders whose books it shows (relative to this file).
+# [web]
+# library = ["runs"]
+# port = 8765
+# idle_render_minutes = 10    # a finished render left waiting closes after this; 0 keeps it open
+# state_dir = ".web-state"    # jobs, uploads and unsaved review edits (private to you)

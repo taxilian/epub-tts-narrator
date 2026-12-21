@@ -163,9 +163,8 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
         Binding("greater_than_sign", "speed", "Speed",
                 tooltip="Play at 2x or 1x (pitch unchanged); also in every other listening screen"),
         *flow_bindings(FLOWS, "generate", "accept"),
-        Binding("m", "mark", "Mark A", show=False, tooltip="Mark the highlighted take as A for comparison"),
         # Every other key is a flow (cast_flows): the same actions, words and refusals the web page offers.
-        *flow_bindings(FLOWS, "compare", "description", "script", "sample_text", "pitch", "traits", "effects",
+        *flow_bindings(FLOWS, "mark", "compare", "description", "script", "sample_text", "pitch", "traits", "effects",
                        "accent", "notes", "accents", "share", "stop_sharing", "from_book", "clone", "merge", "rename",
                        "lines", "clips", "ensemble", "instruct", "refresh_prompt", "bulk", "pronounce", "retry",
                        "cancel_job"),
@@ -444,14 +443,6 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
 
     def action_speed(self):
         self.playback.toggle_speed()
-
-    def action_mark(self):
-        row, take = self.current_row(), self.current_take()
-        if row is None or take is None:
-            self.notify("Highlight a take in the takes table (Tab) to mark it", severity="warning")
-            return
-        self.controller.mark_compare(row, take)
-        self.render_detail()
 
     # Actions: every change is a flow (cast_flows), drawn with the shared dialogs -------------
 

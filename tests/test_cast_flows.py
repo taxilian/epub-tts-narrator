@@ -145,7 +145,13 @@ class CastFlowTests(unittest.TestCase):
     def test_a_take_plays_and_compare_switches_to_the_marked_one(self):
         flow, ask = self.begin("play", voice_id="v-ava", take="c-ava-1")
         self.assertEqual((ask.audio, ask.title), ("/voices/c-ava-1.wav", "Ava take c-ava-1"))
-        self.controller.mark_compare(self.controller.row("v-ava"), "c-ava-2")
+        _, ending = self.begin("compare", voice_id="v-ava", take="c-ava-1")
+        self.assertEqual(ending.reason, "Mark another take of this voice with m first")
+        _, ending = self.begin("mark", voice_id="v-ava")
+        self.assertEqual(ending.reason, "Highlight a take in the takes table (Tab) to mark it")
+        _, ending = self.begin("mark", voice_id="v-ava", take="c-ava-2")
+        ending.work()
+        self.assertEqual(self.controller.compare, ("v-ava", "c-ava-2"))
         flow, ask = ui_flows.begin(cast_flows.compare, self.controller, target("v-ava", "c-ava-1"),
                                    playing=("v-ava", "c-ava-1"))
         self.assertEqual(ask.audio, "/voices/c-ava-2.wav")
