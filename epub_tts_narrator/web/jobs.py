@@ -122,8 +122,13 @@ class Job:
         self.answered = {}
         self.surfaces = []
         self.outputs = []
+        self.notices = deque(maxlen=50)  # the run view's words to the person (``RunController.say``)
+        self.notice_seq = 0
+        self.live = {"takes": {}, "books": {}}   # a render's accepted takes and chapter states, for the book view
         self.fields = {}
         self.again = None                # the argv that resumes it (a fresh run's --resume RUN_ID)
+        self.then = None                 # (key, fields) started once it finishes cleanly
+        self.next_job = None             # that job's ID once started
         self.resumable = True
         self.pid = None
         self.conn = None
@@ -140,7 +145,8 @@ class Job:
         return {"job_id": self.id, "key": self.key, "command": self.command, "title": self.title,
                 "state": self.state, "status": self.status, "words": self.words, "started": self.started,
                 "ended": self.ended, "books": [book for book, _ in self.books if book],
-                "questions": len(self.questions), "counter": self.counter,
+                "questions": len(self.questions), "counter": self.counter, "next_job": self.next_job,
+                "then": self.then[0].split(":", 1)[-1] if self.then else None,
                 "can_run_again": self.state in {"failed", "stopped", "needs you"} and self.resumable}
 
     def snapshot(self, after=0):
@@ -148,7 +154,8 @@ class Job:
             logs = [item for item in self.logs if item["seq"] > after]
             return {**self.summary(), "layout": self.layout, "view": self.view or None, "logs": logs[-3000:],
                     "closing": list(self.closing), "outputs": list(self.outputs),
-                    "questions": list(self.questions.values()), "surfaces": list(self.surfaces)}
+                    "questions": list(self.questions.values()), "surfaces": list(self.surfaces),
+                    "notices": list(self.notices)}
 
 
 class JobSurface:
@@ -162,15 +169,16 @@ class JobSurface:
 
     def call(self, operation, **values):
         reply = self.jobs.call(self.job, {"operation": operation, "surface_id": self.surface_id, **values})
-        result = reply.get("result")
+        result = self.jobs.shown(self.jobs.audio_urls(reply.get("result")))
         if operation in {"start", "answer"} and isinstance(result, dict) and result.get("flow_id"):
             self.jobs.flow_owners[result["flow_id"]] = self
         return result
 
 
 class Jobs:
-    def __init__(self, *, hub, settings, safe=str, spawn=None, roots=None):
+    def __init__(self, *, hub, settings, safe=str, spawn=None, roots=None, audio=None):
         self.hub = hub
+        self.audio = audio
         self.settings = settings
         self.safe = safe
         self.roots = tuple(roots if roots is not None else settings.roots)
@@ -182,6 +190,7 @@ class Jobs:
         self.surfaces = {}
         self.flow_owners = {}
         self.reserved = set()
+        self._prefixes = self._path_prefixes()
         self.lock = threading.Lock()
         self._catalog = None
 
@@ -197,8 +206,16 @@ class Jobs:
 
     # Starting a job -------------------------------------------------------------------------
 
-    def start(self, key, fields, request_id=None):
-        """A started job's summary, or ``{"route": …}`` when the command is done on a page instead."""
+    def start(self, key, fields, request_id=None, *, then=None):
+        """A started job's summary, or ``{"route": …}`` when the command is done on a page instead.
+
+        ``then`` (``(key, fields)``) starts once this job finishes cleanly, as its next step (a re-render, then
+        packaging the book); it is checked now, so a form the next step would refuse refuses this one too.
+        """
+        if then is not None:
+            next_spec = self.catalog().get(then[0])
+            if next_spec is None or next_spec.paid:
+                raise forms.FormError("That next step cannot run here")
         with self.lock:
             if request_id and request_id in self.started:
                 return self.started[request_id]
@@ -228,6 +245,7 @@ class Jobs:
                 return {"route": {"page": shell.route.page, "state": shell.route.state, "book": book}}
             job = Job(job_id, spec, argv, shell, books, folder)
             job.fields = fields
+            job.then = then
             with self.lock:
                 self._check_beside(job)
                 self.jobs[job_id] = job
@@ -345,6 +363,105 @@ class Jobs:
                 continue
         return str(Path(path).resolve())
 
+    def _other_books(self, job):
+        """The library's books a render may add (``[(book ID, label, path)]``): analyzed ones not already in it."""
+        from .library import resolve_book, scan
+        mine = {str(Path(path).resolve()) for _, path in job.books}
+        found = []
+        for book in scan(self.roots)["books"]:
+            if book.get("state") != "published":
+                continue
+            try:
+                path = resolve_book(self.roots, book["book_id"])
+            except LookupError:
+                continue
+            if str(path.resolve()) not in mine:
+                found.append((book["book_id"], f"{book.get('title') or path.name} — {book['book_id'].split(':', 1)[-1]}",
+                              str(path)))
+        return found
+
+    # What the page may see ----------------------------------------------------------------------
+
+    def _path_prefixes(self):
+        """Folders whose paths a job's words may name, longest first, each with what the page reads instead:
+        the library roots by name, this program's source by its package path, the server's state, the home."""
+        import epub_tts_narrator
+        source = Path(epub_tts_narrator.__file__).resolve().parent.parent
+        pairs = [(Path(root).resolve(), Path(root).name) for root in self.roots]
+        pairs += [(Path(self.settings.state_dir).resolve(), "(web state)"), (source, ""), (Path.home(), "~")]
+        prefixes = []
+        for folder, name in pairs:
+            for form in {str(folder), str(folder).replace("/private/", "/", 1)}:
+                prefixes.append((form + "/", f"{name}/" if name else ""))
+                prefixes.append((form, name or "."))
+        return sorted(prefixes, key=lambda pair: -len(pair[0]))
+
+    def shown(self, value):
+        """``value`` as the page may see it: no absolute folder of this machine in any words (WEB_DESIGN.md §6)."""
+        if isinstance(value, str):
+            for prefix, name in self._prefixes:
+                if prefix in value:
+                    value = value.replace(prefix, name)
+            return value
+        if isinstance(value, dict):
+            return {key: self.shown(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [self.shown(item) for item in value]
+        return value
+
+    # Audio and the live book view -------------------------------------------------------------
+
+    def audio_urls(self, value):
+        """A worker's audio references (``worker.AUDIO`` + path) as tokens; any other path never leaves."""
+        from .worker import AUDIO
+        if isinstance(value, str) and value.startswith(AUDIO):
+            path = Path(value[len(AUDIO):])
+            return self.audio.url(path) if self.audio is not None and self._in_library(path) else None
+        if isinstance(value, dict):
+            return {key: self.audio_urls(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [self.audio_urls(item) for item in value]
+        return value
+
+    def _in_library(self, path):
+        try:
+            resolved = path.resolve()
+        except OSError:
+            return False
+        return any(resolved.is_relative_to(Path(root).resolve()) for root in self.roots)
+
+    def live_for(self, book_path):
+        """A web render of ``book_path`` (running or held): its chapter states and the takes it accepted."""
+        target = str(Path(book_path).resolve())
+        with self.lock:
+            jobs = [job for job in self.jobs.values() if job.layout == "render" and job.running]
+        for job in reversed(jobs):
+            if target not in {str(Path(path).resolve()) for _, path in job.books}:
+                continue
+            with job.lock:
+                books = job.live.get("books", {})
+                chapters = {}
+                for entry in books.values():
+                    key = entry.get("key")
+                    if key and str(Path(key).resolve()) == target:
+                        chapters = dict(entry.get("chapters") or {})
+                work = str((Path(book_path) / "render-work").resolve())
+                takes = {segment_id: {"chapter": take["chapter"], "audio": take["audio"]}
+                         for segment_id, take in job.live.get("takes", {}).get(work, {}).items()}
+                run = next((item["surface_id"] for item in job.surfaces if item["kind"] == "run"), None)
+                view = dict(job.view or {})
+            if job.state == "stopping":
+                words = "The render of this book is stopping"
+            elif view.get("running", True):
+                words = "This book is rendering"
+            elif view.get("state") == "finished":
+                words = "The render finished; rejected takes wait for you to judge them"
+            else:
+                words = "The render stopped and waits for you: its failures can be repaired or run again"
+            return {"job_id": job.id, "title": job.title, "state": job.state, "words": words, "run_surface": run,
+                    "chapters": chapters, "takes": takes}
+        return None
+
     def _check_beside(self, job):
         running = [other for other in self.jobs.values() if other.running]
         if job.loads_model:
@@ -361,7 +478,8 @@ class Jobs:
 
     def _launch(self, job, reserved):
         start = {"type": "start", "job_id": job.id, "cli": job.cli, "argv": job.argv,
-                 "config": str(self.settings.config_path)}
+                 "config": str(self.settings.config_path), "idle_minutes": self.settings.idle_render_minutes,
+                 "library_books": self._other_books(job) if job.layout == "render" else []}
         try:
             job.conn, job.process = self.spawn(start, job.folder)
         except OSError as error:
@@ -384,11 +502,11 @@ class Jobs:
                 if kind == "hello":
                     job.pid = message.get("pid") or job.pid
                 elif kind == "logs":
-                    job.logs.extend(message.get("items") or [])
+                    job.logs.extend(self.shown(message.get("items") or []))
                 elif kind == "view":
-                    job.view = message.get("view") or {}
+                    job.view = self.shown(message.get("view") or {})
                 elif kind == "question":
-                    job.questions[message["id"]] = self._question(message)
+                    job.questions[message["id"]] = self.shown(self._question(message))
                 elif kind == "result":
                     result = message
                 elif kind == "reply":
@@ -398,9 +516,22 @@ class Jobs:
                         waiting["event"].set()
                     continue
             if kind == "event":
-                data = message.get("data") or {}
+                data = self.shown(self.audio_urls(message.get("data") or {}))
                 self.hub.publish(message.get("kind"), data)
                 continue
+            if kind == "notice":
+                with job.lock:
+                    job.notice_seq += 1
+                    job.notices.append({"seq": job.notice_seq, "text": self.shown(str(message.get("text") or "")),
+                                        "severity": message.get("severity") or "info"})
+            if kind == "live":
+                with job.lock:
+                    for take in message.get("takes") or []:
+                        job.live["takes"].setdefault(str(Path(take["work"]).resolve()), {})[take["segment_id"]] = {
+                            "chapter": take.get("chapter"), "audio": self.audio_urls(take.get("audio"))}
+                    job.live["books"] = message.get("books") or {}
+                self.hub.publish("live_changed", {"job_id": job.id,
+                                                  "books": [book for book, _ in job.books if book]})
             if kind == "surface":
                 self._surface(job, message)
                 continue
@@ -447,11 +578,11 @@ class Jobs:
             surface = self.surfaces.get(surface_id)
             if surface is None:
                 surface = self.surfaces[surface_id] = JobSurface(self, job, surface_id, message.get("kind"),
-                                                                message.get("snapshot"))
+                                                                self.shown(self.audio_urls(message.get("snapshot"))))
                 with job.lock:
                     job.surfaces.append({"surface_id": surface_id, "kind": message.get("kind")})
             else:
-                surface.latest = message.get("snapshot")
+                surface.latest = self.shown(self.audio_urls(message.get("snapshot")))
         self.hub.publish("surface_changed", {"surface_id": surface_id, "version": (surface.latest or {}).get("version")})
         self._changed(job)
 
@@ -467,7 +598,7 @@ class Jobs:
             job.resumable = result.get("resumable", True) is not False
             job.status = result.get("status")
             job.words = result.get("words") or ""
-            job.closing = list(result.get("closing") or [])
+            job.closing = self.shown(list(result.get("closing") or []))
             job.state = "stopped" if job.status == 130 else "finished" if job.status == 0 else (
                 "needs you" if job.words == "needs your decision" else "failed")
             job.ended = time.time()
@@ -483,7 +614,20 @@ class Jobs:
         if job.folder.is_dir():
             _write_private(job.folder / "result.json", {"status": job.status, "words": job.words,
                                                        "closing": job.closing, "ended": job.ended})
+        if job.then is not None and job.status == 0:
+            self._start_next(job)
         self._changed(job)
+
+    def _start_next(self, job):
+        key, fields = job.then
+        try:
+            started = self.start(key, fields)
+        except (forms.FormError, LookupError, ValueError) as error:
+            with job.lock:
+                job.closing.append(f"The next step ({key.split(':', 1)[-1]}) did not start: {self.safe(error)}")
+            return
+        with job.lock:
+            job.next_job = started.get("job_id")
 
     def _changed(self, job):
         job.counter += 1

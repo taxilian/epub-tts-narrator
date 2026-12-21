@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { api, type ViewOptions } from "./api";
-import type { BookView, ChapterRow, FlowRow, PassageRow, SearchMatch } from "./api.gen";
+import type { BookView, ChapterRow, FlowRow, LiveRender, LiveTake, PassageRow, SearchMatch } from "./api.gen";
 import { Chapter } from "./Chapter";
 import { FlowButtons, flowForKey, modalOpen, useFlowRunner } from "./flows";
 import { HoverCard, type Hovered } from "./HoverCard";
@@ -11,6 +11,7 @@ import { useNotify } from "./notices";
 import { isTyping, usePlayer } from "./player";
 import { Problem } from "./Problem";
 import { slotColour } from "./colours";
+import { jobHref } from "./route";
 
 const ESTIMATED_CHAPTER_HEIGHT = 2400;
 
@@ -20,25 +21,30 @@ export function Read({ book }: { book: string }) {
   useEffect(() => mutate(), [mutate, book]);
   if (open.isError) return <Problem error={open.error} />;
   if (!open.data) return <p className="quiet">Opening the book…</p>;
-  return <Book surface={open.data.surface_id} />;
+  return <Book surface={open.data.surface_id} book={book} />;
 }
 
-function Book({ surface }: { surface: string }) {
+const NO_TAKES: Readonly<Record<string, LiveTake>> = {};
+
+function Book({ surface, book }: { surface: string; book: string }) {
   const [view, setView] = useState<ViewOptions>({ showIgnored: false, voice: null });
   const bookView = useQuery({ queryKey: ["book", surface, view], queryFn: () => api.book(surface, view) });
+  // A web render of this book, while it runs or waits: its chapters' states and the takes it accepted.
+  const live = useQuery({ queryKey: ["live", book], queryFn: () => api.bookLive(book), refetchInterval: 30_000 });
   if (bookView.isError) return <Problem error={bookView.error} />;
   if (!bookView.data) return <p className="quiet">Reading the book…</p>;
-  return <BookPage surface={surface} data={bookView.data} view={view} setView={setView} />;
+  return <BookPage surface={surface} data={bookView.data} view={view} setView={setView} live={live.data?.live ?? null} />;
 }
 
 interface BookPageProps {
   surface: string;
+  live: LiveRender | null;
   data: BookView;
   view: ViewOptions;
   setView: (view: ViewOptions) => void;
 }
 
-function BookPage({ surface, data, view, setView }: BookPageProps) {
+function BookPage({ surface, data, view, setView, live }: BookPageProps) {
   const scroller = useRef<HTMLDivElement>(null);
   const searchBox = useRef<HTMLInputElement>(null);
   const [hovered, setHovered] = useState<Hovered | null>(null);
@@ -80,6 +86,17 @@ function BookPage({ surface, data, view, setView }: BookPageProps) {
   }, [surface, notify, player]);
 
   const positions = useMemo(() => new Map(chapters.map((row, index) => [row.chapter, index])), [chapters]);
+  // The render's chapters are numbered from 1; the page's from 0.
+  const liveTakes = useMemo(() => {
+    const byChapter = new Map<number, Record<string, LiveTake>>();
+    for (const [segment, take] of Object.entries(live?.takes ?? {})) {
+      if (take.chapter === null) continue;
+      const shown = byChapter.get(take.chapter - 1) ?? {};
+      shown[segment] = take;
+      byChapter.set(take.chapter - 1, shown);
+    }
+    return byChapter;
+  }, [live]);
 
   const virtualizer = useVirtualizer({
     count: chapters.length,
@@ -192,9 +209,15 @@ function BookPage({ surface, data, view, setView }: BookPageProps) {
                  onChange={(event) => setView({ ...view, showIgnored: event.target.checked })} />
           Show ignored
         </label>
+        {live && (
+          <div className="banner live">
+            <span>{live.words}{Object.keys(live.takes).length > 0 && ` · ${Object.keys(live.takes).length} new take(s)`}</span>
+            <a className="button" href={jobHref(live.job_id)}>Open the render</a>
+          </div>
+        )}
         <Unsaved surface={surface} data={data} onFlow={(flow) => start(flow, null)} />
         <Legend data={data} view={view} setView={setView} />
-        <ChapterList chapters={chapters} onPick={(chapter) => goTo(chapter, null)} />
+        <ChapterList chapters={chapters} live={live} onPick={(chapter) => goTo(chapter, null)} />
       </aside>
       <div className="page" ref={scroller}>
         <div style={{ height: virtualizer.getTotalSize(), position: "relative" }}>
@@ -208,7 +231,8 @@ function BookPage({ surface, data, view, setView }: BookPageProps) {
                          target={target} onTargetShown={() => setTarget(null)}
                          onHover={onHover} onPick={onPick} onFlow={onChapterFlow}
                          pinned={pinned?.chapter === row.chapter ? pinned.row.segment_id : null}
-                         onPinnedRow={onPinnedRow} />
+                         onPinnedRow={onPinnedRow} liveTakes={liveTakes.get(row.chapter) ?? NO_TAKES}
+                         liveState={live?.chapters[String(row.chapter + 1)] ?? null} />
               </div>
             );
           })}
@@ -216,7 +240,9 @@ function BookPage({ surface, data, view, setView }: BookPageProps) {
       </div>
       {shown && <HoverCard hovered={shown} pinned={pinned !== null} palette={data.palette}
                            onClose={() => setPinned(null)} flows={passageFlows.data?.flows} onFlow={startPassageFlow}
-                           onListen={() => { if (pinned) listen(pinned.chapter, pinned.row.segment_id); }} />}
+                           onListen={() => { if (pinned) listen(pinned.chapter, pinned.row.segment_id); }}
+                           live={live?.takes[shown.row.segment_id]}
+                           onPlayLive={(take) => { if (take.audio) player.play([{ audio: take.audio, label: shown.row.speaker, segmentId: shown.row.segment_id }]); }} />}
       {runner.element}
     </div>
   );
@@ -229,6 +255,12 @@ function Unsaved({ surface, data, onFlow }: { surface: string; data: BookView; o
   const act = (id: string) => {
     if (id.startsWith("flow:")) {
       onFlow(id.slice("flow:".length));
+      return;
+    }
+    if (id === "rerender") {
+      // One job renders the changed chapters again, then packages the book; its page shows it.
+      api.rerender(surface).then((job) => { window.location.hash = jobHref(job.job_id); },
+        (error: unknown) => notify(error instanceof Error ? error.message : String(error), "error"));
       return;
     }
     const request = id === "reload" ? api.reload(surface).then(() => ({ notice: "" }))
@@ -282,7 +314,9 @@ function Legend({ data, view, setView }: { data: BookView; view: ViewOptions; se
   );
 }
 
-function ChapterList({ chapters, onPick }: { chapters: readonly ChapterRow[]; onPick: (chapter: number) => void }) {
+function ChapterList({ chapters, live, onPick }: {
+  chapters: readonly ChapterRow[]; live: LiveRender | null; onPick: (chapter: number) => void;
+}) {
   return (
     <nav className="chapters" aria-label="Chapters">
       <h2>Chapters</h2>
@@ -296,6 +330,9 @@ function ChapterList({ chapters, onPick }: { chapters: readonly ChapterRow[]; on
               {row.unassigned > 0 && <span className="badge warn" title="passages without a speaker">{row.unassigned} unassigned</span>}
               {row.review > 0 && <span className="badge" title="passages flagged for review">{row.review} review</span>}
               {row.failed && <span className="badge fail" title={row.failure ?? ""}>failed</span>}
+              {live?.chapters[String(row.chapter + 1)] && (
+                <span className={`badge live-${live.chapters[String(row.chapter + 1)]}`}>{live.chapters[String(row.chapter + 1)]}</span>
+              )}
               {row.ignored && <span className="badge">ignored</span>}
             </span>
           </li>

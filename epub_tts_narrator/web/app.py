@@ -46,7 +46,7 @@ class WebServer:
         self.watch = ChangeWatch(self.surfaces)
         self._review_opener = review_opener
         from .jobs import Jobs
-        self.jobs = Jobs(hub=self.hub, settings=settings, safe=self.safe, spawn=spawn)
+        self.jobs = Jobs(hub=self.hub, settings=settings, safe=self.safe, spawn=spawn, audio=self.audio)
 
     def _surface_changed(self, surface):
         self.hub.publish("surface_changed", {"surface_id": surface.surface_id, "version": surface.version()})
@@ -176,6 +176,12 @@ def create_app(server: WebServer):
 
     @app.get("/api/surfaces/{surface_id}/takes")
     def takes_view(surface_id: str):
+        if surface_id in server.jobs.surfaces:
+            # A render job's takes view, served by its worker.
+            remote = server.jobs.surface(surface_id)
+            if remote.kind != "takes":
+                raise LookupError("No such takes view")
+            return remote.snapshot()
         surface = server.surfaces.get(surface_id)
         if surface.kind != "takes":
             raise LookupError("No such takes view")
@@ -184,6 +190,19 @@ def create_app(server: WebServer):
     @app.get("/api/surfaces/{surface_id}/chapters/{chapter}/listen")
     def listen(surface_id: str, chapter: int, start: str | None = None):
         return server.surfaces.get(surface_id).chapter_takes(chapter, start)
+
+    @app.post("/api/surfaces/{surface_id}/rerender")
+    async def rerender(surface_id: str, request: Request):
+        """The Re-render bar: one job renders the changed chapters again, then the book is packaged."""
+        body = await _json_object(request)
+        surface = server.surfaces.get(surface_id)
+        if surface.kind != "review":
+            raise LookupError("No such book view")
+        (key, fields), then = surface.rerender_job()
+        numbers = [int(number) for number in fields["chapters"].split(",")]
+        summary = await _in_thread(lambda: server.jobs.start(key, fields, _request_id(body), then=then))
+        surface.rerender_started(numbers)
+        return summary
 
     @app.post("/api/surfaces/{surface_id}/reload")
     def reload(surface_id: str):
@@ -328,6 +347,25 @@ def create_app(server: WebServer):
     @app.get("/api/job-surfaces/{surface_id}")
     def job_surface(surface_id: str):
         return server.jobs.surface(surface_id).snapshot()
+
+    @app.get("/api/job-surfaces/{surface_id}/failures/{failure_id}")
+    def job_failure(surface_id: str, failure_id: int):
+        return server.jobs.surface(surface_id).call("failure", id=failure_id)
+
+    @app.get("/api/job-surfaces/{surface_id}/chapter")
+    def job_chapter(surface_id: str, key: str):
+        return server.jobs.surface(surface_id).call("chapter", key=key)
+
+    @app.post("/api/job-surfaces/{surface_id}/expand")
+    async def job_expand(surface_id: str, request: Request):
+        body = await _json_object(request)
+        await _in_thread(lambda: server.jobs.surface(surface_id).call("expand", expanded=bool(body.get("expanded"))))
+        return {}
+
+    @app.get("/api/live")
+    def book_live(book: str):
+        """A web render of this book: its chapter states and the takes accepted so far (or nothing)."""
+        return {"live": server.jobs.live_for(server.book_path(book))}
 
     @app.get("/api/job-surfaces/{surface_id}/findings/{index}")
     def job_finding(surface_id: str, index: int):

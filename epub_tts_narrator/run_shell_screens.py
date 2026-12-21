@@ -18,7 +18,6 @@ Import only after ``tui_support.wants_tui`` said yes.
 
 from __future__ import annotations
 
-import json
 
 from rich.text import Text
 from textual.app import ComposeResult
@@ -32,39 +31,7 @@ from .take_flows import MARK_HELP, VERDICT_WORDS
 from .tui_widgets import BASE_CSS, Dialog, Playback, highlighted_key, run_flow, sync_table
 
 
-ACTIONS = {
-    "retry": "Retry this chapter now, ahead of everything waiting (reuses every verified clip)",
-    "retry_book": ("Resume this book now in its command-line place: it goes ahead of books listed after it as soon "
-                   "as their current chapters are done (completed work is reused)"),
-    "takes": "Listen to the takes and accept one that sounds right",
-    "resume_book": "Resume this book (completed work is reused)",
-    "resume": "Run it again (completed work is reused)",
-    "chapters": "Show this book's chapters",
-    "close": "Close",
-}
-
-
-def failure_text(item, hint, details=(), summary=""):
-    """``(title, text)``: the plain-words summary first, then the whole error, the details, the hint and record."""
-    scope = item["scope"]
-    lines = [summary, ""] if summary else []
-    if item.get("error"):
-        lines.append(("Error: " if summary else "") + item["error"])
-    else:
-        lines.append("No error message was reported; the Log (4) has this run's messages.")
-    if details:
-        lines += ["", *details]
-    lines += ["", "Suggestion: " + hint, ""]
-    if item.get("state") and item["state"] != "failed":
-        lines.append(f"State: {item['state']}")
-    lines.append("Saved record:")
-    lines.append(json.dumps(item["record"], indent=2, ensure_ascii=False, default=str))
-    title = " ".join(part for part in (f"[{scope['book']}]" if scope.get("book") else "",
-                                       f"Chapter {scope['chapter']}" if scope.get("chapter") else "",
-                                       "failed" if item["kind"] == "chapter" else
-                                       item["record"].get("error_type") or "failed" if item["kind"] == "command"
-                                       else "book failed") if part)
-    return title, "\n".join(lines)
+from .run_controller import ACTIONS, failure_text  # noqa: E402,F401  (shared words; tests import them from here)
 
 
 class FailureScreen(Dialog):

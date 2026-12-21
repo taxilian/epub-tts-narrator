@@ -235,6 +235,21 @@ def acquire_directory_lock(path: Path) -> DirectoryLock:
 BRIEF_WAITS = (0, 0.05, 0.1, 0.2, 0.4, 0.8)
 
 
+def acquire_briefly(path, waits=BRIEF_WAITS):
+    """``acquire_directory_lock`` tried once after each delay in ``waits``: a lock another program holds only
+    for a moment (a check that nothing renders before a take changes) never makes this fail; one held longer
+    raises the last ``FileExistsError`` about 1.5 s later (WEB_DESIGN.md "Locks")."""
+    failure = None
+    for delay in waits:
+        if delay:
+            time.sleep(delay)
+        try:
+            return acquire_directory_lock(path)
+        except FileExistsError as exc:
+            failure = exc
+    raise failure
+
+
 @contextmanager
 def holding(path, *, busy=None, waits=(0,)):
     """Hold the recoverable lock at ``path`` for the block, then release it.

@@ -467,6 +467,34 @@ class PipelineLifecycleTests(unittest.TestCase):
                          [("done", True), ("done", False), ("done", True), ("done", True)])
         self.assertEqual(second.chapter_breakdown(), [("chapters-bundle", 4, {"done": 4}, 3)])
 
+    def test_each_accepted_take_is_reported_with_its_passages_as_its_chapter_renders(self):
+        """The web's live book view: a passage shows its take before its chapter is assembled."""
+        from epub_tts_narrator.run_shell_model import RunModel
+        self._four_chapter_bundle("live-bundle")
+        model = RunModel("render")
+        reported = []
+
+        def on_event(event):
+            model.on_event(event)
+            if event.kind == "take":
+                reported.append(event.data)
+            if event.kind == "hold" and event.data["release"] is not None:
+                event.data["release"]()
+        with self.assertRaises(ChaptersRenderFailed):
+            self._render_in_shell("pipeline", on_event)
+        self.assertTrue(reported)
+        work = {item["work"] for item in reported}
+        self.assertEqual(len(work), 1)
+        for item in reported:
+            self.assertTrue(item["segment_ids"])
+            self.assertTrue(Path(item["audio"]).name, "each report names the take's own audio")
+        # Every chapter's passages are reported, the failed chapter's passages that passed included.
+        taken = model.takes_since(next(iter(work)))
+        self.assertEqual(set(taken), {segment for item in reported for segment in item["segment_ids"]})
+        self.assertEqual({item["chapter"] for item in reported}, {1, 2, 3, 4})
+        later = max(take["seq"] for take in taken.values())
+        self.assertEqual(model.takes_since(next(iter(work)), after=later), {})
+
     def test_a_person_accepts_a_failed_take_and_the_chapter_continues_from_it(self):
         from epub_tts_narrator.renderer.progress import shell_board
         from epub_tts_narrator.run_events import EventBus

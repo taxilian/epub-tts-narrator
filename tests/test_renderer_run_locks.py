@@ -32,6 +32,24 @@ class DirectoryLockTests(unittest.TestCase):
         self.assertEqual(result.returncode, 130, result.stderr)
         self.assertTrue(self.path.is_dir())
 
+    def test_a_lock_held_only_for_a_moment_is_taken_once_it_is_free(self):
+        # A probe (a take change checking that nothing renders) holds the render lock briefly; the render that
+        # starts at that moment waits it out instead of failing. A lock held longer still refuses.
+        import threading
+        from epub_tts_narrator.renderer.run_locks import acquire_briefly
+        probe = acquire_directory_lock(self.path)
+        releaser = threading.Timer(0.2, probe.rmdir)
+        releaser.start()
+        lock = acquire_briefly(self.path)
+        releaser.join()
+        self.assertTrue(self.path.is_dir())
+        held = lock
+        started = time.monotonic()
+        with self.assertRaises(FileExistsError):
+            acquire_briefly(self.path, waits=(0, 0.05, 0.1))
+        self.assertGreaterEqual(time.monotonic() - started, 0.15)
+        held.rmdir()
+
     def test_release_removes_sentinel_but_preserves_private_lease_inode(self):
         lock = acquire_directory_lock(self.path)
         lease = self.path.with_name(self.path.name + ".lease")

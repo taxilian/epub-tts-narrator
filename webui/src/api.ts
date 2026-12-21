@@ -1,7 +1,8 @@
 // Requests to the server. Every word a person reads comes from the server; this file only moves data.
 import type {
-  BookView, Catalog, ChapterPage, ErrorBody, Finding, FindingsSnapshot, FlowList, FlowResponse, Job, JobList,
-  JobSummary, Library, ListenList, Notice, RouteResponse, SearchResult, TakesView, Upload, Version,
+  BookLive, BookView, Catalog, ChapterPage, ErrorBody, Finding, FindingsSnapshot, FlowList, FlowResponse, Job, JobList,
+  JobSummary, Library, ListenList, Notice, RouteResponse, RunChapterDetail, RunFailure, RunSnapshot, SearchResult,
+  TakesView, Upload, Version,
 } from "./api.gen";
 
 export class ApiError extends Error {
@@ -57,9 +58,10 @@ export interface ViewOptions {
   voice: string | null;
 }
 
-/** What a flow acts on: a passage, a chapter, a take, a finding, or (null) the book. */
+/** What a flow acts on: a passage, a chapter, a take, a finding, a render's failure, book or rejected take, or
+ * (null) the book or the run. */
 export type FlowTarget = { segment_id: string } | { chapter: number } | { attempt: number; verdict?: string | null }
-  | { index: number } | null;
+  | { index: number } | { failure: number } | { book: string } | { rejection: string } | null;
 
 /** An answer to a question: an option ID, several, typed text, a yes, how playback ended, a speaker choice. */
 export type FlowAnswer = string | string[] | boolean | null | SpeakerAnswer | TakeAnswer;
@@ -111,6 +113,14 @@ export const api = {
   jobSurface: (surface: string) => request<FindingsSnapshot>("GET", `/api/job-surfaces/${surface}`),
   finding: (surface: string, index: number) =>
     request<Finding>("GET", `/api/job-surfaces/${surface}/findings/${index}`),
+  runView: (surface: string) => request<RunSnapshot>("GET", `/api/job-surfaces/${surface}`),
+  runFailure: (surface: string, failure: number) =>
+    request<RunFailure>("GET", `/api/job-surfaces/${surface}/failures/${failure}`),
+  runChapter: (surface: string, key: string) =>
+    request<RunChapterDetail>("GET", `/api/job-surfaces/${surface}/chapter${query({ key })}`),
+  expandChapters: (surface: string, expanded: boolean) =>
+    request<Record<string, never>>("POST", `/api/job-surfaces/${surface}/expand`, { expanded }),
+  bookLive: (book: string) => request<BookLive>("GET", `/api/live${query({ book })}`),
   library: () => request<Library>("GET", "/api/library"),
   openSurface: (kind: string, book: string) => request<OpenedSurface>("POST", "/api/surfaces", { kind, book }),
   book: (surface: string, view: ViewOptions) =>
@@ -136,6 +146,8 @@ export const api = {
   takes: (surface: string) => request<TakesView>("GET", `/api/surfaces/${surface}/takes`),
   listen: (surface: string, chapter: number, start: string | null) =>
     request<ListenList>("GET", `/api/surfaces/${surface}/chapters/${chapter}/listen${query({ start })}`),
+  rerender: (surface: string) =>
+    request<JobSummary>("POST", `/api/surfaces/${surface}/rerender`, { request_id: requestId() }),
   reload: (surface: string) => request<{ dropped: number }>("POST", `/api/surfaces/${surface}/reload`, {}),
   journal: (surface: string, action: "restore" | "drop") =>
     request<Notice>("POST", `/api/surfaces/${surface}/journal`, { action }),

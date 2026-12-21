@@ -458,6 +458,31 @@ class FlowProtocolTests(ServerCase):
         used = self.post(f"/api/surfaces/{takes_surface}/flows", {"flow": "use", "target": {"attempt": 99}})
         self.assertEqual(used.status_code, 404, "the takes view closed with its flow")
 
+        # The changed chapter waits in the Re-render bar; the notice names the bar, never a command with a folder.
+        self.assertNotIn(self.temporary.name, json.dumps(ended))
+        book = self.client.get(f"/api/surfaces/{self.surface}/book").json()
+        bar = next(banner for banner in book["banners"] if banner["id"] == "rerender")
+        self.assertIn("1 chapter(s) changed", bar["text"])
+        # One click starts one job: the chapters rendered again, then the book packaged once that finishes.
+        from tests.test_web_jobs import FakeWorker, wait_for
+        fake = FakeWorker()
+        self.server.jobs.spawn = fake.spawn
+        job = self.post(f"/api/surfaces/{self.surface}/rerender", {}).json()
+        argv = fake.started["argv"]
+        self.assertEqual(argv[:1], ["render"])
+        self.assertIn("--chapters=1", argv)
+        self.assertIn("--chapters-only", argv)
+        self.assertEqual(job["then"], "assemble")
+        book = self.client.get(f"/api/surfaces/{self.surface}/book").json()
+        self.assertNotIn("rerender", {banner["id"] for banner in book["banners"]})
+        first = fake.conn
+        first.send({"type": "result", "status": 0, "words": "finished", "closing": []})
+        first.close()
+        self.assertTrue(wait_for(lambda: fake.conn is not first))
+        self.assertEqual(fake.started["argv"][:1], ["assemble"])
+        self.assertTrue(wait_for(lambda: self.server.jobs.get(job["job_id"]).next_job is not None))
+        fake.conn.close()
+
     def test_a_book_changed_elsewhere_is_read_again_and_said(self):
         events = []
         self.server.hub.subscribe(lambda event_id, kind, data: events.append(kind))

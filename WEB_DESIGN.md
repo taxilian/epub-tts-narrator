@@ -914,7 +914,7 @@ Each phase is a vertical slice that is useful on its own: a commit or a few, wit
 | **P1 The colour-coded book, read-only** (done) | M | `web/` skeleton, `[web]` config, login and request checks, library scan, static serving; `just web` with the build check; front-end scaffold and generated types; `review_surface` snapshots and `ChapterPage` queries; shared colour slots (terminal included); the whole book, chapter list, hover cards, legend filter, book-wide search. |
 | **P2 Review actions and listening** (done) | L | `ui_flows` with the Textual and line drivers; every review flow and the web flow protocol; `ReviewTuiApp` onto the flows; SSE; change watch; audio tokens and the browser `AudioPlayer`; play a passage, listen through a chapter; the takes sub-surface outside renders, with the take/failure/history view builders; staged saves, reload, the edits journal. |
 | **P3 Jobs and analysis** (done) | L | `shell_spec` and `route`; `question_channel`/`question_host`; `RunHost` and `TaskApp` onto it; child workers and their protocol; catalog, hints and generated forms; job pages in the task layout; every question kind and the findings surface; new book from an EPUB upload; the writer registry, request IDs, epochs, lock reclaim, speaker-journal carry-over. Every analysis command runs from the web from here on. |
-| **P4 Render** | XL (riskiest) | `RunController` with `RunPolicy`, `RunApp` onto it; the render events; the run surface and all its views; the live book view; take actions inside the render worker; batched re-rendering; failure repairs; ending a render; `BRIEF_WAITS` on render and voice-store locks; the paid-Pod quote; the one-Drama-3-worker rule. |
+| **P4 Render** (done) | XL (riskiest) | `RunController` with `RunPolicy`, `RunApp` onto it; the render events; the run surface and all its views; the live book view; take actions inside the render worker; batched re-rendering; failure repairs; ending a render; `BRIEF_WAITS` on render and voice-store locks; the paid-Pod quote; the one-Drama-3-worker rule. |
 | **P5 Cast and accents** | L | The cast worker per chain; `open_cast` and listener lists; every cast and accent flow and sub-surface; `CastApp`/`AccentScreen` onto the flows. |
 | **P6 Pronunciations and notes** | M | The pronounce worker with the `NameTool` driver moved out of Textual; the pronunciation queue and its silence rule; notes and its old-notes move; their apps onto the flows. |
 | **P7 Parity and manual** | S | The parity allowlist down to its permanent exemptions; the `WEB.md` manual (SSH tunnel included); final `AGENTS.md` pass. |
@@ -1004,4 +1004,13 @@ Each phase is a vertical slice that is useful on its own: a commit or a few, wit
   - the run model names the front end's controls through `RunModel(keys=)` (`TERMINAL_KEYS`, `WEB_KEYS`), so the web never says "R resumes"
   - lock reclaim needs nothing of the web: commands hold `flock`s that end with their process; speaker answers carry over through the command's own journal (`HostGone` is an interrupt)
   - pickers: character, voice and chapter fields are typed text for now; P5 fills them from the cast surface
-
+- P4 built (2026-12-20):
+  - `run_views` (cells with tones), `run_controller` (`RunController`, `RunPolicy`) and `run_flows` hold every render decision and word; `RunApp` and the web's `run_surface` only draw them
+  - a render job is held open after failures or unjudged takes; Stop closes it, Run again resumes inside the same job, `[web] idle_render_minutes` closes an idle one
+  - the live book view reads takes as the render accepts them (run event `take`) and chapter states; a chapter's render marks refresh through the change watch once its checkpoint is written
+  - the Re-render bar: chapters whose takes changed on the Read page wait in `ReviewApp.awaiting_rerender` (in memory; after a restart they show as not rendered); one job renders them, then `assemble` follows when it finishes cleanly (`Jobs.start(then=)`)
+  - take actions from the Read page while a web render of the book runs are refused like a terminal render's (the run view's Errors and Rejected tabs act inside the render); routing them into the worker is left for later
+  - history repairs (heard, word, stream) stay in the terminal's run shell for now; the web's failure view says so
+  - `BRIEF_WAITS` on the render's book-audio and render locks and the voice store (`run_locks.acquire_briefly`)
+  - the paid-Pod quote is not built: `--remote` and the Pod-starting `runpod` commands stay refused on the web, the plan's rule without a price
+  - no folder of this machine reaches the page: worker audio becomes tokens on the server, job words pass `Jobs.shown`

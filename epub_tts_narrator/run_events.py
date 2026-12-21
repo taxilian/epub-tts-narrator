@@ -26,6 +26,8 @@ LOG, STATUS, STATUS_REMOVED, OUTCOME, FAILURE, FINISHED, PROGRESS, HOLD, BOOK, R
 CHAPTERS, CHAPTER = "chapters", "chapter"
 # The running render queue's ``add(path)`` for more books (``data["add"]``; None once it takes no more).
 ADDER = "adder"
+# One passage's take accepted while its chapter renders (``data``: work, chapter, chunk_id, segment_ids, audio).
+TAKE = "take"
 SEVERITIES = ("debug", "info", "warning", "error")
 
 

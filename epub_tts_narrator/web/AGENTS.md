@@ -38,6 +38,14 @@ Root `AGENTS.md` owns the map; this file owns the web server's details.
   (`Worker.safe`). When the server goes, the socket closes: questions raise `HostGone`, a render stops at safe
   boundaries, and the next run resumes (journals, checkpoints). Locks are the command's own `flock`s, freed with
   its process; nothing here deletes or reclaims a lock.
+- **A render job is the run shell in the page** (`run_surface.RunSurface` in the worker): the same
+  `RunController`, `run_flows` and `run_views` as `RunApp`, `WEB_KEYS` for every control named. A render that ends
+  with failures or unjudged takes stays open (Stop closes it; Run again resumes inside the same job; after
+  `[web] idle_render_minutes` with nothing asked it closes). Auto-resume never runs for `--remote`, which is refused
+  anyway with the paid commands.
+- **No folder of this machine reaches the page.** A worker's audio goes as `worker.AUDIO` + path and becomes a token
+  on the server (`Jobs.audio_urls`, library files only); every word a job shows passes `Jobs.shown` (library roots
+  by name, this program's source by package path, the home as `~`).
 - **A surface's own writes are not news.** `changed()` rebaselines the change watch; another program's save reloads
   the book when nothing is unsaved, else sets `stale` and a banner offers to read it again.
 
@@ -61,7 +69,8 @@ Root `AGENTS.md` owns the map; this file owns the web server's details.
 | `schema.py` / `typescript.py` | Data shapes and their TypeScript |
 | `catalog.py` | Every offered CLI command as a `CommandSpec` of `FieldSpec`s (kind, path kind, picker, danger, exclusive group); `build_argv`, `round_trip`; `NOT_OFFERED`, `PAID`, `NEVER` |
 | `jobs.py` | `Jobs`: start (form → argv → `shell_spec`: a `route` returns the page instead), the writer and model rules, `Uploads` (0600, one file per ID; an EPUB for a new book is linked as `ROOT/epubs/<name>.epub`), questions (`_question` shapes each kind, `_check_answer`), `again`, stop/stop now, `JobSurface` relaying flow calls to the worker; records `state_dir/jobs/<id>/job.json`, `result.json`, `worker.log` |
-| `worker.py` | The job process: start message, `RunHost` with `WEB_KEYS`, logs in batches and the task view twice a second, questions, the findings surface with its own `FlowSessions`, the result with `again` |
+| `worker.py` | The job process: start message, `RunHost` with `WEB_KEYS`, logs in batches (with book and chapter) and the task view twice a second, questions, hosted surfaces (`host_surface`: findings, the run view, takes) with their own `FlowSessions`, a render's hold/resume loop (`_render_ended`, `_restart`), the live book view (`live`: new takes and chapter states), notices, the result with `again` |
+| `run_surface.py` | A render's run view (`RunSurface`): snapshot of every run-shell view as cells, `failure(id)` and `chapter(key)` details, `RUN_FLOWS` targeted by failure/book/rejection, `takes` opening a takes view in the worker |
 | `wire.py` | `Connection`: JSON lines, a bounded send queue (views and logs dropped when full, the next message marked `gap`), shutdown on close |
 | `findings_surface.py` | verify-attribution's findings (`finding_flows`) as a surface inside the worker |
 | `frontend.py` | Build check: `static/build.json` source digest vs `webui/` (`--record` after `npm run build`) |
@@ -81,8 +90,11 @@ Others: `GET /api/events` (SSE) · `GET /api/audio/{token}` · `GET /api/surface
 Jobs: `GET /api/catalog` · `POST /api/uploads?name=` (raw body) · `POST /api/jobs {key, fields, request_id}` (a job, or
 `{route}`) · `GET /api/jobs` · `GET /api/jobs/{id}` · `POST /api/jobs/{id}/stop|stop_now|again` ·
 `POST /api/jobs/{id}/questions/{qid} {answer, request_id}` · `GET /api/jobs/{id}/outputs/{name}` ·
-`GET /api/job-surfaces/{id}` · `GET /api/job-surfaces/{id}/findings/{n}`; a job surface's flows use the ordinary
-flow routes (relayed). Events add `job_changed`.
+`GET /api/job-surfaces/{id}` · `GET /api/job-surfaces/{id}/findings/{n}` · `GET /api/job-surfaces/{id}/failures/{n}` ·
+`GET /api/job-surfaces/{id}/chapter?key=` · `POST /api/job-surfaces/{id}/expand {expanded}`; a job surface's flows
+and takes views use the ordinary routes (relayed). `GET /api/live?book=` (a web render of the book) ·
+`POST /api/surfaces/{id}/rerender` (the Re-render bar's job; `then` starts assemble once it finishes cleanly).
+Events add `job_changed`, `live_changed`.
 
 ## Checks
 

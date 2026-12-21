@@ -41,8 +41,23 @@ class _Hub:
 
 
 class _Surfaces:
+    """The worker's hosted sub-surfaces as ``FlowSessions`` drops them (a takes view closing)."""
+
+    def __init__(self, worker=None):
+        self.worker = worker
+
     def drop(self, surface_id):
-        pass
+        if self.worker is not None and self.worker.surfaces.pop(surface_id, None) is not None:
+            self.worker.send({"type": "surface_closed", "surface_id": surface_id})
+
+
+AUDIO = "audio-file:"   # a hosted surface's audio, as the server turns it into a token (never a path on the page)
+
+
+class _AudioRefs:
+    @staticmethod
+    def url(path):
+        return AUDIO + str(path)
 
 
 class Worker:
@@ -61,6 +76,13 @@ class Worker:
         self.host = None
         self.logs = []
         self.log_seq = 0
+        self.ctl = None                   # a render's RunController (the run surface's decisions)
+        self.run_surface = None
+        self.wake = threading.Event()     # a held render: resume asked, stop asked, or the server gone
+        self.resume_books = None
+        self.end_hold = False
+        self.last_used = time.monotonic()
+        self.take_seq = 0                 # live takes already sent
 
     # Text leaving the process -----------------------------------------------------------------
 
@@ -114,7 +136,6 @@ class Worker:
     def _findings(self, question):
         """verify-attribution's findings, hosted here until the person saves or leaves."""
         from .findings_surface import FindingsSurface
-        from .flows import FlowSessions, Lanes
         surface_id = f"job-{self.job_id}-findings"
         ended = {"event": threading.Event(), "value": None}
 
@@ -123,14 +144,8 @@ class Worker:
             ended["event"].set()
         surface = FindingsSurface(surface_id, f"job-{self.job_id}", question.live, book=question.view.get("book", ""),
                                   on_decided=decided)
-        surface.lanes = Lanes()
-        surface.safe = self.safe
-        surface.listeners.append(lambda changed: self.send({"type": "surface", "surface_id": surface_id,
-                                                            "snapshot": changed.snapshot()}))
-        if self.flow_sessions is None:
-            self.flow_sessions = FlowSessions(_Hub(self), None, _Surfaces())
-        self.surfaces[surface_id] = surface
-        self.send({"type": "surface", "surface_id": surface_id, "kind": "findings", "snapshot": surface.snapshot()})
+        self._sessions()
+        self.host_surface(surface, "findings")
         while not ended["event"].wait(0.2):
             if self.gone:
                 raise HostGone("the web server has gone")
@@ -139,9 +154,36 @@ class Worker:
         surface.lanes.shutdown()
         return ended["value"]
 
+    def _sessions(self):
+        from .flows import FlowSessions
+        if self.flow_sessions is None:
+            self.flow_sessions = FlowSessions(_Hub(self), _AudioRefs(), _Surfaces(self))
+        return self.flow_sessions
+
+    def host_surface(self, surface, kind):
+        """Serve ``surface`` from this worker: its snapshots go to the server as it changes."""
+        from .flows import Lanes
+        surface.lanes = surface.lanes or Lanes()
+        surface.safe = self.safe
+        surface.listeners.append(lambda changed: self.send({"type": "surface", "surface_id": changed.surface_id,
+                                                            "kind": kind, "snapshot": changed.snapshot()}))
+        self.surfaces[surface.surface_id] = surface
+        self.send({"type": "surface", "surface_id": surface.surface_id, "kind": kind, "snapshot": surface.snapshot()})
+        return surface
+
+    def _open_takes(self, ask, sessions, web_flow):
+        """A passage's takes, opened by the run view's ``takes`` flow, served from here."""
+        from .takes_surface import TakesSurface
+        surface_id = f"job-{self.job_id}-takes-{tokens.token_hex(4)}"
+        surface = TakesSurface(surface_id, f"job-{self.job_id}", review=ask.args["review"],
+                               retired=ask.args["retired"], title=ask.title, audio=_AudioRefs(), safe=self.safe,
+                               opener=(sessions, web_flow))
+        return self.host_surface(surface, "takes")
+
     def _call(self, message):
         """A flow call on a hosted surface, answered with the flow protocol's response."""
         from .flows import Refresh
+        self.last_used = time.monotonic()
         operation = message.get("operation")
         try:
             if operation == "start":
@@ -157,6 +199,12 @@ class Worker:
                 result = self.surfaces[message["surface_id"]].snapshot()
             elif operation == "finding":
                 result = self.surfaces[message["surface_id"]].finding(message.get("index"))
+            elif operation == "failure":
+                result = self.surfaces[message["surface_id"]].failure(message.get("id"))
+            elif operation == "chapter":
+                result = self.surfaces[message["surface_id"]].chapter(str(message.get("key")))
+            elif operation == "expand":
+                result = self.surfaces[message["surface_id"]].expand(bool(message.get("expanded")))
             else:
                 raise LookupError("Unknown call")
             reply = {"ok": True, "result": result}
@@ -203,13 +251,32 @@ class Worker:
         self.stop()
 
     def stop(self, *, now=False):
-        request = self.request
         if now:
             self._exit(130)
+        if self.ctl is not None:
+            if self.request is None:
+                # A held render (it ended, waiting on the person): Stop closes it.
+                self.end_hold = True
+                self.wake.set()
+                return
+            if self.ctl.model.stopping and not self.gone:
+                return  # already stopping: a second stop is only "stop now", asked for on its own
+            self.ctl.stop()
+            return
+        request = self.request
         if request is None or self.stopping:
             return
         self.stopping = True
         request()
+
+    def _resume(self, books):
+        """The run view asked to run the command again (``RunController.resume``)."""
+        self.resume_books = {"books": books}
+        self.wake.set()
+
+    def notice(self, text, severity="information", timeout=None):
+        self.send({"type": "notice", "text": text, "severity": "warning" if severity == "warning" else
+                   "error" if severity == "error" else "info"})
 
     def _exit(self, code):
         """Stop at once: the result is said first, then the process ends (``interrupts.hard_exit``)."""
@@ -240,18 +307,84 @@ class Worker:
         scope = raise_interrupts
         if spec.graceful_render_stop:
             scope = self._render_scope()
+        if spec.layout == "render":
+            self._open_run(spec)
         ticker = threading.Thread(target=self._tick, name="web-worker-view", daemon=True)
         ticker.start()
         threading.Thread(target=self.listen, name="web-worker-listen", daemon=True).start()
-        self.send({"type": "hello", "pid": os.getpid(), "title": spec.title, "layout": spec.layout})
+        self.send({"type": "hello", "pid": os.getpid(), "title": spec.title, "layout": spec.layout,
+                   "run_surface": getattr(self.run_surface, "surface_id", None)})
+        command = (lambda: module.main(argv, in_shell=True))
         with host.active(ask=self.ask, stdin=True, capture=True):
-            result, raised = host.run(lambda: module.main(argv, in_shell=True), interrupt_scope=scope,
-                                      started=self._started)
-            status = host.finish(result, raised)
+            while True:
+                result, raised = host.run(command, interrupt_scope=scope, started=self._started)
+                if self.ctl is None:
+                    status = host.finish(result, raised)
+                    break
+                status, again = self._render_ended(result, raised)
+                if again is None:
+                    break
+                command = self._restart(spec, again["books"])
         self._flush()
         self.send({"type": "view", "view": self.view()})
         self._send_result(status)
         return status
+
+    def _open_run(self, spec):
+        """A render's run view: the run shell's controller and flows, served to the page."""
+        from ..run_controller import RunController, RunPolicy
+        from .run_surface import RunSurface, new_surface_id
+        policy = RunPolicy(auto_resume=not spec.remote, idle_finish_minutes=self.start.get("idle_minutes", 10))
+        self.ctl = RunController(self.host.model, self.host.bus, say=self.notice, resumable=spec.resumable,
+                                 policy=policy, resume=self._resume, stop=lambda: self.request)
+        books = [tuple(item) for item in self.start.get("library_books") or []]
+        self.run_surface = self.host_surface(RunSurface(new_surface_id(self.job_id), f"job-{self.job_id}", self.ctl,
+                                                        books=books, open_takes=self._open_takes), "run")
+        self._sessions()
+
+    def _render_ended(self, result, raised):
+        """``(status, again)``: the render ended; ``again`` ({"books"}) runs it again, None ends the job."""
+        model = self.host.model
+        outcome = self.ctl.command_done(result, raised)
+        status = model.exit_code if isinstance(model.exit_code, int) else 1
+        if outcome["notice"]:
+            text, severity, _ = outcome["notice"]
+            self.notice(text, severity)
+        if outcome["resume"] is not False:
+            return status, {"books": outcome["resume"]}
+        if not outcome["hold"] or self.gone:
+            return status, None
+        # Held: failures to repair or rejected takes to judge. The person resumes, or Stop closes it; a
+        # while with nothing asked of it ends it (``RunPolicy.idle_finish_minutes``).
+        self.wake.clear()
+        self.resume_books, self.end_hold = None, False
+        self.last_used = time.monotonic()
+        idle = (self.ctl.policy.idle_finish_minutes or 0) * 60
+        while not (self.gone or self.end_hold or self.resume_books is not None):
+            self.wake.wait(1.0)
+            self.wake.clear()
+            if idle and time.monotonic() - self.last_used > idle:
+                self.notice("Closed after a while with nothing to do; Run again resumes it.", "warning")
+                break
+        if self.resume_books is not None and not self.gone:
+            return status, self.resume_books
+        return status, None
+
+    def _restart(self, spec, books):
+        """The same command again (only ``books`` of a queue), as the run shell's R does."""
+        model = self.host.model
+        command = spec.resume_command()(model, books) if spec.resume_command() is not None else None
+        model.restart()
+        self.host.bus.log(f"Resuming: attempt {model.attempt}" + (f" ({', '.join(books)})" if books else ""),
+                          severity="warning")
+        if command is None:
+            argv = list(self.start["argv"])
+            module = self._module()
+            command = (lambda: module.main(argv, in_shell=True))
+        self.stopping = False
+        if self.run_surface is not None:
+            self.run_surface.changed()
+        return command
 
     def _started(self, request):
         self.request = request
@@ -287,7 +420,8 @@ class Worker:
             return
         with self.lock:
             self.log_seq += 1
-            self.logs.append({"seq": self.log_seq, "text": event.text, "severity": event.severity})
+            self.logs.append({"seq": self.log_seq, "text": event.text, "severity": event.severity,
+                              "book": event.scope.get("book"), "chapter": event.scope.get("chapter")})
             full = len(self.logs) >= LOG_BATCH
         if full:
             self._flush()
@@ -306,6 +440,26 @@ class Worker:
                 "failures": [{"id": failure.get("id"), "text": str(failure.get("error") or failure.get("kind") or "")}
                              for failure in model.current_failures()]}
 
+    def live(self):
+        """What the live book view needs since it was last sent: new takes and every book's chapter states."""
+        model = self.host.model
+        with model._lock:
+            takes = []
+            for work, passages in model.taken.items():
+                for segment_id, take in passages.items():
+                    if take["seq"] > self.take_seq:
+                        takes.append({"work": work, "segment_id": segment_id, "chapter": take["chapter"],
+                                      "audio": _AudioRefs.url(take["audio"]) if take.get("audio") else None,
+                                      "seq": take["seq"]})
+            books = {}
+            for book, state in model.book_states.items():
+                plan = model.chapter_plans.get(book) or {}
+                books[str(book)] = {"key": state.get("key"), "state": state.get("state"),
+                                    "chapters": {str(number): entry["state"] for number, entry in plan.items()}}
+        if takes:
+            self.take_seq = max(item["seq"] for item in takes)
+        return {"takes": takes, "books": books}
+
     def _tick(self):
         while not self.conn.closed.is_set():
             time.sleep(VIEW_SECONDS)
@@ -314,6 +468,9 @@ class Worker:
             if host is not None and host.model.changed.is_set():
                 host.model.changed.clear()
                 self.send({"type": "view", "view": self.view()})
+                if self.run_surface is not None:
+                    self.send({"type": "live", **self.live()})
+                    self.run_surface.changed()
 
 
 def main(argv=None):

@@ -474,6 +474,8 @@ export interface JobSummary {
   questions: number;
   counter: number;
   can_run_again: boolean;
+  next_job: string | null;
+  then: string | null;
 }
 
 export interface JobList {
@@ -504,6 +506,8 @@ export interface LogLine {
   seq: number;
   text: string;
   severity: "info" | "warning" | "error";
+  book: string | null;
+  chapter: number | null;
 }
 
 export interface QuestionBlock {
@@ -562,12 +566,15 @@ export interface Job {
   questions: JobQuestion[];
   counter: number;
   can_run_again: boolean;
+  next_job: string | null;
+  then: string | null;
   layout: string;
   view: JobView | null;
   logs: LogLine[];
   closing: string[];
   outputs: string[];
   surfaces: JobSurfaceRef[];
+  notices: JobNotice[];
 }
 
 export interface FindingRow {
@@ -620,6 +627,166 @@ export interface Finding {
   detail: FindingDetail;
   view: SpeakerView;
   colours: Record<string, string>;
+}
+
+export interface JobNotice {
+  seq: number;
+  text: string;
+  severity: "info" | "warning" | "error";
+}
+
+export interface Cell {
+  text: string;
+  tone: string;
+}
+
+export interface RunRow {
+  key: string;
+  cells: Cell[];
+}
+
+export interface RunBookRow {
+  key: string;
+  book: string | null;
+  state: string;
+  cells: Cell[];
+}
+
+export interface RunChapterRow {
+  key: string;
+  book: string | null;
+  chapter: number | null;
+  state: string;
+  summary: boolean;
+  failure: number | null;
+  cells: Cell[];
+}
+
+export interface RunErrorRow {
+  key: string;
+  id: number;
+  kind: string;
+  book: string | null;
+  chapter: number | null;
+  cells: Cell[];
+}
+
+export interface RunRejectedRow {
+  key: string;
+  judged: boolean;
+  openable: boolean;
+  cells: Cell[];
+}
+
+export interface RunTable {
+  columns: string[];
+  rows: RunBookRow[];
+}
+
+export interface RunChapters {
+  title: string;
+  columns: string[];
+  breakdown: Cell[][];
+  collapsed: boolean;
+  rows: RunChapterRow[];
+}
+
+export interface RunNodes {
+  coordinators_title: string;
+  coordinators: RunRow[];
+  work: RunRow[];
+  slots_title: string;
+  slots: RunRow[];
+  summary: Cell[];
+  stages: RunRow[];
+}
+
+export interface RunErrors {
+  title: string;
+  columns: string[];
+  rows: RunErrorRow[];
+}
+
+export interface RunRejected {
+  title: string;
+  columns: string[];
+  rows: RunRejectedRow[];
+}
+
+export interface RunHealth {
+  level: string;
+  text: string;
+}
+
+export interface RunSnapshot {
+  surface_id: string;
+  kind: string;
+  version: Version;
+  title: string;
+  state: string;
+  running: boolean;
+  summary: string;
+  health: RunHealth;
+  pause_banner: string | null;
+  glance: GlanceTile[];
+  books: RunTable;
+  chapters: RunChapters;
+  nodes: RunNodes;
+  errors: RunErrors;
+  rejected: RunRejected;
+  idle: boolean;
+  holds: boolean;
+  can_add: boolean;
+  changes_books: boolean;
+  stopping: boolean;
+  flows: FlowRow[];
+}
+
+export interface RepairAction {
+  id: string;
+  label: string;
+}
+
+export interface FailureChapter {
+  id: number;
+  chapter: number | null;
+}
+
+export interface RunFailure {
+  id: number;
+  kind: string;
+  title: string;
+  text: string;
+  book: string | null;
+  chapter: number | null;
+  actions: RepairAction[];
+  chapters: FailureChapter[];
+}
+
+export interface RunChapterDetail {
+  key: string;
+  title: string;
+  lines: string[];
+  failure: number | null;
+}
+
+export interface LiveTake {
+  chapter: number | null;
+  audio: string | null;
+}
+
+export interface LiveRender {
+  job_id: string;
+  title: string;
+  state: string;
+  words: string;
+  run_surface: string | null;
+  chapters: Record<string, string>;
+  takes: Record<string, LiveTake>;
+}
+
+export interface BookLive {
+  live: LiveRender | null;
 }
 
 export type FlowAsk = ChoiceAsk | MultiAsk | TextAsk | ConfirmAsk | SpeakerAsk | NewCharacterAsk | PlayAsk | OpenAsk;

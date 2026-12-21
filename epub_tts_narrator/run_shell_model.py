@@ -18,7 +18,7 @@ import shlex
 import threading
 import time
 
-from .run_events import (ADDER, BOOK, CHAPTER, CHAPTERS, FAILURE, FINISHED, HOLD, LOG, OUTCOME, PROGRESS, REBUILD,
+from .run_events import (TAKE, ADDER, BOOK, CHAPTER, CHAPTERS, FAILURE, FINISHED, HOLD, LOG, OUTCOME, PROGRESS, REBUILD,
                          REJECTED, SEVERITIES, STATUS, STATUS_REMOVED)
 from .tui_support import matches as filter_matches
 
@@ -45,16 +45,21 @@ _UNFINISHED_CHAPTER = ("rendering", "assembling", "retrying")
 # buttons (``RunModel(keys=WEB_KEYS)``).
 TERMINAL_KEYS = {
     "again": "R", "pause": "p", "nodes": "o", "add": "a", "close": "q", "rejected": "Rejected, 6",
-    "retry": "r", "finish": "F",
+    "retry": "r", "finish": "F", "takes": "t", "summary": "Enter on it in Summary, or r in Errors",
+    "chapters_view": "Chapters (2)", "errors_view": "Errors (5)", "log_view": "Log (4)", "summary_view": "Summary (1)",
+    "rejected_view": "Rejected (6)", "failures": "r retries · t listens to takes",
 }
 WEB_KEYS = {
     "again": "Run again", "pause": "Resume", "nodes": "Speech nodes", "add": "Add books", "close": "Close",
-    "rejected": "Rejected", "retry": "Retry", "finish": "Finish",
+    "rejected": "Rejected", "retry": "Retry", "finish": "Finish", "takes": "Takes",
+    "summary": "Retry on its row in Summary or Errors", "chapters_view": "Chapters", "errors_view": "Errors",
+    "log_view": "Log", "summary_view": "Summary", "rejected_view": "Rejected",
+    "failures": "open one in Errors to retry it or hear its takes",
 }
 
 
-def repair_hint(item):
-    """One plain-language suggestion for a failure, from its saved type and message."""
+def repair_hint(item, keys=TERMINAL_KEYS):
+    """One plain-language suggestion for a failure, from its saved type and message, naming ``keys``' controls."""
     if item["kind"] == "chapter" and (item.get("record") or {}).get("unexpected"):
         return ("This is a fault in the renderer, not in any take: retrying runs the same code and stops the "
                 "same way. Once the renderer is fixed, quit and start the render again; every verified clip is reused.")
@@ -66,18 +71,18 @@ def repair_hint(item):
     if re.search(r"\block(ed)?\b|\blease\b", text) or "another render" in text:
         return "Another render, assembly or cleanup holds this book's lock. Resume when it has finished."
     if "speaker selection incomplete" in text:
-        return ("These lines have no speaker yet. R runs the command again and asks you who says each one "
+        return (f"These lines have no speaker yet. {keys['again']} runs the command again and asks you who says each one "
                 "(a character the cast lacks can be added there).")
     if "voice" in text and ("missing" in text or "no active" in text):
         return "Choose the missing voices with cast for this book, then resume."
     if "pronunciation" in text or "untagged" in text or "unsure" in text:
         return "Confirm the listed words with pronounce, then resume."
     if item.get("repair") is not None:
-        return ("No take passed verification. Listen to the takes (t) and accept one that sounds right, "
-                "or retry the chapter (r).")
+        return (f"No take passed verification. Listen to the takes ({keys['takes']}) and accept one that sounds right, "
+                f"or retry the chapter ({keys['retry']}).")
     if item["kind"] == "chapter":
-        return "Retry the chapter (r); the retry reuses every verified clip."
-    return "Fix what stopped it, then resume the book (Enter on it in Summary, or r in Errors); completed work is reused."
+        return f"Retry the chapter ({keys['retry']}); the retry reuses every verified clip."
+    return f"Fix what stopped it, then resume the book ({keys['summary']}); completed work is reused."
 
 
 # What a failed attempt did, in plain words, by its rejection reason.
@@ -253,6 +258,10 @@ class RunModel:
         # the book, and a run that ends resumes it.
         self.wanted_retries = {}
         self.notices = deque(maxlen=50)  # one-time messages for the person (a retried chapter failed again)
+        # render work folder -> {segment ID: {"chapter", "chunk_id", "audio", "seq"}}: takes accepted this
+        # run, newest per passage (the web's live book view); ``take_seq`` numbers them.
+        self.taken = {}
+        self.take_seq = 0
         self.changed = threading.Event()
 
     # Events --------------------------------------------------------------------
@@ -413,6 +422,13 @@ class RunModel:
                 else:
                     self.holds[book] = event.data["release"]
                     self.hold_failed[book] = event.data.get("failed") or 0
+            elif event.kind == TAKE:
+                data = event.data or {}
+                self.take_seq += 1
+                passages = self.taken.setdefault(str(data.get("work")), {})
+                for segment_id in data.get("segment_ids") or []:
+                    passages[segment_id] = {"chapter": data.get("chapter"), "chunk_id": data.get("chunk_id"),
+                                            "audio": data.get("audio"), "seq": self.take_seq}
             elif event.kind == ADDER:
                 data = event.data or {}
                 add = data.get("add")
@@ -577,6 +593,12 @@ class RunModel:
                                          if exit_code in self.exit_meanings and error is None
                                          else f"exit status {exit_code}"},
                               "retry": None, "state": "failed", "attempt": self.attempt})
+
+    def takes_since(self, work, after=0):
+        """``{segment ID: take}`` accepted in ``work`` (a render-work folder) after sequence number ``after``."""
+        with self._lock:
+            return {segment_id: dict(take) for segment_id, take in self.taken.get(str(work), {}).items()
+                    if take["seq"] > after}
 
     def restart(self):
         """A resume run of the same command: earlier failures stay listed as an earlier attempt."""
@@ -1214,7 +1236,7 @@ class RunModel:
             "Accepted": (str(self.accepted_total), f"{per_minute:.1f} blocks/min (last 5 min)", "ok"),
             "Rejected takes": (str(self.rejected_total), f"{rejected_recent} in the last 5 min",
                                "warning" if rejected_recent else "ok"),
-            "Failures": (str(failures), "r retries · t listens to takes" if failures else "none",
+            "Failures": (str(failures), self.keys["failures"] if failures else "none",
                          "error" if failures else "ok"),
             "Left": (f"~{_duration(max(remaining))}" if remaining and self.running else "—",
                      f"{active_rows} chapter(s) active", "ok"),

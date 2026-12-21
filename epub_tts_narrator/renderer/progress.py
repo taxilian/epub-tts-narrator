@@ -314,6 +314,13 @@ class BusBoard(TerminalBoard):
         self.bus.publish("rejected", ", ".join(take.get("reasons") or []), scope=scope,
                          data={**take, "review": review})
 
+    def take_accepted(self, take, *, book=None):
+        """One passage's take was accepted: ``{"work", "chapter", "chunk_id", "segment_ids", "audio"}``."""
+        from .node_activity import current_job
+        book = book or current_job().get("book")
+        self.bus.publish("take", scope={"book": book, "chapter": take.get("chapter")} if book else
+                         {"chapter": take.get("chapter")}, data=dict(take))
+
     def rebuild_handler(self, handler, *, book=None):
         """``handler(chapter_number)`` rebuilds one chapter of this book from its clips while it renders."""
         self.bus.publish("rebuild", scope={"book": book} if book else {}, data={"handler": handler})
@@ -478,6 +485,13 @@ def report_rejected_take(notify, take, review_factory):
     board = _structured_board(notify)
     if board is not None:
         board.rejected_take(take, review_factory())
+
+
+def report_take_accepted(notify, take):
+    """Tell a run shell (and the web's live book view) one passage's take was accepted; others ignore it."""
+    board = _structured_board(notify)
+    if board is not None and callable(getattr(board, "take_accepted", None)):
+        board.take_accepted(take)
 
 
 def report_rebuild_handler(notify, handler):

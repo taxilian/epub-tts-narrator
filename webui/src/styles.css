@@ -201,3 +201,37 @@ label.option input { margin-right: 0.5rem; }
 .finding-detail dl { display: grid; grid-template-columns: 8rem 1fr; gap: 0.2rem 0.6rem; margin: 0; }
 .finding-detail dd { margin: 0; }
 .mark { font-family: ui-monospace, monospace; }
+
+/* A render job (Run.tsx): the run shell's views. Tones are run_views' (run_shell.TONE_STYLES on the terminal). */
+.run { display: flex; flex-direction: column; gap: 0.6rem; }
+.run-health { padding: 0.4rem 0.6rem; border-left: 3px solid var(--line); background: var(--panel); }
+.run-health.level-warning { border-left-color: var(--warn); }
+.run-health.level-error { border-left-color: var(--fail); }
+.run-health.level-ok { border-left-color: #5fd08a; }
+.run-actions { display: flex; flex-wrap: wrap; gap: 0.3rem; }
+.run-table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+.run-table th { text-align: left; color: var(--quiet); font-weight: normal; border-bottom: 1px solid var(--line); padding: 0.2rem 0.5rem; }
+.run-table td { padding: 0.2rem 0.5rem; border-bottom: 1px solid var(--line); vertical-align: top; }
+.run-table tr.clickable { cursor: pointer; }
+.run-table tr.clickable:hover { background: var(--panel); }
+.breakdown { font-variant-numeric: tabular-nums; }
+.repairs { display: flex; flex-direction: column; gap: 0.3rem; margin-top: 0.6rem; }
+.repairs .option { text-align: left; }
+.tone-running { color: #6fd3ff; font-weight: 600; }
+.tone-busy { color: #6fd3ff; }
+.tone-warn { color: var(--warn); font-weight: 600; }
+.tone-caution { color: var(--warn); }
+.tone-dim { color: var(--quiet); }
+.tone-ok, .tone-good { color: #5fd08a; }
+.tone-bad { color: var(--fail); font-weight: 600; }
+.tone-error { color: var(--fail); }
+.tone-odd, .tone-redo { color: #e48cff; }
+.tone-bold { font-weight: 600; }
+.tone-dim-caution { color: var(--warn); opacity: 0.7; }
+
+/* The live book view: a web render's chapter states and the takes it just accepted. */
+.banner.live { border-color: #6fd3ff; }
+.badge.live-rendering, .badge.live-assembling { color: #6fd3ff; border-color: #6fd3ff; }
+.badge.live-done, .badge.live-saved { color: #5fd08a; border-color: #5fd08a; }
+.badge.live-failed { color: var(--fail); border-color: var(--fail); }
+.passage.live-taken { text-decoration: underline; text-decoration-color: #5fd08a; text-decoration-thickness: 2px; text-underline-offset: 3px; }

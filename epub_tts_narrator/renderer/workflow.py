@@ -33,7 +33,7 @@ from .progress import (ChapterProgress, format_duration, generation_activity,
                        report_worker_activity, set_phase)
 from .render_backlog import BacklogCancelled, BacklogClosed, begin_attempt_ticket
 from .retry_budget import SpeechRetryBudget, generation_attempts, whole_strategy_allowance
-from .run_locks import acquire_directory_lock
+from .run_locks import acquire_briefly, acquire_directory_lock
 from .speech_text import trim_speech_text
 from .voice_bindings import design_voice, designer_identity, require_designer
 from .voice_prompts import default_voice_prompt, designer_prompt, safe_voice_description
@@ -128,6 +128,12 @@ def _failure_linkage(error):
     chunk = request.get("chunk") if isinstance(request, dict) else None
     if not isinstance(chunk, dict) or not isinstance(chunk.get("chunk_id"), str):
         return {}
+    return {"segment_ids": chunk_segment_ids(chunk), "chunk_id": chunk["chunk_id"],
+            "request_hash": digest(request)}
+
+
+def chunk_segment_ids(chunk):
+    """The script segments a chunk speaks, in order (a paragraph chunk's turns, else its one segment)."""
     segment_ids = []
     turns = chunk.get("paragraph_turns")
     for row in turns if isinstance(turns, list) else [chunk]:
@@ -135,8 +141,7 @@ def _failure_linkage(error):
         segment_id = segment.get("id") if isinstance(segment, dict) else None
         if isinstance(segment_id, str) and segment_id not in segment_ids:
             segment_ids.append(segment_id)
-    return {"segment_ids": segment_ids, "chunk_id": chunk["chunk_id"],
-            "request_hash": digest(request)}
+    return segment_ids
 
 
 def _failure_passage(bundle, chapter, linkage):
@@ -2155,7 +2160,7 @@ def _lock_book_audio(bundle):
     """Coordinate analysis revisions even when render work is outside the book."""
     lock = Path(bundle["directory"]) / ".audio-render.lock"
     try:
-        lock = acquire_directory_lock(lock)
+        lock = acquire_briefly(lock)
     except FileExistsError as exc:
         raise RenderBlocked(
             f"Another process may be rendering or assembling this book. If it was forcibly terminated, "
@@ -2878,7 +2883,7 @@ def _start_run(work, plan, mode):
     work.mkdir(parents=True, exist_ok=True)
     lock = work / ".render.lock"
     try:
-        lock = acquire_directory_lock(lock)
+        lock = acquire_briefly(lock)
     except FileExistsError as exc:
         raise RenderBlocked(
             f"Another render/assembly may be running. If it was forcibly terminated, confirm it has "
@@ -3393,12 +3398,20 @@ def _render_chapter_chunks(chapter, voices, engine, engine_identity, verifier, c
             def transaction():
                 admit = getattr(engine, "admit_chunk", None)
                 with (admit() if callable(admit) else nullcontext()), progress.task(index) as task_notify:
-                    return _render_chunk(chunks[index], index + 1, len(chunks), voices, engine,
-                                         engine_identity, verifier, config, work, take_locks,
-                                         take_locks_guard, notify=task_notify, retry_budget=retry_budget,
-                                         speech_cache=speech_cache,
-                                         continuity=continuity, saved_takes=saved_takes,
-                                         paragraph_split_available=paragraph_split_available)
+                    result = _render_chunk(chunks[index], index + 1, len(chunks), voices, engine,
+                                           engine_identity, verifier, config, work, take_locks,
+                                           take_locks_guard, notify=task_notify, retry_budget=retry_budget,
+                                           speech_cache=speech_cache,
+                                           continuity=continuity, saved_takes=saved_takes,
+                                           paragraph_split_available=paragraph_split_available)
+                    if result[0].get("wav_path"):
+                        # The live book view: this passage has its take now, before its chapter is assembled.
+                        from .progress import report_take_accepted
+                        report_take_accepted(task_notify, {
+                            "work": str(work), "chapter": chapter.get("number"),
+                            "chunk_id": chunks[index]["chunk_id"],
+                            "segment_ids": chunk_segment_ids(chunks[index]), "audio": result[0]["wav_path"]})
+                    return result
             if resources is not None:
                 # Every logical runner carries its chapter's resource scope
                 # before any take-lock work, so leaf operations route to the

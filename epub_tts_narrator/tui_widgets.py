@@ -37,6 +37,7 @@ from textual.widgets.option_list import Option
 from .tui_jobs import CANCELLED, DONE, FAILED, QUEUED, RUNNING, described
 from .question_channel import letter_of, prompt_choices, visible
 from .run_host import LineWriter
+from .run_views import format_seconds  # noqa: F401  (screens import it from here)
 from .tui_support import matches
 
 
@@ -89,13 +90,6 @@ class CapturePrintMixin:
 
     def on_captured_line(self, text, stderr):  # pragma: no cover - overridden
         pass
-
-
-def format_seconds(seconds):
-    seconds = max(0, int(seconds))
-    minutes, seconds = divmod(seconds, 60)
-    hours, minutes = divmod(minutes, 60)
-    return f"{hours:d}:{minutes:02d}:{seconds:02d}" if hours else f"{minutes:02d}:{seconds:02d}"
 
 
 # Vim movement: each key does what the key it stands for does in the focused list, table or pane.

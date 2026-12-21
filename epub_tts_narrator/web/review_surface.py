@@ -54,6 +54,7 @@ class ReviewSurface(Surface):
         self.directory = Path(directory)
         self.state_dir, self.audio, self.surfaces = state_dir, audio, surfaces
         self.app = (review_opener or open_review)(directory, player=BrowserPlayback(), render_config=render_config)
+        self.app.rerender_hint = "The Re-render bar above the book renders the changed chapters again."
         self.stale = False                 # the book changed on disk while edits were unsaved
         self.journal = None                # unsaved edits journaled before a restart, offered back
         self._spans = None
@@ -237,6 +238,21 @@ class ReviewSurface(Surface):
             for listener in list(self.listeners):
                 listener(self)
 
+    def rerender_job(self):
+        """The job that renders the changed chapters again and then packages the book: ``(key, fields, then)``."""
+        with self.lock:
+            numbers = sorted(self.app.awaiting_rerender)
+        if not numbers:
+            raise ValueError("No chapter is waiting to be rendered again")
+        return (("renderer:render", {"bundle": [self.book_id], "chapters": ",".join(map(str, numbers)),
+                                     "chapters_only": True}),
+                ("renderer:assemble", {"bundle": self.book_id}))
+
+    def rerender_started(self, numbers):
+        with self.lock:
+            self.app.awaiting_rerender.difference_update(numbers)
+        self.changed()
+
     def reload(self) -> list[str]:
         """Read the saved book again, keeping unsaved edits whose passage did not change (``ReviewApp.reload``)."""
         with self.lock:
@@ -303,6 +319,13 @@ class ReviewSurface(Surface):
                             "actions": [{"id": "reload", "label": "Read it again, keeping edits whose passage is "
                                          "unchanged", "primary": True},
                                         {"id": "flow:discard", "label": "Discard my edits", "primary": False}]})
+        if app.awaiting_rerender:
+            numbers = sorted(app.awaiting_rerender)
+            banners.append({"id": "rerender", "severity": "info",
+                            "text": (f"{len(numbers)} chapter(s) changed since their last render: "
+                                     + ", ".join(map(str, numbers))
+                                     + ". One job renders them again, then packages the book."),
+                            "actions": [{"id": "rerender", "label": "Re-render", "primary": True}]})
         if app.stale_lines:
             banners.append({"id": "stale_lines", "severity": "warning",
                             "text": f"{len(app.stale_lines)} ignored line(s) no longer match this book's words; the "

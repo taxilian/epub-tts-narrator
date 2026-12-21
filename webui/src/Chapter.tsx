@@ -2,7 +2,7 @@
 import { memo, useEffect, useMemo, useRef } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api, type ViewOptions } from "./api";
-import type { ChapterRow, PassageRow } from "./api.gen";
+import type { ChapterRow, LiveTake, PassageRow } from "./api.gen";
 import { highlighted, labelledPassages, passageStyle } from "./colours";
 import { FlowButtons } from "./flows";
 import { Problem } from "./Problem";
@@ -20,6 +20,9 @@ interface ChapterProps {
   onFlow: (flow: string, chapter: number) => void;
   pinned: string | null;
   onPinnedRow: (row: PassageRow) => void;
+  /** Takes a web render accepted for this chapter's passages, and the chapter's state in that render. */
+  liveTakes: Readonly<Record<string, LiveTake>>;
+  liveState: string | null;
 }
 
 /** Passages grouped into the book's paragraphs, in order. */
@@ -34,7 +37,8 @@ function paragraphs(rows: readonly PassageRow[]): PassageRow[][] {
 }
 
 export const Chapter = memo(function Chapter(props: ChapterProps) {
-  const { surface, row, palette, view, query, target, onTargetShown, onHover, onPick, onFlow, pinned, onPinnedRow } = props;
+  const { surface, row, palette, view, query, target, onTargetShown, onHover, onPick, onFlow, pinned, onPinnedRow,
+          liveTakes, liveState } = props;
   const page = useQuery({
     queryKey: ["chapter", surface, row.chapter, view, query],
     queryFn: () => api.chapter(surface, row.chapter, view, query),
@@ -65,7 +69,8 @@ export const Chapter = memo(function Chapter(props: ChapterProps) {
     <article className="chapter" ref={container} aria-label={row.title}>
       <h2 className="chapter-title">
         <span className="number">{row.chapter + 1}</span> {row.title}
-        {page.data && page.data.state !== "rendered" && <span className="badge">{page.data.state}</span>}
+        {page.data && page.data.state !== "rendered" && !liveState && <span className="badge">{page.data.state}</span>}
+        {liveState && <span className={`badge live-${liveState}`}>{liveState}</span>}
         {page.data && <FlowButtons flows={page.data.flows} onStart={(flow) => onFlow(flow, row.chapter)} />}
       </h2>
       {page.isError && <Problem error={page.error} />}
@@ -74,7 +79,8 @@ export const Chapter = memo(function Chapter(props: ChapterProps) {
         <p className="paragraph" key={paragraph[0]?.segment_id}>
           {paragraph.map((passage) => (
             <Passage key={passage.segment_id} row={passage} palette={palette} chapter={row.chapter}
-                     labelled={labelled.has(passage.segment_id)} onHover={onHover} onPick={onPick} />
+                     labelled={labelled.has(passage.segment_id)} onHover={onHover} onPick={onPick}
+                     taken={passage.segment_id in liveTakes} />
           ))}
         </p>
       ))}
@@ -89,14 +95,16 @@ interface PassageProps {
   labelled: boolean;
   onHover: (row: PassageRow | null, element: HTMLElement | null, chapter: number) => void;
   onPick: (row: PassageRow, element: HTMLElement, chapter: number) => void;
+  taken: boolean;
 }
 
-function Passage({ row, palette, chapter, labelled, onHover, onPick }: PassageProps) {
+function Passage({ row, palette, chapter, labelled, onHover, onPick, taken }: PassageProps) {
   const style = passageStyle(row, palette);
   const classes = ["passage", `kind-${row.kind}`];
   if (row.ignored) classes.push("ignored");
   if (row.pending) classes.push("pending");
   if (style.unassigned) classes.push("unassigned");
+  if (taken) classes.push("live-taken");
   for (const flag of row.flags) classes.push(`flag-${flag}`);
   return (
     <>

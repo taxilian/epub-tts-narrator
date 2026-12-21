@@ -684,6 +684,6 @@ class VoiceStore:
                              report, metadata, candidate_id=candidate_id)
 
     def lock(self):
-        from .run_locks import acquire_directory_lock
+        from .run_locks import acquire_briefly
         self._prepare_directory(self.directory)
-        return acquire_directory_lock(self.directory / ".lock")
+        return acquire_briefly(self.directory / ".lock")

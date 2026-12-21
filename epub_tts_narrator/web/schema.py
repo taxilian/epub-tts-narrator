@@ -496,6 +496,8 @@ class JobSummary(TypedDict):
     questions: int
     counter: int
     can_run_again: bool
+    next_job: str | None
+    then: str | None
 
 
 class JobList(TypedDict):
@@ -524,6 +526,15 @@ class JobView(TypedDict):
 
 
 class LogLine(TypedDict):
+    seq: int
+    text: str
+    severity: Literal["info", "warning", "error"]
+    book: str | None
+    chapter: int | None
+
+
+class JobNotice(TypedDict):
+    """What the run view said to the person (``RunController.say``)."""
     seq: int
     text: str
     severity: Literal["info", "warning", "error"]
@@ -588,12 +599,175 @@ class Job(TypedDict):
     questions: list[JobQuestion]
     counter: int
     can_run_again: bool
+    next_job: str | None
+    then: str | None
     layout: str
     view: JobView | None
     logs: list[LogLine]
     closing: list[str]
     outputs: list[str]
     surfaces: list[JobSurfaceRef]
+    notices: list[JobNotice]
+
+
+# A render in the browser (P4) -----------------------------------------------------------------
+
+class Cell(TypedDict):
+    """One table cell of the run view (``run_views``): words and a tone the page colours."""
+    text: str
+    tone: str
+
+
+class RunRow(TypedDict):
+    key: str
+    cells: list[Cell]
+
+
+class RunBookRow(TypedDict):
+    key: str
+    book: str | None
+    state: str
+    cells: list[Cell]
+
+
+class RunChapterRow(TypedDict):
+    key: str
+    book: str | None
+    chapter: int | None
+    state: str
+    summary: bool
+    failure: int | None
+    cells: list[Cell]
+
+
+class RunErrorRow(TypedDict):
+    key: str
+    id: int
+    kind: str
+    book: str | None
+    chapter: int | None
+    cells: list[Cell]
+
+
+class RunRejectedRow(TypedDict):
+    key: str
+    judged: bool
+    openable: bool
+    cells: list[Cell]
+
+
+class RunTable(TypedDict):
+    columns: list[str]
+    rows: list[RunBookRow]
+
+
+class RunChapters(TypedDict):
+    title: str
+    columns: list[str]
+    breakdown: list[list[Cell]]
+    collapsed: bool
+    rows: list[RunChapterRow]
+
+
+class RunNodes(TypedDict):
+    coordinators_title: str
+    coordinators: list[RunRow]
+    work: list[RunRow]
+    slots_title: str
+    slots: list[RunRow]
+    summary: list[Cell]
+    stages: list[RunRow]
+
+
+class RunErrors(TypedDict):
+    title: str
+    columns: list[str]
+    rows: list[RunErrorRow]
+
+
+class RunRejected(TypedDict):
+    title: str
+    columns: list[str]
+    rows: list[RunRejectedRow]
+
+
+class RunHealth(TypedDict):
+    level: str
+    text: str
+
+
+class RunSnapshot(TypedDict):
+    """A render job's run view (``web/run_surface.RunSurface``): the run shell's views and actions."""
+    surface_id: str
+    kind: str
+    version: Version
+    title: str
+    state: str
+    running: bool
+    summary: str
+    health: RunHealth
+    pause_banner: str | None
+    glance: list[GlanceTile]
+    books: RunTable
+    chapters: RunChapters
+    nodes: RunNodes
+    errors: RunErrors
+    rejected: RunRejected
+    idle: bool
+    holds: bool
+    can_add: bool
+    changes_books: bool
+    stopping: bool
+    flows: list[FlowRow]
+
+
+class RepairAction(TypedDict):
+    id: str
+    label: str
+
+
+class FailureChapter(TypedDict):
+    id: int
+    chapter: int | None
+
+
+class RunFailure(TypedDict):
+    """One failure in full, with the repairs that apply (``RunController.failure_view``)."""
+    id: int
+    kind: str
+    title: str
+    text: str
+    book: str | None
+    chapter: int | None
+    actions: list[RepairAction]
+    chapters: list[FailureChapter]
+
+
+class RunChapterDetail(TypedDict):
+    key: str
+    title: str
+    lines: list[str]
+    failure: int | None
+
+
+class LiveTake(TypedDict):
+    chapter: int | None
+    audio: str | None
+
+
+class LiveRender(TypedDict):
+    """A web render of a book while it runs or waits: chapter states and the takes it accepted."""
+    job_id: str
+    title: str
+    state: str
+    words: str
+    run_surface: str | None
+    chapters: dict[str, str]
+    takes: dict[str, LiveTake]
+
+
+class BookLive(TypedDict):
+    live: LiveRender | None
 
 
 class FindingRow(TypedDict):
@@ -659,5 +833,8 @@ EXPORTED = (Version, RenderMark, Cue, PassageRow, FlowRow, FlowList, ChapterPage
             SurfaceChanged, TakeRow, TakeAction, TakesView, ListenItem, ListenList, Notice,
             FieldSpec, CommandSpec, Catalog, Upload, Route, RouteResponse, JobSummary, JobList, GlanceTile, JobFailure,
             JobView, LogLine, QuestionBlock, LetterChoice, PromptView, JobQuestion, JobSurfaceRef, Job, FindingRow,
-            FindingsSnapshot, NewCharacterDecision, FindingDetail, Finding)
+            FindingsSnapshot, NewCharacterDecision, FindingDetail, Finding, JobNotice, Cell, RunRow, RunBookRow,
+            RunChapterRow, RunErrorRow, RunRejectedRow, RunTable, RunChapters, RunNodes, RunErrors, RunRejected,
+            RunHealth, RunSnapshot, RepairAction, FailureChapter, RunFailure, RunChapterDetail, LiveTake, LiveRender,
+            BookLive)
 UNIONS = {"FlowAsk": FlowAsk}

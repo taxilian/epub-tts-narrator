@@ -1,6 +1,6 @@
 // A command running as a job: the run shell's task layout (health, step, requests, warnings, errors, elapsed;
 // latest output, log, errors) and the command's questions as dialogs. Every word is the command's or the server's.
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type JobAnswer } from "./api";
 import type { Job as JobData, JobQuestion, JobSummary, PromptView, QuestionBlock } from "./api.gen";
@@ -9,6 +9,7 @@ import { Frame, SpeakerPanel, type SpeakerShape } from "./FlowDialog";
 import { useNotify } from "./notices";
 import { Problem } from "./Problem";
 import { jobHref } from "./route";
+import { RunView, type LogScope } from "./Run";
 
 const ENDED: readonly JobSummary["state"][] = ["finished", "failed", "stopped", "needs you"];
 
@@ -60,8 +61,19 @@ function JobPage({ job }: { job: JobData }) {
   const running = !ENDED.includes(job.state);
   const question = job.questions[0];
   const findings = job.surfaces.find((surface) => surface.kind === "findings");
+  const run = job.surfaces.find((surface) => surface.kind === "run");
   const latest = job.logs.length > 0 ? job.logs[job.logs.length - 1] : undefined;
   const errors = useMemo(() => job.logs.filter((line) => line.severity === "error"), [job.logs]);
+
+  // What the run view says to the person (a retry started, a take used) arrives with the job.
+  const said = useRef<number | null>(null);
+  useEffect(() => {
+    const newest = job.notices.length > 0 ? job.notices[job.notices.length - 1]?.seq ?? 0 : 0;
+    if (said.current !== null) {
+      for (const item of job.notices) if (item.seq > said.current) notify(item.text, item.severity);
+    }
+    said.current = newest;
+  }, [job.notices, notify]);
 
   const stop = (now: boolean) => {
     if (now && !window.confirm("Stop now? Work in progress is cut off; the next run resumes from what was saved.")) return;
@@ -92,7 +104,7 @@ function JobPage({ job }: { job: JobData }) {
         {running && <button type="button" onClick={() => stop(false)} disabled={job.state === "stopping"}>Stop</button>}
         {running && <button type="button" className="danger" onClick={() => stop(true)}>Stop now</button>}
       </header>
-      {view && (
+      {view && !run && (
         <div className="tiles">
           {view.glance.map((tile) => (
             <div key={tile.name} className={`tile level-${tile.level}`}>
@@ -110,7 +122,14 @@ function JobPage({ job }: { job: JobData }) {
         </div>
       )}
       {findings && <Findings surface={findings.surface_id} />}
-      {latest && running && <div className="latest">{latest.text}</div>}
+      {latest && running && !run && <div className="latest">{latest.text}</div>}
+      {job.then && job.next_job === null && running && (
+        <p className="quiet">When this finishes cleanly, {job.then} runs next.</p>
+      )}
+      {job.next_job && (
+        <div className="banner"><span>The next step ({job.then}) started.</span>
+          <a className="button" href={jobHref(job.next_job)}>Open it</a></div>
+      )}
       {!running && job.closing.length > 0 && (
         <pre className="closing">{job.closing.join("\n")}</pre>
       )}
@@ -121,6 +140,11 @@ function JobPage({ job }: { job: JobData }) {
           </a>
         ))}</p>
       )}
+      {run ? (
+        <RunView surface={run.surface_id} job={job}
+                 log={(scope: LogScope | null) => <Log lines={scope ? job.logs.filter((line) => inScope(line, scope)) : job.logs}
+                                                       failures={[]} />} />
+      ) : (<>
       <nav className="tabs">
         <button type="button" className={tab === "log" ? "chosen" : undefined} onClick={() => setTab("log")}>Log</button>
         <button type="button" className={tab === "errors" ? "chosen" : undefined} onClick={() => setTab("errors")}>
@@ -128,11 +152,16 @@ function JobPage({ job }: { job: JobData }) {
         </button>
       </nav>
       <Log lines={tab === "log" ? job.logs : errors} failures={tab === "errors" ? view?.failures.map((item) => item.text) ?? [] : []} />
+      </>)}
       {question && dismissed !== question.id && (
         <QuestionDialog key={question.id} question={question} onAnswer={answer} onClose={() => setDismissed(question.id)} />
       )}
     </main>
   );
+}
+
+function inScope(line: JobData["logs"][number], scope: LogScope): boolean {
+  return (scope.book === null || line.book === scope.book) && (scope.chapter === null || line.chapter === scope.chapter);
 }
 
 function Log({ lines, failures }: { lines: JobData["logs"]; failures: string[] }) {

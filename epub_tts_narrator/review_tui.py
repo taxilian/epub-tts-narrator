@@ -116,6 +116,10 @@ class ReviewApp:
         self._list_takes = list_takes
         self._select_take = select_take
         self.render_index = RenderIndex(self.directory, config=render_config)
+        # Chapters whose takes changed here since their last render (manifest numbers): one re-render covers them.
+        self.awaiting_rerender = set()
+        # How a front end says to rebuild them (the web's Re-render bar); None: the commands to run.
+        self.rerender_hint = None
         self.pending = {}
         # New characters staged for passages (``choose_speaker``): {segment_id: {"name", "description"}}.
         # Their passages stay unresolved in ``pending``; saving adds them through speaker decisions.
@@ -1396,11 +1400,14 @@ class ReviewApp:
         except (ValueError, OSError) as exc:
             archived = None
             archive_error = _flat(exc)
-        command = " && ".join(shlex.join(["audiobook-render", *argv])
-                              for argv in rerender_commands(self.directory, [chapter_number]))
+        self.awaiting_rerender.add(chapter_number)
         archived_notice = "Chapter checkpoint archived. " if archived else ""
         if archive_error:
             archived_notice = "Checkpoint archive failed: " + archive_error + ". "
+        if self.rerender_hint is not None:
+            return archived_notice + self.rerender_hint
+        command = " && ".join(shlex.join(["audiobook-render", *argv])
+                              for argv in rerender_commands(self.directory, [chapter_number]))
         return f"{archived_notice}Rerun: {command}"
 
     def _activate_info_field(self, field):
