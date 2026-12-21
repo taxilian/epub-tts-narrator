@@ -134,7 +134,7 @@ class GeneratedTypesTests(unittest.TestCase):
         self.assertEqual(main(["--check"]), 0, "run python -m epub_tts_narrator.web.typescript")
 
 
-class ServerTests(unittest.TestCase):
+class ServerCase(unittest.TestCase):
     def setUp(self):
         from fastapi.testclient import TestClient
         from epub_tts_narrator.web.app import WebServer, create_app
@@ -167,6 +167,11 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         return response.json()["surface_id"]
 
+    def delete(self, path):
+        return self.client.delete(path, headers={"Origin": BASE, "Sec-Fetch-Site": "same-origin"})
+
+
+class ServerTests(ServerCase):
     def test_requests_need_the_login_cookie_the_right_host_and_this_page(self):
         self.assertEqual(self.client.get("/api/library").status_code, 401)
         self.assertEqual(self.client.get("/login", params={"token": "nope"}).status_code, 403)
@@ -249,6 +254,235 @@ class ServerTests(unittest.TestCase):
         from epub_tts_narrator.web.review_surface import BrowserPlayback
         with self.assertRaisesRegex(ValueError, "browser"):
             BrowserPlayback().start("take.flac")
+
+
+class FlowProtocolTests(ServerCase):
+    """Every action of the page through one protocol: start, answer, cancel (WEB_DESIGN.md §3)."""
+
+    def setUp(self):
+        super().setUp()
+        self.login()
+        self.surface = self.open_review()
+
+    def version(self):
+        return self.client.get(f"/api/surfaces/{self.surface}/book").json()["version"]
+
+    def start(self, flow, target=None, **extra):
+        body = {"flow": flow, "target": target, "version": self.version(), **extra}
+        return self.post(f"/api/surfaces/{self.surface}/flows", body)
+
+    def answer(self, started, answer, **extra):
+        return self.post(f"/api/flows/{started['flow_id']}", {"ask_id": started["ask"]["ask_id"], "answer": answer,
+                                                             **extra})
+
+    def wait_for_lanes(self):
+        import time
+        for _ in range(200):
+            if not self.server.lanes.busy():
+                return
+            time.sleep(0.02)
+        self.fail("the lane never finished")
+
+    def test_a_passage_lists_its_actions_with_the_review_uis_words(self):
+        flows = self.client.get(f"/api/surfaces/{self.surface}/flows", params={"segment_id": "s2"}).json()["flows"]
+        labels = {flow["id"]: flow["label"] for flow in flows}
+        self.assertEqual(labels["direction"], "Edit the delivery direction")
+        self.assertNotIn("save", labels, "a book's actions are not a passage's")
+        book = self.client.get(f"/api/surfaces/{self.surface}/book").json()
+        self.assertIn("save", {flow["id"] for flow in book["flows"]})
+
+    def test_a_direction_is_asked_checked_staged_and_kept_across_a_restart(self):
+        from epub_tts_narrator.attribution_edits import DIRECTION_LIMIT
+        started = self.start("direction", {"segment_id": "s2"}).json()
+        ask = started["ask"]
+        self.assertEqual((ask["kind"], ask["limit"]), ("text", DIRECTION_LIMIT))
+        too_long = self.answer(started, "x" * (DIRECTION_LIMIT + 1)).json()
+        self.assertIn(str(DIRECTION_LIMIT), too_long["ask"]["error"], "the same question again, with why")
+        done = self.answer(started, "warmly").json()
+        self.assertEqual(done["result"]["kind"], "run")
+        self.assertTrue(done["result"]["ok"])
+        page = self.client.get(f"/api/surfaces/{self.surface}/chapters/0").json()
+        row = next(row for row in page["rows"] if row["segment_id"] == "s2")
+        self.assertEqual((row["direction"], row["pending"]), ("warmly", True))
+
+        # A new server (a restart) offers the unsaved edit back; it is never applied by itself.
+        from fastapi.testclient import TestClient
+        from epub_tts_narrator.web.app import WebServer, create_app
+        server = WebServer(self.server.settings, render_config(), static=self.static)
+        client = TestClient(create_app(server), base_url=BASE, follow_redirects=False)
+        client.cookies.set(COOKIE, server.guard.exchange(server.guard.login_token))
+        headers = {"Origin": BASE, "Sec-Fetch-Site": "same-origin"}
+        surface = client.post("/api/surfaces", json={"kind": "review", "book": "0:review-book"},
+                              headers=headers).json()["surface_id"]
+        book = client.get(f"/api/surfaces/{surface}/book").json()
+        self.assertEqual((book["journal"], book["pending"]), (1, 0))
+        restored = client.post(f"/api/surfaces/{surface}/journal", json={"action": "restore"}, headers=headers)
+        self.assertIn("1 unsaved edit(s) restored", restored.json()["notice"])
+        self.assertEqual(client.get(f"/api/surfaces/{surface}/book").json()["pending"], 1)
+
+    def test_saving_runs_on_its_lane_and_ends_with_an_event(self):
+        events = []
+        self.server.hub.subscribe(lambda event_id, kind, data: events.append((kind, data)))
+        self.answer(self.start("direction", {"segment_id": "s2"}).json(), "warmly")
+        saved = self.start("save").json()
+        self.assertEqual(saved["waiting"], "save")
+        self.wait_for_lanes()
+        results = [data for kind, data in events if kind == "flow_result" and data["flow_id"] == saved["flow_id"]]
+        self.assertEqual(len(results), 1)
+        self.assertTrue(results[0]["result"]["ok"], results[0])
+        self.assertTrue(any(kind == "surface_changed" for kind, _ in events))
+        book = self.client.get(f"/api/surfaces/{self.surface}/book").json()
+        self.assertEqual((book["pending"], book["journal"]), (0, 0))
+        from epub_tts_narrator.review_tui import open_review
+        saved_app = open_review(self.book, player=object())
+        saved_app.info_segment_id = "s2"
+        self.assertEqual(saved_app.direction(), "warmly")
+
+    def test_a_choice_is_answered_by_the_servers_own_option_ids(self):
+        started = self.start("discard").json()
+        self.assertEqual(started["result"]["kind"], "refused", "nothing to discard yet")
+        self.answer(self.start("direction", {"segment_id": "s2"}).json(), "warmly")
+        started = self.start("discard").json()
+        self.assertEqual(started["ask"]["kind"], "confirm")
+        self.assertTrue(started["ask"]["danger"])
+        ended = self.answer(started, True).json()
+        self.assertEqual(ended["result"]["kind"], "run")
+        self.assertEqual(self.client.get(f"/api/surfaces/{self.surface}/book").json()["pending"], 0)
+
+        started = self.start("space", {"segment_id": "s2"}).json()
+        options = started["ask"]["options"]
+        self.assertTrue(all(option["id"].startswith("o") for option in options))
+        refused = self.answer(started, "cathedral").json()
+        self.assertEqual(refused["ask"]["error"], "Choose one of the options")
+        self.assertEqual(self.answer(started, options[0]["id"]).json()["result"]["kind"], "run")
+
+    def test_an_answer_after_the_book_changed_changes_nothing(self):
+        started = self.start("direction", {"segment_id": "s2"}).json()
+        self.server.surfaces.get(self.surface).changed()
+        refreshed = self.answer(started, "warmly")
+        self.assertEqual(refreshed.status_code, 409)
+        self.assertTrue(refreshed.json()["refresh"])
+        self.assertEqual(self.client.get(f"/api/surfaces/{self.surface}/book").json()["pending"], 0)
+        old = self.post(f"/api/surfaces/{self.surface}/flows",
+                        {"flow": "direction", "target": {"segment_id": "s2"},
+                         "version": {"epoch": "old", "counter": 1}})
+        self.assertEqual(old.status_code, 409)
+
+    def test_a_repeated_request_gets_the_first_answer_and_cancel_ends_the_flow(self):
+        first = self.start("direction", {"segment_id": "s2"}, request_id="r1").json()
+        again = self.start("direction", {"segment_id": "s2"}, request_id="r1").json()
+        self.assertEqual(again["flow_id"], first["flow_id"])
+        answered = self.answer(first, "warmly", request_id="a1").json()
+        self.assertEqual(self.answer(first, "loudly", request_id="a1").json(), answered)
+        self.assertEqual(self.client.get(f"/api/surfaces/{self.surface}/book").json()["pending"], 1)
+        other = self.start("direction", {"segment_id": "s1"}).json()
+        self.assertEqual(self.delete(f"/api/flows/{other['flow_id']}").json()["result"]["kind"], "cancelled")
+        self.assertEqual(self.answer(other, "x").status_code, 404)
+
+    def test_an_unknown_target_or_action_is_refused(self):
+        self.assertEqual(self.start("direction", {"segment_id": "nope"}).status_code, 404)
+        self.assertEqual(self.start("rm-rf").status_code, 404)
+
+    def rendered(self):
+        """The book with rendered takes, its takes listed as review-ui's tests list them (``TakeSelectionStub``)."""
+        from fastapi.testclient import TestClient
+        from epub_tts_narrator.review_tui import ReviewApp
+        from epub_tts_narrator.analysis_revision import read_for_revision, revise_directories
+        from epub_tts_narrator.web.app import WebServer, create_app
+        from tests.test_review_tui import TakeSelectionStub
+        self.takes = TakeSelectionStub(add_render_work(self.book))
+
+        def opener(directory, *, player, render_config):
+            document, _, receipt = read_for_revision(directory)
+            return ReviewApp(directory, document, revise_directories=revise_directories,
+                             related_directories=lambda directories: [directory], player=player, receipt=receipt,
+                             list_takes=self.takes.list, select_take=self.takes.select, render_config=render_config)
+        config = render_config()
+        config["render"]["max_chunk_chars"] = 40
+        self.server = WebServer(self.server.settings, config, static=self.static, review_opener=opener)
+        self.client = TestClient(create_app(self.server), base_url=BASE, follow_redirects=False)
+        self.login()
+        self.surface = self.open_review()
+        page = self.client.get(f"/api/surfaces/{self.surface}/chapters/0").json()
+        return next(row for row in page["rows"] if row["render"]["state"] == "accepted")
+
+    def test_a_rendered_take_plays_in_the_browser_by_token(self):
+        rendered = self.rendered()
+        started = self.start("play", {"segment_id": rendered["segment_id"]}).json()
+        self.assertEqual((started["ask"] or {}).get("kind"), "play", started)
+        url = started["ask"]["audio"]
+        self.assertTrue(url.startswith("/api/audio/"))
+        self.assertNotIn(self.temporary.name, json.dumps(started))
+        audio = self.client.get(url)
+        self.assertEqual(audio.status_code, 200)
+        self.assertTrue(audio.headers["content-type"].startswith("audio/"))
+        self.assertEqual(self.client.get("/api/audio/unknown").status_code, 404)
+        self.assertEqual(self.answer(started, "ended").json()["result"]["kind"], "done")
+        listen = self.client.get(f"/api/surfaces/{self.surface}/chapters/0/listen").json()
+        self.assertTrue(listen["items"] and all(item["audio"].startswith("/api/audio/") for item in listen["items"]))
+
+    def test_the_takes_screen_opens_a_takes_view_whose_choice_answers_it(self):
+        rendered = self.rendered()
+        started = self.start("takes", {"segment_id": rendered["segment_id"]}).json()
+        ask = started["ask"] or {}
+        if ask.get("kind") == "choice":
+            started = self.answer(started, ask["options"][0]["id"]).json()
+            ask = started["ask"]
+        self.assertEqual(ask["kind"], "open")
+        takes = self.client.get(f"/api/surfaces/{ask['surface_id']}/takes").json()
+        self.assertTrue(takes.get("rows"), takes)
+        self.assertTrue(all(row["verification"] for row in takes["rows"]))
+        closed = self.answer(started, None).json()
+        self.assertEqual(closed["result"]["kind"], "cancelled")
+        self.assertEqual(self.client.get(f"/api/surfaces/{ask['surface_id']}/takes").status_code, 404)
+
+        # Choosing a take in the takes view answers the passage's own flow, which switches the take on its lane.
+        events = []
+        self.server.hub.subscribe(lambda event_id, kind, data: events.append((kind, data)))
+        started = self.start("takes", {"segment_id": rendered["segment_id"]}).json()
+        if started["ask"]["kind"] == "choice":
+            started = self.answer(started, started["ask"]["options"][0]["id"]).json()
+        takes_surface = started["ask"]["surface_id"]
+        rows = self.client.get(f"/api/surfaces/{takes_surface}/takes").json()["rows"]
+        unused = next(row for row in rows if not row["used"])
+        use = self.post(f"/api/surfaces/{takes_surface}/flows",
+                        {"flow": "use", "target": {"attempt": unused["attempt"]}}).json()
+        self.assertEqual(use["ask"]["kind"], "choice")
+        chosen = self.answer(use, use["ask"]["options"][-1]["id"]).json()
+        self.assertEqual(chosen["result"]["value"], {"attempt": unused["attempt"], "learn": False})
+        self.wait_for_lanes()
+        self.assertEqual([call[2] for call in self.takes.select_calls], [unused["attempt"]])
+        ended = [data for kind, data in events if kind == "flow_result" and data["flow_id"] == started["flow_id"]]
+        self.assertEqual(len(ended), 1, events)
+        self.assertEqual(ended[0]["result"]["kind"], "run")
+        used = self.post(f"/api/surfaces/{takes_surface}/flows", {"flow": "use", "target": {"attempt": 99}})
+        self.assertEqual(used.status_code, 404, "the takes view closed with its flow")
+
+    def test_a_book_changed_elsewhere_is_read_again_and_said(self):
+        events = []
+        self.server.hub.subscribe(lambda event_id, kind, data: events.append(kind))
+        from epub_tts_narrator.review_tui import open_review
+        other = open_review(self.book, player=object())
+        other.chapter_index, other.info_segment_id = 0, "s2"
+        other.set_direction("quietly")
+        other.save()
+        self.server.watch.poll()
+        self.assertIn("surface_changed", events)
+        page = self.client.get(f"/api/surfaces/{self.surface}/chapters/0").json()
+        self.assertEqual(next(row for row in page["rows"] if row["segment_id"] == "s2")["direction"], "quietly")
+
+
+class EventHubTests(unittest.TestCase):
+    def test_a_reconnecting_page_gets_what_it_missed_or_is_told_to_look_again(self):
+        from epub_tts_narrator.web.events import EventHub, format_event
+        hub = EventHub(ring=3)
+        for number in range(5):
+            hub.publish("tick", {"n": number})
+        listener = lambda *_: None  # noqa: E731
+        self.assertEqual([data["n"] for _, _, data in hub.subscribe(listener, 3)], [3, 4], "event IDs start at 1")
+        self.assertEqual([kind for _, kind, _ in hub.subscribe(listener, 0)], ["resync"])
+        self.assertEqual(hub.subscribe(listener, None), [])
+        self.assertEqual(format_event(7, "tick", {"n": 1}), 'id: 7\nevent: tick\ndata: {"n": 1}\n\n')
 
 
 class FrontendBuildTests(unittest.TestCase):

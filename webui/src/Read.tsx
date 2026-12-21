@@ -1,11 +1,14 @@
 // Read & review: the whole book as one continuous text, coloured by speaker (WEB_DESIGN.md "Pages").
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { api, type ViewOptions } from "./api";
-import type { BookView, ChapterRow, PassageRow, SearchMatch } from "./api.gen";
+import type { BookView, ChapterRow, FlowRow, PassageRow, SearchMatch } from "./api.gen";
 import { Chapter } from "./Chapter";
+import { FlowButtons, flowForKey, modalOpen, useFlowRunner } from "./flows";
 import { HoverCard, type Hovered } from "./HoverCard";
+import { useNotify } from "./notices";
+import { isTyping, usePlayer } from "./player";
 import { Problem } from "./Problem";
 import { slotColour } from "./colours";
 
@@ -47,6 +50,35 @@ function BookPage({ surface, data, view, setView }: BookPageProps) {
   const [notice, setNotice] = useState("");
   const [target, setTarget] = useState<string | null>(null);
   const chapters = data.chapters;
+  const notify = useNotify();
+  const player = usePlayer();
+  const slots = useMemo(() => new Map(data.legend.map((role) => [role.role_id, role.colour_slot])), [data.legend]);
+  const colour = useCallback((roleId: string) => slotColour(data.palette, slots.get(roleId)), [data.palette, slots]);
+  const runner = useFlowRunner(surface, data.version, { colour });
+  const { start } = runner;
+  const passageFlows = useQuery({
+    queryKey: ["flows", surface, pinned?.row.segment_id ?? "", data.version.counter],
+    queryFn: () => api.flows(surface, pinned ? { segment_id: pinned.row.segment_id } : null),
+    enabled: pinned !== null,
+  });
+  const chapterFlows = useQuery({
+    queryKey: ["chapter-flows", surface, pinned?.chapter ?? -1, data.version.counter],
+    queryFn: () => api.flows(surface, pinned ? { chapter: pinned.chapter } : null),
+    enabled: pinned !== null,
+  });
+  const lastNotice = useRef("");
+  useEffect(() => {
+    if (data.notice && data.notice !== lastNotice.current) notify(data.notice);
+    lastNotice.current = data.notice;
+  }, [data.notice, notify]);
+
+  const listen = useCallback((chapter: number, segment: string | null) => {
+    api.listen(surface, chapter, segment).then((list) => {
+      if (list.items.length === 0) notify("Nothing in this chapter has a take yet.", "warning");
+      player.play(list.items.map((item) => ({ audio: item.audio, label: item.label, segmentId: item.segment_id })));
+    }, (error: unknown) => notify(error instanceof Error ? error.message : String(error), "error"));
+  }, [surface, notify, player]);
+
   const positions = useMemo(() => new Map(chapters.map((row, index) => [row.chapter, index])), [chapters]);
 
   const virtualizer = useVirtualizer({
@@ -91,13 +123,31 @@ function BookPage({ surface, data, view, setView }: BookPageProps) {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      const typing = event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement;
+      if (modalOpen() || runner.running) return;
+      const typing = isTyping(event.target);
       if (event.key === "Escape") {
         setPinned(null);
-        if (typing) (event.target as HTMLElement).blur();
+        if (typing && event.target instanceof HTMLElement) event.target.blur();
         return;
       }
       if (typing) return;
+      // The review-ui's keys: a pinned passage's actions, its chapter's, then the book's.
+      const offered: FlowRow[] = [...(pinned ? passageFlows.data?.flows ?? [] : []),
+                                  ...(pinned ? chapterFlows.data?.flows ?? [] : []), ...data.flows];
+      const flow = flowForKey(offered, event);
+      if (flow) {
+        event.preventDefault();
+        const scope = passageFlows.data?.flows.includes(flow) ? "passage"
+          : chapterFlows.data?.flows.includes(flow) ? "chapter" : "book";
+        start(flow.id, scope === "passage" && pinned ? { segment_id: pinned.row.segment_id }
+          : scope === "chapter" && pinned ? { chapter: pinned.chapter } : null);
+        return;
+      }
+      if (event.key === "l" && pinned) {
+        event.preventDefault();
+        listen(pinned.chapter, pinned.row.segment_id);
+        return;
+      }
       if (event.key === "/") {
         event.preventDefault();
         searchBox.current?.focus();
@@ -109,14 +159,22 @@ function BookPage({ surface, data, view, setView }: BookPageProps) {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [step]);
+  }, [step, start, pinned, passageFlows.data, chapterFlows.data, data.flows, runner.running, listen]);
 
-  const onHover = useCallback((row: PassageRow | null, element: HTMLElement | null) => {
-    setHovered(row && element ? { row, rect: element.getBoundingClientRect() } : null);
+  const onHover = useCallback((row: PassageRow | null, element: HTMLElement | null, chapter: number) => {
+    setHovered(row && element ? { row, rect: element.getBoundingClientRect(), chapter } : null);
   }, []);
-  const onPick = useCallback((row: PassageRow, element: HTMLElement) => {
-    setPinned({ row, rect: element.getBoundingClientRect() });
+  const onPick = useCallback((row: PassageRow, element: HTMLElement, chapter: number) => {
+    setPinned({ row, rect: element.getBoundingClientRect(), chapter });
   }, []);
+  const onPinnedRow = useCallback((row: PassageRow) => {
+    setPinned((current) => current && current.row.segment_id === row.segment_id && current.row !== row
+      ? { ...current, row } : current);
+  }, []);
+  const onChapterFlow = useCallback((flow: string, chapter: number) => start(flow, { chapter }), [start]);
+  const startPassageFlow = useCallback((flow: string) => {
+    if (pinned) start(flow, { segment_id: pinned.row.segment_id });
+  }, [pinned, start]);
 
   const shown = pinned ?? hovered;
   return (
@@ -134,6 +192,7 @@ function BookPage({ surface, data, view, setView }: BookPageProps) {
                  onChange={(event) => setView({ ...view, showIgnored: event.target.checked })} />
           Show ignored
         </label>
+        <Unsaved surface={surface} data={data} onFlow={(flow) => start(flow, null)} />
         <Legend data={data} view={view} setView={setView} />
         <ChapterList chapters={chapters} onPick={(chapter) => goTo(chapter, null)} />
       </aside>
@@ -147,15 +206,55 @@ function BookPage({ surface, data, view, setView }: BookPageProps) {
                    style={{ position: "absolute", top: 0, left: 0, width: "100%", transform: `translateY(${item.start}px)` }}>
                 <Chapter surface={surface} row={row} palette={data.palette} view={view} query={query}
                          target={target} onTargetShown={() => setTarget(null)}
-                         onHover={onHover} onPick={onPick} />
+                         onHover={onHover} onPick={onPick} onFlow={onChapterFlow}
+                         pinned={pinned?.chapter === row.chapter ? pinned.row.segment_id : null}
+                         onPinnedRow={onPinnedRow} />
               </div>
             );
           })}
         </div>
       </div>
       {shown && <HoverCard hovered={shown} pinned={pinned !== null} palette={data.palette}
-                           onClose={() => setPinned(null)} />}
+                           onClose={() => setPinned(null)} flows={passageFlows.data?.flows} onFlow={startPassageFlow}
+                           onListen={() => { if (pinned) listen(pinned.chapter, pinned.row.segment_id); }} />}
+      {runner.element}
     </div>
+  );
+}
+
+/** Unsaved edits, and what the book needs said (a book changed elsewhere, edits kept from before a restart). */
+function Unsaved({ surface, data, onFlow }: { surface: string; data: BookView; onFlow: (flow: string) => void }) {
+  const notify = useNotify();
+  const client = useQueryClient();
+  const act = (id: string) => {
+    if (id.startsWith("flow:")) {
+      onFlow(id.slice("flow:".length));
+      return;
+    }
+    const request = id === "reload" ? api.reload(surface).then(() => ({ notice: "" }))
+      : api.journal(surface, id === "journal:restore" ? "restore" : "drop");
+    request.then((result) => {
+      if (result.notice) notify(result.notice);
+      void client.invalidateQueries({ predicate: (query) => query.queryKey.includes(surface) });
+    }, (error: unknown) => notify(error instanceof Error ? error.message : String(error), "error"));
+  };
+  return (
+    <section className="unsaved" aria-label="Saving">
+      {data.banners.map((banner) => (
+        <div key={banner.id} className={`banner ${banner.severity}`}>
+          <div>{banner.text}</div>
+          {banner.actions.map((action) => (
+            <button key={action.id} type="button" className={action.primary ? "small primary" : "small"}
+                    onClick={() => act(action.id)}>{action.label}</button>
+          ))}
+        </div>
+      ))}
+      <div className="save-row">
+        <span className={data.pending ? "pending-count" : "quiet"}>{data.pending_text}</span>
+        <FlowButtons flows={data.flows} onStart={onFlow} only={["save", "discard"]} />
+      </div>
+      <FlowButtons flows={data.flows} onStart={onFlow} only={["book"]} />
+    </section>
   );
 }
 

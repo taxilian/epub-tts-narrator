@@ -10,9 +10,15 @@ route is a sync function on FastAPI's thread pool; a surface serializes its own 
 from pathlib import Path
 
 from . import library
+from .audio import AudioTokens
 from .auth import COOKIE, SESSION_SECONDS, Guard
+from .events import EventHub, format_event
+from .flows import FlowSessions, Lanes, Refresh
 from .frontend import STATIC
 from .surfaces import SurfaceRegistry
+from .watch import ChangeWatch
+
+KEEPALIVE_SECONDS = 15
 
 SECURITY_HEADERS = {
     "Content-Security-Policy": "default-src 'self'; img-src 'self' data:; media-src 'self'; "
@@ -31,8 +37,25 @@ class WebServer:
         self.config = config
         self.guard = guard or Guard(settings.port, dev_origins=dev_origins)
         self.static = Path(static)
-        self.surfaces = SurfaceRegistry(self.guard.epoch, limit=surface_limit)
+        self.hub = EventHub()
+        self.audio = AudioTokens()
+        self.lanes = Lanes()
+        self.surfaces = SurfaceRegistry(self.guard.epoch, limit=surface_limit, on_change=self._surface_changed,
+                                        lanes=self.lanes, safe=self.safe)
+        self.flows = FlowSessions(self.hub, self.audio, self.surfaces)
+        self.watch = ChangeWatch(self.surfaces)
         self._review_opener = review_opener
+
+    def _surface_changed(self, surface):
+        self.hub.publish("surface_changed", {"surface_id": surface.surface_id, "version": surface.version()})
+
+    def busy(self) -> list[str]:
+        """What still runs (said before the server stops)."""
+        return self.lanes.busy()
+
+    def shutdown(self):
+        self.watch.stop()
+        self.lanes.shutdown()
 
     @property
     def roots(self):
@@ -59,7 +82,8 @@ class WebServer:
             from .review_surface import ReviewSurface
             return self.surfaces.open(kind, book_id, lambda surface_id, epoch: ReviewSurface(
                 surface_id, epoch, book_id=book_id, directory=directory, render_config=self.config,
-                opener=self._review_opener))
+                review_opener=self._review_opener, state_dir=self.settings.state_dir, audio=self.audio,
+                surfaces=self.surfaces))
         raise ValueError("Unknown view")
 
 
@@ -141,6 +165,108 @@ def create_app(server: WebServer):
     def search(surface_id: str, q: str = "", show_ignored: bool = False, voice: str | None = None):
         return server.surfaces.get(surface_id).search(q[:200], show_ignored=show_ignored, voice=voice)
 
+    @app.get("/api/surfaces/{surface_id}/flows")
+    def flow_list(surface_id: str, segment_id: str | None = None, chapter: int | None = None):
+        surface = server.surfaces.get(surface_id)
+        target = {"segment_id": segment_id} if segment_id else {"chapter": chapter} if chapter is not None else None
+        return {"flows": surface.flow_list(target)}
+
+    @app.get("/api/surfaces/{surface_id}/takes")
+    def takes_view(surface_id: str):
+        surface = server.surfaces.get(surface_id)
+        if surface.kind != "takes":
+            raise LookupError("No such takes view")
+        return surface.snapshot()
+
+    @app.get("/api/surfaces/{surface_id}/chapters/{chapter}/listen")
+    def listen(surface_id: str, chapter: int, start: str | None = None):
+        return server.surfaces.get(surface_id).chapter_takes(chapter, start)
+
+    @app.post("/api/surfaces/{surface_id}/reload")
+    def reload(surface_id: str):
+        surface = server.surfaces.get(surface_id)
+        dropped = surface.reload()
+        surface.changed()
+        return {"dropped": len(dropped)}
+
+    @app.post("/api/surfaces/{surface_id}/journal")
+    async def journal(surface_id: str, request: Request):
+        body = await _json_object(request)
+        surface = server.surfaces.get(surface_id)
+        if body.get("action") == "restore":
+            return {"notice": await _in_thread(surface.restore_journal)}
+        if body.get("action") == "drop":
+            await _in_thread(surface.drop_journal)
+            return {"notice": "The kept edits were dropped"}
+        raise ValueError("Give action restore or drop")
+
+    @app.post("/api/surfaces/{surface_id}/flows")
+    async def start_flow(surface_id: str, request: Request):
+        body = await _json_object(request)
+        surface = server.surfaces.get(surface_id)
+        flow_id, target = body.get("flow"), body.get("target")
+        if not isinstance(flow_id, str) or (target is not None and not isinstance(target, dict)):
+            raise ValueError("Give flow and target")
+        try:
+            return await _in_thread(server.flows.start, surface, flow_id, target, body.get("version"),
+                                    _request_id(body))
+        except Refresh:
+            return _refresh(surface)
+
+    @app.post("/api/flows/{flow_id}")
+    async def answer_flow(flow_id: str, request: Request):
+        body = await _json_object(request)
+        try:
+            return await _in_thread(server.flows.answer, flow_id, body.get("ask_id"), body.get("answer"),
+                                    _request_id(body))
+        except Refresh:
+            return JSONResponse({"refresh": True, "error": "This changed while you were answering; nothing was "
+                                 "saved. Open it again."}, status_code=409)
+
+    @app.delete("/api/flows/{flow_id}")
+    def cancel_flow(flow_id: str):
+        return server.flows.cancel(flow_id)
+
+    @app.get("/api/audio/{token}")
+    def audio(token: str):
+        path, media_type = server.audio.get(token)
+        # A take's name, never its folder: the file name is descriptive, the path is not shown.
+        return FileResponse(path, media_type=media_type, headers={"Cache-Control": "private, max-age=3600"})
+
+    @app.get("/api/events")
+    async def events(request: Request):
+        import asyncio
+        from fastapi.responses import StreamingResponse
+        loop = asyncio.get_running_loop()
+        queue: asyncio.Queue = asyncio.Queue(maxsize=2000)
+
+        def listener(event_id, kind, data):
+            def put():
+                if queue.full():
+                    queue.get_nowait()
+                    queue.put_nowait((event_id, "resync", {}))
+                queue.put_nowait((event_id, kind, data))
+            loop.call_soon_threadsafe(put)
+        last = request.headers.get("last-event-id")
+        missed = server.hub.subscribe(listener, int(last) if last and last.isdigit() else None)
+
+        async def stream():
+            try:
+                yield "retry: 2000\n\n"
+                for event in missed:
+                    yield format_event(*event)
+                while not await request.is_disconnected():
+                    try:
+                        event = await asyncio.wait_for(queue.get(), KEEPALIVE_SECONDS)
+                    except asyncio.TimeoutError:
+                        yield ": keepalive\n\n"
+                        continue
+                    yield format_event(*event)
+            finally:
+                server.hub.unsubscribe(listener)
+        return StreamingResponse(stream(), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+
     index = server.static / "index.html"
 
     @app.get("/{path:path}")
@@ -157,6 +283,18 @@ def create_app(server: WebServer):
         return Response("The web page is not built.", status_code=503, media_type="text/plain")
 
     return app
+
+
+def _request_id(body):
+    value = body.get("request_id")
+    return value[:80] if isinstance(value, str) and value else None
+
+
+def _refresh(surface):
+    from fastapi.responses import JSONResponse
+    return JSONResponse({"refresh": True, "version": surface.version(),
+                         "error": "This changed since you opened it; nothing was changed. Look again."},
+                        status_code=409)
 
 
 async def _json_object(request):

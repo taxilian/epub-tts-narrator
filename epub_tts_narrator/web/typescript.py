@@ -42,6 +42,9 @@ def _type(annotation) -> str:
         return f"Record<string, {_type(arguments[1])}>"
     if typing.is_typeddict(annotation):
         return annotation.__name__
+    for name, union in schema.UNIONS.items():
+        if annotation == union:
+            return name
     raise TypeError(f"No TypeScript type for {annotation!r}")
 
 
@@ -52,7 +55,9 @@ def interface(shape) -> str:
 
 
 def generate() -> str:
-    return HEADER + "\n" + "\n".join(interface(shape) for shape in schema.EXPORTED)
+    unions = "".join(f"export type {name} = {' | '.join(_type(part) for part in typing.get_args(union))};\n"
+                     for name, union in schema.UNIONS.items())
+    return HEADER + "\n" + "\n".join(interface(shape) for shape in schema.EXPORTED) + "\n" + unions
 
 
 def main(argv=None) -> int:

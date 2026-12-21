@@ -244,6 +244,96 @@ def passage_view(document, item, *, number, total, labels, suggestions, roles, p
             "previous": previous, "error": None}
 
 
+# The speaker screen's menu, as every front end draws it (``speaker_tui.SpeakerScreen``, the web page) --------
+
+SPEAKER_ACTIONS = {"more": "Show more of the story around it", "together": "Several speak these words together…",
+                   "new": "New character…", "unresolved": "Leave the speaker unresolved",
+                   "skip": "Skip this passage for now", "stop": "Save and stop"}
+SPEAKER_WORDS = {
+    "together_title": "Who says these words together?",
+    "too_few": "Mark at least two speakers, or go back and choose one.",
+    "new_title": "New character",
+    "new_note": "It joins this book's cast and carries into later books in the series.",
+    "name": "Name",
+    "description": "How the voice should sound",
+}
+
+
+def together_choices(view):
+    """Who may say a line together: the dialogue voices, heard most recently before the passage first."""
+    return sorted((role for role in view["roles"] if role["kind"] == "dialogue"),
+                  key=lambda role: (role.get("since") is None, role.get("since") or 0))
+
+
+def _since_words(since):
+    return "this paragraph" if since == 0 else f"{since} paragraph{'s' if since != 1 else ''} back"
+
+
+def speaker_menu(view, actions, text=""):
+    """The speaker screen's rows for ``view``, narrowed by ``text`` (``tui_support.matches``).
+
+    ``[{"kind": "heading", "text"}, {"kind": "role", "role_id", "label", "number", "note", "best"},
+    {"kind": "group", "index", "roles", "note", "best"}, {"kind": "action", "action", "label", "detail"}]``:
+    likely speakers (numbered), the groups heard together, every other voice heard most recently first, then
+    the other choices. Headings and other choices show only while nothing is typed.
+    """
+    from .tui_support import matches
+    typing = bool(str(text or "").split())
+
+    def fits(label):
+        return matches(text, label)
+
+    rows, suggested = [], set()
+    together_first = bool(view.get("together_first"))
+    if together_first:
+        rows += _group_rows(view, typing, fits)
+    if any(fits(row["label"]) for row in view["suggestions"]) and not typing:
+        rows.append({"kind": "heading", "text": "Likely speakers"})
+    for number, row in enumerate(view["suggestions"], 1):
+        suggested.add(row["role_id"])
+        if fits(row["label"]):
+            rows.append({"kind": "role", "role_id": row["role_id"], "label": row["label"], "number": number,
+                         "note": row["reason"] or "", "best": number == 1 and not together_first})
+    if not together_first:
+        rows += _group_rows(view, typing, fits)
+    others = sorted((role for role in view["roles"] if role["role_id"] not in suggested and fits(role["label"])),
+                    key=lambda role: (role.get("since") is None, role.get("since") or 0))
+    if others and not typing:
+        rows.append({"kind": "heading", "text": "All voices, most recently heard first"})
+    for role in others:
+        since = role.get("since")
+        rows.append({"kind": "role", "role_id": role["role_id"], "label": role["label"], "number": None,
+                     "note": _since_words(since) if since is not None else "", "best": False})
+    if not typing:
+        rows.append({"kind": "heading", "text": "Other choices"})
+        rows += [{"kind": "action", "action": key, "label": SPEAKER_ACTIONS[key], "detail": ""} for key in actions]
+        previous = view.get("previous")
+        if previous:
+            rows.append({"kind": "action", "action": "previous",
+                         "label": f"Back to passage {previous['number']} — change its answer ({previous['answer']})",
+                         "detail": previous.get("text") or ""})
+    return rows
+
+
+def _group_rows(view, typing, fits):
+    """Groups offered together (``offered_groups``), nearest first: one choice assigns them all; first, with the
+    best guess, when the line's tag says several speak."""
+    first = bool(view.get("together_first"))
+    groups = [(index, group) for index, group in enumerate(view.get("groups") or []) if fits(group["label"])]
+    rows = []
+    if groups and not typing:
+        read = any(group.get("read") for _, group in groups)
+        rows.append({"kind": "heading", "text": "The scene reads as several saying it together" if read
+                     else "The tag says several speak — together" if first
+                     else "Heard together earlier in this chapter"})
+    for position, (index, group) in enumerate(groups):
+        note = "together, " + ("as the scene reads" if group.get("read") else "named in its tag" if group.get("named")
+                               else _since_words(group["since"]))
+        rows.append({"kind": "group", "index": index, "roles": list(group["roles"]), "label": group["label"],
+                     "note": note, "best": first and position == 0})
+    return rows
+
+
 # Choosing a speaker inside another review (verify-attribution's findings, review-ui) ------------
 # The review stages its edits and publishes later, so a new character is staged too: its passage is
 # left unresolved and the character joins the cast through ``prompt_speaker_decisions`` on saving

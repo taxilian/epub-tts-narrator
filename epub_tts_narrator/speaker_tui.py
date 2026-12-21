@@ -21,8 +21,8 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.widgets import Button, Input, Label, OptionList, Static
 from textual.widgets.option_list import Option
 
+from .speaker_decisions import SPEAKER_ACTIONS, SPEAKER_WORDS, speaker_menu, together_choices
 from .review_tui_model import JOINER, NARRATION_STYLE, UNASSIGNED, UNASSIGNED_STYLE, role_styles
-from .tui_support import matches
 from .tui_widgets import BASE_CSS, Dialog, FilterBox, MultiChoiceScreen, first_enabled
 
 
@@ -139,10 +139,10 @@ class NewVoiceScreen(Dialog):
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="dialog"):
-            yield Label("New character", classes="dialog-title")
-            yield Static("It joins this book's cast and carries into later books in the series.")
-            yield Input(placeholder="Name", id="new-name")
-            yield Input(placeholder="How the voice should sound", id="new-description")
+            yield Label(SPEAKER_WORDS["new_title"], classes="dialog-title")
+            yield Static(SPEAKER_WORDS["new_note"])
+            yield Input(placeholder=SPEAKER_WORDS["name"], id="new-name")
+            yield Input(placeholder=SPEAKER_WORDS["description"], id="new-description")
             yield Static(Text("Enter moves on, then saves · Escape goes back"), classes="dialog-help")
 
     def on_mount(self):
@@ -169,10 +169,9 @@ class TogetherScreen(MultiChoiceScreen):
     """
 
     def __init__(self, view):
-        speakers = sorted((role for role in view["roles"] if role["kind"] == "dialogue"),
-                          key=lambda role: (role.get("since") is None, role.get("since") or 0))
-        super().__init__("Who says these words together?", [(role["role_id"], role["label"]) for role in speakers],
-                         minimum=2, too_few="Mark at least two speakers, or go back and choose one.",
+        speakers = together_choices(view)
+        super().__init__(SPEAKER_WORDS["together_title"], [(role["role_id"], role["label"]) for role in speakers],
+                         minimum=2, too_few=SPEAKER_WORDS["too_few"],
                          help_text="Type to filter · Space marks a speaker · Enter confirms two or more · "
                                    "Escape goes back")
 
@@ -180,10 +179,7 @@ class TogetherScreen(MultiChoiceScreen):
         self.dismiss({"action": "assign", "roles": values})
 
 
-ACTIONS = {"more": "Show more of the story around it", "together": "Several speak these words together…",
-           "new": "New character…",
-           "unresolved": "Leave the speaker unresolved", "skip": "Skip this passage for now",
-           "stop": "Save and stop"}
+ACTIONS = SPEAKER_ACTIONS
 
 
 class SpeakerScreen(Dialog):
@@ -250,81 +246,37 @@ class SpeakerScreen(Dialog):
                                   + view["later"] + "."), id="speaker-later")
 
     def _options(self, text):
-        """Menu entries: likely speakers (numbered), groups heard earlier, every voice, then the other choices."""
-        words = text.split()
-
-        def fits(label):
-            return matches(text, label)
-
-        options, suggested = [], set()
-        together_first = bool(self.view.get("together_first"))
-        if together_first:
-            self._group_options(options, words, fits)
-        likely = [row for row in self.view["suggestions"] if fits(row["label"])]
-        if likely and not words:
-            options.append(Option(Text("Likely speakers", style="bold"), disabled=True))
-        for number, row in enumerate(self.view["suggestions"], 1):
-            suggested.add(row["role_id"])
-            if not fits(row["label"]):
-                continue
-            label = Text(f"{number}. ")
-            label.append_text(self._voice_label(row["role_id"], row["label"]))
-            if number == 1 and not together_first:
-                label.append("  best guess", style="dim")
-            if row["reason"]:
-                label.append("\n   " + row["reason"], style="dim")
-            options.append(Option(label, id=f"role:{row['role_id']}"))
-        if not together_first:
-            self._group_options(options, words, fits)
-        # Every other voice, the ones heard most recently before the passage first (``since``).
-        others = sorted((role for role in self.view["roles"] if role["role_id"] not in suggested
-                         and fits(role["label"])),
-                        key=lambda role: (role.get("since") is None, role.get("since") or 0))
-        if others and not words:
-            options.append(Option(Text("All voices, most recently heard first", style="bold"), disabled=True))
-        for role in others:
-            label = self._voice_label(role["role_id"], role["label"])
-            since = role.get("since")
-            if since is not None:
-                label.append("  this paragraph" if since == 0
-                             else f"  {since} paragraph{'s' if since != 1 else ''} back", style="dim")
-            options.append(Option(label, id=f"role:{role['role_id']}"))
-        if not words:
-            options.append(Option(Text("Other choices", style="bold"), disabled=True))
-            for key in self.actions:
-                options.append(Option(Text(ACTIONS[key]), id=f"action:{key}"))
-            previous = self.view.get("previous")
-            if previous:
-                label = Text(f"Back to passage {previous['number']} — change its answer ({previous['answer']})")
-                if previous.get("text"):
-                    label.append("\n   " + previous["text"], style="dim")
-                options.append(Option(label, id="action:previous"))
+        """Menu entries (``speaker_decisions.speaker_menu``): likely speakers, groups, every voice, other choices."""
+        options = []
+        for row in speaker_menu(self.view, self.actions, text):
+            if row["kind"] == "heading":
+                options.append(Option(Text(row["text"], style="bold"), disabled=True))
+            elif row["kind"] == "role":
+                label = Text(f"{row['number']}. ") if row["number"] else Text()
+                label.append_text(self._voice_label(row["role_id"], row["label"]))
+                if row["best"]:
+                    label.append("  best guess", style="dim")
+                if row["note"] and row["number"]:
+                    label.append("\n   " + row["note"], style="dim")
+                elif row["note"]:
+                    label.append("  " + row["note"], style="dim")
+                options.append(Option(label, id=f"role:{row['role_id']}"))
+            elif row["kind"] == "group":
+                label = Text()
+                for position, role_id in enumerate(row["roles"]):
+                    if position:
+                        label.append(" & ")
+                    label.append_text(self._voice_label(role_id, (self.view.get("names") or {}).get(role_id, role_id)))
+                label.append("  " + row["note"], style="dim")
+                if row["best"]:
+                    label.append("  best guess", style="dim")
+                options.append(Option(label, id=f"group:{row['index']}"))
+            else:
+                label = Text(row["label"])
+                if row["detail"]:
+                    label.append("\n   " + row["detail"], style="dim")
+                options.append(Option(label, id=f"action:{row['action']}"))
         return options
-
-    def _group_options(self, options, words, fits):
-        """Groups offered together (``offered_groups``), nearest first: one choice assigns them all. First, with
-        the best guess, when the line's tag says several speak."""
-        first = bool(self.view.get("together_first"))
-        groups = [(index, group) for index, group in enumerate(self.view.get("groups") or [])
-                  if fits(group["label"])]
-        if groups and not words:
-            read = any(group.get("read") for _, group in groups)
-            options.append(Option(Text("The scene reads as several saying it together" if read
-                                       else "The tag says several speak — together" if first
-                                       else "Heard together earlier in this chapter", style="bold"), disabled=True))
-        for position_in_list, (index, group) in enumerate(groups):
-            label = Text()
-            for position, role_id in enumerate(group["roles"]):
-                if position:
-                    label.append(" & ")
-                label.append_text(self._voice_label(role_id, (self.view.get("names") or {}).get(role_id, role_id)))
-            since = group["since"]
-            label.append("  together, " + ("as the scene reads" if group.get("read") else "named in its tag" if group.get("named")
-                                           else "this paragraph" if since == 0
-                                           else f"{since} paragraph{'s' if since != 1 else ''} back"), style="dim")
-            if first and position_in_list == 0:
-                label.append("  best guess", style="dim")
-            options.append(Option(label, id=f"group:{index}"))
 
     def _voice_label(self, role_id, label):
         """The short name in the voice's colour; the rest of a disambiguated label dimmed after it."""

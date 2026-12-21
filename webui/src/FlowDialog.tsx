@@ -1,0 +1,280 @@
+// One question of a flow as a dialog: a choice, several, text, a yes, or who speaks. Every word is the server's.
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { FlowAnswer, SpeakerAnswer } from "./api";
+import type { ChoiceAsk, ConfirmAsk, FlowAsk, MultiAsk, SpeakerAsk, SpeakerMenuRow, TextAsk } from "./api.gen";
+
+interface DialogProps {
+  ask: FlowAsk;
+  colour?: ((roleId: string) => string | undefined) | undefined;
+  onAnswer: (answer: FlowAnswer) => void;
+  onCancel: () => void;
+}
+
+/** Every typed word matches, any case (``tui_support.matches``). */
+export function matches(text: string, typed: string): boolean {
+  const words = typed.toLowerCase().split(/\s+/).filter(Boolean);
+  const haystack = text.toLowerCase();
+  return words.every((word) => haystack.includes(word));
+}
+
+function Frame({ title, help, error, wide, onCancel, children }: {
+  title: string; help: string; error: string | null; wide?: boolean; onCancel: () => void; children: React.ReactNode;
+}) {
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        onCancel();
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [onCancel]);
+  return (
+    <div className="modal" role="dialog" aria-modal="true" aria-label={title}
+         onMouseDown={(event) => { if (event.target === event.currentTarget) onCancel(); }}>
+      <div className={`dialog${wide ? " wide" : ""}`}>
+        <h2>{title}</h2>
+        {children}
+        {error && <div className="dialog-error" role="alert">{error}</div>}
+        {help && <div className="quiet dialog-help">{help}</div>}
+      </div>
+    </div>
+  );
+}
+
+export function FlowDialog(props: DialogProps) {
+  const { ask } = props;
+  switch (ask.kind) {
+    case "choice": return <ChoiceDialog {...props} ask={ask} />;
+    case "multi": return <MultiDialog {...props} ask={ask} />;
+    case "text": return <TextDialog {...props} ask={ask} />;
+    case "confirm": return <ConfirmDialog {...props} ask={ask} />;
+    case "speaker": return <SpeakerDialog {...props} ask={ask} />;
+    default: return null;
+  }
+}
+
+function ChoiceDialog({ ask, onAnswer, onCancel }: DialogProps & { ask: ChoiceAsk }) {
+  const [typed, setTyped] = useState("");
+  const shown = useMemo(() => ask.options.filter((option) => matches(option.label, typed)), [ask.options, typed]);
+  const [highlight, setHighlight] = useState(0);
+  const enabled = shown.filter((option) => !option.disabled);
+  const chosen = enabled[Math.min(highlight, enabled.length - 1)];
+  return (
+    <Frame title={ask.title} help={ask.help} error={ask.error} onCancel={onCancel}>
+      {ask.filterable && (
+        <input className="filter" autoFocus placeholder="Type to narrow the list" value={typed}
+               onChange={(event) => { setTyped(event.target.value); setHighlight(0); }}
+               onKeyDown={(event) => {
+                 if (event.key === "ArrowDown") { event.preventDefault(); setHighlight((row) => Math.min(row + 1, enabled.length - 1)); }
+                 if (event.key === "ArrowUp") { event.preventDefault(); setHighlight((row) => Math.max(row - 1, 0)); }
+                 if (event.key === "Enter" && chosen) { event.preventDefault(); onAnswer(chosen.id); }
+               }} />
+      )}
+      <ul className="options" role="listbox">
+        {shown.map((option, index) => (
+          <li key={option.id}>
+            <button type="button" className={option === chosen ? "option chosen" : "option"} disabled={option.disabled}
+                    autoFocus={!ask.filterable && index === 0} onClick={() => onAnswer(option.id)}>
+              {option.label}{option.detail && <span className="quiet"> — {option.detail}</span>}
+            </button>
+          </li>
+        ))}
+      </ul>
+      <div className="buttons"><button type="button" onClick={onCancel}>Cancel</button></div>
+    </Frame>
+  );
+}
+
+function MultiDialog({ ask, onAnswer, onCancel }: DialogProps & { ask: MultiAsk }) {
+  const [marked, setMarked] = useState<string[]>(ask.selected);
+  const [typed, setTyped] = useState("");
+  const shown = ask.options.filter((option) => matches(option.label, typed));
+  const toggle = (id: string) => {
+    if (ask.none.includes(id)) {
+      setMarked([id]);
+      return;
+    }
+    setMarked((current) => current.includes(id) ? current.filter((other) => other !== id)
+      : [...current.filter((other) => !ask.none.includes(other)), id]);
+  };
+  const tooFew = ask.minimum !== null && marked.length < ask.minimum && !marked.some((id) => ask.none.includes(id));
+  return (
+    <Frame title={ask.title} help={ask.help} error={ask.error} onCancel={onCancel}>
+      <input className="filter" autoFocus placeholder="Type to narrow the list" value={typed}
+             onChange={(event) => setTyped(event.target.value)} />
+      <ul className="options">
+        {shown.map((option) => (
+          <li key={option.id}>
+            <label className={`option${option.disabled ? " disabled" : ""}`}>
+              <input type="checkbox" disabled={option.disabled} checked={marked.includes(option.id)}
+                     onChange={() => toggle(option.id)} />
+              {option.label}{option.detail && <span className="quiet"> — {option.detail}</span>}
+            </label>
+          </li>
+        ))}
+      </ul>
+      {tooFew && ask.too_few && <div className="quiet">{ask.too_few}</div>}
+      <div className="buttons">
+        <button type="button" onClick={onCancel}>Cancel</button>
+        <button type="button" className="primary" disabled={tooFew} onClick={() => onAnswer(marked)}>Done</button>
+      </div>
+    </Frame>
+  );
+}
+
+function TextDialog({ ask, onAnswer, onCancel }: DialogProps & { ask: TextAsk }) {
+  const [text, setText] = useState(ask.initial);
+  const length = text.trim().length;
+  const over = ask.limit !== null && length > ask.limit;
+  const send = () => { if (!over) onAnswer(text); };
+  const field = useRef<HTMLTextAreaElement & HTMLInputElement>(null);
+  useEffect(() => field.current?.select(), []);
+  return (
+    <Frame title={ask.title} help={ask.help} error={ask.error} wide onCancel={onCancel}>
+      {ask.single_line ? (
+        <input ref={field} className="text" autoFocus value={text} onChange={(event) => setText(event.target.value)}
+               onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); send(); } }} />
+      ) : (
+        <textarea ref={field} className="text" autoFocus rows={5} value={text}
+                  onChange={(event) => setText(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); send(); }
+                  }} />
+      )}
+      <div className="buttons">
+        {ask.limit !== null && <span className={over ? "count over" : "count quiet"}>{length}/{ask.limit}</span>}
+        <button type="button" onClick={onCancel}>Cancel</button>
+        <button type="button" className="primary" disabled={over} onClick={send}>Save</button>
+      </div>
+    </Frame>
+  );
+}
+
+function ConfirmDialog({ ask, onAnswer, onCancel }: DialogProps & { ask: ConfirmAsk }) {
+  return (
+    <Frame title={ask.title} help={ask.help} error={ask.error} onCancel={onCancel}>
+      <p className="message">{ask.message}</p>
+      <div className="buttons">
+        <button type="button" onClick={onCancel} autoFocus={ask.danger}>{ask.no}</button>
+        <button type="button" className={ask.danger ? "danger" : "primary"} autoFocus={!ask.danger}
+                onClick={() => onAnswer(true)}>{ask.yes}</button>
+      </div>
+    </Frame>
+  );
+}
+
+function SpeakerDialog({ ask, colour, onAnswer, onCancel }: DialogProps & { ask: SpeakerAsk }) {
+  const { view, words } = ask;
+  const [typed, setTyped] = useState("");
+  const [mode, setMode] = useState<"menu" | "together" | "new">("menu");
+  const [marked, setMarked] = useState<string[]>([]);
+  const [name, setName] = useState("");
+  const [description, setDescription] = useState("");
+  const send = (value: SpeakerAnswer) => onAnswer(value);
+  const typing = typed.trim() !== "";
+  // While typing, as on the terminal: only voices and groups whose names fit, without headings or other choices.
+  const rows = ask.menu.filter((row) => !typing || ((row.kind === "role" || row.kind === "group")
+                                                     && matches(row.label, typed)));
+  const name_of = (roleId: string) => view.names[roleId] ?? view.labels[roleId] ?? roleId;
+  const voiceName = (roleId: string, label: string) => {
+    const short = name_of(roleId);
+    const rest = label.startsWith(short) ? label.slice(short.length).replace(/^[ —]+/, "") : "";
+    return <><strong style={{ color: colour?.(roleId) }}>{short}</strong>{rest && <span className="quiet"> — {rest}</span>}</>;
+  };
+  const choose = (row: SpeakerMenuRow) => {
+    if (row.kind === "role" && row.role_id) send({ action: "assign", roles: [row.role_id] });
+    else if (row.kind === "group") send({ action: "assign", roles: row.roles });
+    else if (row.action === "together") setMode("together");
+    else if (row.action === "new") setMode("new");
+    else if (row.action === "more") send({ action: "more" });
+    else if (row.action === "unresolved") send({ action: "unresolved" });
+  };
+  const roles = new Map(view.roles.map((role) => [role.role_id, role]));
+  const dialogue = ask.together.flatMap((roleId) => roles.get(roleId) ?? []);
+  return (
+    <Frame title={ask.title} help={ask.help} error={ask.error ?? view.error} wide onCancel={onCancel}>
+      <div className="speaker-body">
+        <div className="speaker-context">
+          {view.paragraphs.map((paragraph, index) => (
+            <p key={paragraph.block_id} className={index === view.target ? "target-paragraph" : undefined}>
+              {paragraph.runs.map((run, position) => (
+                <span key={position} className={run.target ? "target-run" : undefined}
+                      style={{ color: run.speakers[0] ? colour?.(run.speakers[0]) : undefined }}>
+                  {run.text}
+                </span>
+              ))}
+            </p>
+          ))}
+        </div>
+        <div className="speaker-side">
+          {ask.note && <div className="quiet">{ask.note}</div>}
+          {mode === "menu" && (
+            <>
+              <input className="filter" autoFocus placeholder="Type to filter voices" value={typed}
+                     onChange={(event) => setTyped(event.target.value)} />
+              <ul className="options scroll">
+                {rows.map((row, index) => row.kind === "heading" ? <li key={index}><h3>{row.text}</h3></li> : (
+                  <li key={index}>
+                    <button type="button" className="option" onClick={() => choose(row)}>
+                      {row.kind === "role" && row.role_id && <>{row.number !== null && `${row.number}. `}
+                        {voiceName(row.role_id, row.label)}</>}
+                      {row.kind === "group" && row.roles.map((roleId, position) => (
+                        <span key={roleId}>{position > 0 && " & "}{voiceName(roleId, name_of(roleId))}</span>))}
+                      {row.kind === "action" && row.label}
+                      {row.best && <span className="quiet">  best guess</span>}
+                      {row.note && <div className="quiet">{row.note}</div>}
+                      {row.detail && <div className="quiet">{row.detail}</div>}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+          {mode === "together" && (
+            <>
+              <h3>{words.together_title}</h3>
+              <ul className="options scroll">
+                {dialogue.map((role) => (
+                  <li key={role.role_id}>
+                    <label className="option">
+                      <input type="checkbox" checked={marked.includes(role.role_id)}
+                             onChange={() => setMarked((current) => current.includes(role.role_id)
+                               ? current.filter((id) => id !== role.role_id) : [...current, role.role_id])} />
+                      {voiceName(role.role_id, role.label)}
+                    </label>
+                  </li>
+                ))}
+              </ul>
+              {marked.length < 2 && <div className="quiet">{words.too_few}</div>}
+              <div className="buttons">
+                <button type="button" onClick={() => setMode("menu")}>Back</button>
+                <button type="button" className="primary" disabled={marked.length < 2}
+                        onClick={() => send({ action: "assign", roles: marked })}>Done</button>
+              </div>
+            </>
+          )}
+          {mode === "new" && (
+            <div className="new-character">
+              <h3>{words.new_title}</h3>
+              <div className="quiet">{words.new_note}</div>
+              <input placeholder={words.name} value={name} onChange={(event) => setName(event.target.value)} autoFocus />
+              <textarea placeholder={words.description} rows={3} value={description}
+                        onChange={(event) => setDescription(event.target.value)} />
+              <div className="buttons">
+                <button type="button" onClick={() => setMode("menu")}>Back</button>
+                <button type="button" className="primary" disabled={!name.trim() || !description.trim()}
+                        onClick={() => send({ action: "new", name: name.trim(), description: description.trim() })}>
+                  Done
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+      <div className="buttons"><button type="button" onClick={onCancel}>Cancel</button></div>
+    </Frame>
+  );
+}

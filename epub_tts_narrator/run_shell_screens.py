@@ -27,7 +27,9 @@ from textual.containers import Vertical, VerticalScroll
 from textual.widgets import DataTable, Label, OptionList, Static
 from textual.widgets.option_list import Option
 
-from .tui_widgets import BASE_CSS, ChoiceScreen, Dialog, Playback, highlighted_key, sync_table
+from . import take_flows
+from .take_flows import MARK_HELP, VERDICT_WORDS
+from .tui_widgets import BASE_CSS, Dialog, Playback, highlighted_key, run_flow, sync_table
 
 
 ACTIONS = {
@@ -112,16 +114,10 @@ class FailureScreen(Dialog):
         self.dismiss(None)
 
 
-def _seconds(value):
-    return "" if value is None else f"{value:.1f}s"
-
-
-# A person's verdict on a take, as every takes dialog shows it.
-VERDICT_CELLS = {"good": Text("good", style="green"), "bad": Text("bad", style="red"),
-                 "truncated": Text("truncated", style="yellow"), "redo": Text("set aside", style="magenta"), None: ""}
-
-MARK_HELP = ("g marks it good (wrongly rejected) · b marks it bad (a take in use renders again) · t marks it truncated "
-             "(right but cut short: the rest is generated after it) · c clears the mark")
+# A person's verdict on a take, as every takes dialog shows it (words: ``take_flows.VERDICT_WORDS``).
+VERDICT_STYLES = {"good": "green", "bad": "red", "truncated": "yellow", "redo": "magenta"}
+VERDICT_CELLS = {**{verdict: Text(word, style=VERDICT_STYLES[verdict]) for verdict, word in VERDICT_WORDS.items()},
+                 None: ""}
 
 
 class _TakesDialog(Dialog):
@@ -176,34 +172,15 @@ class _TakesDialog(Dialog):
         row = self.current()
         if not self._markable(row):
             return
-        if verdict == "good" and row.get("learnable"):
-            def chosen(value):
-                if value is not None:
-                    self._mark(row, "good", value == "learn")
-            self.app.push_screen(ChoiceScreen(
-                f"{self._row_name(row)} sounds right. Teach the recognizer how it heard these words too?",
-                [("learn", "Mark it good and teach the recognizer"), ("good", "Only mark it good")],
-                filterable=False), chosen)
-            return
-        self._mark(row, verdict, False)
+        retired = (lambda: self.on_retired(self._retired_arg(row))) if callable(self.on_retired) else None
 
-    def _mark(self, row, verdict, learn):
-        self.run_worker(lambda: self._save_mark(row, verdict, learn), thread=True, group="takes-mark")
-
-    def _save_mark(self, row, verdict, learn):
-        try:
-            outcome = self._review_of(row).mark(row["attempt"], verdict, learn=learn)
-        except (ValueError, OSError) as error:
-            self.app.call_from_thread(self._error, f"Could not save the mark: {error}")
-            return
-        learned = "; ".join(f"{expected} → {heard}" for expected, heard in outcome.get("learned") or [])
-        message = f"{self._row_name(row)}: " + (
-            f"marked {verdict}" if verdict else "mark cleared") + (f"; learned {learned}" if learned else "")
-        if outcome.get("retired"):
-            follow = self.on_retired(self._retired_arg(row)) if callable(self.on_retired) else None
-            message += "; it is no longer used. " + (follow or "The next render makes a new take of it.")
-        self.app.call_from_thread(self._error, message)
-        self.app.call_from_thread(self._marked, row, outcome)
+        def ended(ending, result):
+            if result:
+                self._error(result["message"])
+                if result["ok"]:
+                    self._marked(row, result["outcome"])
+        run_flow(self.app, take_flows.mark, self._review_of(row), row, verdict, name=self._row_name(row),
+                 retired=retired, log=lambda text, severity: self._error(text), on_end=ended)
 
     def _retired_arg(self, row):
         return row
@@ -268,8 +245,7 @@ class TakesScreen(_TakesDialog):
             yield Static(self._help(), id="takes-help", classes="dialog-help")
 
     def on_mount(self):
-        self.query_one("#takes-table", DataTable).add_columns("Take", "Used", "Verification", "Length",
-                                                              "Why it failed", "Your verdict", "Usable")
+        self.query_one("#takes-table", DataTable).add_columns(*take_flows.COLUMNS)
         self.reload()
         self.query_one("#takes-table", DataTable).focus()
 
@@ -282,13 +258,11 @@ class TakesScreen(_TakesDialog):
             return
         expected = next((row["expected_text"] for row in self.rows if row["expected_text"]), "")
         self.query_one("#takes-expected", Static).update(Text("Passage: " + expected) if expected else "")
-        sync_table(table, [(str(row["attempt"]), (
-            str(row["attempt"]), Text("●", style="bold green") if row["accepted"] else "",
-            ("passed" if row["passed"] else "rejected")
-            + (f" · finished take {row['finished_from']}" if row.get("finished_from") else ""),
-            _seconds(row["duration_seconds"]),
-            ", ".join(row["reasons"]) or "—", VERDICT_CELLS.get(row.get("verdict"), ""),
-            "yes" if row["eligible"] else f"no: {row['ineligible_reason']}")) for row in self.rows])
+        views = [take_flows.take_view(row) for row in self.rows]
+        sync_table(table, [(str(view["attempt"]), (
+            str(view["attempt"]), Text("●", style="bold green") if view["used"] else "", view["verification"],
+            view["length"], view["why"], VERDICT_CELLS.get(view["verdict"], ""), view["usable"]))
+            for view in views])
         if self.highlight is not None:
             keys = [str(row["attempt"]) for row in self.rows]
             if str(self.highlight) in keys:
@@ -301,21 +275,12 @@ class TakesScreen(_TakesDialog):
         return next((row for row in self.rows if str(row["attempt"]) == key), None)
 
     def _show_heard(self):
-        from .renderer.take_review import word_differences
         row = self.current()
         self.query_one("#takes-heard", Static).update(
             Text("Heard: " + row["transcript"]) if row and row["transcript"] else "")
         differs = Text()
-        if row and row.get("tone") and not row["passed"]:
-            # Rejected before recognition: there is no transcript to compare.
-            differs.append(f"Rejected for {row['tone']} over the voice.\n", style="yellow")
-        if row and row["transcript"] and not row["passed"]:
-            if row.get("stopped") == "silence":
-                differs.append("The take went silent and stopped before the end.\n", style="yellow")
-            if row.get("misread"):
-                differs.append(f"Differs: {row['misread']} (not the pronunciation you chose)\n", style="yellow")
-            for line in word_differences(row["expected_text"], row["transcript"]):
-                differs.append("Differs: " + line + "\n", style="yellow")
+        for line in take_flows.differences(row) if row else []:
+            differs.append(line + "\n", style="yellow")
         self.query_one("#takes-differs", Static).update(differs)
 
     def on_data_table_row_highlighted(self, event):
@@ -357,25 +322,12 @@ class TakesScreen(_TakesDialog):
         row = self.current()
         if row is None:
             return
-        if not row["eligible"]:
-            self._error(f"Take {row['attempt']} cannot be used: {row['ineligible_reason']}")
-            return
-        if row["accepted"]:
-            self._error(f"Take {row['attempt']} is already the one used.")
-            return
-        options = []
-        if row["learnable"]:
-            options.append(("learn", "Use it, and teach the recognizer how it heard these words"))
-        options.append(("use", "Use it" + ("" if row["learnable"] or row["passed"] else
-                                          " (its differences are not ones the recognizer can learn)")))
 
-        def chosen(value):
-            if value is not None:
+        def ended(ending, result):
+            if getattr(ending, "value", None):
                 self.playback.stop(quiet=True)
-                self.dismiss({"attempt": row["attempt"], "learn": value == "learn"})
-        self.app.push_screen(ChoiceScreen(
-            f"Use take {row['attempt']} for this passage? Its chapter is rebuilt from its verified clips with it.",
-            options, filterable=False), chosen)
+                self.dismiss(ending.value)
+        run_flow(self.app, take_flows.use, row, log=lambda text, severity: self._error(text), on_end=ended)
 
     # The failed-passage dialog's original key name.
     action_accept = action_use

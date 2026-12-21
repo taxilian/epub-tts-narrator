@@ -15,6 +15,8 @@ from collections import OrderedDict
 
 class Surface:
     kind = "surface"
+    flows: dict = {}                      # its actions (``ui_flows.FlowSpec`` by ID)
+    opener = None                         # a sub-surface: (FlowSessions, the WebFlow that opened it)
 
     def __init__(self, surface_id: str, epoch: str):
         self.surface_id = surface_id
@@ -23,6 +25,8 @@ class Surface:
         self._counter = itertools.count(1)
         self.counter = next(self._counter)
         self.listeners = []
+        self.lanes = None
+        self.safe = str
 
     def version(self) -> dict:
         return {"epoch": self.epoch, "counter": self.counter}
@@ -37,15 +41,26 @@ class Surface:
     def has_unsaved(self) -> bool:
         return False
 
+    def flow_arguments(self, spec, model, target):
+        """What a flow of this surface is called with (after the model the focus gives)."""
+        return (model,)
+
+    def result(self, flow_id, ending, value) -> dict:
+        from .flows import ending_result
+        return ending_result(ending, value)
+
     def close(self) -> list[str]:
         """What still runs (empty when it can close at once)."""
         return []
 
 
 class SurfaceRegistry:
-    def __init__(self, epoch: str, *, limit: int = 8):
+    def __init__(self, epoch: str, *, limit: int = 8, on_change=None, lanes=None, safe=str):
         self.epoch = epoch
         self.limit = limit
+        self.on_change = on_change
+        self.lanes = lanes
+        self.safe = safe
         self._lock = threading.Lock()
         self._open: OrderedDict[str, Surface] = OrderedDict()
 
@@ -67,6 +82,9 @@ class SurfaceRegistry:
                 self._open.move_to_end(surface_id)
                 return surface
         made = factory(surface_id, self.epoch)
+        made.lanes, made.safe = self.lanes, self.safe
+        if self.on_change is not None:
+            made.listeners.append(self.on_change)
         with self._lock:
             surface = self._open.setdefault(surface_id, made)
             self._open.move_to_end(surface_id)

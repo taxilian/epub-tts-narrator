@@ -57,6 +57,13 @@ def run(args) -> int:
     if not args.no_browser:
         import webbrowser
         webbrowser.open(url)
-    uvicorn.run(app, host="127.0.0.1", port=server.settings.port, log_level="warning", access_log=False,
-                server_header=False)
+    server.watch.start()
+    try:
+        uvicorn.run(app, host="127.0.0.1", port=server.settings.port, log_level="warning", access_log=False,
+                    server_header=False, timeout_graceful_shutdown=2)
+    finally:
+        busy = server.busy()
+        if busy:
+            print("Stopping with work unfinished: " + "; ".join(busy), file=sys.stderr)
+        server.shutdown()
     return 0

@@ -4,6 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { api, type ViewOptions } from "./api";
 import type { ChapterRow, PassageRow } from "./api.gen";
 import { highlighted, labelledPassages, passageStyle } from "./colours";
+import { FlowButtons } from "./flows";
 import { Problem } from "./Problem";
 
 interface ChapterProps {
@@ -14,8 +15,11 @@ interface ChapterProps {
   query: string;
   target: string | null;
   onTargetShown: () => void;
-  onHover: (row: PassageRow | null, element: HTMLElement | null) => void;
-  onPick: (row: PassageRow, element: HTMLElement) => void;
+  onHover: (row: PassageRow | null, element: HTMLElement | null, chapter: number) => void;
+  onPick: (row: PassageRow, element: HTMLElement, chapter: number) => void;
+  onFlow: (flow: string, chapter: number) => void;
+  pinned: string | null;
+  onPinnedRow: (row: PassageRow) => void;
 }
 
 /** Passages grouped into the book's paragraphs, in order. */
@@ -30,7 +34,7 @@ function paragraphs(rows: readonly PassageRow[]): PassageRow[][] {
 }
 
 export const Chapter = memo(function Chapter(props: ChapterProps) {
-  const { surface, row, palette, view, query, target, onTargetShown, onHover, onPick } = props;
+  const { surface, row, palette, view, query, target, onTargetShown, onHover, onPick, onFlow, pinned, onPinnedRow } = props;
   const page = useQuery({
     queryKey: ["chapter", surface, row.chapter, view, query],
     queryFn: () => api.chapter(surface, row.chapter, view, query),
@@ -39,6 +43,12 @@ export const Chapter = memo(function Chapter(props: ChapterProps) {
   const rows = page.data?.rows;
   const labelled = useMemo(() => labelledPassages(rows ?? []), [rows]);
   const grouped = useMemo(() => paragraphs(rows ?? []), [rows]);
+
+  // A pinned passage's card shows the passage as it now reads (after an edit, a save, a render).
+  useEffect(() => {
+    const now = pinned ? rows?.find((passage) => passage.segment_id === pinned) : undefined;
+    if (now) onPinnedRow(now);
+  }, [rows, pinned, onPinnedRow]);
 
   useEffect(() => {
     if (!target || !rows?.some((passage) => passage.segment_id === target)) return;
@@ -56,13 +66,14 @@ export const Chapter = memo(function Chapter(props: ChapterProps) {
       <h2 className="chapter-title">
         <span className="number">{row.chapter + 1}</span> {row.title}
         {page.data && page.data.state !== "rendered" && <span className="badge">{page.data.state}</span>}
+        {page.data && <FlowButtons flows={page.data.flows} onStart={(flow) => onFlow(flow, row.chapter)} />}
       </h2>
       {page.isError && <Problem error={page.error} />}
       {!page.data && !page.isError && <p className="quiet">Reading…</p>}
       {grouped.map((paragraph) => (
         <p className="paragraph" key={paragraph[0]?.segment_id}>
           {paragraph.map((passage) => (
-            <Passage key={passage.segment_id} row={passage} palette={palette}
+            <Passage key={passage.segment_id} row={passage} palette={palette} chapter={row.chapter}
                      labelled={labelled.has(passage.segment_id)} onHover={onHover} onPick={onPick} />
           ))}
         </p>
@@ -74,12 +85,13 @@ export const Chapter = memo(function Chapter(props: ChapterProps) {
 interface PassageProps {
   row: PassageRow;
   palette: readonly string[];
+  chapter: number;
   labelled: boolean;
-  onHover: (row: PassageRow | null, element: HTMLElement | null) => void;
-  onPick: (row: PassageRow, element: HTMLElement) => void;
+  onHover: (row: PassageRow | null, element: HTMLElement | null, chapter: number) => void;
+  onPick: (row: PassageRow, element: HTMLElement, chapter: number) => void;
 }
 
-function Passage({ row, palette, labelled, onHover, onPick }: PassageProps) {
+function Passage({ row, palette, chapter, labelled, onHover, onPick }: PassageProps) {
   const style = passageStyle(row, palette);
   const classes = ["passage", `kind-${row.kind}`];
   if (row.ignored) classes.push("ignored");
@@ -99,13 +111,13 @@ function Passage({ row, palette, labelled, onHover, onPick }: PassageProps) {
           fontWeight: style.fontWeight,
           backgroundColor: style.tint ? `${style.tint}22` : undefined,
         }}
-        onMouseEnter={(event) => onHover(row, event.currentTarget)}
-        onMouseLeave={() => onHover(null, null)}
-        onFocus={(event) => onHover(row, event.currentTarget)}
-        onBlur={() => onHover(null, null)}
-        onClick={(event) => onPick(row, event.currentTarget)}
+        onMouseEnter={(event) => onHover(row, event.currentTarget, chapter)}
+        onMouseLeave={() => onHover(null, null, chapter)}
+        onFocus={(event) => onHover(row, event.currentTarget, chapter)}
+        onBlur={() => onHover(null, null, chapter)}
+        onClick={(event) => onPick(row, event.currentTarget, chapter)}
         onKeyDown={(event) => {
-          if (event.key === "Enter") onPick(row, event.currentTarget);
+          if (event.key === "Enter") onPick(row, event.currentTarget, chapter);
         }}
       >
         {highlighted(row.text, row.matches).map(([text, match], index) =>

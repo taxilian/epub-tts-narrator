@@ -127,6 +127,17 @@ def check_direction(direction):
     return value
 
 
+def direction_question(value, *, where="", note=""):
+    """The one question for typing a passage's delivery direction (review-ui, verify-attribution, the run shell,
+    the web page): checked as it is answered (``check_direction``); ``where`` names the passage, ``note`` adds
+    what the screen saves it to."""
+    from .ui_flows import Text
+    return Text((where + " — " if where else "") + "How is this passage spoken?", value, single_line=True,
+                validate=check_direction, limit=DIRECTION_LIMIT,
+                help=(f"How it is performed, for example 'quietly, tired' · at most {DIRECTION_LIMIT} characters; "
+                      "empty clears it · Enter saves · Escape cancels" + (" · " + note if note else "")))
+
+
 def edit_direction(segment, direction):
     """Return a segment with bounded, whitespace-trimmed delivery direction.
 

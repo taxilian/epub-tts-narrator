@@ -22,13 +22,12 @@ from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.widgets import DataTable, Footer, Header, Static
 
-from .attribution_edits import DIRECTION_LIMIT
+from .review_flows import FLOWS
 from .review_tui import _KIND_BADGES, _flat
 from .review_tui_model import role_styles
 from .tui_widgets import (
-    BASE_CSS, CapturePrintMixin, ChoiceScreen, VimKeysMixin, ConfirmScreen, DetailScreen, KeysScreen, MessageLog,
-    MultiChoiceScreen, Playback, ask_unsaved, direction_editor,
-    TextEditScreen, highlighted_key, sync_table,
+    BASE_CSS, CapturePrintMixin, ChoiceScreen, VimKeysMixin, KeysScreen, MessageLog, Playback, ask_unsaved,
+    flow_bindings, run_flow, TextEditScreen, highlighted_key, sync_table,
 )
 
 
@@ -64,31 +63,17 @@ class ReviewTuiApp(VimKeysMixin, CapturePrintMixin, App):
         # Textual's own Ctrl-Q would close at once, discarding unsaved edits.
         Binding("ctrl+q", "quit_review", "Quit", show=False, priority=True),
         Binding("question_mark", "keys", "Keys", tooltip="Show every key"),
-        Binding("S,ctrl+s", "save", "Save", tooltip="Publish the edits (backups kept; series books rebound)"),
-        Binding("e,f2", "speaker", "Speaker", tooltip="Reassign the passage to existing cast members"),
-        Binding("d,f3", "direction", "Direction", tooltip=f"Edit the delivery direction (at most {DIRECTION_LIMIT} characters)"),
-        Binding("x,f5", "text", "Text",
-                tooltip="Correct the words read aloud for the passage (a typo); empty restores the book's words"),
-        Binding("r,f4", "review", "Review flag", tooltip="Turn the passage's review flag on or off"),
-        Binding("v", "voices", "Voices",
-                tooltip="For a group's line or a line said together: how its several voices speak"),
-        Binding("a", "space", "Space", show=False,
-                tooltip="The room a spoken line is heard in (the text's choice, a room, a hall, a vast space, or none)"),
-        Binding("u", "controls", "Controls", show=False,
-                tooltip="The line's in-line performance: keep or take off its delivery changes, pauses and sounds"),
-        Binding("m", "murmur", "Murmur", tooltip="Add, change or remove a group's murmur under passages from here"),
-        Binding("p", "play", "Play", tooltip="Play the passage's accepted take"),
+        *flow_bindings(FLOWS, "save", "speaker", "direction", "text", "review", "voices", "space", "controls",
+                       "murmur", "play"),
         Binding("space", "stop", "Stop", show=False, tooltip="Stop playback"),
         Binding("greater_than_sign", "speed", "Speed",
                 tooltip="Play at 2x or 1x (pitch unchanged); also in Takes and every other listening screen"),
-        Binding("t", "takes", "Takes", tooltip="Listen to every take of the passage and change which one is used"),
-        Binding("o", "sent", "Sent", tooltip="Show exactly what Drama 3 was given for the passage's accepted take"),
+        *flow_bindings(FLOWS, "takes", "sent"),
         Binding("f,F", "failed", "Failed", tooltip="Go to the chapter's first failed passage"),
         Binding("i", "ignore", "Ignore",
                 tooltip="Leave the highlighted line (in the passage list) or chapter (in the chapter list) out of the "
                         "next render and assemble, or restore it"),
-        Binding("I", "ignore_chapter", "Ignore chapter", show=False,
-                tooltip="Ignore the highlighted chapter in the next render and assemble, or restore it"),
+        *flow_bindings(FLOWS, "ignore_chapter"),
         Binding("h,H", "show_ignored", "Ignored", show=False, tooltip="Show or hide ignored chapters and lines"),
         Binding("w", "whose", "Voice's lines", tooltip="List only one voice's lines, in every chapter (w again: all)"),
         Binding("slash", "search", "Search",
@@ -97,10 +82,7 @@ class ReviewTuiApp(VimKeysMixin, CapturePrintMixin, App):
         Binding("n", "next_match", "Next match", show=False, tooltip="Go to the search's next match (wraps around)"),
         Binding("N", "previous_match", "Previous match", show=False,
                 tooltip="Go to the search's previous match (wraps around)"),
-        Binding("c", "rename_chapter", "Rename chapter",
-                tooltip="Rename the highlighted chapter (empty: its file's title); saved at once"),
-        Binding("b,B", "book", "Title/author",
-                tooltip="Change the book's title or author (saved at once; used by the next render or assemble)"),
+        *flow_bindings(FLOWS, "rename_chapter", "book"),
         Binding("escape", "back", "Chapters", show=False, tooltip="Back to the chapter list"),
     ]
 
@@ -147,16 +129,7 @@ class ReviewTuiApp(VimKeysMixin, CapturePrintMixin, App):
             self._ask_drop_stale_lines()
 
     def _ask_drop_stale_lines(self):
-        count = len(self.controller.stale_lines)
-
-        def chosen(yes):
-            if yes:
-                self.refresh_all(self.controller.drop_stale_lines())
-        self.push_screen(ConfirmScreen(
-            f"{count} ignored line(s) no longer match this book's words: their paragraphs changed since they were "
-            "ignored. The next render refuses until they are dropped. Drop them? Their passages are then read "
-            "again; ignore them again if you still want them left out.",
-            title="Ignored lines that changed", yes="Drop", no="Keep"), chosen)
+        self.action_flow("drop_stale_lines")
 
     def on_captured_line(self, text, stderr):
         from .run_events import classify
@@ -340,213 +313,51 @@ class ReviewTuiApp(VimKeysMixin, CapturePrintMixin, App):
     def _passage_menu(self):
         if self._passage() is None:
             return
-        options = [("speaker", "Change the speaker (existing cast only)"), ("direction", "Edit the delivery direction"),
-                   ("text", "Correct the text read aloud (a typo)"),
-                   *([("voices", "How this line's several voices speak")] if self.controller.voices_kind() else
-                     [("voices", "Said over the line before it (cuts in, or at the same moment)")]
-                     if self.controller.can_overlap() else []),
-                   *([("space", "The space it is heard in (a room, a hall, a vast space, or none)")]
-                     if self.controller.can_set_space() else []),
-                   ("review", "Turn the review flag on or off"),
-                ("ignore_line", "Restore this line" if self.controller.line_ignored()
-                 else "Leave this line out of the audiobook (ignore it)"),
-                ("play", "Play the accepted take"),
-                   ("takes", "Listen to every take; change which one is used"),
-                   ("sent", "Show exactly what Drama 3 was given")]
+        controller = self.controller
+        options = [(spec.id, spec.label_for(controller) if spec.label_for else spec.label)
+                   for spec in FLOWS.values() if spec.scope == "passage" and spec.menu
+                   and (spec.available is None or spec.available(controller))]
 
         def chosen(value):
             if value is not None:
-                getattr(self, "action_" + value)()
+                self.action_flow(value)
         self.push_screen(ChoiceScreen("This passage", options, filterable=False), chosen)
 
-    # Editing -------------------------------------------------------------------
+    # Actions: every edit is a flow (review_flows), drawn with the shared dialogs ---------
 
-    def action_speaker(self, paragraphs=6):
-        """Who speaks the passage, on the shared speaker screen (as in resolve-speakers and verify-attribution)."""
-        if self._passage() is None:
+    def action_flow(self, flow_id):
+        spec = FLOWS[flow_id]
+        if spec.scope == "passage" and self._passage() is None:
             return
-        from .speaker_tui import SpeakerScreen
-        controller = self.controller
-        view = controller.speaker_view(paragraphs)
-        # A new character is offered only when the save that adds it would be allowed now.
-        blocked = controller.new_character_blocked()
-        actions = ("more", "together", "unresolved") if blocked else ("more", "together", "new", "unresolved")
-        if blocked:
-            self._log(blocked)
-
-        def chosen(answer):
-            if isinstance(answer, dict) and answer.get("action") == "more":
-                self.action_speaker(paragraphs + 6)
-                return
-            if answer is not None:
-                self.refresh_all(controller.choose_speaker(answer))
-        self.push_screen(SpeakerScreen(view, actions=actions, back=True, title="Who speaks this passage?"), chosen)
-
-    def action_direction(self):
-        if self._passage() is None:
+        if spec.scope == "chapter" and not self._chapter_keys:
             return
+        position = self.query_one("#passages", DataTable).cursor_row
+        if flow_id in {"play", "takes"}:
+            self.action_stop(quiet=True)
+        run_flow(self, spec.flow, self.controller, log=self._log,
+                 on_end=lambda ending, result: self._flow_ended(flow_id, ending, result, position),
+                 play=self._play_audio, opens={"takes": self._takes_screen})
 
-        def chosen(text):
-            if text is not None:
-                ok = self.controller.set_direction(text)
-                self.refresh_all(ok)
-        self.push_screen(direction_editor(self.controller.direction(), note="saved with the other edits (S)"), chosen)
-
-    def action_text(self):
-        if self._passage() is None:
+    def _flow_ended(self, flow_id, ending, result, position):
+        from .ui_flows import Run
+        if not isinstance(ending, Run):
             return
-        controller = self.controller
+        ok = result
+        if flow_id == "book" and ok:
+            self.book_title = self.controller.book()["title"]
+            self.title = f"Review — {_flat(self.book_title)}"
+        self.refresh_all(ok)
+        if flow_id == "ignore_line" and ok and self._passage_keys:
+            # A line hidden by the ignore: the cursor stays where it was, on the next passage.
+            self.query_one("#passages", DataTable).move_cursor(row=min(position, len(self._passage_keys) - 1))
 
-        def check(text):
-            from .text_edits import edit_spoken_text
-            edit_spoken_text(controller._segment(controller.info_segment_id), text)
+    def _play_audio(self, audio, label):
+        self.playback.play(audio, label)
+        return "ended"
 
-        def chosen(text):
-            if text is not None:
-                ok = controller.set_spoken_text(text)
-                self.refresh_all(ok)
-        book = controller.book_text()
-        self.push_screen(TextEditScreen(
-            "Text read aloud", controller.spoken_text(), validate=check,
-            help_text=("Fix a typo; the book's text is kept and only this passage renders again · empty restores "
-                       "the book's words" + (f" (“{_flat(book)}”)" if book is not None else "")
-                       + " · Ctrl+S saves · Escape cancels")), chosen)
-
-    def _rule_menu(self, title, words, current, choose):
-        """A person's choice among a text rule's values for the passage (line_rules), current one marked."""
-        options = [(choice, label + ("  (now)" if choice == current else "")) for choice, label in words.items()]
-
-        def chosen(choice):
-            if choice is not None:
-                self.refresh_all(choose(choice))
-        self.push_screen(ChoiceScreen(title, options, filterable=False), chosen)
-
-    def action_space(self):
-        if self._passage() is None:
-            return
-        controller = self.controller
-        if not controller.can_set_space():
-            self._log("Only a spoken line can be heard in a space of its own; a voice's own space is set in the "
-                      "cast screen (E).", "warning")
-            return
-        self._rule_menu("Where is this line heard?", controller.SPACE_WORDS, controller.space_choice()[0],
-                        controller.set_space)
-
-    def action_controls(self):
-        if self._passage() is None:
-            return
-        controller = self.controller
-        options = controller.control_choices()
-        if not options:
-            self._log("This line has no delivery changes, pauses or sounds to take off (a word's pronunciation is "
-                      "chosen with pronounce).", "warning")
-            return
-
-        def kept(indices):
-            if indices is not None:
-                self.refresh_all(controller.set_controls(indices))
-        self.push_screen(MultiChoiceScreen(
-            "Which of this line's performance controls stay? Space marks, Enter keeps the marked ones", options,
-            selected=[index for index, _ in options], minimum=0, order="options"), kept)
-
-    def action_voices(self):
-        if self._passage() is None:
-            return
-        controller = self.controller
-        kind = controller.voices_kind()
-        if kind is None and controller.can_overlap():
-            self._rule_menu("How is this line heard against the line before it?", controller.OVERLAP_WORDS,
-                            controller.overlap_choice()[0], controller.set_overlap)
-            return
-        if kind is None:
-            self._log("This line has one voice. A group's voices are set up in the cast screen (C); "
-                      "Speaker (e) marks named characters saying it together.", "warning")
-            return
-        if kind == "simultaneous":
-            from .ensembles import MODE_WORDS, SIMULTANEOUS_MODES
-            modes = [(mode, f"{mode}: {MODE_WORDS[mode]}") for mode in SIMULTANEOUS_MODES]
-
-            def mixed(mode):
-                if mode is not None:
-                    self.refresh_all(controller.set_simultaneous_mode(mode))
-            self.push_screen(ChoiceScreen("How do they say it together?", modes, filterable=False), mixed)
-            return
-        choice = controller.group_choices()
-        from .renderer.cast_tui_model import MODE_WORDS
-        modes = [("default", f"The group's default ({choice['mode']})")] + [
-            (mode, f"{mode}: {MODE_WORDS[mode]}") for mode in MODE_WORDS]
-
-        def moded(mode):
-            if mode is None:
-                return
-            if mode == "default":
-                return self.refresh_all(controller.set_line_voices())
-            if mode in {"unison", "staggered", "layered", "split"}:
-                options = [(None, "All of the group's voices")] + choice["voices"]
-                self.push_screen(MultiChoiceScreen(
-                    "Which voices say this line? Space marks several", options),
-                    lambda members: members is not None and self.refresh_all(
-                        controller.set_line_voices(mode=mode, members=members or None)))
-            elif mode in {"pool", "alternate"}:
-                options = [("auto", "Chosen by the plan")] + choice["voices"]
-                self.push_screen(ChoiceScreen("Which voice speaks this line?", options, filterable=False),
-                                 lambda voice: voice is not None and self.refresh_all(controller.set_line_voices(
-                                     mode=mode, members=None if voice == "auto" else [voice])))
-            else:
-                self.refresh_all(controller.set_line_voices(mode=mode))
-        self.push_screen(ChoiceScreen("How do this line's voices speak?", modes, filterable=False), moded)
-
-    def action_murmur(self):
-        if self._passage() is None:
-            return
-        controller = self.controller
-        current = controller.murmur_here()
-        groups = controller.murmur_groups()
-        if not groups:
-            self._log("No character is a group yet; a group is proposed by analysis or set up in the cast screen.",
-                      "warning")
-            return
-        shapes = [("steady", "steady"), ("swell", "swell: it grows"), ("fade", "fade: it dies away"),
-                  ("swell_fade", "swell, then fade")]
-        levels = [("low", "low (about 24 dB under speech)"), ("medium", "medium (about 18 dB under speech)")]
-
-        def ended(group):
-            def chosen(until):
-                if until is None:
-                    return
-                self.push_screen(ChoiceScreen("How does it sound over the span?", shapes, filterable=False),
-                                 lambda shape: shape is not None and self.refresh_all(
-                                     controller.set_murmur(group=group, until=until, shape=shape)))
-            self.push_screen(ChoiceScreen("Where does the murmur end?", controller.murmur_ends()), chosen)
-
-        if current is None:
-            self.push_screen(ChoiceScreen("Whose murmur is heard from this passage?", groups, filterable=False),
-                             lambda group: group is not None and ended(group))
-            return
-        options = [("end", "Change where it ends"), ("shape", "Change how it sounds"), ("level", "Change its level"),
-                   ("remove", "Remove it")]
-
-        def chosen(action):
-            if action == "remove":
-                self.refresh_all(controller.set_murmur(remove=True))
-            elif action == "end":
-                ended(current["group"])
-            elif action == "shape":
-                self.push_screen(ChoiceScreen("How does it sound?", shapes, filterable=False),
-                                 lambda shape: shape is not None and self.refresh_all(controller.set_murmur(shape=shape)))
-            elif action == "level":
-                self.push_screen(ChoiceScreen("How loud is it?", levels, filterable=False),
-                                 lambda level: level is not None and self.refresh_all(controller.set_murmur(level=level)))
-        self.push_screen(ChoiceScreen(controller.murmur_text(), options, filterable=False), chosen)
-
-    def action_review(self):
-        if self._passage() is not None:
-            ok = self.controller.toggle_review()
-            self.refresh_all(ok)
-
-    def action_save(self):
-        self._log("Saving…")
-        self.run_worker(self._save, thread=True, exclusive=True, group="save")
+    def _takes_screen(self, ask):
+        from .run_shell_screens import TakesScreen
+        return TakesScreen(ask.title, ask.args["review"], self.controller.player, on_retired=ask.args["retired"])
 
     def _save(self, then_exit=False):
         ok = self.controller.save()
@@ -643,93 +454,9 @@ class ReviewTuiApp(VimKeysMixin, CapturePrintMixin, App):
     def action_ignore(self):
         """``i``: the highlighted line when the passage list has the focus, else the highlighted chapter."""
         if self.focused is self.query_one("#passages", DataTable):
-            self.action_ignore_line()
+            self.action_flow("ignore_line")
         else:
-            self.action_ignore_chapter()
-
-    def action_ignore_line(self):
-        if self._passage() is None:
-            return
-        table = self.query_one("#passages", DataTable)
-        position = table.cursor_row
-        ok = self.controller.set_line_ignored()
-        self.refresh_all(ok)
-        if ok and self._passage_keys:
-            # A line hidden by the ignore: the cursor stays where it was, on the next passage.
-            table.move_cursor(row=min(position, len(self._passage_keys) - 1))
-
-    def action_ignore_chapter(self):
-        if not self._chapter_keys:
-            return
-        index = self.controller.chapter_index
-        ignore = index not in self.controller.ignored_chapters
-        action = "Ignore" if ignore else "Restore"
-
-        def chosen(yes):
-            if yes:
-                ok = self.controller.set_ignored(index, ignore)
-                if ok:
-                    self.controller._sync_toc_selection()
-                self.refresh_all(ok)
-        self.push_screen(ConfirmScreen(
-            f"{action} chapter {index + 1}? This saves now and applies to the next render and assemble; "
-            "unsaved attribution edits are unchanged.", title=f"{action} chapter {index + 1}", yes=action), chosen)
-
-    def action_rename_chapter(self):
-        if not self._chapter_keys:
-            return
-        controller = self.controller
-        index = controller.chapter_index
-        current, original = controller.chapter_title(index)
-
-        def check(text):
-            if text.strip():
-                from .chapter_titles import check_title
-                check_title(text)
-
-        def chosen(text):
-            if text is not None:
-                self.refresh_all(controller.set_chapter_title(index, text))
-        self.push_screen(TextEditScreen(
-            f"Chapter {index + 1}'s title", current, validate=check, single_line=True,
-            help_text=f"Saved at once · empty: the title its file gives it (“{_flat(original)}”) · the next render "
-                      "or assemble retags its audio, nothing rerenders · Escape cancels"), chosen)
-
-    def action_book(self):
-        controller = self.controller
-        book = controller.book()
-
-        def edited(field):
-            def check(text):
-                from .book_details import check_title, split_authors
-                check_title(text) if field == "title" else split_authors(text)
-
-            def chosen(text):
-                if text is not None:
-                    ok = controller.set_book_details(**{field: text})
-                    if ok:
-                        self.book_title = controller.book()["title"]
-                        self.title = f"Review — {_flat(self.book_title)}"
-                    self.refresh_all(ok)
-            if field == "title":
-                self.push_screen(TextEditScreen("The book's title", book["title"], validate=check, single_line=True,
-                                                help_text="Saved at once · the next render or assemble uses it "
-                                                          "(spoken ending, tags, file name) · Escape cancels"),
-                                 chosen)
-            else:
-                self.push_screen(TextEditScreen(
-                    "The book's author(s)", "; ".join(book["authors"]), validate=check, single_line=True,
-                    help_text="Separate several with ; · empty: no named author · saved at once · the next render "
-                              "or assemble uses it · Escape cancels"), chosen)
-
-        def picked(field):
-            if field is not None:
-                edited(field)
-        self.push_screen(ChoiceScreen(
-            "Book title and author",
-            [("title", "Title: " + _flat(book["title"])),
-             ("authors", "Author(s): " + (_flat("; ".join(book["authors"])) or "(unknown)"))],
-            filterable=False), picked)
+            self.action_flow("ignore_chapter")
 
     def action_whose(self):
         """Choose a voice and list only its lines (every chapter), or every passage again."""
@@ -757,82 +484,11 @@ class ReviewTuiApp(VimKeysMixin, CapturePrintMixin, App):
 
     # Listening -----------------------------------------------------------------
 
-    def action_play(self):
-        if self._passage() is None:
-            return
-        row = self.controller.accepted_take()
-        if row is None:
-            self._say(ok=False)
-            return
-        if not row.get("audio_path"):
-            self._log(f"Take {row.get('attempt', '?')} has no playable audio file.", "warning")
-            return
-        self.playback.play(row["audio_path"], f"take {row.get('attempt', '?')}")
-
     def action_stop(self, quiet=False):
         self.playback.stop(quiet=quiet)
 
     def action_speed(self):
         self.playback.toggle_speed()
-
-    def action_sent(self):
-        if self._passage() is None:
-            return
-        lines = self.controller.sent_to_drama3()
-        if lines is None:
-            self._say(ok=False)
-            return
-        self.push_screen(DetailScreen("Sent to Drama 3 (audio shown as «…»)", "\n".join(lines)))
-
-    def action_takes(self):
-        if self._passage() is None:
-            return
-        chapter, clips = self.controller.passage_clips()
-        if not clips:
-            self._say(ok=False)
-            return
-        if len(clips) == 1:
-            self._open_takes(chapter, clips[0], "")
-            return
-        def name(index, clip):
-            # A line several voices say together lists each voice's own takes.
-            if clip.get("voice_id"):
-                return f"{self.controller.voice_label(clip['voice_id'])}'s takes"
-            return f"Chunk {index + 1}/{len(clips)}  {clip['chunk_id']}"
-        options = [(index, name(index, clip)) for index, clip in enumerate(clips)]
-        voices = all(clip.get("voice_id") for clip in clips)
-
-        def chosen(index):
-            if index is not None:
-                part = (f" — {self.controller.voice_label(clips[index]['voice_id'])}" if clips[index].get("voice_id")
-                        else f" — chunk {index + 1}/{len(clips)}")
-                self._open_takes(chapter, clips[index], part)
-        self.push_screen(ChoiceScreen("Several voices say this line. Whose takes?" if voices else
-                                      "This passage was rendered in several chunks. Which one?", options,
-                                      filterable=False), chosen)
-
-    def _open_takes(self, chapter, clip, part):
-        from .run_shell_screens import TakesScreen
-        self.action_stop(quiet=True)
-        controller = self.controller
-        review = controller.take_review(chapter, clip)
-        number = controller.chapter_index + 1
-
-        def retired(attempt):
-            return controller.rerender_notice(chapter, attempt)
-
-        def chosen(choice):
-            if choice is not None:
-                self.run_worker(lambda: self._use_take(chapter, clip, review, choice),
-                                thread=True, group="takes")
-        self.push_screen(TakesScreen(f"Takes — chapter {number}{part}", review, controller.player,
-                                     on_retired=retired), chosen)
-
-    def _use_take(self, chapter, clip, review, choice):
-        # As in the run shell: the take is judged good, and the recognizer learns when the person asked.
-        ok = self.controller.use_take(chapter, clip, choice["attempt"], learn=choice.get("learn", False),
-                                      review=review)
-        self.call_from_thread(self.refresh_all, ok)
 
 
 def run_review_tui(directory, *, player_command=None):

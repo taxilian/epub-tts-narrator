@@ -467,17 +467,118 @@ class TextEditScreen(Dialog):
 def direction_editor(value, *, where="", note=""):
     """The one dialog for typing a passage's delivery direction (review-ui, verify-attribution, the run shell).
 
-    Checked as it is saved (``attribution_edits.check_direction``): a
-    direction over the limit keeps the dialog open with the reason. Returns
-    the typed text through ``dismiss`` (``None`` when cancelled); ``where``
-    names the passage, ``note`` adds what the screen saves it to.
+    The question is ``attribution_edits.direction_question``, checked as it is
+    saved: a direction over the limit keeps the dialog open with the reason.
+    Returns the typed text through ``dismiss`` (``None`` when cancelled).
     """
-    from .attribution_edits import DIRECTION_LIMIT, check_direction
-    return TextEditScreen(
-        (where + " — " if where else "") + "How is this passage spoken?", value, single_line=True,
-        validate=check_direction,
-        help_text=(f"How it is performed, for example 'quietly, tired' · at most {DIRECTION_LIMIT} characters; "
-                   "empty clears it · Enter saves · Escape cancels" + (" · " + note if note else "")))
+    from .attribution_edits import direction_question
+    return ask_screen(direction_question(value, where=where, note=note))
+
+
+def ask_screen(ask):
+    """The terminal's dialog for one flow question (``ui_flows``), or None for one it draws otherwise
+    (waiting, playing, opening another screen)."""
+    from . import ui_flows
+    if isinstance(ask, ui_flows.Choice):
+        return ChoiceScreen(ask.title, [(option.value, option.label) for option in ask.choices],
+                            help_text=ask.help, filterable=ask.filterable)
+    if isinstance(ask, ui_flows.Multi):
+        return MultiChoiceScreen(ask.title, [(option.value, option.label) for option in ask.choices],
+                                 selected=ask.selected, help_text=ask.help, minimum=ask.minimum, order=ask.order,
+                                 too_few=ask.too_few)
+    if isinstance(ask, ui_flows.Text):
+        def validate(text):
+            ask.check(text)
+        return TextEditScreen(ask.title, ask.initial, help_text=ask.help, single_line=ask.single_line,
+                              validate=validate)
+    if isinstance(ask, ui_flows.Confirm):
+        return ConfirmScreen(ask.message, title=ask.title, yes=ask.yes, no=ask.no, danger=ask.danger)
+    if isinstance(ask, ui_flows.Speaker):
+        from .speaker_tui import SpeakerScreen
+        return SpeakerScreen(ask.view, actions=ask.actions, back=True, title=ask.title)
+    return None
+
+
+def run_flow(app, flow_function, *args, log, on_end, play=None, opens=None, **kwargs):
+    """Run a flow (``ui_flows``) with the terminal's dialogs.
+
+    Each question becomes its dialog (``ask_screen``); a cancelled dialog ends
+    the flow with ``Cancelled``. ``Wait`` computes on a worker thread, ``Play``
+    calls ``play(audio, label)``, ``Open`` pushes ``opens[what](ask)`` (a screen
+    whose dismissal is the answer). ``Run`` works where it is ("now") or on a
+    worker in its lane's group. ``on_end(ending, result)`` gets the ending and,
+    for ``Run``, what its work returned; ``log(text, severity)`` says notes and refusals.
+    """
+    from . import ui_flows
+    try:
+        flow, item = ui_flows.begin(flow_function, *args, **kwargs)
+    except ValueError as error:
+        log(str(error), "warning")
+        return
+
+    def step(item):
+        if isinstance(item, ui_flows.Ending):
+            return finish(item)
+        if isinstance(item, ui_flows.Wait):
+            def compute():
+                value = item.compute()
+                app.call_from_thread(answer, value)
+            app.run_worker(compute, thread=True, group=item.lane)
+            return
+        if isinstance(item, ui_flows.Play):
+            return answer(play(item.audio, item.title) if play else "stopped")
+        if getattr(item, "note", ""):
+            log(item.note, "info")
+        if isinstance(item, ui_flows.Open):
+            screen = (opens or {}).get(item.what)
+            if screen is None:
+                log(f"This screen cannot open {item.what} here.", "warning")
+                return finish(flow.cancel())
+            app.push_screen(screen(item), dismissed)
+            return
+        app.push_screen(ask_screen(item), dismissed)
+
+    def dismissed(value):
+        if value is None:
+            return finish(flow.cancel())
+        answer(value)
+
+    def answer(value):
+        try:
+            following = flow.answer(value)
+        except ValueError as error:
+            log(str(error), "warning")
+            return finish(flow.cancel())
+        step(following)
+
+    def finish(ending):
+        if isinstance(ending, ui_flows.Refused):
+            log(ending.reason, "warning")
+            on_end(ending, None)
+        elif isinstance(ending, ui_flows.Run):
+            if ending.starting:
+                log(ending.starting, "info")
+            if ending.lane == "now":
+                on_end(ending, ending.work())
+                return
+
+            def work():
+                result = ending.work()
+                app.call_from_thread(on_end, ending, result)
+            app.run_worker(work, thread=True, group=ending.lane, exclusive=ending.lane == "save")
+        elif isinstance(ending, ui_flows.Done) and ending.detail is not None:
+            app.push_screen(DetailScreen(ending.detail_title, ending.detail))
+            on_end(ending, None)
+        else:
+            on_end(ending, None)
+
+    step(item)
+
+
+def flow_bindings(flows, *ids):
+    """Textual key bindings for registered flows (``ui_flows.FlowSpec``), in the order given."""
+    return [Binding(flows[flow_id].keys, f"flow('{flow_id}')", flows[flow_id].label, show=flows[flow_id].show,
+                    tooltip=flows[flow_id].help) for flow_id in ids]
 
 
 def first_enabled(choices, start=0):

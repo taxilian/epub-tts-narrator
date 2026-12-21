@@ -1,10 +1,12 @@
-// The card shown while hovering (or after clicking) a passage: its basic facts, all from the server.
-import type { PassageRow } from "./api.gen";
+// The card shown while hovering (or after clicking) a passage: its basic facts, all from the server; pinned, the
+// passage's actions (review_flows, as review-ui offers them) and listening from it.
+import type { FlowRow, PassageRow } from "./api.gen";
 import { slotColour } from "./colours";
 
 export interface Hovered {
   row: PassageRow;
   rect: DOMRect;
+  chapter: number;
 }
 
 const FLAG_WORDS: Record<string, string> = {
@@ -29,12 +31,16 @@ interface HoverCardProps {
   pinned: boolean;
   palette: readonly string[];
   onClose: () => void;
+  flows?: readonly FlowRow[] | undefined;
+  onFlow?: (flow: string) => void;
+  onListen?: () => void;
 }
 
-export function HoverCard({ hovered, pinned, palette, onClose }: HoverCardProps) {
+export function HoverCard({ hovered, pinned, palette, onClose, flows, onFlow, onListen }: HoverCardProps) {
   const { row, rect } = hovered;
   const below = rect.bottom + 8;
-  const top = below + 220 > window.innerHeight ? Math.max(8, rect.top - 228) : below;
+  const height = pinned ? 380 : 220;
+  const top = below + height > window.innerHeight ? Math.max(8, rect.top - height - 8) : below;
   const left = Math.min(Math.max(8, rect.left), window.innerWidth - 380);
   return (
     <div className={`hover-card${pinned ? " pinned" : ""}`} style={{ top, left }} role="dialog"
@@ -54,6 +60,18 @@ export function HoverCard({ hovered, pinned, palette, onClose }: HoverCardProps)
       {row.pending && <div className="flags">unsaved change</div>}
       <div className="quiet">Audio: {RENDER_WORDS[row.render.state]}</div>
       <div className="quiet ids">{row.segment_id} · paragraph {row.block_id}</div>
+      {pinned && flows && onFlow && (
+        <div className="card-actions">
+          {flows.filter((flow) => flow.available && flow.menu).map((flow) => (
+            <button key={flow.id} type="button" className="small" title={flow.help} onClick={() => onFlow(flow.id)}>
+              {flow.label}{flow.keys && <kbd>{flow.keys.split(",")[0]}</kbd>}
+            </button>
+          ))}
+          {onListen && row.render.state !== "none" && (
+            <button type="button" className="small" onClick={onListen}>Listen from here <kbd>l</kbd></button>
+          )}
+        </div>
+      )}
     </div>
   );
 }
