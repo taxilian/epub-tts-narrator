@@ -454,3 +454,54 @@ class ReviewTuiAppTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipUnless(fixtures.FFMPEG and fixtures.FFPROBE, "FFmpeg and ffprobe are required for workflow integration")
+class ChangedReadingTests(RenderFixture):
+    """A person's new reading of a word is heard on the next render: every line saying it is made again."""
+
+    def setUp(self):
+        super().setUp()
+        from epub_tts_narrator.renderer.engines import prepare_synthesis
+        from shared_fixtures import HISTORY_CAPABILITY, fixture_codes
+
+        class PronouncingEngine(fixtures.FixtureEngine):
+            identity = {"engine": "drama3_mlx", "model": "fishaudio/drama-3", "fixture": "changed-reading-v1"}
+            capabilities = {"reference_voice": True, "voice_design": True, "structured_performance": True,
+                            **HISTORY_CAPABILITY}
+
+            def synthesize(self, text, voice, path, *, seed, direction="", performance=None, traits=""):
+                _, compiled, metadata = prepare_synthesis(text, direction, performance=performance, traits=traits)
+                self.speech_calls.append({"text": text, "compiled": compiled, "voice_hash": voice["asset_hash"]})
+                return {**self._write(text, path, seed), **metadata, **fixture_codes(text, [voice])}
+
+        self.engine = PronouncingEngine(self.fixtures)
+
+    def choose(self, phonemes=None, say_as=None):
+        from epub_tts_narrator.name_pronunciations import book_occurrences, save_decisions, save_definition
+        save_definition(self.directory, "tide", phonemes, say_as=say_as, status="confirmed", source="manual",
+                        parts_of_speech=["common_noun"])
+        save_decisions(self.directory, self.bundle["source"], "tide", [
+            {key: item[key] for key in ("block_id", "start", "end", "word", "block_sha256")} | {"use": True, "basis": "user"}
+            for item in book_occurrences(self.bundle["source"], "tide")])
+
+    def sent_for_tide(self, calls):
+        return [call["compiled"] for call in calls if "turning tonight" in call["text"]]
+
+    def test_every_change_of_reading_makes_the_lines_saying_the_word_again_and_nothing_else(self):
+        self.choose(phonemes="T AY1 D")
+        self.render_chapters()
+        saved = {number: file_hash(self.checkpoint(number)) for number in (1, 3)}
+        for reading in ({"say_as": "Teed"}, {"phonemes": "T IY1 D"}, {"say_as": "Tighed"}):
+            with self.subTest(reading):
+                before = len(self.engine.speech_calls)
+                self.render_chapters()
+                self.assertEqual(len(self.engine.speech_calls), before, "an unchanged reading makes nothing again")
+                self.choose(**reading)
+                self.render_chapters()
+                made = self.engine.speech_calls[before:]
+                self.assertTrue(made, "a changed reading must make its lines again")
+                self.assertEqual(len(self.sent_for_tide(made)), len(made), "only lines saying the word are made again")
+                if "say_as" in reading:
+                    self.assertIn(reading["say_as"], self.sent_for_tide(made)[-1])
+                self.assertEqual({number: file_hash(self.checkpoint(number)) for number in (1, 3)}, saved)
