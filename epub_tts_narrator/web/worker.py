@@ -47,8 +47,8 @@ class _Surfaces:
         self.worker = worker
 
     def drop(self, surface_id):
-        if self.worker is not None and self.worker.surfaces.pop(surface_id, None) is not None:
-            self.worker.send({"type": "surface_closed", "surface_id": surface_id})
+        if self.worker is not None:
+            self.worker._drop_surface(surface_id)
 
 
 AUDIO = "audio-file:"   # a hosted surface's audio, as the server turns it into a token (never a path on the page)
@@ -76,6 +76,7 @@ class Worker:
         self.host = None
         self.logs = []
         self.log_seq = 0
+        self.screens = []                 # interactive commands' screens open here (cast, accents)
         self.ctl = None                   # a render's RunController (the run surface's decisions)
         self.run_surface = None
         self.wake = threading.Event()     # a held render: resume asked, stop asked, or the server gone
@@ -180,6 +181,100 @@ class Worker:
                                opener=(sessions, web_flow))
         return self.host_surface(surface, "takes")
 
+    def _show_screen(self, kind, controller, *, title="", **options):
+        """An interactive command's own screen (``tui_support.surface_host``), served until the person closes it
+        (Close on the page, Stop on the job) or the server goes."""
+        surface = self._screen_surface(kind, controller, title=title, **options)
+        tool = None
+        if kind in {"pronounce", "queue"}:
+            # The listening loop runs on its own thread; this one serves its screen until it ends.
+            tool = threading.Thread(target=surface.run, name=f"web-{kind}", daemon=True)
+        self.screens.append(surface)
+        dirty = threading.Event()
+        previous = None
+        if tool is None:
+            # Every log line and job step reports a change: the page is drawn again at most every 0.2 s.
+            previous = getattr(controller, "_on_change", None)
+            controller._on_change = dirty.set
+        self._sessions()
+        self.host_surface(surface, kind)
+        if tool is not None:
+            tool.start()
+        try:
+            while not surface.closed.wait(0.2):
+                if self.gone:
+                    break
+                if dirty.is_set():
+                    dirty.clear()
+                    surface.refreshed()
+        finally:
+            if tool is not None:
+                surface.end_input()
+                tool.join(timeout=5)
+            else:
+                controller._on_change = previous
+            self.screens.remove(surface)
+            self._drop_surface(surface.surface_id)
+            surface.lanes.shutdown()
+        if tool is not None:
+            if surface.raised is not None:
+                raise surface.raised
+            return surface.result
+        return None
+
+    def _screen_surface(self, kind, controller, *, title="", **options):
+        surface_id = f"job-{self.job_id}-{kind}-{tokens.token_hex(4)}"
+        if kind == "cast":
+            from .cast_surface import CastSurface
+            return CastSurface(surface_id, f"job-{self.job_id}", controller, title=title, audio_ref=_AudioRefs.url,
+                               open_sub=self._open_editor)
+        if kind in {"pronounce", "queue"}:
+            from .pronounce_surface import PronounceSurface
+            return PronounceSurface(surface_id, f"job-{self.job_id}", controller, title=title,
+                                    queue_mode=kind == "queue", audio_ref=_AudioRefs.url)
+        if kind == "notes":
+            from .notes_surface import NotesSurface
+            return NotesSurface(surface_id, f"job-{self.job_id}", controller, title=title)
+        if kind == "accents":
+            from .accent_surface import AccentSurface
+            return AccentSurface(surface_id, f"job-{self.job_id}", controller, title=title,
+                                 instructions=options.get("instructions"),
+                                 open_sub=lambda sub: self.host_surface(sub, sub.kind))
+        raise ValueError(f"No web screen for {kind}")
+
+    def _open_editor(self, ask, sessions, web_flow):
+        """An editor a cast flow opens (``Open(what)``), served from here as a sub-surface."""
+        from .editor_surfaces import editor_surface
+        surface_id = f"job-{self.job_id}-{ask.what}-{tokens.token_hex(4)}"
+        surface = editor_surface(ask, surface_id, f"job-{self.job_id}", audio_ref=_AudioRefs.url,
+                                 opener=(sessions, web_flow), host=self)
+        return self.host_surface(surface, surface.kind)
+
+    def _drop_surface(self, surface_id):
+        surface = self.surfaces.pop(surface_id, None)
+        if surface is not None:
+            dispose = getattr(surface, "dispose", None)
+            if dispose is not None:
+                try:
+                    dispose()  # an editor's own work (an accent plan's model jobs, a pronounce run) ends with it
+                except Exception as error:  # noqa: BLE001 - the page has gone on; said in the job's log
+                    print(f"Closing {surface.kind}: {self.safe(error)}")
+            self.send({"type": "surface_closed", "surface_id": surface_id})
+
+    def close_screen(self, surface_id, *, now=False):
+        """Close a hosted screen (Close on the page): refused while its work runs, unless ``now``."""
+        surface = next((item for item in self.screens if item.surface_id == surface_id), None)
+        if surface is None:
+            # A screen opened from another (pronounce from the cast) closes the same way.
+            surface = self.surfaces.get(surface_id)
+        if surface is None or not hasattr(surface, "request_close"):
+            raise LookupError("That screen is not open")
+        running = surface.close()
+        if running and not now:
+            return {"closed": False, "running": running}
+        surface.request_close(now=now)
+        return {"closed": True, "running": running}
+
     def _call(self, message):
         """A flow call on a hosted surface, answered with the flow protocol's response."""
         from .flows import Refresh
@@ -203,6 +298,37 @@ class Worker:
                 result = self.surfaces[message["surface_id"]].failure(message.get("id"))
             elif operation == "chapter":
                 result = self.surfaces[message["surface_id"]].chapter(str(message.get("key")))
+            elif operation == "voice":
+                result = self.surfaces[message["surface_id"]].voice(str(message.get("voice_id")))
+            elif operation == "view":
+                result = self.surfaces[message["surface_id"]].view(dict(message.get("change") or {}))
+            elif operation == "note":
+                result = self.surfaces[message["surface_id"]].note(message.get("note_id"))
+            elif operation == "group":
+                group = message.get("group")
+                result = self.surfaces[message["surface_id"]].group(None if group is None else str(group))
+            elif operation == "editor":
+                result = self.surfaces[message["surface_id"]].edit(str(message.get("action")),
+                                                                   dict(message.get("values") or {}))
+            elif operation == "pronounce":
+                surface = self.surfaces[message["surface_id"]]
+                action, values = message.get("action"), dict(message.get("values") or {})
+                number = values.get("number")
+                number = int(number) if isinstance(number, (int, float, str)) and str(number).isdigit() else None
+                if action == "needs":
+                    result = surface.needs(str(values.get("key", "")), number)
+                elif action == "act":
+                    result = surface.act(str(values.get("key", "")), values.get("value"), number)
+                elif action == "detail":
+                    result = surface.detail(number)
+                elif action == "played":
+                    result = surface.played(str(values.get("id", "")), str(values.get("how", "")))
+                elif action == "interrupt":
+                    result = surface.interrupt()
+                else:
+                    raise ValueError("No such pronounce action")
+            elif operation == "close_screen":
+                result = self.close_screen(message["surface_id"], now=bool(message.get("now")))
             elif operation == "expand":
                 result = self.surfaces[message["surface_id"]].expand(bool(message.get("expanded")))
             else:
@@ -253,6 +379,11 @@ class Worker:
     def stop(self, *, now=False):
         if now:
             self._exit(130)
+        if self.screens:
+            # Stop closes the open screen; the command then ends as it does when its screen closes.
+            for surface in list(self.screens):
+                surface.request_close(now=True)
+            return
         if self.ctl is not None:
             if self.request is None:
                 # A held render (it ended, waiting on the person): Stop closes it.
@@ -315,7 +446,8 @@ class Worker:
         self.send({"type": "hello", "pid": os.getpid(), "title": spec.title, "layout": spec.layout,
                    "run_surface": getattr(self.run_surface, "surface_id", None)})
         command = (lambda: module.main(argv, in_shell=True))
-        with host.active(ask=self.ask, stdin=True, capture=True):
+        from ..tui_support import surface_host
+        with host.active(ask=self.ask, stdin=True, capture=True), surface_host(self._show_screen):
             while True:
                 result, raised = host.run(command, interrupt_scope=scope, started=self._started)
                 if self.ctl is None:
@@ -470,7 +602,7 @@ class Worker:
                 self.send({"type": "view", "view": self.view()})
                 if self.run_surface is not None:
                     self.send({"type": "live", **self.live()})
-                    self.run_surface.changed()
+                    self.run_surface.redraw()
 
 
 def main(argv=None):

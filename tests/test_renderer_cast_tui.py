@@ -220,8 +220,8 @@ class CastAppTests(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
             self.assertEqual(table.cursor_row, len(self.voice_keys()) - 1)
             bindings = {binding.key: binding.action for binding in CastApp.BINDINGS}
-            self.assertEqual(bindings["J"], "merge")
-            self.assertEqual(bindings["g"], "generate")  # the cast's own g keeps generating
+            self.assertEqual(bindings["J"], "flow('merge')")
+            self.assertEqual(bindings["g"], "flow('generate')")  # the cast's own g keeps generating
 
     async def test_b_generates_the_voices_you_choose_after_confirming(self):
         from epub_tts_narrator.tui_widgets import MultiChoiceScreen

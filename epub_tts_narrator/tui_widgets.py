@@ -439,6 +439,9 @@ def ask_screen(ask):
     """The terminal's dialog for one flow question (``ui_flows``), or None for one it draws otherwise
     (waiting, playing, opening another screen)."""
     from . import ui_flows
+    if isinstance(ask, ui_flows.Choice) and [option.value for option in ask.choices] in (
+            ["save", "discard", "stay"], ["discard", "stay"]):
+        return UnsavedChangesScreen(ask.title, ask=ask)  # leaving unsaved work: s, d and Escape answer it
     if isinstance(ask, ui_flows.Choice):
         return ChoiceScreen(ask.title, [(option.value, option.label) for option in ask.choices],
                             help_text=ask.help, filterable=ask.filterable)
@@ -502,7 +505,8 @@ def run_flow(app, flow_function, *args, log, on_end, play=None, opens=None, **kw
         app.push_screen(ask_screen(item), dismissed)
 
     def dismissed(value):
-        if value is None:
+        # A confirm's No ends the flow as cancelling does (its dialog answers False).
+        if value is None or value is False and isinstance(flow.ask, ui_flows.Confirm):
             return finish(flow.cancel())
         answer(value)
 
@@ -692,11 +696,12 @@ class UnsavedChangesScreen(ChoiceScreen):
 
     BINDINGS = [Binding("s", "pick('save')", "Save", show=False), Binding("d", "pick('discard')", "Discard", show=False)]
 
-    def __init__(self, summary, *, leave="quit", can_save=True, save_note=""):
+    def __init__(self, summary, *, leave="quit", can_save=True, save_note="", ask=None):
         from .ui_flows import unsaved_choice
-        self.can_save = can_save
-        ask = unsaved_choice(summary, leave=leave, can_save=can_save, save_note=save_note)
-        super().__init__(summary, [(option.value, option.label) for option in ask.choices], filterable=False,
+        # ``ask``: a flow's ``ui_flows.unsaved_choice`` question, drawn with its own words.
+        ask = ask or unsaved_choice(summary, leave=leave, can_save=can_save, save_note=save_note)
+        self.can_save = any(option.value == "save" for option in ask.choices)
+        super().__init__(ask.title, [(option.value, option.label) for option in ask.choices], filterable=False,
                          help_text=ask.help)
 
     def action_pick(self, value):

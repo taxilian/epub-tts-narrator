@@ -22,7 +22,20 @@ export interface FlowRunner {
   element: ReactNode;
 }
 
+/** What an editor a flow opens (`Open(what)`) is drawn with: its sub-surface, and how it answers the flow. */
+export interface OpenProps {
+  surface: string;
+  title: string;
+  /** The editor's result (the flow goes on with it); null leaves it unchanged. */
+  onAnswer: (value: FlowAnswer) => void;
+  onClose: () => void;
+}
+
+export type Openers = Readonly<Record<string, (props: OpenProps) => ReactNode>>;
+
 export interface RunnerOptions {
+  /** The editors this page's flows open, by `what` (a passage's takes are always known). */
+  opens?: Openers;
   /** The colour of a speaker's words in a speaker question. */
   colour?: ((roleId: string) => string | undefined) | undefined;
   /** Called with every ending (after its notice is said). */
@@ -53,7 +66,7 @@ export function useFlowRunner(surface: string, version: Version | null, options:
   const client = useQueryClient();
   const notify = useNotify();
   const player = usePlayer();
-  const { onResult, colour } = options;
+  const { onResult, colour, opens } = options;
 
   const refresh = useCallback(() => {
     void client.invalidateQueries({ predicate: (query) => query.queryKey.includes(surface) });
@@ -67,6 +80,9 @@ export function useFlowRunner(surface: string, version: Version | null, options:
   }, [notify, refresh]);
 
   const handleRef = useRef<(response: FlowResponse) => void>(() => undefined);
+  const targetRef = useRef<FlowTarget>(null);
+  const startedRef = useRef(false);
+  const startRef = useRef<(flow: string, target: FlowTarget) => void>(() => undefined);
   const [detail, setDetail] = useState<{ title: string; text: string } | null>(null);
 
   const answer = useCallback((flowId: string, askId: string, value: FlowAnswer) => {
@@ -100,6 +116,8 @@ export function useFlowRunner(surface: string, version: Version | null, options:
       : result.kind === "refused" ? "warning" : "info");
     if (result.detail !== null) setDetail({ title: result.detail_title, text: result.detail });
     onResult?.(name, result);
+    // A flow that leads to another (notes: check again after a change) starts it on the same target.
+    if (result.then) startRef.current(result.then, targetRef.current);
   }, [answer, notify, onResult, player, refresh]);
   handleRef.current = handle;
 
@@ -113,8 +131,15 @@ export function useFlowRunner(surface: string, version: Version | null, options:
   const start = useCallback((flow: string, target: FlowTarget) => {
     if (current.current) return;
     current.current = { flow, flowId: "" };
-    api.startFlow(surface, flow, target, version).then((response) => handleRef.current(response), failed);
+    targetRef.current = target;
+    // A follow-up flow starts after the change it follows, so the surface's new version is not known yet.
+    api.startFlow(surface, flow, target, startedRef.current ? null : version)
+      .then((response) => handleRef.current(response), failed);
   }, [surface, version, failed]);
+  startRef.current = (flow, target) => {
+    startedRef.current = true;
+    try { start(flow, target); } finally { startedRef.current = false; }
+  };
 
   const cancel = useCallback(() => {
     const flow = running?.flowId;
@@ -126,7 +151,12 @@ export function useFlowRunner(surface: string, version: Version | null, options:
   let element: ReactNode = null;
   const ask = running?.ask;
   if (ask && ask.kind === "open") {
-    element = <Takes surface={ask.surface_id} title={ask.title} onClose={() => answer(running.flowId, ask.ask_id, null)} />;
+    const opener = opens?.[ask.what];
+    const close = () => answer(running.flowId, ask.ask_id, null);
+    element = opener
+      ? opener({ surface: ask.surface_id, title: ask.title, onAnswer: (value) => answer(running.flowId, ask.ask_id, value),
+                 onClose: close })
+      : <Takes surface={ask.surface_id} title={ask.title} onClose={close} />;
   } else if (ask && running) {
     element = <FlowDialog ask={ask} colour={colour} onAnswer={(value) => answer(running.flowId, ask.ask_id, value)}
                           onCancel={cancel} />;

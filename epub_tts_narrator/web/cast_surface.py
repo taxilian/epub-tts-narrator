@@ -1,0 +1,160 @@
+"""A book's cast on the web: the cast screen hosted inside its job's worker (stdlib).
+
+``cast BOOK`` runs as a job; when it reaches its screen it hands its ``CastController`` to the
+front end (``tui_support.active_surface_host``), and the worker serves it here. Every action is a
+``renderer/cast_flows`` flow, the same the terminal's ``CastApp`` runs; the rows, statuses, details
+and takes come from the controller, as the terminal draws them. Takes play in the browser (a flow's
+``Play``, or a take's audio reference the server turns into a token).
+"""
+
+from __future__ import annotations
+
+import threading
+from contextlib import contextmanager
+
+from .flows import ending_result
+from .surfaces import Surface
+
+
+def _cast_flows():
+    from ..renderer import cast_flows
+    return cast_flows.FLOWS
+
+
+def work_result(ending, value):
+    """A flow's ending; a ``Run`` whose work returned a ``Done`` says its notice and names the flow it leads to
+    (``value={"next": FLOW_ID}``) as ``then``, which the page starts on the same target."""
+    from ..ui_flows import Done
+    if isinstance(value, Done):
+        result = ending_result(ending, None, value.notice or "")
+        follow = value.value if isinstance(value.value, dict) else {}
+        result["then"] = follow.get("next")
+        if value.detail is not None:
+            result.update(detail=value.detail, detail_title=value.detail_title)
+        return result
+    return ending_result(ending, None)
+
+
+def job_rows(controller):
+    """A controller's jobs (``tui_jobs``), as the page's jobs table shows them."""
+    return [{"job_id": str(job.job_id), "label": job.label, "state": job.state, "lane": job.lane or "",
+             "error": job.error or "", "error_type": job.error_type or "",
+             "voice_id": (job.scope or {}).get("voice")} for job in controller.jobs.jobs()]
+
+
+def log_rows(controller, limit=300):
+    """A controller's log (``LoggedJobs.messages``), newest last."""
+    return [{"seq": index, "severity": severity, "text": text}
+            for index, (_, severity, text) in enumerate(list(controller.messages))][-limit:]
+
+
+class CastSurface(Surface):
+    kind = "cast"
+
+    def __init__(self, surface_id, epoch, controller, *, title="", audio_ref=str, open_sub=None):
+        super().__init__(surface_id, epoch)
+        self.ctl = controller
+        self.title = title
+        self.audio_ref = audio_ref        # a take's path as the server turns it into a token
+        self.opener_of = open_sub         # open_sub(ask, sessions, web_flow) for the flows' editors
+        self.closed = threading.Event()
+        self.flows = _cast_flows()
+
+    @contextmanager
+    def focused(self, target):
+        voice_id = (target or {}).get("voice_id")
+        with self.lock:
+            if voice_id is not None and self.ctl.row(voice_id) is None:
+                raise LookupError("That voice is no longer in the cast")
+            yield self.ctl
+
+    def flow_arguments(self, spec, model, target):
+        target = dict(target or {})
+        return (model, {"voice_id": target.get("voice_id"), "take": target.get("take"), "job": target.get("job")})
+
+    def result(self, flow_id, ending, value):
+        return work_result(ending, value)
+
+    def open_sub(self, ask, sessions, web_flow):
+        if self.opener_of is None:
+            raise ValueError("This view cannot open " + ask.what)
+        return self.opener_of(ask, sessions, web_flow)
+
+    def refreshed(self):
+        """The controller reported a change (a job moved on, a line logged): read the cast again, then draw."""
+        with self.lock:
+            try:
+                self.ctl.refresh()
+            except Exception as error:  # noqa: BLE001 - as the terminal: said in the log, the page stays
+                from ..tui_jobs import described
+                self.ctl.log(f"Could not reread the cast: {described(error)}", "error")
+        self.redraw()
+
+    def close(self):
+        """What still runs (the cast's queued and running jobs)."""
+        return [job.label for job in self.ctl.jobs.jobs() if job.active]
+
+    def request_close(self, *, now=False):
+        self.closed.set()
+
+    # What the page draws ------------------------------------------------------------------------
+
+    def snapshot(self):
+        from ..renderer.cast_tui_model import SHARED_MARK, label, share_note
+        ctl = self.ctl
+        with self.lock:
+            counts = ctl.counts()
+            rows = []
+            for row, status, note in ctl.visible():
+                rows.append({"voice_id": row["voice_id"], "label": label(row),
+                             "shared": bool(share_note(row, ctl.rows)), "mark": SHARED_MARK.strip(),
+                             "member": bool(row.get("member_of")) and not ctl.filter.by_status,
+                             "status": status, "note": note.splitlines()[0] if note else "",
+                             "earlier_book": row.get("earlier_book") or None})
+            summary = [f"{ctl.ready()}/{len(ctl.rows)} ready"]
+            if counts.get("missing"):
+                summary.append(f"{counts['missing']} missing")
+            if counts.get("failed"):
+                summary.append(f"{counts['failed']} failed")
+            if ctl.show_all:
+                summary.append("all voices of the series")
+            jobs = job_rows(ctl)
+            return {"surface_id": self.surface_id, "kind": self.kind, "version": self.version(),
+                    "drawn": getattr(self, "drawn", 0), "title": self.title, "summary": " · ".join(summary),
+                    "filter": {"status": ctl.filter.status, "text": ctl.filter.text, "by_status": ctl.filter.by_status,
+                               "show_all": ctl.show_all},
+                    "rows": rows, "jobs": jobs, "log": log_rows(ctl),
+                    "busy": [job["label"] for job in jobs if job["lane"] == "ask" and job["state"] in ("queued", "running")],
+                    "compare": list(ctl.compare) if ctl.compare else None,
+                    "flows": self.flow_rows(ctl)}
+
+    def voice(self, voice_id):
+        """One voice's details and takes, as the terminal's right-hand side shows them."""
+        from ..renderer.cast_tui_model import candidate_rows, label
+        with self.focused({"voice_id": voice_id}) as ctl:
+            row = ctl.row(voice_id)
+            return {"voice_id": voice_id, "label": label(row), "earlier_book": row.get("earlier_book") or None,
+                    "details": [{"title": title, "text": str(value), "key": key or ""}
+                                for title, value, key in ctl.details(row)],
+                    "takes": [{"take": item["candidate_id"], "accepted": item["accepted"], "created": item["created"],
+                               "designer": item["designer"], "clips": item["clips"], "verified": item["verified"],
+                               "audio": self.audio_ref(item["audio"]) if item.get("audio") else None,
+                               "marked": ctl.compare == (voice_id, item["candidate_id"])}
+                              for item in candidate_rows(row)],
+                    "flows": self.flow_rows(ctl)}
+
+    def view(self, change):
+        """A list setting (not saved): status filter, text filter, sort by status, show every series voice."""
+        from ..renderer.cast_tui_model import next_status_filter
+        ctl = self.ctl
+        with self.lock:
+            if "status" in change:
+                ctl.filter.status = next_status_filter(ctl.filter.status) if change["status"] == "next" else (
+                    change["status"] or None)
+            if "text" in change:
+                ctl.filter.text = str(change["text"] or "")[:200]
+            if "by_status" in change:
+                ctl.filter.by_status = bool(change["by_status"])
+            if "show_all" in change and bool(change["show_all"]) != ctl.show_all:
+                ctl.toggle_all()
+        self.changed()

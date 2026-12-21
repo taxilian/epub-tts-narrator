@@ -9,6 +9,10 @@ import { Frame, SpeakerPanel, type SpeakerShape } from "./FlowDialog";
 import { useNotify } from "./notices";
 import { Problem } from "./Problem";
 import { jobHref } from "./route";
+import { AccentsView } from "./Accents";
+import { CastView } from "./Cast";
+import { NotesView } from "./Notes";
+import { PronounceView } from "./Pronounce";
 import { RunView, type LogScope } from "./Run";
 
 const ENDED: readonly JobSummary["state"][] = ["finished", "failed", "stopped", "needs you"];
@@ -52,6 +56,9 @@ export function Job({ job: jobId }: { job: string }) {
   return <JobPage job={job.data} />;
 }
 
+/** The interactive commands whose own screen a job shows (cast, accents, pronounce, the listening queue, notes). */
+const SCREENS: readonly string[] = ["cast", "accents", "pronounce", "queue", "notes"];
+
 function JobPage({ job }: { job: JobData }) {
   const [tab, setTab] = useState<"log" | "errors">("log");
   const [dismissed, setDismissed] = useState<string | null>(null);
@@ -62,6 +69,9 @@ function JobPage({ job }: { job: JobData }) {
   const question = job.questions[0];
   const findings = job.surfaces.find((surface) => surface.kind === "findings");
   const run = job.surfaces.find((surface) => surface.kind === "run");
+  // An interactive command's own screen (cast BOOK, accents BOOK), hosted by its job.
+  const screen = job.surfaces.find((surface) => SCREENS.includes(surface.kind));
+  const closed = () => void client.invalidateQueries({ queryKey: ["job", job.job_id] });
   const latest = job.logs.length > 0 ? job.logs[job.logs.length - 1] : undefined;
   const errors = useMemo(() => job.logs.filter((line) => line.severity === "error"), [job.logs]);
 
@@ -104,7 +114,7 @@ function JobPage({ job }: { job: JobData }) {
         {running && <button type="button" onClick={() => stop(false)} disabled={job.state === "stopping"}>Stop</button>}
         {running && <button type="button" className="danger" onClick={() => stop(true)}>Stop now</button>}
       </header>
-      {view && !run && (
+      {view && !run && job.layout !== "surface" && (
         <div className="tiles">
           {view.glance.map((tile) => (
             <div key={tile.name} className={`tile level-${tile.level}`}>
@@ -140,7 +150,14 @@ function JobPage({ job }: { job: JobData }) {
           </a>
         ))}</p>
       )}
-      {run ? (
+      {screen?.kind === "cast" && <CastView surface={screen.surface_id} onClosed={closed} />}
+      {screen?.kind === "accents" && <AccentsView surface={screen.surface_id} onClosed={closed} />}
+      {screen?.kind === "notes" && <NotesView surface={screen.surface_id} onClosed={closed} />}
+      {(screen?.kind === "pronounce" || screen?.kind === "queue") && (
+        <PronounceView surface={screen.surface_id} onClosed={closed} />
+      )}
+      {!screen && job.layout === "surface" && running && <p className="quiet">Opening…</p>}
+      {screen ? null : run ? (
         <RunView surface={run.surface_id} job={job}
                  log={(scope: LogScope | null) => <Log lines={scope ? job.logs.filter((line) => inScope(line, scope)) : job.logs}
                                                        failures={[]} />} />

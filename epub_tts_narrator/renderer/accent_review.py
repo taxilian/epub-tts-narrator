@@ -475,6 +475,208 @@ class AccentController(LoggedJobs):
 
 
 
+# What the accent review shows, as words with tones (any front end draws them) ------------------------
+#
+# A piece is ``(text, tone)``; ``tone`` is "" or space-separated words from "warn" (yellow: another group has
+# this accent), "dim", "bold", "good" (green), "underline", "italic". ``accent_tui`` draws them with Rich.
+
+UNASSIGNED = "unassigned"   # the groups table's row of characters the plan leaves out
+KEPT = "kept:"              # a kept group's row key: "kept:N" (decided elsewhere)
+TYPE_OWN = "type-own"       # the accent picker's last row: type an accent of your own
+
+
+def opening(controller, instructions=None):
+    """What opening the plan does, in every front end: with no saved plan, the model is asked (with
+    ``instructions``) or, without them, the flow to run first is returned ("first_plan": instructions are
+    asked for); a saved plan is revised with ``instructions``, or shown as it is. Returns the flow or None."""
+    planner = controller.planner
+    if not planner.groups and planner.pending:
+        if instructions:
+            controller.propose()
+            return None
+        return "first_plan"
+    if instructions:
+        controller.revise(instructions)
+    else:
+        controller.log("This is the saved plan; nothing is asked of the model until you press i or n.")
+    return None
+
+
+def shown(accent):
+    """An accent as the screen shows it: "broad Scottish", not "broad Scottish accent" on every row."""
+    if accent and accent.casefold().endswith(" accent"):
+        return accent[:-len(" accent")]
+    return accent
+
+
+def plan_status(controller):
+    """The plan's one-line state (the screen's subtitle)."""
+    planner = controller.planner
+    status = f"{len(planner.groups)} group(s) · {planner.changed()} voice(s) would change"
+    if controller.busy():
+        status += " · asking the model…"
+    elif (planner.saved or planner.from_saved) and not planner.dirty:
+        status += " · saved"
+    elif planner.dirty:
+        status += " · not saved"
+    return status
+
+
+def close_accents(name, used, unused_tone=""):
+    """Pieces naming an accent's close neighbours, the ones some group already uses marked with its origin."""
+    pieces = []
+    for position, other in enumerate(catalog.near(name)):
+        if position:
+            pieces.append((", ", unused_tone))
+        origins = used.get(other.casefold())
+        pieces.append((other + ("*" if catalog.ACCENTS[other]["rare"] else ""), "warn" if origins else unused_tone))
+        if origins:
+            pieces.append((f" ({', '.join(origins)})", "warn"))
+    return pieces
+
+
+def accent_cell(planner, key, group):
+    """The accent, "warn" when another origin has the same one, with "≈" when another's is close."""
+    relations = {relation for relation, _ in planner.neighbours(key)}
+    pieces = [(shown(group["accent"]), "warn" if "same" in relations else "")]
+    if "near" in relations:
+        pieces.append((" ≈", "dim"))
+    return pieces
+
+
+def group_rows(planner):
+    """The groups table: ``[(key, [accent pieces, origin pieces, count pieces])]``, keys ``str(index)``, then
+    ``UNASSIGNED`` (characters left out, when any), then ``"kept:N"`` (decided elsewhere)."""
+    rows = []
+    for index, group in enumerate(planner.groups):
+        origin = [(group["origin"], "")]
+        if planner.continues_series(group):
+            origin.append(("  (series)", "dim"))
+        count = len(group["voice_ids"]) + len(planner.carried(index))
+        rows.append((str(index), [accent_cell(planner, str(index), group), origin, [(str(count), "")]]))
+    missing = planner.unassigned()
+    if missing:
+        rows.append((UNASSIGNED, [[("no accent", "warn")], [("left out of the plan", "")], [(str(len(missing)), "")]]))
+    for index, group in enumerate(planner.kept_groups()):
+        # Decided elsewhere; shown so every character can be found and moved.
+        rows.append((f"{KEPT}{index}", [[(shown(group["accent"]) or "no accent", "dim")],
+                                        [(f"{group['origin']} (kept)", "dim")], [(str(len(group["voice_ids"])), "")]]))
+    return rows
+
+
+def _likeness(planner, key, group):
+    """Which other groups sound the same or close, and the accents near this one to tell them apart."""
+    neighbours = planner.neighbours(key)
+    same = [other["origin"] for relation, other in neighbours if relation == "same"]
+    near = [f"{shown(other['accent'])} ({other['origin']})" for relation, other in neighbours if relation == "near"]
+    pieces = []
+    if same:
+        pieces += [("\nSame accent as: ", "bold warn"), (", ".join(same), "warn")]
+    if near:
+        pieces += [("\nClose to: ", "bold"), (", ".join(near), "")]
+    name = catalog.listed(group["accent"])
+    if name is not None:
+        pieces.append(("\nSimilar accents (a chooses): ", "bold"))
+        used = {k: [o for o in v if o != group["origin"]] for k, v in planner.used_by().items()}
+        pieces += close_accents(name, used)
+    else:
+        pieces.append(("\nNot on the accent list (a chooses one)", "dim"))
+    return pieces
+
+
+def _lines(pieces):
+    """Pieces split into lines at their newlines (joining the lines with newlines gives the pieces back)."""
+    lines = [[]]
+    for text, tone in pieces:
+        parts = text.split("\n")
+        for position, part in enumerate(parts):
+            if position:
+                lines.append([])
+            if part:
+                lines[-1].append((part, tone))
+    return lines
+
+
+def group_detail(controller, key):
+    """What the screen says about group ``key`` (a ``group_rows`` key, or None):
+    ``{"lines": [[(text, tone), ...], ...], "members": [(voice_id, label, about, tone)]}``."""
+    planner = controller.planner
+    if key is None:
+        pieces = [("Waiting for the model's plan…" if controller.busy() else "No plan yet; press n.", "")]
+        members = []
+    elif key == UNASSIGNED:
+        pieces = [("Left out of the plan\n", "bold"),
+                  ("These characters get no assigned accent. Press m to place one, or i to ask the model.", "")]
+        members = planner.unassigned()
+    elif key.startswith(KEPT):
+        group = planner.kept_groups()[int(key[len(KEPT):])]
+        pieces = [(shown(group["accent"]) or "no accent", "bold"), (f" — {group['origin']}\n", ""),
+                  ("Decided elsewhere, so the model keeps it. Tab to a character and press m to give them "
+                   "another accent in this book (or none); saving makes it this book's choice.", "dim")]
+        if group["accent"]:
+            pieces += _likeness(planner, key, group)
+        members = group["voice_ids"]
+    else:
+        group = planner.groups[int(key)]
+        pieces = [(f"{shown(group['accent'])}", "bold"), (f" — {group['origin']}\n", "")]
+        if planner.continues_series(group):
+            pieces.append(("Continues this origin from an earlier book in the series.\n", "dim"))
+        carried = planner.carried(int(key))
+        if carried:
+            pieces.append((f"{len(carried)} character(s) from earlier books keep this accent from there "
+                           "(marked below).\n", "dim"))
+        pieces += [("Why (w): ", "bold"), (group.get("why") or "(no reason given)", "")]
+        pieces += _likeness(planner, key, group)
+        members = group["voice_ids"] + carried
+    fixed = {voice_id for voice_id, kept in planner.locked.items() if kept["source"] == "inherited"}
+    earlier = not (key or "").startswith(KEPT)
+    return {"lines": _lines(pieces),
+            "members": [(voice_id, planner.label(voice_id) + (" (earlier book)" if voice_id in fixed and earlier else ""),
+                         planner.about(voice_id)[:160], "dim" if voice_id in fixed and earlier else "")
+                        for voice_id in members]}
+
+
+PICKER_HELP = ("Type to filter by accent, family or close accent · Enter chooses · Escape cancels\n"
+               "Accents of one family sound related; yellow ones are already used (by the origin shown). "
+               "* seldom heard in recordings: Drama 3 may blur it into its family.")
+
+
+def accent_options(current, used, own_origin=None):
+    """The accent picker's rows, in catalog order (a family's accents together), then typing one's own.
+
+    Each is ``{"value", "family", "search", "current", "label_pieces", "grouped_pieces"}``: ``search`` is what a
+    filter matches (name, family, close accents, the origins using it); ``label_pieces`` the row in a filtered
+    list (with its family and close accents), ``grouped_pieces`` the row under its family's heading (only links
+    to other families). ``used``: ``planner.used_by()``; ``own_origin``: the group being changed (its own use is
+    not marked). The last row's value is ``TYPE_OWN``."""
+    current = catalog.listed(current)
+    used = {key: [origin for origin in value if origin != own_origin] for key, value in used.items()}
+    rows = []
+    for name, entry in catalog.ACCENTS.items():
+        origins = used.get(name.casefold(), [])
+        head = [(name + ("*" if entry["rare"] else ""), "bold warn" if origins else "bold")]
+        if name == current:
+            head.append(("  (current)", "good"))
+        if origins:
+            head.append((f"  used: {', '.join(origins)}", "warn"))
+        grouped = [("  ", "")] + head
+        links = [other for other in catalog.near(name) if catalog.ACCENTS[other]["family"] != entry["family"]]
+        for position, other in enumerate(links):
+            grouped.append(("  ≈ " if not position else ", ", "dim"))
+            grouped.append((other, "warn" if used.get(other.casefold()) else "dim"))
+        flat = head + [(f"  {entry['family']}", "dim")]
+        close = close_accents(name, used, "dim")
+        if close:
+            flat += [("  ≈ ", "dim"), *close]
+        rows.append({"value": name, "family": entry["family"], "current": name == current,
+                     "search": " ".join([name, entry["family"], *catalog.near(name), *origins]),
+                     "label_pieces": flat, "grouped_pieces": grouped})
+    rows.append({"value": TYPE_OWN, "family": "", "current": False, "search": "",
+                 "label_pieces": [("Type an accent of your own…", "italic")],
+                 "grouped_pieces": [("Type an accent of your own…", "italic")]})
+    return rows
+
+
 def report(planner, write=print):
     """The plan as text lines: each group's accent, origin, members and reason."""
     for index, group in enumerate(planner.groups):

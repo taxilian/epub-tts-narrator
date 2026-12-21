@@ -362,6 +362,56 @@ def create_app(server: WebServer):
         await _in_thread(lambda: server.jobs.surface(surface_id).call("expand", expanded=bool(body.get("expanded"))))
         return {}
 
+    @app.get("/api/job-surfaces/{surface_id}/voice")
+    def job_voice(surface_id: str, voice: str):
+        """One cast voice's details and takes (``cast_surface.CastSurface.voice``)."""
+        return server.jobs.surface(surface_id).call("voice", voice_id=voice)
+
+    @app.post("/api/job-surfaces/{surface_id}/view")
+    async def job_view(surface_id: str, request: Request):
+        """A list setting of a hosted screen (filter, sort, show all): nothing is saved."""
+        body = await _json_object(request)
+        await _in_thread(lambda: server.jobs.surface(surface_id).call("view", change=body))
+        return {}
+
+    @app.get("/api/job-surfaces/{surface_id}/group")
+    async def job_group(surface_id: str, group: str = ""):
+        """One group of a book's accent plan, with its characters (``accent_surface``)."""
+        return await _in_thread(lambda: server.jobs.surface(surface_id).call("group", group=group or None))
+
+    @app.post("/api/job-surfaces/{surface_id}/editor")
+    async def job_editor(surface_id: str, request: Request):
+        """A change to an editor a cast flow opened (``editor_surfaces``): its draft, or a listen."""
+        body = await _json_object(request)
+        action, values = body.get("action"), body.get("values") or {}
+        if not isinstance(action, str) or not isinstance(values, dict):
+            raise ValueError("Send an action and its values")
+        return await _in_thread(lambda: server.jobs.surface(surface_id).call("editor", action=action, values=values))
+
+    @app.get("/api/job-surfaces/{surface_id}/note")
+    async def job_note(surface_id: str, note: str = ""):
+        """One series note in full, with its actions as they read for it (``notes_surface``)."""
+        return await _in_thread(lambda: server.jobs.surface(surface_id).call("note", note_id=note or None))
+
+    @app.post("/api/job-surfaces/{surface_id}/pronounce")
+    async def job_pronounce(surface_id: str, request: Request):
+        """pronounce or the listening queue (``pronounce_surface``): what an action needs, the action itself, an
+        entry's detail, or the page's player ending a word (``played``) or a key interrupting (``interrupt``)."""
+        body = await _json_object(request)
+        action = body.get("action")
+        if action not in {"needs", "act", "detail", "played", "interrupt"}:
+            raise ValueError("No such pronounce action")
+        values = body.get("values") if isinstance(body.get("values"), dict) else {}
+        return await _in_thread(lambda: server.jobs.surface(surface_id).call("pronounce", action=action,
+                                                                              values=values)) or {}
+
+    @app.post("/api/job-surfaces/{surface_id}/close")
+    async def job_close(surface_id: str, request: Request):
+        """Close a hosted screen (cast, accents); refused while its work runs unless ``now``."""
+        body = await _json_object(request)
+        return await _in_thread(lambda: server.jobs.surface(surface_id).call("close_screen",
+                                                                              now=bool(body.get("now"))))
+
     @app.get("/api/live")
     def book_live(book: str):
         """A web render of this book: its chapter states and the takes accepted so far (or nothing)."""

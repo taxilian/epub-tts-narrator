@@ -653,8 +653,8 @@ def run_pronounce_name(bundle, config, args, *, analysis_config, input_fn=None, 
     options = dict(name=name, sound=sound, parts=parts, analysis_config=analysis_config, engine_factory=engine_factory,
                    store=store, player=player, requests=requests, verifier_factory=verifier_factory)
     if input_fn is None and playback_fn is None and not getattr(args, "list", False):
-        from epub_tts_narrator.tui_support import wants_tui
-        if wants_tui(args):
+        from epub_tts_narrator.tui_support import wants_screen
+        if wants_screen(args):
             # Full screen: the same listening loop, answered on screen (pronounce_tui).
             from .pronounce_tui import run_pronounce_app
             lines = []

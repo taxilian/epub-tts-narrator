@@ -853,12 +853,19 @@ def casting_command(args, bundle, config):
             if pitch is not None:
                 edits["pitch"] = pitch
             session.update_prompt(args.voice_id, **edits)
-        if action == "interactive" and use_tui:
-            from .cast_tui import run_cast_tui
+        from epub_tts_narrator.tui_support import active_surface_host
+        host = active_surface_host() if action == "interactive" and not getattr(args, "plain", False) else None
+        if host is not None or action == "interactive" and use_tui:
+            # The cast screen: Textual on a terminal, or the running front end's own (the web page).
             from .cast_tui_model import CastController
             controller = CastController(session, player, config_path=getattr(args, "config", None))
             book = bundle.get("source", {}).get("book", {})
-            run_cast_tui(controller, title=book.get("title") or Path(bundle["directory"]).name)
+            title = book.get("title") or Path(bundle["directory"]).name
+            if host is not None:
+                host("cast", controller, title=title)
+            else:
+                from .cast_tui import run_cast_tui
+                run_cast_tui(controller, title=title)
             if controller.reopen:
                 # Two characters were merged: open the cast again on the saved book.
                 player.stop()

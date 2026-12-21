@@ -28,7 +28,7 @@ class Route:
 @dataclass(frozen=True)
 class ShellSpec:
     title: str
-    layout: str = "task"                  # "render": the render dashboard; "task": step, requests, output
+    layout: str = "task"                  # "render": the render dashboard; "task": step, requests, output; "surface": the command's own screen (cast, accents)
     interactive_input: bool = False       # terminal questions (stdin after a printed question) become dialogs
     graceful_render_stop: bool = False    # the first stop ends a render at safe boundaries
     resumable: bool = True                # R (run again) may resume it

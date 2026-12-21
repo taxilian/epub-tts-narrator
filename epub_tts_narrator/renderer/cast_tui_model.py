@@ -160,6 +160,11 @@ def share_note(row, rows):
 
 SHARED_MARK = " ⇄"  # after a name in the list: this voice's recording is shared
 
+# What H says as it shows (True) or hides (False) the voices without lines here and earlier books' characters.
+SHOW_ALL_WORDS = {True: "Listing every voice of the series: this book's voices with no line here, then earlier "
+                        "books' characters (to listen to)",
+                  False: "Listing the voices this book uses"}
+
 
 def next_status_filter(current):
     index = STATUS_FILTERS.index(current) if current in STATUS_FILTERS else 0
@@ -751,6 +756,16 @@ class CastController(LoggedJobs):
         self.refresh()
         return self.show_all
 
+    def cycle_status_filter(self):
+        """The list's next status filter (f): every voice, then each status in turn; the new one."""
+        self.filter.status = next_status_filter(self.filter.status)
+        return self.filter.status
+
+    def toggle_sort(self):
+        """Sort the list by status (what needs attention first) or back to cast order (o); True when by status."""
+        self.filter.by_status = not self.filter.by_status
+        return self.filter.by_status
+
     def row(self, voice_id):
         return next((row for row in [*self._rows, *self._unused] if row["voice_id"] == voice_id), None)
 
@@ -827,6 +842,14 @@ class CastController(LoggedJobs):
                 raise ValueError(f"{label(row)} has no voice yet: press g to generate it")
             raise ValueError(f"{label(row)} has no accepted take yet: Tab to its takes to play or accept one")
         return clip_paths(row["selected"])
+
+    def take_key(self, row, audio):
+        """``(voice_id, candidate_id)`` of the take whose audio is ``audio``; ``candidate_id`` None for the accepted
+        take played without a take chosen (what the screen's playback is keyed by)."""
+        if row.get("selected") is not None and str(row["selected"].get("reference_audio")) == str(audio):
+            return row["voice_id"], None
+        item = next((item for item in candidate_rows(row) if item["audio"] and str(item["audio"]) == str(audio)), None)
+        return row["voice_id"], item["candidate_id"] if item else None
 
     def mark_compare(self, row, candidate_id):
         self.compare = (row["voice_id"], candidate_id)
@@ -985,8 +1008,9 @@ class CastController(LoggedJobs):
         return bool(self.session.next_scripts(row["voice_id"]).get("several"))
 
     def save_next_scripts(self, row, draft):
-        """Save the next generation's scripts at once (nothing is recorded)."""
-        texts, voice_id = list(draft.texts), row["voice_id"]
+        """Save the next generation's scripts at once (nothing is recorded); ``draft``: the edited
+        ``SampleTextDraft``, or its list of texts."""
+        texts, voice_id = list(getattr(draft, "texts", draft)), row["voice_id"]
         return self._submit_save(f"Save {label(row)}'s sample scripts",
                                  lambda: self.session.set_next_scripts(voice_id, texts), row)
 
@@ -1542,12 +1566,16 @@ class CastController(LoggedJobs):
         """Every take of the group's murmur lines (``CastingSession.murmur_takes``)."""
         return self.session.murmur_takes(row["voice_id"])
 
-    def hear_bed(self, row, *, play):
-        """Play the group's made murmur bed, the loop its chapters use."""
+    def bed_audio(self, row):
+        """The group's made murmur bed, the loop its chapters use (a path); ``ValueError`` when none is made."""
         made = [bed for bed in row.get("murmurs") or [] if bed["status"] == "ok"]
         if not made:
             raise ValueError("Its murmur is not made yet")
-        play(str(made[0]["audio_file"]), f"{label(row)}'s murmur", (row["voice_id"], "murmur-bed"))
+        return str(made[0]["audio_file"])
+
+    def hear_bed(self, row, *, play):
+        """Play the group's made murmur bed, the loop its chapters use."""
+        play(self.bed_audio(row), f"{label(row)}'s murmur", (row["voice_id"], "murmur-bed"))
 
     def hear_ensemble(self, row, *, play, murmur=False):
         """Make a preview of the group's voices together (or its murmur) as a job; then ``play(path, label, key)``
@@ -1743,6 +1771,36 @@ class CastController(LoggedJobs):
 
     def retry(self, job_id):
         return self.jobs.retry(job_id)
+
+    def failure_to_retry(self, job_id=None, voice_id=None):
+        """The failed job R retries: ``job_id``'s when given (None when it is not a failure), else ``voice_id``'s
+        latest failure, else the latest one; None when nothing failed."""
+        failures = self.failures()
+        if job_id is not None:
+            return next((job for job in failures if str(job.job_id) == str(job_id)), None)
+        found = next((job for job in reversed(failures)
+                      if voice_id is not None and job.scope.get("voice_id") == voice_id), None)
+        return found or (failures[-1] if failures else None)
+
+    def ask_answer(self, start):
+        """Start a request that answers through a callback (``revise_descriptions``, ``follow_notes``,
+        ``book_voice_options``, ``hear_ensemble``) as ``start(on_ready)``, now: errors before it is queued are
+        raised here. Returns a function that waits for the answer (``on_ready``'s argument, or its arguments as a
+        tuple), or None once the job failed or was cancelled without one (the log and Jobs say why); for a
+        flow's ``Wait``."""
+        ready, answer = threading.Event(), []
+
+        def on_ready(*values):
+            answer.append(values[0] if len(values) == 1 else values)
+            ready.set()
+        job = start(on_ready)
+
+        def wait():
+            while not ready.wait(0.1):
+                if job is None or not job.active:
+                    break
+            return answer[0] if answer else None
+        return wait
 
     def cancel(self, *, job_id=None, row=None):
         """Cancel a queued job (``job_id``), or every queued job for ``row``'s voice; a running job finishes.

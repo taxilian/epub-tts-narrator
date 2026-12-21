@@ -1,0 +1,856 @@
+"""Every action of the cast screen, written once as a flow (``ui_flows``) over ``cast_tui_model.CastController``.
+
+The full-screen cast (``cast_tui.CastApp``) and the web page (``web/cast_surface``) both run these. A
+flow is called as ``flow(ctl, target)``: ``target`` is ``{"voice_id", "take", "job"}`` (each may be
+None), the highlighted voice, take (a candidate ID) and job. It asks first and acts last (``Run``,
+on the controller's own job lanes, so every ``Run`` here is ``lane="now"``); the words are the cast
+screen's own. A controller error before the acting step ends the flow as ``Refused`` with its words.
+
+A ``Run``'s work returns the controller's result, or a ``Done`` when it has more to say once it worked:
+its ``notice`` is said, and ``value={"next": FLOW_ID, "args": {...}}`` starts that flow on the same
+target (with ``args`` as keywords), as the terminal does after saving notes.
+
+``available(ctl, target=None)`` says whether a menu offers a flow (True without a target).
+
+Screens a flow opens (``Open(what, args)``), each the terminal's own screen there:
+
+``effects`` (E)
+    args ``{"voice_id", "draft"}`` (an ``EffectsDraft``); answer: the saved draft, or None.
+``scripts`` (s, when the next generation reads several clips)
+    args ``{"voice_id", "draft"}`` (a ``SampleTextDraft`` of ``next_scripts``); answer: the edited
+    draft or its list of texts, or None.
+``sample_text`` (T)
+    args ``{"voice_id", "draft"}`` (a ``SampleTextDraft`` of ``sample_text``); answer: the edited draft, or None.
+``revision`` (i, and n's follow-up ``follow_notes``)
+    args ``{"changes": {voice_id: [now, revised]}, "names": {voice_id: label}, "instructions"}``;
+    answer: the voice IDs whose revised description is saved (a list), or None.
+``murmur_takes`` (C, a group's murmur line)
+    args ``{"voice_id", "label", "review"}`` (a ``take_review.TakeReview``); answer: the take row chosen
+    (with its ``attempt``), or None.
+``accents`` (v)
+    args ``{}``; the book's accent plan (``accent_flows``); answer: ignored.
+``pronounce`` (w)
+    args ``{"word", "voice_id"}``; the terminal runs ``pronounce`` for it (``CastController.pronounce_command``)
+    with the cast suspended; answer: its exit code (ignored).
+"""
+
+from __future__ import annotations
+
+import functools
+import inspect
+
+from epub_tts_narrator.tui_jobs import described
+from epub_tts_narrator.ui_flows import (Cancelled, Choice, Confirm, Done, FlowSpec, Multi, Open, Play, Refused, Run,
+                                        Text, Wait, registry)
+
+from .cast_tui_model import DESIGNERS, FIELDS, label, murmur_choices, murmur_text
+
+# How a clone's change is sent (``workflow.derived_direction``), for the dialogs that edit one.
+CLONE_HELP = ("Each comma-separated part becomes its own tag after the voice's accent cue, e.g. \"older, rougher, "
+              "slower\" → [accent][older][rougher][slower]. Keep it light: two to four short audible qualities, "
+              "no sentences or negations; at most 240 characters.")
+
+REVISE_SCOPES = (("this", "This voice"), ("chosen", "Voices I choose… (revised together)"),
+                 ("untaken", "Every voice without an accepted take"), ("all", "Every voice"))
+
+TYPE_WORD = "\0type"   # the pronounce menu's "Another word…"
+
+ERRORS = (ValueError, RuntimeError, OSError)
+
+
+class _Refusal(Exception):
+    """Ends a flow as ``Refused`` with these words."""
+
+
+def _refusing(flow):
+    """A flow whose controller errors (and ``_Refusal``) end it as ``Refused`` with their words."""
+    @functools.wraps(flow)
+    def wrapped(*args, **kwargs):
+        try:
+            result = flow(*args, **kwargs)
+            if inspect.isgenerator(result):
+                result = yield from result
+            return result
+        except _Refusal as refusal:
+            return Refused(str(refusal))
+        except ERRORS as error:
+            return Refused(described(error))
+    return wrapped
+
+
+def _notice(work, notice):
+    """``work`` that says ``notice`` once it has worked."""
+    def run():
+        work()
+        return Done(notice)
+    return run
+
+
+def earlier_words(row):
+    """Why an earlier book's character (listed by H) is not changed here."""
+    return (f"{label(row)} is not in this book: to use it here, choose it in d (share), K (derive from) or C "
+            f"(several voices) on a voice of this book; to change it, open the cast of {row['earlier_book']}")
+
+
+def _row(ctl, target, *, read_only=False):
+    voice_id = (target or {}).get("voice_id")
+    row = ctl.row(voice_id) if voice_id is not None else None
+    if row is None:
+        raise _Refusal("Select a voice first")
+    if row.get("earlier_book") and not read_only:
+        raise _Refusal(earlier_words(row))
+    return row
+
+
+def _not_blocked(ctl, action, directories=None):
+    reason = ctl.blocked(action, directories)
+    if reason:
+        raise _Refusal(reason)
+
+
+def _designers(ctl):
+    default = (getattr(ctl.session, "config", {}).get("voice_design") or {}).get("type")
+    order = ["gemini", "local", "elevenlabs"] if default == "gemini" else ["local", "gemini", "elevenlabs"]
+    return [(name, f"Generate {DESIGNERS[name]}") for name in order]
+
+
+def _review(ctl, wait, instructions):
+    """Wait for the model's revised descriptions, show them, and save the ones a person keeps."""
+    changes = yield Wait(wait, title="Asking the model to revise descriptions", lane="ask")
+    if changes is None:
+        return Cancelled()  # the request failed: its job and the log say why
+    if not changes:
+        return Done("The model changed no description")
+    names = {voice_id: label(ctl.row(voice_id) or {"voice_id": voice_id}) for voice_id in changes}
+    chosen = yield Open("revision", {"changes": {voice_id: list(pair) for voice_id, pair in changes.items()},
+                                     "names": names, "instructions": instructions},
+                        title=f"{len(changes)} revised description(s): {instructions}")
+    keep = {voice_id: changes[voice_id][1] for voice_id in chosen or [] if voice_id in changes}
+    if not keep:
+        return Cancelled()
+    return Run(lambda: ctl.save_descriptions(keep))
+
+
+# Listening ---------------------------------------------------------------------------------------
+
+
+@_refusing
+def play(ctl, target):
+    row = _row(ctl, target, read_only=True)
+    take = (target or {}).get("take")
+    yield Play(ctl.sample(row, take), label(row) + (f" take {take}" if take else ""))
+    return Done()
+
+
+@_refusing
+def compare(ctl, target, playing=None):
+    """Play the other of take A (marked with m) and the highlighted take; ``playing``: the ``(voice_id, take)``
+    now playing, so pressing it again switches to the other."""
+    row, take = ctl.row((target or {}).get("voice_id") or ""), (target or {}).get("take")
+    if row is None or take is None:
+        return Refused("Highlight a take in the takes table (Tab) to compare")
+    partner = ctl.compare_partner(row, take)
+    if partner is None:
+        return Refused("Mark another take of this voice with m first")
+    other = partner if tuple(playing or ()) == (row["voice_id"], take) else take
+    yield Play(ctl.sample(row, other), f"{label(row)} take {other}")
+    return Done()
+
+
+# Making and accepting a voice --------------------------------------------------------------------
+
+
+@_refusing
+def generate(ctl, target):
+    row = _row(ctl, target)
+    reason = ctl.generation_refused(row)
+    if reason:
+        return Refused(reason)
+    pitch = None
+    if row.get("derived_from") and row.get("pitch") is None:
+        # Drama 3 copies pitch from the recording, so a clone with no pitch decided would sound like its base
+        # voice whatever its direction says: the person decides how far to shift it first.
+        pitch = yield Text(
+            f"{FIELDS['pitch']} — {label(row)}", "", single_line=True,
+            validate=lambda value: ctl.validate_field(row, "pitch", value),
+            help=("No pitch shift is set for this changed voice yet, and Drama 3 copies pitch from the recording, "
+                  "so its direction alone cannot make it lower or higher. Semitones to shift the base voice's "
+                  "recording before cloning: negative is lower (-4 to -6 turns a woman's voice boyish), positive "
+                  "higher, 0 keeps the base voice's pitch. The formants move a third as far and a lowered voice's "
+                  "intonation flattens. Ctrl+S saves and clones · Escape cancels"))
+    designer = yield Choice(f"Generate a new voice for {label(row)}", _designers(ctl), filterable=False)
+    warning = ctl.regenerate_warning(row)
+    if warning:
+        yield Confirm(warning, title=f"Generate {label(row)} {DESIGNERS[designer]}?")
+    # The pitch is saved by the clone's own job, just before it clones.
+    return Run(lambda: ctl.regenerate(row, designer, pitch=pitch))
+
+
+@_refusing
+def accept(ctl, target):
+    row, take = ctl.row((target or {}).get("voice_id") or ""), (target or {}).get("take")
+    if row is not None and take is not None and row.get("earlier_book"):
+        return Refused(earlier_words(row))
+    if row is None or take is None:
+        return Refused("Highlight a take in the takes table (Tab) to accept it")
+    rejected = ctl.rejected_take(row, take)
+    if rejected is not None:
+        why = rejected["detail"] or ", ".join(rejected["reasons"])
+        yield Confirm(f"Take {take} failed verification ({why}).\n\nUse it as the voice of {label(row)} anyway? "
+                      "It is checked again under the current rules first; if it still fails, it is kept as your "
+                      "choice and never rechecked.", title="Accept a failed take?")
+    else:
+        yield Confirm(f"Accept take {take} as the voice of {label(row)}?")
+    return Run(lambda: ctl.accept(row, take))
+
+
+# Editing a voice ---------------------------------------------------------------------------------
+
+
+def _edit(ctl, target, field):
+    row = _row(ctl, target)
+    if field == "reference_text" and not row.get("derived_from") and ctl.several_clips(row):
+        draft = ctl.next_scripts(row)
+        draft = yield Open("scripts", {"voice_id": row["voice_id"], "draft": draft},
+                           title=f"Sample scripts — {label(row)}")
+        if draft is None:
+            return Cancelled()
+        return Run(lambda: ctl.save_next_scripts(row, draft))
+    title = ("Clone direction" if field == "prompt" and row.get("derived_from") else FIELDS[field])
+    help_text = "Ctrl+S saves · Escape cancels"
+    if field == "speech_traits":
+        help_text = "Empty text means no traits for this character. " + help_text
+    elif field == "accent":
+        help_text = ("A short cue such as \"heavy Brooklyn accent\", said before every line in this voice; "
+                     "empty means no cue for this voice. "
+                     + ({"assigned": "Now the book's accent for this character's origin. ",
+                        "description": "Now taken from the voice description. "}.get(row.get("accent_source"), ""))
+                     + ("Pre-filled from the voice description. " if not row.get("accent")
+                        and row.get("accent_suggestion") else "") + help_text)
+        if row.get("accent_book"):
+            # An earlier book's voice keeps that book's accent: a change is made there, never here alone.
+            title = f"{FIELDS[field]} in {row['accent_book']}"
+            help_text = (f"This voice is from {row['accent_book']}, so its accent is that book's: saving changes "
+                         f"it in {row['accent_book']}, and this book (and any between) follow it. " + help_text)
+    elif field == "pitch":
+        if not row.get("derived_from"):
+            return Refused("Only a changed voice (cloned from another voice) has a pitch shift")
+        help_text = ("Semitones to shift the base voice's recording before cloning: negative is lower "
+                     "(-4 to -6 turns a woman's voice boyish; the formants move a third as far and a lowered voice's intonation flattens), positive higher, 0 none. Drama 3 copies pitch "
+                     "from the recording, so the clone direction alone cannot change it. Applies the next time "
+                     "this voice is cloned (g). " + help_text)
+    elif field == "prompt" and row.get("derived_from"):
+        help_text = CLONE_HELP + " Applies the next time this voice is cloned (g). " + help_text
+    elif field in {"prompt", "reference_text"}:
+        help_text = "Applies the next time this voice is generated. " + help_text
+    current = ctl.field_value(row, field) if field == "pitch" else row.get(field) or ""
+    value = yield Text(f"{title} — {label(row)}", ctl.field_value(row, field), help=help_text,
+                       single_line=field in {"accent", "pitch"},
+                       validate=lambda value: ctl.validate_field(row, field, value))
+    if value == current:
+        return Cancelled()
+    return Run(lambda: ctl.save_field(row, field, value))
+
+
+@_refusing
+def description(ctl, target):
+    return (yield from _edit(ctl, target, "prompt"))
+
+
+@_refusing
+def script(ctl, target):
+    return (yield from _edit(ctl, target, "reference_text"))
+
+
+@_refusing
+def pitch(ctl, target):
+    return (yield from _edit(ctl, target, "pitch"))
+
+
+@_refusing
+def traits(ctl, target):
+    return (yield from _edit(ctl, target, "speech_traits"))
+
+
+@_refusing
+def accent(ctl, target):
+    return (yield from _edit(ctl, target, "accent"))
+
+
+@_refusing
+def sample_text(ctl, target):
+    row = _row(ctl, target)
+    draft = ctl.sample_text(row)
+    draft = yield Open("sample_text", {"voice_id": row["voice_id"], "draft": draft},
+                       title=f"Sample text — {label(row)}")
+    if draft is None:
+        return Cancelled()
+    return Run(_notice(lambda: ctl.save_sample_text(row, draft),
+                       "Saving the corrected words; the log says how it went"))
+
+
+@_refusing
+def effects(ctl, target):
+    row = _row(ctl, target)
+    draft = ctl.effects_draft(row)
+    draft = yield Open("effects", {"voice_id": row["voice_id"], "draft": draft}, title=f"Effects — {label(row)}")
+    if draft is None:
+        return Cancelled()
+    return Run(lambda: ctl.save_effects(row, draft))
+
+
+@_refusing
+def clips(ctl, target):
+    row = _row(ctl, target)
+    default = (getattr(ctl.session, "config", {}).get("casting") or {}).get("reference_clips", 3)
+    value = yield Choice(f"Reference clips for {label(row)} (applies at the next generation)",
+                         [("default", f"Default ({default})")] + [(count, f"{count} clip(s)") for count in (1, 2, 3)],
+                         filterable=False)
+    count = None if value == "default" else value
+    return Run(lambda: ctl.set_clips(row, count))
+
+
+# A person's notes, and descriptions revised by the model -----------------------------------------
+
+
+@_refusing
+def notes(ctl, target):
+    row = _row(ctl, target)
+    changed = ctl.changed_owner(row) is not None
+    if row.get("member_of"):
+        lead = ctl.row(row["member_of"])
+        return Refused(f"Notes are about a character: add them to {label(lead) if lead else 'the group'}. "
+                       "To change how this one voice sounds, edit its description (e)")
+    current = ctl.notes_text(row)
+    help_text = ("What you know about this changed voice of a character. names: other names the book calls "
+                 "it by, comma-separated (a later book's read gives lines by these names to this voice) · "
+                 "notes: anything else about it. It is cloned from its main voice and takes its accent. "
+                 "Empty clears notes inherited from an earlier book. Ctrl+S saves · Escape cancels"
+                 ) if changed else (
+                 "What you know about this character, even beyond what this book has revealed so far. "
+                 "names: other or later names, comma-separated · gender · origin: where they come from · "
+                 "notes: anything else about who they are or how they sound. Used for this character's accent "
+                 "and voice description (sent to the analysis model as a description of the character, never "
+                 "to the voice designer). Empty clears notes inherited from an earlier book. "
+                 "Ctrl+S saves · Escape cancels")
+    text = yield Text(f"Your notes — {label(row)}", current, help=help_text,
+                      validate=lambda text: ctl.parse_notes(row, text))
+    if text == current:
+        return Cancelled()
+    record = ctl.parse_notes(row, text)
+
+    def save():
+        ctl.save_notes(row, text)
+        if record and row.get("accent_source") != "chosen" and not changed:
+            ctl.log(f"{label(row)}'s accent is reassigned with your notes: by accents BOOK, or "
+                    "before a render when the voice is already recorded.")
+        if record and not row.get("derived_from"):
+            return Done(value={"next": "follow_notes", "args": {"notes": text}})
+        return None
+    return Run(save)
+
+
+@_refusing
+def follow_notes(ctl, target, notes=None):
+    """After notes are saved: ask the model to make the description agree with them (``notes``: their text)."""
+    row = _row(ctl, target)
+    record = ctl.parse_notes(row, ctl.notes_text(row) if notes is None else notes)
+    yield Confirm("Ask the analysis model to revise this voice's description so it agrees with your "
+                  "notes? You review the proposal before anything is saved; recordings are unchanged.",
+                  title="Revise the description?")
+    wait = ctl.ask_answer(lambda ready: ctl.follow_notes(row, record, ready))
+    return (yield from _review(ctl, wait, "follow your notes"))
+
+
+@_refusing
+def instruct(ctl, target):
+    row = ctl.row((target or {}).get("voice_id") or "")
+    _not_blocked(ctl, "revise")
+    scope = yield Choice("Revise which voices?", REVISE_SCOPES, filterable=False)
+    if scope == "chosen":
+        options = [(item["voice_id"], f"{label(item)} — "
+                                      + (f"clone: {item.get('prompt') or ''}" if item.get("derived_from")
+                                         else status)[:90])
+                   for item, status, _ in ctl.visible() if item in ctl.revisable([item])]
+        chosen = yield Multi("Revise which voices? (sent together)", options,
+                             help="Space marks voices · Enter revises the marked ones (or the highlighted one) · "
+                                  "Escape cancels")
+        if not chosen:
+            return Cancelled()
+        rows = [ctl.row(voice_id) for voice_id in chosen if ctl.row(voice_id) is not None]
+    else:
+        rows = {"this": [row] if row else [],
+                "untaken": [item for item in ctl.rows if item.get("selected") is None],
+                "all": list(ctl.rows)}[scope]
+    rows = ctl.revisable(rows)
+    if not rows:
+        return Refused("No voice of its own to revise there (a shared voice is revised through the voice it uses)")
+    clones = sum(1 for item in rows if item.get("derived_from"))
+    text = yield Text(
+        f"How should {len(rows)} voice(s) change?" + (f" ({clones} cloned: their change is revised)" if clones else ""),
+        "", help="e.g. \"Remove every mention of accent or regional speech; the accent cue adds it\", "
+                 "\"make the women's voices lower\", \"make the young versions clearly younger than "
+                 "their grown voices\". The voices are sent together, with each one's accent cue and, "
+                 "for a clone, the voice it is cloned from. Names and descriptions go to the analysis "
+                 "model. Ctrl+S sends · Escape cancels")
+    if not text.strip():
+        return Cancelled()
+    wait = ctl.ask_answer(lambda ready: ctl.revise_descriptions(rows, text, ready))
+    return (yield from _review(ctl, wait, text))
+
+
+@_refusing
+def refresh_prompt(ctl, target):
+    row = _row(ctl, target)
+    yield Confirm("Ask the analysis model to rewrite this voice's description and audition script? "
+                  "Book text about this character is sent to the configured endpoint. "
+                  "Recordings are unchanged.")
+    return Run(lambda: ctl.refresh_prompt(row))
+
+
+# Sharing, cloning and other books' voices --------------------------------------------------------
+
+
+@_refusing
+def share(ctl, target):
+    row = _row(ctl, target)
+    # Every voice of the series: this book's, then earlier books' characters this book lacks.
+    choices = ctl.series_voices(row)
+    by_id = {choice["voice_id"]: choice for choice in choices}
+    target_id = yield Choice(f"Which voice should {label(row)} use?",
+                             [(choice["voice_id"], choice["text"]) for choice in choices])
+    other = by_id[target_id]
+    if other["earlier"]:
+        _not_blocked(ctl, "take-in")
+    taken = (f" {label(other)} joins this book's cast first (with no lines of its own)." if other["earlier"] else "")
+    yield Confirm(f"{label(row)} will use {label(other)}'s recorded voice and, unless you chose "
+                  f"{label(row)}'s accent yourself, its accent cue too (A changes it for {label(row)} "
+                  f"alone). No new sample is generated; D undoes the sharing.{taken}")
+    return Run(lambda: ctl.share(row, other))
+
+
+@_refusing
+def stop_sharing(ctl, target):
+    row = _row(ctl, target)
+    question = ctl.unshare_question(row)
+    yield Confirm(question, title="Its own recording")
+    return Run(lambda: ctl.stop_sharing(row))
+
+
+@_refusing
+def from_book(ctl, target):
+    row = _row(ctl, target)
+    wait = ctl.ask_answer(lambda ready: ctl.book_voice_options(row, ready))
+    found = yield Wait(wait, title=f"Finding voices for {label(row)} in other books", lane="ask")
+    if found is None:
+        return Cancelled()  # the search failed: its job and the log say why
+    choices, options = found
+    if not choices:
+        return Refused("No other book of this series has a voice of its own to give it")
+    index = yield Choice(f"Which voice from another book should {label(row)} use?", choices,
+                         help="Same names first · type to filter · Enter chooses · Escape cancels")
+    plan = ctl.join_plan(row, options[index])
+    if plan.merge is not None:
+        _not_blocked(ctl, "merge", plan.paths)
+    yield Confirm(plan.text + "\n\nSave this?",
+                  title="Make them one character?" if plan.merge is not None else "Use a voice from another book?")
+    return Run(lambda: ctl.join(row, plan))
+
+
+@_refusing
+def clone(ctl, target):
+    row = _row(ctl, target)
+    choices = ctl.clone_options(row)
+    by_id = {choice["voice_id"]: choice for choice in choices}
+    options = [(choice["voice_id"], choice["text"]) for choice in choices]
+    chosen_clone = bool(row.get("derived_from"))  # only a person's clone gets this far
+    if chosen_clone:
+        options = [("", "Stop cloning: design this voice from its own description")] + options
+    if not options:
+        return Refused("No voice made on its own to clone from")
+    base_id = yield Choice(f"Clone {label(row)} from which voice?", options)
+    if base_id == "":
+        yield Confirm(f"{label(row)} will be designed from its own description again; "
+                      "its current recording stays in use until a new one is accepted.")
+        return Run(lambda: ctl.stop_cloning(row))
+    base = by_id[base_id]
+    if base["earlier"]:
+        _not_blocked(ctl, "take-in")
+    text = yield Text(f"How should {label(row)} differ from {label(base)}'s voice?",
+                      row["prompt"] if chosen_clone else "",
+                      help=CLONE_HELP + " g then clones it from that voice's recording; its accent follows "
+                                        "that voice unless you choose one (A). Ctrl+S saves · Escape cancels")
+    if not text.strip():
+        return Cancelled()
+    return Run(lambda: ctl.clone(row, base, text))
+
+
+# Characters: one character, another name ---------------------------------------------------------
+
+
+@_refusing
+def merge(ctl, target):
+    row = _row(ctl, target)
+    _not_blocked(ctl, "merge")
+    options = ctl.merge_options(row)
+    if not options:
+        return Refused("No other character to merge with")
+    other_id = yield Choice(f"Which character is the same character as {label(row)}?", options)
+    # An earlier book's character has no row here; its ID stands for it (and it is always kept).
+    other = ctl.row(other_id) or other_id
+    plan = ctl.merge_plan(row, other)
+    _not_blocked(ctl, "merge", [book.path for book in plan.books])
+    if not (plan.fixed or getattr(plan, "into", "")):
+        # Otherwise a character from an earlier book, or the owner of the chosen changed voice, is always kept.
+        kept, absorbed = ctl.row(plan.kept["voice_id"]), ctl.row(plan.absorbed["voice_id"])
+        survivors = [(kept["voice_id"], f"Keep {label(kept)} — {plan.kept_voice}, {plan.kept_lines} line(s) "
+                                        f"({kept['voice_id']}; suggested because {plan.reason})"),
+                     (absorbed["voice_id"], f"Keep {label(absorbed)} — {plan.absorbed_voice}, "
+                                            f"{plan.absorbed_lines} line(s) ({absorbed['voice_id']})")]
+        voice_id = yield Choice("Which entry is kept, with its voice, description and accent?", survivors,
+                                filterable=False)
+        if voice_id != kept["voice_id"]:
+            plan = ctl.merge_plan(row, other, keep=absorbed)
+    yield Confirm(plan.text + "\n\nSave this merge?", title="Merge characters?")
+    return Run(lambda: ctl.merge(plan))
+
+
+@_refusing
+def lines(ctl, target):
+    row = _row(ctl, target, read_only=True)
+    return Done(detail=ctl.lines_text(row), detail_title=f"{label(row)}'s lines")
+
+
+@_refusing
+def rename(ctl, target):
+    row = _row(ctl, target)
+    _not_blocked(ctl, "rename")
+    current = ctl.rename_value(row)
+    changed = ctl.changed_owner(row) is not None
+    name = yield Text(f"New name — {label(row)}", current, single_line=True,
+                      help=("The name the book gives this changed voice (an inner dragon's name, say); a later "
+                            "book's read gives lines by it to this voice. " if changed
+                            else "The name as the book spells it. ") + "Ctrl+S saves · Escape cancels",
+                      validate=lambda value: ctl.rename_plan(row, value))
+    if not name.strip():
+        return Cancelled()
+    plan = ctl.rename_plan(row, name)
+    yield Confirm(plan.text + "\n\nSave this name?",
+                  title="Name the changed voice?" if changed else "Rename character?")
+    return Run(lambda: ctl.rename(plan))
+
+
+# A group heard as several voices -----------------------------------------------------------------
+
+
+def _murmur(ctl, row, choice):
+    """A crowd murmur choice of the group menu (``murmur_choices``): made, heard and looked into here."""
+    if choice in {"bed-make", "bed-remake"}:
+        return Run(_notice(lambda: ctl.make_murmur(row, fresh=choice == "bed-remake"),
+                           "Recording the murmur; the log says how it went"))
+    if choice == "bed-hear":
+        yield Play(ctl.bed_audio(row), f"{label(row)}'s murmur")
+        return Done()
+    if choice == "bed-why":
+        return Done(detail=murmur_text(row["murmurs"]).replace("; ", "\n\n"),
+                    detail_title=f"{label(row)}'s crowd murmur")
+    takes = ctl.murmur_takes(row)
+    if not takes:
+        return Refused("No line of its murmur has takes yet")
+    number = 0
+    if len(takes) > 1:
+        number = yield Choice(f"Which line of {label(row)}'s murmur?",
+                              [(number, entry["label"]) for number, entry in enumerate(takes)])
+    entry = takes[number]
+    chosen = yield Open("murmur_takes", {"voice_id": row["voice_id"], "label": entry["label"],
+                                         "review": entry["review"]}, title=f"Takes — {entry['label']}")
+    if chosen is None:
+        return Cancelled()
+
+    def use():
+        entry["review"].accept(chosen["attempt"])
+        ctl.refresh()
+        return Done("Take chosen; make the murmur (C) to build it with this take")
+    return Run(use)
+
+
+@_refusing
+def ensemble(ctl, target):
+    from ..ensembles import DEFAULT_RECIPES
+    from .cast_tui_model import MODE_WORDS
+    row = _row(ctl, target)
+    if row.get("member_of"):
+        lead = ctl.row(row["member_of"])
+        return Refused(f"This is one of {label(lead) if lead else 'a group'}'s voices; choose the group to change them")
+    shown = ctl.ensemble_view(row)
+    listen = bool(shown["ensemble"] and shown["ensemble"].get("members"))
+    # Say why a save would be refused before any menu opens, unless there is something to listen to.
+    if not listen:
+        _not_blocked(ctl, "ensemble")
+    quote = f" The book: “{shown['evidence'][0]}”." if shown["evidence"] else ""
+    # A group is first offered voices of its own: the count and way of speaking the book suggests.
+    proposal = " (proposed from the book)" if (shown["group"] or {}).get("proposed_voices") else ""
+    start = [("own", f"Give it its own {shown['voices']} voices, {shown['mode']}{proposal}"),
+             ("set", "Choose how many voices and how they speak"), ("single", "Keep it as one voice")]
+    if listen:
+        start = [("hear", "Listen to a line in all its voices"), ("murmur", "Listen to its murmur"),
+                 ("set", "Change its voices"), ("single", "Keep it as one voice")]
+    if shown.get("earlier_setup"):
+        # How a person set this group up in an earlier book, offered first (book 4's four crones in book 5).
+        start.insert(1 if listen else 0, ("earlier", f"As in {shown['earlier_setup']['book']}: "
+                                                     f"{shown['earlier_setup']['text']}"))
+    start[len(start) - 2:len(start) - 2] = murmur_choices(row.get("murmurs") or [])
+    if shown.get("earlier"):
+        # A character an earlier book cast in one voice keeps one voice: only undoing a setup is offered.
+        start = [choice for choice in start
+                 if choice[0] in {"hear", "murmur", "single", "earlier"} or choice[0].startswith("bed-")]
+        if not (shown["group"] or shown["ensemble"]):
+            return Refused(f"{shown['name']} is one voice in {shown['earlier']}; a character from an earlier "
+                           "book of the series keeps one voice")
+    choice = yield Choice(f"{shown['name']}: one voice or several?{quote}", start, filterable=False)
+    if choice.startswith("bed-"):
+        return (yield from _murmur(ctl, row, choice))
+    if choice in {"hear", "murmur"}:
+        wait = ctl.ask_answer(lambda ready: ctl.hear_ensemble(row, murmur=choice == "murmur", play=ready))
+        made = yield Wait(wait, title=f"Making {label(row)}'s preview", lane="ask")
+        if made is None:
+            return Cancelled()
+        yield Play(made[0], made[1])
+        return Done()
+    _not_blocked(ctl, "ensemble")
+    if choice in {"earlier", "single"}:
+        plan = ctl.ensemble_earlier(row) if choice == "earlier" else ctl.ensemble_decline(row)
+        yield Confirm(plan.summary + "\n\nSave?", title="As in an earlier book" if choice == "earlier" else "One voice")
+        return Run(lambda: ctl.save_ensemble(plan))
+    voices, mode, mix, members = shown["voices"], shown["mode"], shown["mix"], []
+    if choice == "set":
+        proposed = (shown["group"] or {}).get("proposed_voices")
+        voices = yield Choice(f"How many voices for {shown['name']}, this one included?",
+                              [(count, f"{count} voices" + (" (proposed from the book)" if count == proposed else "")
+                                + (" (now)" if shown["ensemble"] and count == shown["ensemble_voices"] else ""))
+                               for count in range(2, 9)],
+                              filterable=False, help="Enter chooses · Escape cancels")
+        modes = [(mode, f"{mode}: {MODE_WORDS[mode]}") for mode in MODE_WORDS if mode != "single"]
+        modes.sort(key=lambda item: item[0] != shown["mode"])
+        mode = yield Choice(f"How do the {voices} voices speak?", modes, filterable=False)
+        mix = None
+        recipes = {"unison": ("tight", "loose", "crowd"), "staggered": ("swell", "babble", "echo"),
+                   "layered": ("lead",)}.get(mode)
+        if recipes:
+            mix = yield Choice("How are they mixed?",
+                               [("default", f"Default ({DEFAULT_RECIPES[mode]})")] + [(name, name) for name in recipes],
+                               filterable=False)
+            mix = None if mix == "default" else mix
+        if shown["choosable"]:
+            # Its own voices unless a person says some are characters the cast already has (the twins).
+            whose = "named"
+            if not shown["named_members"]:
+                whose = yield Choice(f"Whose voices are {shown['name']}'s?",
+                                     [("own", f"{voices - 1} new voice(s) of its own, beside this one"),
+                                      ("named", "Some of them are characters in the cast (e.g. the twins)")],
+                                     filterable=False)
+            if whose == "named":
+                options = [(None, "None of them: new voices for the group")] + [
+                    (voice_id, f"{name} ({voice_id})" + (f"   {shown['notes'][voice_id]}"
+                                                          if voice_id in shown.get("notes", {}) else ""))
+                    for voice_id, name in shown["choosable"]]
+                members = yield Multi(
+                    f"Which characters in the cast are among the {voices} voices? Space marks several; choosing "
+                    f"{voices} makes them the whole group, without {shown['name']}'s own voice", options,
+                    selected=shown["named_members"])
+                members = [member for member in members if member is not None]
+    plan = ctl.ensemble_plan(row, voices=voices, mode=mode, mix=mix, named=members)
+    yield Confirm(plan.summary + ". New voices are added to the cast to design and accept before rendering.\n\nSave?",
+                  title="Several voices")
+    return Run(lambda: ctl.save_ensemble(plan))
+
+
+# Many voices at once ------------------------------------------------------------------------------
+
+
+@_refusing
+def bulk(ctl, target=None):
+    missing, untaken = ctl.bulk_rows("missing"), ctl.bulk_rows("untaken")
+    scope = yield Choice("Generate many voices",
+                         [("missing", f"Every voice with no voice yet ({len(missing)})"),
+                          ("untaken", f"Every voice without an accepted take ({len(untaken)}); saved verified takes "
+                                      "are used first"),
+                          ("chosen", "Voices I choose…")], filterable=False)
+    voice_ids = ()
+    if scope == "chosen":
+        voice_ids = yield Multi("Generate which voices?",
+                                [(row["voice_id"], f"{label(row)} — {status}") for row, status, _ in ctl.visible()],
+                                help="Space marks voices · Enter generates the marked ones (or the highlighted one) "
+                                     "· Escape cancels")
+        if not voice_ids:
+            return Cancelled()
+    rows = ctl.bulk_rows(scope, voice_ids)
+    if not rows:
+        return Refused("No voice to generate there")
+    undecided = ctl.undecided_accents(rows)
+    if undecided:
+        ctl.log(f"Not generated: {', '.join(undecided[:8])} {'has' if len(undecided) == 1 else 'have'} "
+                "no accent yet. Press v to review the accent plan, then generate.", "warning")
+        return Refused(f"Decide accents first ({len(undecided)} without one): press v")
+    if scope == "untaken":
+        yield Confirm(f"Prepare {len(rows)} voice(s) without an accepted take? Saved verified takes are used "
+                      "first; the rest are generated with the default designer.", title="Generate many voices?")
+        return Run(lambda: ctl.bulk_generate(scope))
+    designer = yield Choice(f"Generate {len(rows)} voice(s) with", _designers(ctl), filterable=False)
+    replaced = [label(row) for row in rows if row.get("selected") is not None]
+    warning = (f" The accepted take of {len(replaced)} of them ({', '.join(replaced[:4])}"
+               f"{'…' if len(replaced) > 4 else ''}) is replaced by the new one; old takes stay." if replaced else "")
+    yield Confirm(f"Generate {len(rows)} voice(s) {DESIGNERS[designer]}?{warning}", title="Generate many voices?")
+    return Run(lambda: ctl.bulk_generate(scope, voice_ids, designer))
+
+
+# Other screens: the accent plan and a name's pronunciation ---------------------------------------
+
+
+def accents(ctl, target=None):
+    yield Open("accents", {}, title="Accents")
+    return Done()
+
+
+@_refusing
+def pronounce(ctl, target):
+    row = _row(ctl, target)
+    options = [(word, f"{word} — {reading}") for word, reading in (row.get("pronunciations") or {}).items()]
+    options.append((TYPE_WORD, "Another word…"))
+    word = yield Choice(f"Pronounce a name of {label(row)}", options, filterable=False)
+    if word == TYPE_WORD:
+        word = yield Text("Which word?", "", single_line=True,
+                          help="One word as the book writes it, e.g. Zandramas. Enter opens it · Escape cancels",
+                          validate=lambda text: ctl.pronounce_command(row, text))
+        if not word:
+            return Cancelled()
+    ctl.pronounce_command(row, word)  # refused here, before anything opens
+    yield Open("pronounce", {"word": word, "voice_id": row["voice_id"]}, title=f"Pronounce {word}")
+    return Done()
+
+
+# Jobs ---------------------------------------------------------------------------------------------
+
+
+@_refusing
+def retry(ctl, target):
+    target = target or {}
+    job = ctl.failure_to_retry(target.get("job"), target.get("voice_id"))
+    if job is None:
+        return Refused("No failed job to retry")
+    return Run(lambda: ctl.retry(job.job_id))
+
+
+@_refusing
+def cancel_job(ctl, target):
+    target = target or {}
+    if target.get("job") is not None:
+        job_id = int(target["job"])
+        cancel = lambda: ctl.cancel(job_id=job_id)  # noqa: E731
+    else:
+        row = _row(ctl, target)
+        cancel = lambda: ctl.cancel(row=row)  # noqa: E731
+
+    def run():
+        cancelled = cancel()
+        return Done(f"Cancelled {len(cancelled)} queued job(s)") if cancelled else None
+    return Run(run)
+
+
+# The registry -------------------------------------------------------------------------------------
+
+
+def _in_book(ctl, target=None):
+    """A voice of this book is highlighted (an earlier book's character, listed by H, is only listened to)."""
+    if not target:
+        return True
+    row = ctl.row(target.get("voice_id") or "")
+    return row is not None and not row.get("earlier_book")
+
+
+def _has_take(ctl, target=None):
+    return not target or (target.get("take") is not None and _in_book(ctl, target))
+
+
+def _with(**fixed):
+    def available(ctl, target=None):
+        if not target:
+            return True
+        row = ctl.row(target.get("voice_id") or "")
+        return row is not None and not row.get("earlier_book") and all(
+            bool(row.get(key)) == value for key, value in fixed.items())
+    return available
+
+
+FLOWS = registry(
+    FlowSpec("play", "Play", play, scope="voice", keys="enter,p",
+             help="Play the highlighted take in Takes, else the accepted take"),
+    FlowSpec("generate", "Generate", generate, scope="voice", keys="g",
+             help="Generate a new voice; choose the designer", available=_in_book),
+    FlowSpec("accept", "Accept", accept, scope="take", keys="a",
+             help="Accept the highlighted take, a failed one too (Verified \"no\")", available=_has_take),
+    FlowSpec("compare", "Compare", compare, scope="take", keys="x", show=False,
+             help="Play the other of take A and the highlighted take",
+             available=lambda ctl, target=None: not target or target.get("take") is not None),
+    FlowSpec("description", "Description", description, scope="voice", keys="e",
+             help="Edit the voice description (the clone direction for a derived voice)", available=_in_book),
+    FlowSpec("script", "Script", script, scope="voice", keys="s",
+             help="Edit the audition scripts the next generation reads, one per clip", available=_in_book),
+    FlowSpec("sample_text", "Sample text", sample_text, scope="voice", keys="T", show=False,
+             help="The words the accepted sample is sent to Drama 3 with: play each clip, correct its words "
+                  "or leave it out", available=_in_book),
+    FlowSpec("pitch", "Pitch", pitch, scope="voice", keys="P", show=False,
+             help="A changed voice's pitch shift in semitones (e.g. -5 lower), applied to the base recording "
+                  "before cloning", available=_with(derived_from=True)),
+    FlowSpec("traits", "Traits", traits, scope="voice", keys="t", help="Edit speech traits", available=_in_book),
+    FlowSpec("effects", "Effects", effects, scope="voice", keys="E",
+             help="This voice's pitch and sound: an effect (robot, ghostly, radio…) with a strength, and a "
+                  "space (room, hall); listen to one of its takes with them before saving", available=_in_book),
+    FlowSpec("accent", "Accent", accent, scope="voice", keys="A",
+             help="Edit the accent cue said before every line in this voice (empty means none)", available=_in_book),
+    FlowSpec("notes", "Notes", notes, scope="voice", keys="n",
+             help="What you know about this character (later names, gender, origin, notes): used for its "
+                  "accent and voice description", available=_with(member_of=False)),
+    FlowSpec("follow_notes", "Revise to follow the notes", follow_notes, scope="voice", show=False, menu=False,
+             help="Ask the model to make the description agree with your notes", available=_with(derived_from=False)),
+    FlowSpec("accents", "Accents", accents, scope="cast", keys="v",
+             help="Switch to the book's accent plan (as accents BOOK shows it); v there switches back"),
+    FlowSpec("share", "Share", share, scope="voice", keys="d", help="Use another voice's recording for this voice",
+             available=_in_book),
+    FlowSpec("stop_sharing", "Unshare", stop_sharing, scope="voice", keys="D", show=False,
+             help="Give this voice its own recording", available=_in_book),
+    FlowSpec("from_book", "From book", from_book, scope="voice", keys="F", show=False,
+             help="This entry is a character another book of the series has (e.g. a disguised "
+                  "character a later book names): one character, in that book's voice, which moves here",
+             available=_in_book),
+    FlowSpec("clone", "Derive from", clone, scope="voice", keys="K", show=False,
+             help="Derive this voice from another: clone that voice's recording with your direction "
+                  "(e.g. older and rougher); K again changes or stops it", available=_in_book),
+    FlowSpec("merge", "Same as", merge, scope="voice", keys="J", show=False,
+             help="This character is the same character as another: merge the two cast entries into one",
+             available=_in_book),
+    FlowSpec("rename", "Rename", rename, scope="voice", keys="N", show=False,
+             help="Give this character a new name, e.g. to fix a misspelling (later books follow; "
+                  "nothing is rendered again)", available=_in_book),
+    FlowSpec("lines", "Lines", lines, scope="voice", keys="L", show=False,
+             help="List the voice's lines in the book and how each is heard (a group's mode per line)"),
+    FlowSpec("clips", "Clips", clips, scope="voice", keys="c", help="Reference clip count for the next generation",
+             available=_in_book),
+    FlowSpec("ensemble", "Several voices", ensemble, scope="voice", keys="C", show=False,
+             help="Hear a group (chorus, twins, crowd) as several voices, or keep it as one",
+             available=_with(member_of=False)),
+    FlowSpec("instruct", "Instruct", instruct, scope="cast", keys="i",
+             help="Type how descriptions should change; the model revises them for you to review"),
+    FlowSpec("refresh_prompt", "Rewrite", refresh_prompt, scope="voice", keys="r", show=False,
+             help="Rewrite the description and script with the analysis model", available=_with(derived_from=False)),
+    FlowSpec("bulk", "Bulk", bulk, scope="cast", keys="B,M",
+             help="Generate many voices: every one without a voice, every one without an accepted take, "
+                  "or the ones you choose (accents must be decided first)"),
+    FlowSpec("pronounce", "Pronounce", pronounce, scope="voice", keys="w",
+             help="Choose how one of this character's names is said (opens pronounce for it)", available=_in_book),
+    FlowSpec("retry", "Retry", retry, scope="job", keys="R",
+             help="Retry a failed job (highlighted in Jobs, else this voice's last)",
+             available=lambda ctl, target=None: bool(ctl.failures())),
+    FlowSpec("cancel_job", "Cancel", cancel_job, scope="job", keys="X",
+             help="Cancel a queued job (highlighted in Jobs, else this voice's queued jobs)"),
+)

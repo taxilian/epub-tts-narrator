@@ -1,0 +1,253 @@
+"""The cast's and the accent review's actions as flows (``cast_flows``, ``accent_flows``), stepped without a screen."""
+
+import unittest
+
+from epub_tts_narrator import ui_flows
+from epub_tts_narrator.renderer import accent_flows, cast_flows
+from epub_tts_narrator.renderer.cast_tui_model import CastController
+from cast_tui_fixtures import FakePlayer, FakeSession, take, voice_row
+
+
+def target(voice_id=None, take=None, job=None):
+    return {"voice_id": voice_id, "take": take, "job": job}
+
+
+class CastFlowTests(unittest.TestCase):
+    def setUp(self):
+        self.session = FakeSession()
+        self.controller = CastController(self.session, FakePlayer(), describe_error=str)
+        self.addCleanup(self.controller.close)
+        self.controller.refresh()
+
+    def begin(self, flow_id, **where):
+        return ui_flows.begin(cast_flows.FLOWS[flow_id].flow, self.controller, target(**where))
+
+    def test_every_flow_has_the_cast_screens_key(self):
+        keys = {spec.id: spec.keys for spec in cast_flows.FLOWS.values()}
+        self.assertEqual(keys["generate"], "g")
+        self.assertEqual(keys["bulk"], "B,M")
+        self.assertEqual(keys["merge"], "J")
+        self.assertEqual(keys["follow_notes"], "", "asked after notes are saved, never by a key")
+
+    def test_generate_asks_the_designer_then_queues_nothing_until_it_runs(self):
+        flow, ask = self.begin("generate", voice_id="v-ben")
+        self.assertIsInstance(ask, ui_flows.Choice)
+        self.assertEqual(ask.title, "Generate a new voice for Ben")
+        self.assertEqual([option.value for option in ask.choices], ["gemini", "local", "elevenlabs"],
+                         "the configured designer first")
+        ending = flow.answer("local")
+        self.assertIsInstance(ending, ui_flows.Run)
+        self.assertEqual(self.session.calls, [])
+        ending.work()
+        self.controller.jobs.wait_idle(5)
+        self.assertEqual(self.session.calls, [("regenerate", ("v-ben",), {"voice_designer": "local"})])
+
+    def test_generating_a_voice_with_an_accepted_take_is_confirmed(self):
+        flow, ask = self.begin("generate", voice_id="v-ava")
+        ask = flow.answer("gemini")
+        self.assertIsInstance(ask, ui_flows.Confirm)
+        self.assertIn("The accepted take is replaced", ask.message)
+        self.assertIsInstance(flow.answer(True), ui_flows.Run)
+
+    def test_accept_is_refused_on_an_earlier_books_character_in_the_cast_screens_words(self):
+        earlier = dict(voice_row("v-hal", "Hal", candidates=[take("c-hal")]), earlier_book="Book 1")
+        self.session.unused_rows = lambda: [earlier]
+        self.controller.toggle_all()
+        _, ending = self.begin("accept", voice_id="v-hal", take="c-hal")
+        self.assertIsInstance(ending, ui_flows.Refused)
+        self.assertEqual(ending.reason, cast_flows.earlier_words(self.controller.row("v-hal")))
+        self.assertIn("open the cast of Book 1", ending.reason)
+        self.assertFalse(cast_flows.FLOWS["accept"].available(self.controller, target("v-hal", "c-hal")))
+        _, ending = self.begin("accept", voice_id="v-ava")
+        self.assertEqual(ending.reason, "Highlight a take in the takes table (Tab) to accept it")
+
+    def test_accept_confirms_then_accepts(self):
+        flow, ask = self.begin("accept", voice_id="v-cole", take="c-cole-1")
+        self.assertEqual(ask.message, "Accept take c-cole-1 as the voice of Cole?")
+        flow.answer(True).work()
+        self.controller.jobs.wait_idle(5)
+        self.assertEqual(self.session.calls, [("accept", ("v-cole", "c-cole-1"), {})])
+
+    def test_rename_checks_the_typed_name_with_the_planned_rename(self):
+        checked = []
+
+        def plan(row, name):
+            checked.append(name)
+            if name == "Ava":
+                raise ValueError("Ava is another character's name: merge them instead (J)")
+            return type("Plan", (), {"text": f"Ben becomes {name}."})()
+        self.controller.blocked = lambda action, directories=None: None
+        self.controller.rename_value = lambda row: "Ben"
+        self.controller.rename_plan = plan
+        self.controller.rename = lambda planned: ("renamed", planned.text)
+        flow, ask = self.begin("rename", voice_id="v-ben")
+        self.assertIsInstance(ask, ui_flows.Text)
+        self.assertTrue(ask.single_line)
+        with self.assertRaisesRegex(ValueError, "merge them instead"):
+            flow.answer("Ava")
+        ask = flow.answer("Benedict")
+        self.assertEqual(ask.message, "Ben becomes Benedict.\n\nSave this name?")
+        self.assertEqual(flow.answer(True).work(), ("renamed", "Ben becomes Benedict."))
+
+    def test_rename_is_refused_while_jobs_run(self):
+        self.controller.blocked = lambda action, directories=None: "Wait for the running and queued jobs to finish"
+        _, ending = self.begin("rename", voice_id="v-ben")
+        self.assertEqual(ending.reason, "Wait for the running and queued jobs to finish")
+
+    def test_instructions_wait_for_the_model_then_open_the_revision_and_save_the_chosen(self):
+        def revise(rows, text, on_ready):
+            on_ready({"v-ben": ("A calm voice for Ben.", "A low voice for Ben."),
+                      "v-cole": ("A calm voice for Cole.", "A low voice for Cole.")})
+            return None
+        self.controller.revise_descriptions = revise
+        flow, ask = self.begin("instruct", voice_id="v-ben")
+        self.assertEqual(ask.title, "Revise which voices?")
+        ask = flow.answer("all")
+        self.assertIsInstance(ask, ui_flows.Text)
+        ask = flow.answer("Make them lower")
+        self.assertIsInstance(ask, ui_flows.Wait)
+        ask = flow.answer(ask.compute())
+        self.assertIsInstance(ask, ui_flows.Open)
+        self.assertEqual(ask.what, "revision")
+        self.assertEqual(ask.args["changes"]["v-ben"], ["A calm voice for Ben.", "A low voice for Ben."])
+        self.assertEqual(ask.args["names"]["v-cole"], "Cole")
+        ending = flow.answer(["v-cole"])
+        self.assertIsInstance(ending, ui_flows.Run)
+        ending.work()
+        self.controller.jobs.wait_idle(5)
+        self.assertEqual(self.session.calls, [("update_prompt", ("v-cole",), {"prompt": "A low voice for Cole."})])
+
+    def test_a_failed_revision_ends_quietly(self):
+        self.controller.revise_descriptions = lambda rows, text, on_ready: self.controller.jobs.submit(
+            "Revise", lambda: (_ for _ in ()).throw(ValueError("no model")))
+        flow, ask = self.begin("instruct", voice_id="v-ben")
+        flow.answer("this")
+        ask = flow.answer("Lower")
+        self.assertIsInstance(flow.answer(ask.compute()), ui_flows.Cancelled)
+
+    def test_saved_notes_lead_to_the_follow_up_question(self):
+        flow, ask = self.begin("notes", voice_id="v-ben")
+        self.assertIsInstance(ask, ui_flows.Text)
+        ending = flow.answer("origin: the northern hills")
+        result = ending.work()
+        self.assertIsInstance(result, ui_flows.Done)
+        self.assertEqual(result.value["next"], "follow_notes")
+        flow, ask = ui_flows.begin(cast_flows.FLOWS["follow_notes"].flow, self.controller, target("v-ben"),
+                                   **result.value["args"])
+        self.assertEqual(ask.title, "Revise the description?")
+
+    def test_a_controller_error_is_said_as_a_refusal(self):
+        _, ending = self.begin("play", voice_id="v-ben")
+        self.assertEqual(ending.reason, "Ben has no voice yet: press g to generate it")
+        _, ending = self.begin("generate")
+        self.assertEqual(ending.reason, "Select a voice first")
+
+    def test_a_take_plays_and_compare_switches_to_the_marked_one(self):
+        flow, ask = self.begin("play", voice_id="v-ava", take="c-ava-1")
+        self.assertEqual((ask.audio, ask.title), ("/voices/c-ava-1.wav", "Ava take c-ava-1"))
+        self.controller.mark_compare(self.controller.row("v-ava"), "c-ava-2")
+        flow, ask = ui_flows.begin(cast_flows.compare, self.controller, target("v-ava", "c-ava-1"),
+                                   playing=("v-ava", "c-ava-1"))
+        self.assertEqual(ask.audio, "/voices/c-ava-2.wav")
+        self.assertEqual(self.controller.take_key(self.controller.row("v-ava"), ask.audio), ("v-ava", None),
+                         "the accepted take is keyed as the accepted take")
+
+    def test_effects_opens_its_editor_with_the_draft_and_saves_what_it_answers(self):
+        flow, ask = self.begin("effects", voice_id="v-ava")
+        self.assertEqual(ask.what, "effects")
+        self.assertIsInstance(flow.answer(ask.args["draft"]), ui_flows.Run)
+        flow, ask = self.begin("effects", voice_id="v-ava")
+        self.assertIsInstance(flow.answer(None), ui_flows.Cancelled, "closed without saving")
+
+    def test_the_line_driver_runs_clips(self):
+        answers = iter(["2"])
+        ending = ui_flows.line_flow(cast_flows.FLOWS["clips"].flow, self.controller, target("v-ben"),
+                                    input_fn=lambda prompt: next(answers), print_fn=lambda *args: None)
+        self.assertIsInstance(ending, ui_flows.Run)
+        self.controller.jobs.wait_idle(5)
+        self.assertEqual(self.session.calls, [("set_reference_clips", ("v-ben", 1), {})])
+
+    def test_list_settings_change_on_the_controller(self):
+        self.assertEqual(self.controller.cycle_status_filter(), "missing")
+        self.assertTrue(self.controller.toggle_sort())
+        self.assertFalse(self.controller.toggle_sort())
+
+
+class AccentFlowTests(unittest.TestCase):
+    def setUp(self):
+        from test_renderer_accent_review import PlannerCase, split
+        from epub_tts_narrator.renderer.accent_review import AccentController
+        case = PlannerCase()
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        self.planner = case.planner(split(("the harbor", "Scottish"), ("inland", "Welsh")))
+        self.controller = AccentController(self.planner, describe_error=str)
+        self.addCleanup(self.controller.close)
+
+    def begin(self, flow_id, **target):
+        return ui_flows.begin(accent_flows.FLOWS[flow_id].flow, self.controller, target)
+
+    def first_plan(self):
+        flow, ask = self.begin("first_plan")
+        self.assertEqual(ask.title, "Instructions for the accent plan (optional)")
+        flow.answer("").work()
+        self.controller.jobs.wait_idle(5)
+
+    def test_a_group_is_needed_to_change_an_accent(self):
+        self.first_plan()
+        self.assertEqual(self.begin("accent", group="unassigned")[1].reason, "Highlight a group first")
+        self.assertIn("decided elsewhere", self.begin("origin", group="kept:0")[1].reason)
+
+    def test_an_accent_is_picked_from_the_list_or_typed(self):
+        self.first_plan()
+        flow, ask = self.begin("accent", group="0")
+        self.assertEqual(ask.what, "accent_picker")
+        self.assertEqual(ask.args["own_origin"], "the harbor")
+        flow.answer("Edinburgh").work()
+        self.assertEqual(self.planner.groups[0]["accent"], "Edinburgh accent")
+        flow, ask = self.begin("accent", group="0")
+        ask = flow.answer({"own": "heavy edinburgh"})
+        self.assertIsInstance(ask, ui_flows.Text)
+        self.assertEqual(ask.initial, "heavy edinburgh")
+        flow.answer("heavy Edinburgh").work()
+        self.assertEqual(self.planner.groups[0]["accent"], "heavy Edinburgh accent")
+
+    def test_leaving_an_unsaved_plan_asks_save_discard_or_stay(self):
+        self.assertEqual(self.begin("leave")[1].value, "leave", "nothing to save")
+        self.first_plan()
+        flow, ask = ui_flows.begin(accent_flows.leave, self.controller, {}, leave="show the cast")
+        self.assertEqual([option.value for option in ask.choices], ["save", "discard", "stay"])
+        self.assertIn("Discard the changes and show the cast", [option.label for option in ask.choices])
+        self.assertIsInstance(flow.answer("stay"), ui_flows.Cancelled)
+        flow, ask = self.begin("leave")
+        self.assertEqual(flow.answer("discard").value, "discard")
+        flow, ask = self.begin("leave")
+        self.assertEqual(flow.answer("save").work().value, "saved")
+        self.assertFalse(self.planner.dirty)
+
+    def test_the_plan_is_drawn_from_words_with_tones(self):
+        from epub_tts_narrator.renderer.accent_review import accent_options, group_detail, group_rows, plan_status
+        self.first_plan()
+        self.assertIn("2 group(s)", plan_status(self.controller))
+        rows = group_rows(self.planner)
+        self.assertEqual([key for key, _ in rows][:2], ["0", "1"])
+        self.assertEqual(rows[0][1][0][0], ("Scottish", ""))
+        detail = group_detail(self.controller, "0")
+        self.assertEqual(detail["lines"][0], [("Scottish", "bold"), (" — the harbor", "")])
+        self.assertTrue(detail["members"])
+        options = accent_options("Scottish accent", self.planner.used_by(), "inland")
+        scottish = next(row for row in options if row["value"] == "Scottish")
+        self.assertTrue(scottish["current"])
+        self.assertIn(("  used: the harbor", "warn"), scottish["label_pieces"])
+        self.assertEqual(options[-1]["value"], "type-own")
+
+    def test_saving_needs_a_plan_and_is_confirmed(self):
+        self.assertEqual(self.begin("save")[1].reason, "There is no plan to save yet")
+        self.first_plan()
+        flow, ask = self.begin("save")
+        self.assertEqual(ask.title, "Save accents")
+        self.assertEqual(flow.answer(True).work().value, "saved")
+
+
+if __name__ == "__main__":
+    unittest.main()

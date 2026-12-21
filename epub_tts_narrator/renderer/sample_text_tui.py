@@ -19,6 +19,7 @@ from textual.widgets import Label, Static
 
 from epub_tts_narrator.tui_widgets import BASE_CSS, ConfirmScreen, Dialog, TextEditScreen, ask_unsaved
 
+from . import cast_editors as words
 from .cast_tui_model import SampleTextDraft, label
 
 
@@ -41,10 +42,11 @@ class SampleTextScreen(Dialog):
         Binding("escape", "cancel", "Cancel", priority=True),
     ]
 
-    def __init__(self, controller, row, playback):
+    def __init__(self, controller, row, playback, *, draft=None):
         super().__init__()
         self.controller, self.row, self.playback = controller, row, playback
-        self.draft: SampleTextDraft = controller.sample_text(row)
+        # ``draft``: the one a flow already read (``cast_flows.sample_text``).
+        self.draft: SampleTextDraft = draft if draft is not None else controller.sample_text(row)
         self.current = 0
 
     def compose(self) -> ComposeResult:
@@ -60,37 +62,23 @@ class SampleTextScreen(Dialog):
 
     def redraw(self):
         draft, rows = self.draft, Text()
-        many = len(draft.texts) > 1
-        for position, clip in enumerate(draft.clips):
-            chosen = position == self.current
-            name = f"Clip {position + 1}" if many else "Sample"
-            text = draft.texts[position]
-            rows.append(("› " if chosen else "  ") + name, style="bold" if chosen else "")
-            if text != draft.original[position]:
-                rows.append("  (changed)", style="yellow")
+        for clip in words.sample_clips(draft):
+            chosen = clip["position"] == self.current
+            rows.append(("› " if chosen else "  ") + clip["name"], style="bold" if chosen else "")
+            if clip["changed"]:
+                rows.append(f"  ({words.CHANGED})", style="yellow")
             rows.append("\n")
-            if not text:
-                rows.append("    left out of the sample\n", style="dim italic")
+            if clip["left_out"]:
+                rows.append(f"    {words.LEFT_OUT}\n", style="dim italic")
             else:
-                rows.append("    " + text + "\n", style="" if chosen else "dim")
-            if clip.get("heard") and text:
-                rows.append("    the recognizer heard: " + clip["heard"] + "\n", style="dim")
+                rows.append("    " + clip["text"] + "\n", style="" if chosen else "dim")
+            if clip["heard"] and not clip["left_out"]:
+                rows.append(f"    {words.HEARD} " + clip["heard"] + "\n", style="dim")
             rows.append("\n")
         self.query_one("#clip-text", Static).update(rows)
-        view = draft.view
-        note = ("These are the words sent to Drama 3 beside this recording, with every line of the voice: they "
-                "must be what the recording says. Correcting them makes the same recording its accepted take "
-                "with your words, and every line of the voice is rendered again.")
-        if view["voice_id"] != self.row["voice_id"]:
-            note += " The recording is shared: the correction changes every voice that uses it."
-        if not view["editable"]:
-            note = view["reason"] + "."
-        self.query_one("#clip-note", Static).update(Text(note))
+        self.query_one("#clip-note", Static).update(Text(words.sample_note(draft, self.row)))
         from .playback_speed import help_text as speed_help
-        self.query_one("#clip-keys", Static).update(Text(
-            "↑/↓ choose a clip · p plays it · a plays the whole sample · Space stops · "
-            f"{speed_help()} · e edits its words · x leaves it out (or puts it back) · Ctrl+S saves · "
-            "Escape cancels"))
+        self.query_one("#clip-keys", Static).update(Text(words.SAMPLE_KEYS.format(speed=speed_help())))
 
     def action_move(self, step):
         self.current = max(0, min(len(self.draft.texts) - 1, self.current + step))
@@ -114,8 +102,9 @@ class SampleTextScreen(Dialog):
         self.redraw()
 
     def _editable(self):
-        if not self.draft.view["editable"]:
-            self.notify(self.draft.view["reason"], severity="warning")
+        reason = words.sample_editable(self.draft)
+        if reason:
+            self.notify(reason, severity="warning")
             return False
         return True
 
@@ -123,37 +112,22 @@ class SampleTextScreen(Dialog):
         if not self._editable():
             return
         position = self.current
-        current = self.draft.texts[position] or self.draft.original[position]
-
-        def check(text):
-            if not text.strip():
-                raise ValueError("A clip needs words; leave it out with x instead")
-            problem = self.controller.check_sample_words(text)
-            if problem:
-                raise ValueError(problem)
 
         def saved(text):
             if text is not None:
                 self.draft.set_text(position, text)
                 self.redraw()
 
-        name = f"clip {position + 1}" if len(self.draft.texts) > 1 else "the sample"
         self.app.push_screen(TextEditScreen(
-            f"Words of {name} — {label(self.row)}", current, validate=check,
-            help_text="Exactly the words this clip says, as the book spells them. Ctrl+S keeps them · "
-                      "Escape cancels"), saved)
+            words.sample_edit_title(self.draft, self.row, position), words.sample_edit_start(self.draft, position),
+            validate=lambda text: words.check_sample_words(self.controller, text),
+            help_text=words.SAMPLE_EDIT_HELP), saved)
 
     def action_leave_out(self):
-        if not self._editable():
+        refused = words.leave_out(self.draft, self.current)
+        if refused:
+            self.notify(refused, severity="warning")
             return
-        if len(self.draft.texts) == 1:
-            self.notify("The sample has one clip: correct its words (e), or make the voice again (g)",
-                        severity="warning")
-            return
-        if not self.draft.left_out(self.current) and sum(bool(text) for text in self.draft.texts) == 1:
-            self.notify("Keep at least one clip, or make the voice again (g)", severity="warning")
-            return
-        self.draft.toggle_left_out(self.current)
         self.redraw()
 
     def action_save(self):
@@ -164,16 +138,14 @@ class SampleTextScreen(Dialog):
         def answered(yes):
             if yes:
                 self.dismiss(self.draft)
-        self.app.push_screen(ConfirmScreen(
-            "\n".join(self.draft.summary()) + "\n\nThe same recording becomes the accepted take with these words, "
-            "and every line of the voice is rendered again. Save?", title="Correct the sample's words",
-            yes="Save", no="Back"), answered)
+        self.app.push_screen(ConfirmScreen(words.sample_save_question(self.draft), title=words.SAMPLE_SAVE_TITLE,
+                                           yes="Save", no="Back"), answered)
 
     def action_cancel(self):
         if not self.draft.changed:
             self.dismiss(None)
             return
-        ask_unsaved(self.app, "Unsaved sample words: " + " ".join(self.draft.summary()),
+        ask_unsaved(self.app, words.sample_unsaved(self.draft),
                     save=lambda: self.action_save(), discard=lambda: self.dismiss(None),
                     leave="close the sample text")
 
@@ -194,13 +166,13 @@ class ScriptsScreen(SampleTextScreen):
         Binding("ctrl+s", "save", "Save", priority=True),
         Binding("escape", "cancel", "Cancel", priority=True),
     ]
-    SOURCES = {"user": "yours", "book_excerpt": "from the book", "book_excerpts": "from the book",
-               "casting_script": "written for this character", "fallback": "a default script"}
+    SOURCES = words.SCRIPT_SOURCES
 
-    def __init__(self, controller, row, playback=None):
+    def __init__(self, controller, row, playback=None, *, draft=None):
         Dialog.__init__(self)
         self.controller, self.row, self.playback = controller, row, playback
-        self.draft: SampleTextDraft = controller.next_scripts(row)
+        # ``draft``: the one a flow already read (``cast_flows`` script).
+        self.draft: SampleTextDraft = draft if draft is not None else controller.next_scripts(row)
         self.current = 0
 
     def compose(self) -> ComposeResult:
@@ -212,20 +184,15 @@ class ScriptsScreen(SampleTextScreen):
             yield Static(id="clip-keys", classes="dialog-help")
 
     def redraw(self):
-        draft, rows = self.draft, Text()
-        for position, clip in enumerate(draft.clips):
-            chosen = position == self.current
-            changed = draft.texts[position] != draft.original[position]
-            where = "yours" if changed else self.SOURCES.get(clip.get("source"), "chosen at generation")
-            rows.append(("› " if chosen else "  ") + f"Clip {position + 1}", style="bold" if chosen else "")
-            rows.append(f"  ({where})", style="yellow" if changed else "dim")
-            rows.append("\n    " + draft.texts[position] + "\n\n", style="" if chosen else "dim")
+        rows = Text()
+        for clip in words.script_clips(self.draft):
+            chosen = clip["position"] == self.current
+            rows.append(("› " if chosen else "  ") + clip["name"], style="bold" if chosen else "")
+            rows.append(f"  ({clip['source']})", style="yellow" if clip["changed"] else "dim")
+            rows.append("\n    " + clip["text"] + "\n\n", style="" if chosen else "dim")
         self.query_one("#clip-text", Static).update(rows)
-        self.query_one("#clip-note", Static).update(Text(
-            "What the next generation (g) has the designer say, one script per clip; the clips are joined into "
-            "the voice's sample. Saving records nothing and renders nothing again. The number of clips is c."))
-        self.query_one("#clip-keys", Static).update(Text(
-            "↑/↓ choose a clip · e edits its script · Ctrl+S saves · Escape cancels"))
+        self.query_one("#clip-note", Static).update(Text(words.SCRIPTS_NOTE))
+        self.query_one("#clip-keys", Static).update(Text(words.SCRIPTS_KEYS))
 
     def _editable(self):
         return True
@@ -233,21 +200,15 @@ class ScriptsScreen(SampleTextScreen):
     def action_edit(self):
         position = self.current
 
-        def check(text):
-            self.controller.validate_field(self.row, "reference_text", text)
-            problem = self.controller.check_sample_words(text, next_generation=True)
-            if problem:
-                raise ValueError(problem.split(". Leave")[0] + ". Write the script without it")
-
         def saved(text):
             if text is not None:
                 self.draft.set_text(position, text)
                 self.redraw()
 
         self.app.push_screen(TextEditScreen(
-            f"Clip {position + 1} script — {label(self.row)}", self.draft.texts[position], validate=check,
-            help_text="The words the designer says for this clip: 25–60 spoken words suit a sample. "
-                      "Ctrl+S keeps them · Escape cancels"), saved)
+            words.script_edit_title(self.row, position), self.draft.texts[position],
+            validate=lambda text: words.check_script(self.controller, self.row, text),
+            help_text=words.SCRIPT_EDIT_HELP), saved)
 
     def action_save(self):
         self.dismiss(self.draft if self.draft.changed else None)
@@ -256,6 +217,6 @@ class ScriptsScreen(SampleTextScreen):
         if not self.draft.changed:
             self.dismiss(None)
             return
-        ask_unsaved(self.app, "Unsaved sample scripts: " + " ".join(self.draft.summary()),
+        ask_unsaved(self.app, words.scripts_unsaved(self.draft),
                     save=lambda: self.action_save(), discard=lambda: self.dismiss(None),
                     leave="close the sample scripts")

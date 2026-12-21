@@ -235,3 +235,58 @@ label.option input { margin-right: 0.5rem; }
 .badge.live-done, .badge.live-saved { color: #5fd08a; border-color: #5fd08a; }
 .badge.live-failed { color: var(--fail); border-color: var(--fail); }
 .passage.live-taken { text-decoration: underline; text-decoration-color: #5fd08a; text-decoration-thickness: 2px; text-underline-offset: 3px; }
+.tone-fail { color: var(--fail); }
+
+/* The cast (Cast.tsx): voices | details and takes; the log and the queue's jobs below. */
+.cast-head { display: flex; align-items: baseline; gap: 0.8rem; }
+.cast-main { display: grid; grid-template-columns: minmax(20rem, 46%) 1fr; gap: 0.8rem; min-height: 24rem; }
+.cast-voices, .cast-side, .cast-jobs, .cast-takes { border: 1px solid var(--line); border-radius: 0.4rem; padding: 0.4rem; overflow: auto; }
+.cast-voices { max-height: 60vh; }
+.cast-side { max-height: 60vh; }
+.focused { border-color: var(--accent, #6fa8ff); }
+.cast-list-tools { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; margin-bottom: 0.4rem; }
+.cast-list-tools input[type="search"] { flex: 1; min-width: 12rem; }
+.cast-table, .cast-jobs table { width: 100%; border-collapse: collapse; }
+.cast-table tr.chosen, .cast-jobs tr.chosen, .queue-entries li.chosen { background: var(--chosen, #24324a); }
+.cast-table td.member { padding-left: 1rem; }
+.cast-details { display: grid; gap: 0.2rem; margin: 0.4rem 0; }
+.cast-details dt { font-weight: 600; display: inline; }
+.cast-details dd { display: inline; margin: 0 0 0 0.4rem; white-space: pre-wrap; }
+.cast-bottom { display: grid; grid-template-columns: 1fr 40%; gap: 0.8rem; margin-top: 0.8rem; max-height: 16rem; }
+.status-accepted, .status-inherited, .state-done { color: #5fd08a; }
+.status-missing, .status-pending { color: var(--warn); }
+.status-failed, .state-failed { color: var(--fail); }
+.status-generating, .status-queued, .state-running { color: #6fd3ff; }
+.busy-banner { border-color: #6fd3ff; }
+
+/* pronounce and the listening queue (Pronounce.tsx). */
+.pron-body { display: grid; grid-template-columns: 3fr 2fr; gap: 0.8rem; }
+.pron-box { border: 1px solid var(--line); border-radius: 0.4rem; padding: 0.4rem 0.6rem; margin-bottom: 0.6rem; }
+.pron-box mark { background: #e8c547; color: #111; font-weight: 600; }
+.pron-status { color: var(--warn); margin: 0.4rem 0; }
+.pron-actions { display: flex; flex-direction: column; gap: 0.3rem; }
+.pron-actions button.action { text-align: left; }
+.queue-entries { list-style: none; margin: 0; padding: 0; max-height: 55vh; overflow: auto; border: 1px solid var(--line); border-radius: 0.4rem; }
+.queue-entries li { padding: 0.15rem 0.4rem; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.queue-entries .queued { color: var(--warn); }
+
+/* Words with tones from the accent plan and the cast's editors (pieces.tsx) */
+.tone-italic { font-style: italic; }
+.tone-underline { text-decoration: underline; }
+.tone-added { color: #5fd08a; font-weight: 600; }
+.tone-removed { color: var(--fail); text-decoration: line-through; }
+.sheet { position: fixed; inset: 2vh 2vw; z-index: 25; background: var(--bg); border: 1px solid var(--line); border-radius: 0.5rem; padding: 0.8rem 1rem; overflow: auto; box-shadow: 0 10px 40px #000a; }
+.accents-main { display: grid; grid-template-columns: minmax(20rem, 42%) 1fr; gap: 0.8rem; min-height: 20rem; }
+.accent-detail p { margin: 0 0 0.2rem; white-space: pre-wrap; }
+.picker-list { max-height: 55vh; overflow: auto; list-style: none; margin: 0; padding: 0; }
+.picker-list li { padding: 0.15rem 0.4rem; cursor: pointer; }
+.picker-list li.chosen { background: var(--chosen, #24324a); }
+.picker-list li.family { cursor: default; color: var(--quiet); font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.05em; padding-top: 0.5rem; }
+.editor-fields { display: grid; grid-template-columns: max-content 1fr; gap: 0.3rem 0.8rem; align-items: center; }
+.editor-clips { list-style: none; margin: 0; padding: 0; max-height: 50vh; overflow: auto; }
+.editor-clips li { padding: 0.3rem 0.4rem; border-radius: 0.3rem; cursor: pointer; }
+.editor-clips li.chosen { background: var(--chosen, #24324a); }
+.editor-clips .clip-text { display: block; margin-left: 1rem; white-space: pre-wrap; }
+.revision-main { display: grid; grid-template-columns: minmax(12rem, 30%) 1fr; gap: 0.8rem; max-height: 60vh; }
+.revision-main ul { list-style: none; margin: 0; padding: 0; overflow: auto; }
+.revision-main .revised { white-space: pre-wrap; overflow: auto; }

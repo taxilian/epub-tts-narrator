@@ -859,8 +859,8 @@ def run_pronunciation_review(bundle, config, args, *, input_fn=None, output=prin
     if action not in {"review", "play"}:
         raise ValueError("Unsupported pronunciation review action")
     if action == "review" and word is None and input_fn is None and playback_fn is None:
-        from epub_tts_narrator.tui_support import wants_tui
-        if wants_tui(args):
+        from epub_tts_narrator.tui_support import wants_screen
+        if wants_screen(args):
             # Full screen: the same listening queue, its entries listed (pronounce_tui).
             from .pronounce_tui import run_queue_app
             from .pronunciation_review_queue import run_pronunciation_queue

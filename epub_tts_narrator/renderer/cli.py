@@ -481,11 +481,12 @@ def _main_again(argv, **kwargs):
 def shell_spec(args, argv=None):
     """How this parsed command runs under the run shell or a web job (``shell_spec.ShellSpec``).
 
-    ``route`` sends the interactive commands to the page that does them: cast,
-    accents (without ``--apply``), pronounce (not its list/export/import/remove)
-    and the pronunciation queue; everything else is a job.
+    Every command is a job. The interactive ones show their own screen in
+    the front end (layout ``surface``, ``tui_support.active_surface_host``):
+    ``cast BOOK``, ``accents BOOK`` (without ``--apply``), ``pronounce`` (not
+    its list/export/import/remove) and the pronunciation queue.
     """
-    from epub_tts_narrator.shell_spec import RENDERER_EXITS, Route, ShellSpec
+    from epub_tts_narrator.shell_spec import RENDERER_EXITS, ShellSpec
     argv = list(sys.argv[1:] if argv is None else argv)
     bundles = getattr(args, "bundle", None)
     books = tuple(Path(book) for book in (bundles if isinstance(bundles, list) else [bundles]) if book)
@@ -496,27 +497,16 @@ def shell_spec(args, argv=None):
         title = f"cast {action} — " + books[0].name
     remote = bool(getattr(args, "remote", False))
     loads_model = not remote and (args.command in _MODEL_COMMANDS or args.command == "cast" and action in _CAST_MODEL_ACTIONS)
-    route = Route()
-    if args.command == "cast" and action == "interactive":
-        route = Route("cast")
-    elif args.command == "accents" and not getattr(args, "apply", False):
-        route = Route("accents")
-    elif args.command in {"pronounce", "pronounce-name"} and not any(
-            getattr(args, name, None) for name in ("list", "export", "import_file", "remove")):
-        state = {key: value for key, value in (("word", getattr(args, "name", None)), ("sound", getattr(args, "sound", None)),
-                                               ("parts", getattr(args, "parts_of_speech", None)),
-                                               ("say_as", getattr(args, "say_as", None)),
-                                               ("phonemes", getattr(args, "phonemes", None)),
-                                               ("voice_id", getattr(args, "voice_id", None)),
-                                               ("review_tags", getattr(args, "review_tags", None))) if value}
-        route = Route("pronounce", state)
-    elif args.command == "pronunciations" and action == "review":
-        route = Route("queue")
-    return ShellSpec(title=title, layout="render" if args.command == "render" else "task",
+    surface = (args.command == "cast" and action == "interactive"
+               or args.command == "accents" and not getattr(args, "apply", False)
+               or args.command in {"pronounce", "pronounce-name"} and not any(
+                   getattr(args, name, None) for name in ("list", "export", "import_file", "remove"))
+               or args.command == "pronunciations" and action == "review")
+    return ShellSpec(title=title, layout="render" if args.command == "render" else "surface" if surface else "task",
                      graceful_render_stop=args.command == "render",
                      resumable=CAST_SHELL_ACTIONS.get(action, True) if cast_bulk else True,
                      resume_argv=_resume_books(argv, list(books)) if args.command == "render" else None, main=_main_again,
-                     exit_meanings=dict(RENDERER_EXITS), loads_model=loads_model, remote=remote, route=route, books=books)
+                     exit_meanings=dict(RENDERER_EXITS), loads_model=loads_model, remote=remote, books=books)
 
 
 _STACK_DUMPS = None

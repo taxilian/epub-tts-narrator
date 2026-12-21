@@ -358,6 +358,7 @@ class FlowResult(TypedDict):
     detail: str | None
     detail_title: str
     value: TakeChoice | None
+    then: str | None                   # a flow of the same surface to start next (notes: check again after a change)
 
 
 class FlowResponse(TypedDict):
@@ -822,6 +823,347 @@ class Finding(TypedDict):
     colours: dict[str, str]
 
 
+class CastRow(TypedDict):
+    """One voice in the cast list, as the terminal lists it (``cast_tui_model.CastController.visible``)."""
+    voice_id: str
+    label: str
+    shared: bool
+    mark: str
+    member: bool
+    status: str
+    note: str
+    earlier_book: str | None
+
+
+class CastJob(TypedDict):
+    """One job of the cast's queue (``tui_jobs.Job``): a generation, a save, a model request."""
+    job_id: str
+    label: str
+    state: str
+    lane: str
+    error: str
+    error_type: str
+    voice_id: str | None
+
+
+class CastLog(TypedDict):
+    seq: int
+    severity: str
+    text: str
+
+
+class CastFilterState(TypedDict):
+    status: str | None
+    text: str
+    by_status: bool
+    show_all: bool
+
+
+class CastSnapshot(TypedDict):
+    """A book's cast on the web (``web/cast_surface.CastSurface``): the list, its jobs and log, its actions."""
+    surface_id: str
+    kind: str
+    version: Version
+    drawn: int
+    title: str
+    summary: str
+    filter: CastFilterState
+    rows: list[CastRow]
+    jobs: list[CastJob]
+    log: list[CastLog]
+    busy: list[str]
+    compare: list[str] | None
+    flows: list[FlowRow]
+
+
+class CastDetail(TypedDict):
+    title: str
+    text: str
+    key: str
+
+
+class CastTake(TypedDict):
+    take: str
+    accepted: bool
+    created: str
+    designer: str
+    clips: int
+    verified: str
+    audio: str | None
+    marked: bool
+
+
+class CastVoice(TypedDict):
+    """One voice's details and takes, as the terminal's right-hand side shows them."""
+    voice_id: str
+    label: str
+    earlier_book: str | None
+    details: list[CastDetail]
+    takes: list[CastTake]
+    flows: list[FlowRow]
+
+
+class PronounceAction(TypedDict):
+    key: str
+    label: str
+
+
+class PronounceLine(TypedDict):
+    seq: int
+    text: str
+
+
+class PronouncePlaying(TypedDict):
+    id: str
+    audio: str | None
+    title: str
+
+
+class SentencePiece(TypedDict):
+    text: str
+    marked: bool
+
+
+class ReadingForm(TypedDict):
+    label: str
+    word: str
+    value: str
+
+
+class PronounceDefine(TypedDict):
+    """The reading being chosen (``NameTool.report`` "define")."""
+    reading: str
+    say_as: str
+    respelling: str
+    applies: str
+    forms: list[ReadingForm]
+    sentence: list[SentencePiece]
+
+
+class PronounceTag(TypedDict):
+    """One use to decide (``NameTool.report`` "tag")."""
+    question: str
+    label: str
+    before: str
+    word: str
+    after: str
+
+
+class QueueEntry(TypedDict):
+    number: int
+    word: str
+    description: str
+    queued: bool
+    error: bool
+    conflict: bool
+
+
+class PronounceSnapshot(TypedDict):
+    """pronounce or the listening queue on the web (``web/pronounce_surface.PronounceSurface``)."""
+    surface_id: str
+    kind: str
+    version: Version
+    title: str
+    heading: str
+    waiting: bool
+    status: str
+    lines: list[PronounceLine]
+    playing: PronouncePlaying | None
+    ended: bool
+    speed_key: str
+    actions: list[PronounceAction]
+    help: str
+    define: PronounceDefine | None
+    tag: PronounceTag | None
+    rows: list[QueueEntry]
+    highlighted: int | None
+
+
+class PartOption(TypedDict):
+    id: str
+    label: str
+
+
+class PronounceNeeds(TypedDict):
+    """What an action asks first: a typed reading, parts of speech, or nothing (``kind`` null)."""
+    kind: Literal["typed", "parts"] | None
+    title: str
+    value: str
+    help: str
+    too_few: str
+    options: list[PartOption]
+    selected: list[str]
+
+
+class ToneLine(TypedDict):
+    text: str
+    tone: str
+
+
+class QueueDetail(TypedDict):
+    lines: list[ToneLine]
+
+
+class NoteRow(TypedDict):
+    note_id: str
+    cells: list[str]                   # From, Scope, Topics, Note (``series_notes.row``)
+    retired: bool
+
+
+class NotesSnapshot(TypedDict):
+    """A book's series notes on the web (``web/notes_surface.NotesSurface``)."""
+    surface_id: str
+    kind: str
+    version: Version
+    title: str
+    notes: list[NoteRow]
+    empty: str
+    notices: list[str]
+    busy: list[str]
+    flows: list[FlowRow]
+
+
+class NoteDetail(TypedDict):
+    note_id: str | None
+    text: str
+    flows: list[FlowRow]
+
+
+class AccentGroupRow(TypedDict):
+    """One row of the accent plan's groups (``accent_review.group_rows``): accent, origin, count as pieces."""
+    key: str
+    cells: list[list[ToneLine]]
+
+
+class AccentsSnapshot(TypedDict):
+    """A book's accent plan on the web (``web/accent_surface.AccentSurface``)."""
+    surface_id: str
+    kind: str
+    version: Version
+    drawn: int
+    title: str
+    status: str
+    groups: list[AccentGroupRow]
+    dirty: bool
+    first: str | None                  # the flow the page starts on opening (a first plan), or null
+    jobs: list[CastJob]
+    log: list[CastLog]
+    busy: list[str]
+    flows: list[FlowRow]
+
+
+class AccentMember(TypedDict):
+    voice_id: str
+    label: str
+    about: str
+    tone: str
+
+
+class AccentGroup(TypedDict):
+    key: str | None
+    lines: list[list[ToneLine]]
+    members: list[AccentMember]
+    flows: list[FlowRow]
+
+
+class AccentPickerRow(TypedDict):
+    value: str
+    family: str
+    current: bool
+    search: str
+    label: list[ToneLine]              # the row in a filtered list
+    grouped: list[ToneLine]            # the row under its family's heading
+
+
+class AccentPickerSnapshot(TypedDict):
+    surface_id: str
+    kind: str
+    version: Version
+    title: str
+    help: str
+    own: str                           # the last row's value: type an accent of one's own
+    typed_default: str                 # what typing one's own starts from when nothing was typed
+    rows: list[AccentPickerRow]
+
+
+class EffectsField(TypedDict):
+    field: str
+    label: str
+    editable: bool
+    value_text: str
+    help: str
+    options: list[str]
+    index: int
+
+
+class EffectsSnapshot(TypedDict):
+    """A voice's pitch and sound as cast ``E`` edits them (``web/editor_surfaces.EffectsEditor``)."""
+    surface_id: str
+    kind: str
+    version: Version
+    title: str
+    fields: list[EffectsField]
+    summary: list[str]
+    changed: bool
+    save_question: str                 # asked before saving ("" saves at once)
+    save_title: str
+    unsaved: str
+    keys: str
+
+
+class SampleClip(TypedDict):
+    position: int
+    name: str
+    text: str
+    changed: bool
+    left_out: bool
+    heard: str
+    source: str
+    edit_title: str
+    edit_start: str
+
+
+class SampleSnapshot(TypedDict):
+    """A sample's words (cast ``T``) or the next generation's scripts (``s``): ``web/editor_surfaces.SampleEditor``."""
+    surface_id: str
+    kind: str
+    version: Version
+    title: str
+    clips: list[SampleClip]
+    note: str
+    keys: str
+    summary: list[str]
+    changed: bool
+    save_question: str
+    save_title: str
+    unsaved: str
+    locked: str                        # why the words cannot be changed, or ""
+    playable: bool
+    edit_help: str
+
+
+class RevisionVoice(TypedDict):
+    voice_id: str
+    name: str
+    now: str
+    revised: list[ToneLine]            # tones "added", "removed", ""
+
+
+class RevisionSnapshot(TypedDict):
+    surface_id: str
+    kind: str
+    version: Version
+    title: str
+    help: str
+    voices: list[RevisionVoice]
+
+
+class EditorResult(TypedDict):
+    ok: bool
+    error: str
+    audio: str | None
+
+
 # A question of any kind (``kind`` tells them apart).
 FlowAsk = ChoiceAsk | MultiAsk | TextAsk | ConfirmAsk | SpeakerAsk | NewCharacterAsk | PlayAsk | OpenAsk
 
@@ -836,5 +1178,11 @@ EXPORTED = (Version, RenderMark, Cue, PassageRow, FlowRow, FlowList, ChapterPage
             FindingsSnapshot, NewCharacterDecision, FindingDetail, Finding, JobNotice, Cell, RunRow, RunBookRow,
             RunChapterRow, RunErrorRow, RunRejectedRow, RunTable, RunChapters, RunNodes, RunErrors, RunRejected,
             RunHealth, RunSnapshot, RepairAction, FailureChapter, RunFailure, RunChapterDetail, LiveTake, LiveRender,
-            BookLive)
+            BookLive, CastRow, CastJob, CastLog, CastFilterState, CastSnapshot, CastDetail, CastTake, CastVoice,
+            PronounceAction, PronounceLine, PronouncePlaying, SentencePiece, ReadingForm, PronounceDefine,
+            PronounceTag, QueueEntry, PronounceSnapshot, PartOption, PronounceNeeds, ToneLine, QueueDetail,
+            NoteRow, NotesSnapshot, NoteDetail, AccentGroupRow, AccentsSnapshot, AccentMember, AccentGroup,
+            AccentPickerRow, AccentPickerSnapshot, EffectsField, EffectsSnapshot, SampleClip, SampleSnapshot,
+            RevisionVoice, RevisionSnapshot, EditorResult)
 UNIONS = {"FlowAsk": FlowAsk}
+

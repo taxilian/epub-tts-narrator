@@ -408,13 +408,11 @@ def shell_spec(args, argv=None):
             # Before any "--" (a web job's argv ends with its positionals after one), as one token.
             end = argv.index("--") if "--" in argv else len(argv)
             return [*argv[:end], f"--resume={found}", *argv[end:]]
-    route = Route()
-    if args.command == "review-ui":
-        route = Route("read")
-    elif args.command == "notes" and not getattr(args, "plain", False):
-        route = Route("notes")
+    # review-ui is the Read page; notes BOOK shows its own screen in the front end (``notes_tui.run_notes``).
+    route = Route("read") if args.command == "review-ui" else Route()
+    layout = "surface" if args.command == "notes" and not getattr(args, "plain", False) else "task"
     return ShellSpec(title=f"{args.command} — {target.name}", interactive_input=True, resume_argv=resume, main=_main_again,
-                     exit_meanings=dict(ANALYZER_EXITS), route=route, books=books)
+                     exit_meanings=dict(ANALYZER_EXITS), route=route, layout=layout, books=books)
 
 
 def _shell(argv, args):
@@ -998,9 +996,9 @@ def main(argv=None, *, in_shell=False):
         if args.command in {"refresh-voice-profiles", "review-ui"}:
             return _run_directory_command(args)
         if args.command == "notes":
-            from .tui_support import wants_tui
+            from .tui_support import wants_screen
             notes_config = load_config(args.config)
-            if wants_tui(args):
+            if wants_screen(args):
                 from .notes_tui import run_notes
                 run_notes(args.directory.resolve(), config=notes_config, client_factory=provider_client)
             else:

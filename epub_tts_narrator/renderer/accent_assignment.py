@@ -754,8 +754,9 @@ def run_accents_command(bundle, config, args, config_path):
           f"accents a person chose, and accents inherited from earlier books); {len(planner.origins)} origin(s) "
           f"decided earlier in the series; guidance={'yes' if planner.request_notes() else 'no'}"
           + (f"; keeping this book's {len(planner.keep)} current accent(s)" if planner.keep else "") + ".")
-    from epub_tts_narrator.tui_support import wants_tui
-    screen = not args.apply and wants_tui(args)
+    from epub_tts_narrator.tui_support import active_surface_host, wants_tui
+    host = None if args.apply else active_surface_host()
+    screen = not args.apply and (host is not None or wants_tui(args))
     if not planner.pending and not screen:
         # The screen still opens, listing every character, so a kept accent can be changed by hand.
         print("Every voice's accent is already decided; nothing to assign.")
@@ -772,6 +773,17 @@ def run_accents_command(bundle, config, args, config_path):
                f"{' and others' if len(planner.notes_changed) > 6 else ''} changed since their accents were "
                "assigned: ask for a revision to place them with your notes, or save to keep their accents."
                if planner.notes_changed else ""))
+    if screen and host is not None:
+        # The running front end's own accent screen (the web page); saving is its flows'.
+        from .accent_review import AccentController
+        controller = AccentController(planner)
+        try:
+            host("accents", controller, title=bundle["source"]["book"]["title"],
+                 instructions=args.instructions if saved else None)
+        finally:
+            controller.close()
+        print(f"Saved accents for {len(planner.pending)} voice(s)." if planner.saved else "Nothing saved.")
+        return 0
     if screen:
         from .accent_tui import AccentApp
         from .accent_review import AccentController

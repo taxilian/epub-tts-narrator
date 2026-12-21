@@ -27,19 +27,12 @@ from ..tui_widgets import BASE_CSS, MessageLog, MultiChoiceScreen, Playback, Tex
 from . import playback_speed
 
 
-DEFINE_ACTIONS = [
-    ("p", "▶  Play the test sentence again"),
-    ("b", "▶  Hear the engine's own reading (no tag)"),
-    ("a", "✓  Accept this reading"),
-    ("i", "✎  Describe how it should sound…"),
-    ("n", "↻  Ask for a different guess"),
-    ("e", "⌨  Edit the phonemes…"),
-    ("r", "Aa Say it as another spelling…"),
-    ("s", "☰  Choose the parts of speech…"),
-    ("q", "✗  Quit (a reading you did not accept is discarded)"),
-]
-TAG_ACTIONS = [("y", "✓  Yes, this use gets the reading"), ("n", "✗  No, keep the default reading here"),
-               ("", "→  Keep as labelled"), ("q", "■  Stop tagging")]
+from .pronounce_words import (  # noqa: F401 - the screens' words, shared with the web
+    DEFINE_ACTIONS, QUEUE_ACTIONS, TAG_ACTIONS, Parts, Typed, command as define_command, define_heading,
+    help_text as define_help, needs as define_needs, part_options, queue_command, queue_detail, queue_heading,
+    queue_needs, queue_resume_index, sentence_pieces, tag_heading, tag_question,
+)
+from . import pronounce_words as words
 _EOF = object()
 
 
@@ -47,24 +40,19 @@ class PartsScreen(MultiChoiceScreen):
     """Which parts of speech get the reading: the shared marking dialog, one or more."""
 
     def __init__(self, chosen):
-        from ..name_pronunciations import PART_LABELS, PARTS_OF_SPEECH
-        super().__init__("Which uses get this reading?", [(part, PART_LABELS[part]) for part in PARTS_OF_SPEECH],
-                         selected=[part for part in PARTS_OF_SPEECH if part in set(chosen)], minimum=1,
-                         order="options", too_few="Mark at least one part of speech.",
-                         help_text="Space marks · Enter confirms · Escape goes back")
+        options, selected = part_options(chosen)
+        super().__init__(words.PARTS_TITLE, options, selected=selected, minimum=1, order="options",
+                         too_few=words.PARTS_TOO_FEW, help_text="Space marks · Enter confirms · Escape goes back")
 
     def finish(self, values):
-        self.dismiss(", ".join(dict(self.options)[part] for part in values))
+        self.dismiss(list(values))
 
 
 def sentence_text(sentence, spans):
     """The test sentence with every use that gets the reading highlighted."""
-    text, cursor = Text(), 0
-    for start, end, _ in sorted(spans):
-        text.append(sentence[cursor:start])
-        text.append(sentence[start:end], style="bold black on yellow")
-        cursor = end
-    text.append(sentence[cursor:])
+    text = Text()
+    for piece, marked in sentence_pieces(sentence, spans):
+        text.append(piece, style="bold black on yellow" if marked else "")
     return text
 
 
@@ -149,7 +137,7 @@ class PronounceApp(VimKeysMixin, App):
             return "key"
         return None
 
-    PLAYING = "▶ Playing… Space stops."
+    PLAYING = words.PLAYING
 
     def _play(self, player, path):
         """Play until done or Space; True only when it played to the end."""
@@ -189,15 +177,11 @@ class PronounceApp(VimKeysMixin, App):
         actions.clear_options()
         if state["kind"] == "define":
             self._show_define(state)
-            actions.add_options([Option(Text(label), id=f"cmd:{key}") for key, label in DEFINE_ACTIONS])
-            help_text = ("↑↓ choose · Enter does it · P play · B engine's reading · A accept · I describe · N another "
-                         "guess · E phonemes · R spelling · S parts of speech · Space stops audio · Q quit")
         else:
             self._show_tag(state)
-            actions.add_options([Option(Text(label), id=f"cmd:{key}") for key, label in TAG_ACTIONS])
-            help_text = "↑↓ choose · Enter does it · Y yes · N no · Q stop tagging"
+        actions.add_options([Option(Text(label), id=f"cmd:{key}") for key, label in words.actions(state)])
         actions.highlighted = 0
-        self.help_base = help_text
+        self.help_base = define_help(state)
         self.show_help()
 
     def show_help(self):
@@ -208,9 +192,7 @@ class PronounceApp(VimKeysMixin, App):
         self.playback.toggle_speed()
 
     def _show_define(self, state):
-        forms = ", ".join(f"{count} {form}" for form, count in state["forms"].items())
-        self.query_one("#pron-heading", Static).update(Text(
-            f"{self.title_text} · {state['name']} · {state['uses']} use(s) in this book ({forms})"))
+        self.query_one("#pron-heading", Static).update(Text(define_heading(self.title_text, state)))
         reading = Text()
         reading.append("Reading  ", style="dim")
         if state.get("say_as"):
@@ -231,10 +213,9 @@ class PronounceApp(VimKeysMixin, App):
         self.query_one("#pron-sentence", Static).update(sentence)
 
     def _show_tag(self, state):
-        self.query_one("#pron-heading", Static).update(Text(
-            f"{self.title_text} · {state['name']} · use {state['index']} of {state['total']} to decide"))
+        self.query_one("#pron-heading", Static).update(Text(tag_heading(self.title_text, state)))
         reading = Text()
-        reading.append(f"Should this use of {state['name']} get its reading ({state['parts']})?\n", style="bold")
+        reading.append(tag_question(state) + "\n", style="bold")
         reading.append(state["label"], style="dim")
         self.query_one("#pron-reading", Static).update(reading)
         excerpt = Text(state["before"])
@@ -244,7 +225,7 @@ class PronounceApp(VimKeysMixin, App):
 
     def answer(self, command):
         if not self.waiting:
-            self.set_status("Still working; Space stops audio.")
+            self.set_status(words.STILL_WORKING)
             return
         self.answers.put(command)
 
@@ -253,29 +234,23 @@ class PronounceApp(VimKeysMixin, App):
 
     def action_command(self, key):
         if not self.waiting:
-            self.set_status("Still working; Space stops audio.")
+            self.set_status(words.STILL_WORKING)
             return
         state = self.state or {}
-        if state.get("kind") == "tag":
-            if key in {"y", "n", "", "q"}:
-                self.answer(key)
-            return
-        prompts = {"i": ("How should it sound?", "", "e.g. more like sal-vuh-TORE-ee · Enter asks the model · Escape cancels"),
-                   "e": ("Phonemes (CMU Arpabet; | splits groups, e.g. M AY1 L | K IY1)", state.get("phonemes") or "",
-                         "Enter saves and plays · Escape cancels"),
-                   "r": (f"Say {state.get('name', 'it')} as this spelling", state.get("say_as") or "",
-                         "e.g. mile-key · Enter saves and plays · Escape cancels")}
-        if key in prompts:
-            title, value, help_text = prompts[key]
+        asked = define_needs(state, key)
+        if isinstance(asked, Typed):
             # A reading the tool would refuse keeps the box open with the reason, to correct it.
-            self.push_screen(TextEditScreen(title, value, single_line=True, help_text=help_text,
-                                            validate=_name_reading_check(key)),
-                             lambda text: self.answer(f"{key} {text}") if text else None)
-        elif key == "s":
-            self.push_screen(PartsScreen(state.get("parts", [])),
-                             lambda parts: self.answer(f"s {parts}") if parts else None)
-        elif key in {"p", "b", "a", "n", "q"}:
-            self.answer(key)
+            self.push_screen(TextEditScreen(asked.title, asked.value, single_line=True, help_text=asked.help,
+                                            validate=asked.check),
+                             lambda text: self._send(define_command(state, key, text)))
+        elif isinstance(asked, Parts):
+            self.push_screen(PartsScreen(asked.chosen), lambda parts: self._send(define_command(state, key, parts)))
+        else:
+            self._send(define_command(state, key))
+
+    def _send(self, command):
+        if command is not None:
+            self.answer(command)
 
     def check_action(self, action, parameters):
         # While a dialog is open its own keys apply (typing, Escape to cancel).
@@ -309,7 +284,13 @@ class PronounceApp(VimKeysMixin, App):
 
 
 def run_pronounce_app(command, *, title):
-    """Run ``command`` (see ``PronounceApp``) full-screen; print its messages afterwards and return its code."""
+    """Run ``command`` (see ``PronounceApp``) full-screen; print its messages afterwards and return its code.
+
+    Under another front end (a web job, ``tui_support.active_surface_host``) its own screen runs it instead."""
+    from epub_tts_narrator.tui_support import active_surface_host
+    host = active_surface_host()
+    if host is not None:
+        return host("pronounce", command, title=title)
     app = PronounceApp(command, title=title)
     result = app.run()
     from epub_tts_narrator.tui_support import end_forced_quit
@@ -319,19 +300,6 @@ def run_pronounce_app(command, *, title):
     return result if isinstance(result, int) else app.result
 
 
-QUEUE_ACTIONS = [
-    ("s", "▶  Start listening here (each word twice, then accepted)"),
-    ("play", "▶  Play this word in its book sentence"),
-    ("b", "▶  Hear the engine's own reading"),
-    ("e", "Aa Say it as a spelling…"),
-    ("p", "⌨  Edit the phonemes…"),
-    ("c", "✓  Confirm the current choice"),
-    ("i", "✗  Keep the engine's default reading"),
-    ("r", "↺  Reset to the inherited choice"),
-    ("o", "↻  Mark for listening again"),
-    ("o all", "↻  Mark every entry for listening again"),
-    ("q", "■  Quit (everything is saved)"),
-]
 
 
 class PronunciationQueueApp(PronounceApp):
@@ -347,7 +315,7 @@ class PronunciationQueueApp(PronounceApp):
     #queue-side { width: 2fr; min-width: 44; }
     #queue-detail { height: auto; border: round $primary-background; padding: 0 1; margin-bottom: 1; }
     """
-    PLAYING = "▶ Listening… any key interrupts and goes back five words."
+    PLAYING = words.QUEUE_PLAYING
     BINDINGS = [Binding("escape,q", "command('q')", "Quit"), Binding("ctrl+q", "command('q')", show=False, priority=True),
                 Binding("s", "command('s')", "Listen"),
                 Binding("greater_than_sign", "speed", "Speed"),
@@ -367,9 +335,7 @@ class PronunciationQueueApp(PronounceApp):
         yield Static(id="pron-help")
 
     def on_mount(self):
-        self.help_base = ("↑↓ entries · Tab to actions · S listen from here · P phonemes · E spelling · B engine's "
-                          "reading · C confirm · I keep default · R reset · O listen again (Shift+O all) · Q quit · "
-                          f"while listening, any key but {playback_speed.KEY} interrupts")
+        self.help_base = (words.QUEUE_HELP_KEYS + f" · while listening, any key but {playback_speed.KEY} interrupts")
         self.show_help()
         self.set_status("Starting…")
         self.query_one("#queue-entries", OptionList).focus()
@@ -386,8 +352,7 @@ class PronunciationQueueApp(PronounceApp):
         self.query_one("#pron-actions", OptionList).disabled = not waiting
 
     def show_state(self, state):
-        moved = self.state is None or self.state.get("resume") != state.get("resume")
-        self.state = state
+        previous, self.state = self.state, state
         entries = self.query_one("#queue-entries", OptionList)
         current = entries.highlighted
         entries.clear_options()
@@ -403,13 +368,9 @@ class PronunciationQueueApp(PronounceApp):
                 label.append("  capitalization differs", style="magenta")
             entries.add_option(Option(label, id=str(row["number"])))
         if entries.option_count:
-            wanted = next((row["number"] - 1 for row in state["rows"] if row["word"] == (state.get("resume") or state.get("last"))), 0)
             # A walk that stopped moves the selection to where listening resumes.
-            entries.highlighted = (wanted if moved or current is None or current >= entries.option_count
-                                   else current)
-        rows = len(state["rows"])
-        self.query_one("#pron-heading", Static).update(Text(
-            f"{self.title_text} · {state['queued']} of {rows} entr{'y' if rows == 1 else 'ies'} await listening"))
+            entries.highlighted = queue_resume_index(state, previous, current)
+        self.query_one("#pron-heading", Static).update(Text(queue_heading(self.title_text, state)))
         self._show_detail()
 
     def _selected(self):
@@ -419,19 +380,10 @@ class PronunciationQueueApp(PronounceApp):
         return self.state["rows"][entries.highlighted]
 
     def _show_detail(self):
-        row = self._selected()
         detail = Text()
-        if row is None:
-            detail.append("No pronunciation entries.", style="dim")
-        else:
-            detail.append(f"{row['number']}. {row['word']}\n", style="bold")
-            detail.append(f"Now: {row['description']}\nStatus: {row['status']}")
-            if row["queued"]:
-                detail.append("\nAwaits listening", style="yellow")
-            if row["proposal"]:
-                detail.append("\nA guessed proposal: play it and confirm it yourself", style="dim")
-            if row["error"]:
-                detail.append(f"\nAudio unavailable: {row['error']}", style="red")
+        styles = {"bold": "bold", "warn": "yellow", "dim": "dim", "fail": "red", "": ""}
+        for index, (line, tone) in enumerate(queue_detail(self._selected())):
+            detail.append(("\n" if index else "") + line, style=styles[tone])
         self.query_one("#queue-detail", Static).update(detail)
 
     def on_option_list_option_highlighted(self, event):
@@ -453,7 +405,7 @@ class PronunciationQueueApp(PronounceApp):
             if event.key in {"q", "escape", "ctrl+q"}:
                 self.request_quit()
 
-    COMMANDS = frozenset({"s", "play", "b", "e", "p", "c", "i", "r", "o", "o all", "q"})
+    COMMANDS = words.QUEUE_COMMANDS
 
     def action_command(self, key):
         if key == "q" and not self.waiting:
@@ -461,49 +413,24 @@ class PronunciationQueueApp(PronounceApp):
         if not self.waiting or key not in self.COMMANDS:
             return
         row = self._selected()
-        number = str(row["number"]) if row else ""
-        if key in {"q", "o all"}:
-            return self.answer(key)
-        if row is None:
+        asked = queue_needs(key, row)
+        if asked is not None:
+            self.push_screen(TextEditScreen(asked.title, asked.value, single_line=True, help_text=asked.help,
+                                            validate=asked.check),
+                             lambda text: self._send(queue_command(key, row, text)))
             return
-        if key == "play":
-            return self.answer(number)
-        if key in {"e", "p"}:
-            title = ("Say {word} as this spelling" if key == "e" else "Phonemes for {word} (CMU Arpabet)").format(word=row["word"])
-            self.push_screen(TextEditScreen(title, "", single_line=True,
-                                            help_text="Enter saves and plays it · Escape cancels",
-                                            validate=_word_reading_check(key)),
-                             lambda text: self.answer(f"{key} {number} {text}") if text else None)
-            return
-        self.answer(f"{key} {number}")
+        self._send(queue_command(key, row))
 
 
-def _name_reading_check(key):
-    """The check ``pronounce`` applies to a typed reading (``e`` phonemes, ``r`` spelling), or None."""
-    from ..name_pronunciations import normalize_phonemes, normalize_say_as, validate_reading
-
-    def check(text):
-        if not text.strip():
-            return  # empty cancels
-        if key == "e":
-            validate_reading({"phonemes": normalize_phonemes(text)})
-        else:
-            validate_reading({"say_as": normalize_say_as(text)})
-    return check if key in {"e", "r"} else None
-
-
-def _word_reading_check(key):
-    """The listening queue's check for a typed reading (``e`` spelling, ``p`` phonemes)."""
-    from .pronunciation_review import _pronunciation
-
-    def check(text):
-        value = text.strip()
-        if value:
-            _pronunciation(say_as=value) if key == "e" else _pronunciation(phonemes=value)
-    return check
+_name_reading_check = words.name_reading_check
+_word_reading_check = words.word_reading_check
 
 
 def run_queue_app(command, *, title):
+    from epub_tts_narrator.tui_support import active_surface_host
+    host = active_surface_host()
+    if host is not None:
+        return host("queue", command, title=title)
     app = PronunciationQueueApp(command, title=title)
     result = app.run()
     from epub_tts_narrator.tui_support import end_forced_quit

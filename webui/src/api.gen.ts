@@ -343,6 +343,7 @@ export interface FlowResult {
   detail: string | null;
   detail_title: string;
   value: TakeChoice | null;
+  then: string | null;
 }
 
 export interface FlowResponse {
@@ -787,6 +788,334 @@ export interface LiveRender {
 
 export interface BookLive {
   live: LiveRender | null;
+}
+
+export interface CastRow {
+  voice_id: string;
+  label: string;
+  shared: boolean;
+  mark: string;
+  member: boolean;
+  status: string;
+  note: string;
+  earlier_book: string | null;
+}
+
+export interface CastJob {
+  job_id: string;
+  label: string;
+  state: string;
+  lane: string;
+  error: string;
+  error_type: string;
+  voice_id: string | null;
+}
+
+export interface CastLog {
+  seq: number;
+  severity: string;
+  text: string;
+}
+
+export interface CastFilterState {
+  status: string | null;
+  text: string;
+  by_status: boolean;
+  show_all: boolean;
+}
+
+export interface CastSnapshot {
+  surface_id: string;
+  kind: string;
+  version: Version;
+  drawn: number;
+  title: string;
+  summary: string;
+  filter: CastFilterState;
+  rows: CastRow[];
+  jobs: CastJob[];
+  log: CastLog[];
+  busy: string[];
+  compare: string[] | null;
+  flows: FlowRow[];
+}
+
+export interface CastDetail {
+  title: string;
+  text: string;
+  key: string;
+}
+
+export interface CastTake {
+  take: string;
+  accepted: boolean;
+  created: string;
+  designer: string;
+  clips: number;
+  verified: string;
+  audio: string | null;
+  marked: boolean;
+}
+
+export interface CastVoice {
+  voice_id: string;
+  label: string;
+  earlier_book: string | null;
+  details: CastDetail[];
+  takes: CastTake[];
+  flows: FlowRow[];
+}
+
+export interface PronounceAction {
+  key: string;
+  label: string;
+}
+
+export interface PronounceLine {
+  seq: number;
+  text: string;
+}
+
+export interface PronouncePlaying {
+  id: string;
+  audio: string | null;
+  title: string;
+}
+
+export interface SentencePiece {
+  text: string;
+  marked: boolean;
+}
+
+export interface ReadingForm {
+  label: string;
+  word: string;
+  value: string;
+}
+
+export interface PronounceDefine {
+  reading: string;
+  say_as: string;
+  respelling: string;
+  applies: string;
+  forms: ReadingForm[];
+  sentence: SentencePiece[];
+}
+
+export interface PronounceTag {
+  question: string;
+  label: string;
+  before: string;
+  word: string;
+  after: string;
+}
+
+export interface QueueEntry {
+  number: number;
+  word: string;
+  description: string;
+  queued: boolean;
+  error: boolean;
+  conflict: boolean;
+}
+
+export interface PronounceSnapshot {
+  surface_id: string;
+  kind: string;
+  version: Version;
+  title: string;
+  heading: string;
+  waiting: boolean;
+  status: string;
+  lines: PronounceLine[];
+  playing: PronouncePlaying | null;
+  ended: boolean;
+  speed_key: string;
+  actions: PronounceAction[];
+  help: string;
+  define: PronounceDefine | null;
+  tag: PronounceTag | null;
+  rows: QueueEntry[];
+  highlighted: number | null;
+}
+
+export interface PartOption {
+  id: string;
+  label: string;
+}
+
+export interface PronounceNeeds {
+  kind: "typed" | "parts" | null;
+  title: string;
+  value: string;
+  help: string;
+  too_few: string;
+  options: PartOption[];
+  selected: string[];
+}
+
+export interface ToneLine {
+  text: string;
+  tone: string;
+}
+
+export interface QueueDetail {
+  lines: ToneLine[];
+}
+
+export interface NoteRow {
+  note_id: string;
+  cells: string[];
+  retired: boolean;
+}
+
+export interface NotesSnapshot {
+  surface_id: string;
+  kind: string;
+  version: Version;
+  title: string;
+  notes: NoteRow[];
+  empty: string;
+  notices: string[];
+  busy: string[];
+  flows: FlowRow[];
+}
+
+export interface NoteDetail {
+  note_id: string | null;
+  text: string;
+  flows: FlowRow[];
+}
+
+export interface AccentGroupRow {
+  key: string;
+  cells: ToneLine[][];
+}
+
+export interface AccentsSnapshot {
+  surface_id: string;
+  kind: string;
+  version: Version;
+  drawn: number;
+  title: string;
+  status: string;
+  groups: AccentGroupRow[];
+  dirty: boolean;
+  first: string | null;
+  jobs: CastJob[];
+  log: CastLog[];
+  busy: string[];
+  flows: FlowRow[];
+}
+
+export interface AccentMember {
+  voice_id: string;
+  label: string;
+  about: string;
+  tone: string;
+}
+
+export interface AccentGroup {
+  key: string | null;
+  lines: ToneLine[][];
+  members: AccentMember[];
+  flows: FlowRow[];
+}
+
+export interface AccentPickerRow {
+  value: string;
+  family: string;
+  current: boolean;
+  search: string;
+  label: ToneLine[];
+  grouped: ToneLine[];
+}
+
+export interface AccentPickerSnapshot {
+  surface_id: string;
+  kind: string;
+  version: Version;
+  title: string;
+  help: string;
+  own: string;
+  typed_default: string;
+  rows: AccentPickerRow[];
+}
+
+export interface EffectsField {
+  field: string;
+  label: string;
+  editable: boolean;
+  value_text: string;
+  help: string;
+  options: string[];
+  index: number;
+}
+
+export interface EffectsSnapshot {
+  surface_id: string;
+  kind: string;
+  version: Version;
+  title: string;
+  fields: EffectsField[];
+  summary: string[];
+  changed: boolean;
+  save_question: string;
+  save_title: string;
+  unsaved: string;
+  keys: string;
+}
+
+export interface SampleClip {
+  position: number;
+  name: string;
+  text: string;
+  changed: boolean;
+  left_out: boolean;
+  heard: string;
+  source: string;
+  edit_title: string;
+  edit_start: string;
+}
+
+export interface SampleSnapshot {
+  surface_id: string;
+  kind: string;
+  version: Version;
+  title: string;
+  clips: SampleClip[];
+  note: string;
+  keys: string;
+  summary: string[];
+  changed: boolean;
+  save_question: string;
+  save_title: string;
+  unsaved: string;
+  locked: string;
+  playable: boolean;
+  edit_help: string;
+}
+
+export interface RevisionVoice {
+  voice_id: string;
+  name: string;
+  now: string;
+  revised: ToneLine[];
+}
+
+export interface RevisionSnapshot {
+  surface_id: string;
+  kind: string;
+  version: Version;
+  title: string;
+  help: string;
+  voices: RevisionVoice[];
+}
+
+export interface EditorResult {
+  ok: boolean;
+  error: string;
+  audio: string | null;
 }
 
 export type FlowAsk = ChoiceAsk | MultiAsk | TextAsk | ConfirmAsk | SpeakerAsk | NewCharacterAsk | PlayAsk | OpenAsk;

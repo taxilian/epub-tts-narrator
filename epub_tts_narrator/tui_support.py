@@ -13,6 +13,7 @@ from contextlib import contextmanager
 import importlib.util
 import os
 import sys
+import threading
 
 
 INSTALL_HINT = ("The full-screen interface needs Textual, which this environment lacks; rerun the "
@@ -125,6 +126,49 @@ def screen_host(show):
 def active_screen_host():
     """The open full-screen UI's ``show(make_screen)``, or ``None``."""
     return _SCREEN_HOST
+
+
+_SURFACE_HOST = None
+_THREAD = threading.local()
+
+
+@contextmanager
+def surface_host(host, *, this_thread=False):
+    """While a front end other than the terminal runs a command (a web job), ``host(kind, controller,
+    title=)`` shows an interactive command's own screen there and returns once the person closes it.
+
+    A command with a full-screen UI of its own (``cast BOOK``, ``accents BOOK``) asks
+    ``active_surface_host()`` first and hands its Textual-free controller to it instead of opening
+    Textual; everything after (saving, reopening after a merge) runs as on the terminal.
+    ``this_thread``: only for commands run on this thread (one screen opened from another, such as
+    the cast's pronounce).
+    """
+    global _SURFACE_HOST
+    if this_thread:
+        previous, _THREAD.host = getattr(_THREAD, "host", None), host
+        try:
+            yield
+        finally:
+            _THREAD.host = previous
+        return
+    previous, _SURFACE_HOST = _SURFACE_HOST, host
+    try:
+        yield
+    finally:
+        _SURFACE_HOST = previous
+
+
+def active_surface_host():
+    """The running front end's ``host(kind, controller, title=)``, or ``None`` (the terminal)."""
+    return getattr(_THREAD, "host", None) or _SURFACE_HOST
+
+
+def wants_screen(args=None, **options):
+    """Whether this invocation opens its own screen: the running front end's (a web job, unless ``--plain``),
+    else the full-screen terminal UI (``wants_tui``)."""
+    if active_surface_host() is not None and not getattr(args, "plain", False):
+        return True
+    return wants_tui(args, **options)
 
 
 # How long a closing screen may take to give the terminal back before Quit now ends the process anyway.

@@ -915,8 +915,8 @@ Each phase is a vertical slice that is useful on its own: a commit or a few, wit
 | **P2 Review actions and listening** (done) | L | `ui_flows` with the Textual and line drivers; every review flow and the web flow protocol; `ReviewTuiApp` onto the flows; SSE; change watch; audio tokens and the browser `AudioPlayer`; play a passage, listen through a chapter; the takes sub-surface outside renders, with the take/failure/history view builders; staged saves, reload, the edits journal. |
 | **P3 Jobs and analysis** (done) | L | `shell_spec` and `route`; `question_channel`/`question_host`; `RunHost` and `TaskApp` onto it; child workers and their protocol; catalog, hints and generated forms; job pages in the task layout; every question kind and the findings surface; new book from an EPUB upload; the writer registry, request IDs, epochs, lock reclaim, speaker-journal carry-over. Every analysis command runs from the web from here on. |
 | **P4 Render** (done) | XL (riskiest) | `RunController` with `RunPolicy`, `RunApp` onto it; the render events; the run surface and all its views; the live book view; take actions inside the render worker; batched re-rendering; failure repairs; ending a render; `BRIEF_WAITS` on render and voice-store locks; the paid-Pod quote; the one-Drama-3-worker rule. |
-| **P5 Cast and accents** | L | The cast worker per chain; `open_cast` and listener lists; every cast and accent flow and sub-surface; `CastApp`/`AccentScreen` onto the flows. |
-| **P6 Pronunciations and notes** | M | The pronounce worker with the `NameTool` driver moved out of Textual; the pronunciation queue and its silence rule; notes and its old-notes move; their apps onto the flows. |
+| **P5 Cast and accents** (done) | L | The cast worker per chain; `open_cast` and listener lists; every cast and accent flow and sub-surface; `CastApp`/`AccentScreen` onto the flows. |
+| **P6 Pronunciations and notes** (done) | M | The pronounce worker with the `NameTool` driver moved out of Textual; the pronunciation queue and its silence rule; notes and its old-notes move; their apps onto the flows. |
 | **P7 Parity and manual** | S | The parity allowlist down to its permanent exemptions; the `WEB.md` manual (SSH tunnel included); final `AGENTS.md` pass. |
 
 ## Decisions for you
@@ -1014,3 +1014,11 @@ Each phase is a vertical slice that is useful on its own: a commit or a few, wit
   - `BRIEF_WAITS` on the render's book-audio and render locks and the voice store (`run_locks.acquire_briefly`)
   - the paid-Pod quote is not built: `--remote` and the Pod-starting `runpod` commands stay refused on the web, the plan's rule without a price
   - no folder of this machine reaches the page: worker audio becomes tokens on the server, job words pass `Jobs.shown`
+- P5 and P6 built (2026-12-20):
+  - the cast, the accent plan, pronounce, the pronunciation queue and the notes run as jobs (layout `surface`) whose command hands its Textual-free controller to the worker (`tui_support.surface_host`); no cast worker of its own per chain: the job system's one-writer-per-chain and one-model rules cover it
+  - every cast, accent and notes action is a flow (`cast_flows`, `accent_flows`, `notes_flows`), run by `CastApp`, `AccentScreen` and `NotesApp` and by the page; the editors they open are sub-surfaces with their words in `renderer/cast_editors` (effects, sample words, scripts, revisions)
+  - pronounce opened from the cast (`w`) runs inside the cast's worker as its own screen (the terminal suspends the cast and runs it as a subprocess)
+  - the pronounce tool's and the queue's actions, needs and words are `renderer/pronounce_words`, shared with `pronounce_tui`; a word plays in the browser and the tool waits for the page to say it ended
+  - a confirm's No ends a flow as Escape does, in every driver
+  - the cast's accent view is opened afresh on `v` (the terminal keeps it while the cast is shown); leaving it asks save/discard/stay as the terminal does
+  - not checked live: opening the cast needs model-written audition scripts and a voice store, which the scratch fixture lacks; the cast's web side is covered by tests over the cast fixtures

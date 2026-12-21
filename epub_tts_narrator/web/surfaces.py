@@ -38,6 +38,14 @@ class Surface:
         for listener in list(self.listeners):
             listener(self)
 
+    def redraw(self):
+        """Work going on beside the page changed what it shows (a render's progress, a voice generated): every
+        listener told, the version kept, so a dialog the person has open stays answerable. ``drawn`` counts them."""
+        with self.lock:
+            self.drawn = getattr(self, "drawn", 0) + 1
+        for listener in list(self.listeners):
+            listener(self)
+
     def has_unsaved(self) -> bool:
         return False
 

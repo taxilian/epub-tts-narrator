@@ -1,6 +1,7 @@
 // Requests to the server. Every word a person reads comes from the server; this file only moves data.
-import type {
-  BookLive, BookView, Catalog, ChapterPage, ErrorBody, Finding, FindingsSnapshot, FlowList, FlowResponse, Job, JobList,
+import type { AccentGroup, AccentPickerSnapshot, AccentsSnapshot, EditorResult, EffectsSnapshot, RevisionSnapshot,
+  SampleSnapshot,
+  BookLive, BookView, CastSnapshot, CastVoice, Catalog, ChapterPage, NoteDetail, NotesSnapshot, PronounceNeeds, PronounceSnapshot, QueueDetail, ErrorBody, Finding, FindingsSnapshot, FlowList, FlowResponse, Job, JobList,
   JobSummary, Library, ListenList, Notice, RouteResponse, RunChapterDetail, RunFailure, RunSnapshot, SearchResult,
   TakesView, Upload, Version,
 } from "./api.gen";
@@ -61,10 +62,18 @@ export interface ViewOptions {
 /** What a flow acts on: a passage, a chapter, a take, a finding, a render's failure, book or rejected take, or
  * (null) the book or the run. */
 export type FlowTarget = { segment_id: string } | { chapter: number } | { attempt: number; verdict?: string | null }
-  | { index: number } | { failure: number } | { book: string } | { rejection: string } | null;
+  | { index: number } | { failure: number } | { book: string } | { rejection: string } | CastTarget
+  | { note: string | null } | AccentTarget | null;
+/** The accent plan's highlighted group (a key of its groups) and character. */
+export interface AccentTarget { group: string | null; voice_id: string | null }
+
+/** What a cast action acts on: the voice listed, its take highlighted, a job of the queue. */
+export interface CastTarget { voice_id: string | null; take: string | null; job: string | null }
 
 /** An answer to a question: an option ID, several, typed text, a yes, how playback ended, a speaker choice. */
-export type FlowAnswer = string | string[] | boolean | null | SpeakerAnswer | TakeAnswer;
+export type FlowAnswer = string | string[] | boolean | null | SpeakerAnswer | TakeAnswer | OwnAccent;
+/** The accent picker's answer to type an accent of one's own, starting from `own`. */
+export interface OwnAccent { own: string }
 export type SpeakerAnswer =
   | { action: "assign"; roles: string[] }
   | { action: "new"; name: string; description: string }
@@ -120,6 +129,40 @@ export const api = {
     request<RunChapterDetail>("GET", `/api/job-surfaces/${surface}/chapter${query({ key })}`),
   expandChapters: (surface: string, expanded: boolean) =>
     request<Record<string, never>>("POST", `/api/job-surfaces/${surface}/expand`, { expanded }),
+  castView: (surface: string) => request<CastSnapshot>("GET", `/api/job-surfaces/${surface}`),
+  castVoice: (surface: string, voice: string) =>
+    request<CastVoice>("GET", `/api/job-surfaces/${surface}/voice${query({ voice })}`),
+  castList: (surface: string, change: Partial<{ status: string | null; text: string; by_status: boolean;
+                                                show_all: boolean }>) =>
+    request<Record<string, never>>("POST", `/api/job-surfaces/${surface}/view`, change),
+  pronounceView: (surface: string) => request<PronounceSnapshot>("GET", `/api/job-surfaces/${surface}`),
+  pronounceNeeds: (surface: string, key: string, number: number | null) =>
+    request<PronounceNeeds>("POST", `/api/job-surfaces/${surface}/pronounce`, { action: "needs", values: { key, number } }),
+  pronounceAct: (surface: string, key: string, value: string | string[] | null, number: number | null) =>
+    request<{ sent: boolean }>("POST", `/api/job-surfaces/${surface}/pronounce`,
+                               { action: "act", values: { key, value, number } }),
+  queueDetail: (surface: string, number: number) =>
+    request<QueueDetail>("POST", `/api/job-surfaces/${surface}/pronounce`, { action: "detail", values: { number } }),
+  pronouncePlayed: (surface: string, id: string, how: "finished" | "stopped" | "failed") =>
+    request<Record<string, never>>("POST", `/api/job-surfaces/${surface}/pronounce`,
+                                   { action: "played", values: { id, how } }),
+  pronounceInterrupt: (surface: string) =>
+    request<Record<string, never>>("POST", `/api/job-surfaces/${surface}/pronounce`, { action: "interrupt", values: {} }),
+  accentsView: (surface: string) => request<AccentsSnapshot>("GET", `/api/job-surfaces/${surface}`),
+  accentGroup: (surface: string, group: string | null) =>
+    request<AccentGroup>("GET", `/api/job-surfaces/${surface}/group${query({ group: group ?? "" })}`),
+  accentPicker: (surface: string) => request<AccentPickerSnapshot>("GET", `/api/job-surfaces/${surface}`),
+  effectsView: (surface: string) => request<EffectsSnapshot>("GET", `/api/job-surfaces/${surface}`),
+  sampleView: (surface: string) => request<SampleSnapshot>("GET", `/api/job-surfaces/${surface}`),
+  revisionView: (surface: string) => request<RevisionSnapshot>("GET", `/api/job-surfaces/${surface}`),
+  /** A change to an editor a cast flow opened (its draft), or a listen (its audio). */
+  editor: (surface: string, action: string, values: Record<string, string | number | boolean | null> = {}) =>
+    request<EditorResult>("POST", `/api/job-surfaces/${surface}/editor`, { action, values }),
+  notesView: (surface: string) => request<NotesSnapshot>("GET", `/api/job-surfaces/${surface}`),
+  note: (surface: string, note: string | null) =>
+    request<NoteDetail>("GET", `/api/job-surfaces/${surface}/note${query({ note: note ?? "" })}`),
+  closeScreen: (surface: string, now: boolean) =>
+    request<{ closed: boolean; running: string[] }>("POST", `/api/job-surfaces/${surface}/close`, { now }),
   bookLive: (book: string) => request<BookLive>("GET", `/api/live${query({ book })}`),
   library: () => request<Library>("GET", "/api/library"),
   openSurface: (kind: string, book: string) => request<OpenedSurface>("POST", "/api/surfaces", { kind, book }),

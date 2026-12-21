@@ -21,6 +21,7 @@ from textual.widgets import Label, Static
 
 from epub_tts_narrator.tui_widgets import BASE_CSS, ConfirmScreen, Dialog, ask_unsaved
 
+from . import cast_editors as words
 from .cast_tui_model import EffectsDraft, label
 
 
@@ -45,10 +46,11 @@ class EffectsScreen(Dialog):
         Binding("escape", "cancel", "Cancel", priority=True),
     ]
 
-    def __init__(self, controller, row, playback):
+    def __init__(self, controller, row, playback, *, draft=None):
         super().__init__()
         self.controller, self.row, self.playback = controller, row, playback
-        self.draft: EffectsDraft = controller.effects_draft(row)
+        # ``draft``: the one a flow already read (``cast_flows.effects``).
+        self.draft: EffectsDraft = draft if draft is not None else controller.effects_draft(row)
         self.current = 0
 
     def compose(self) -> ComposeResult:
@@ -79,10 +81,7 @@ class EffectsScreen(Dialog):
         self.query_one("#effect-help", Static).update(Text(self.draft.help_text(self.field)))
         self.query_one("#effect-summary", Static).update(Text("\n".join(self.draft.summary())))
         from .playback_speed import help_text as speed_help
-        self.query_one("#effect-keys", Static).update(Text(
-            "↑/↓ choose · ←/→ change · p listens with the effects (one of its takes) · d listens without them "
-            "(as recorded and cloned; pitch in both) · Space stops · "
-            f"{speed_help()} · x no effect · Enter saves · Escape cancels"))
+        self.query_one("#effect-keys", Static).update(Text(words.EFFECTS_KEYS.format(speed=speed_help())))
 
     def action_move(self, step):
         self.current = max(0, min(len(EffectsDraft.FIELDS) - 1, self.current + step))
@@ -90,10 +89,9 @@ class EffectsScreen(Dialog):
 
     def action_change(self, step):
         if not self.draft.step(self.field, step):
-            if self.field == "pitch" and self.draft.pitch_reason:
-                self.notify(f"Its pitch cannot be changed: {self.draft.pitch_reason}", severity="warning")
-            elif self.field == "strength" and self.draft.effect is None:
-                self.notify("Choose an effect first: strength belongs to an effect", severity="warning")
+            refused = words.effects_refusal(self.draft, self.field)
+            if refused:
+                self.notify(refused, severity="warning")
         self.redraw()
 
     def action_clear(self):
@@ -103,7 +101,7 @@ class EffectsScreen(Dialog):
     def action_listen(self, dry=False):
         draft = copy(self.draft)
         self.playback.play(lambda: self.controller.effect_preview(self.row, draft, dry=dry),
-                           f"{label(self.row)} " + ("without its effects" if dry else "with its effects"),
+                           words.listen_words(self.row, dry),
                            key=(self.row["voice_id"], "dry" if dry else "effects"))
 
     def action_stop(self):
@@ -121,9 +119,8 @@ class EffectsScreen(Dialog):
             def answered(yes):
                 if yes:
                     self.dismiss(self.draft)
-            self.app.push_screen(ConfirmScreen(
-                "\n".join(self.draft.summary()) + "\n\nSave these changes?", title="New takes for every line",
-                yes="Save", no="Back"), answered)
+            self.app.push_screen(ConfirmScreen(words.effects_save_question(self.draft), title=words.EFFECTS_SAVE_TITLE,
+                                               yes="Save", no="Back"), answered)
             return
         self.dismiss(self.draft)
 
@@ -131,6 +128,6 @@ class EffectsScreen(Dialog):
         if not self.draft.changed:
             self.dismiss(None)
             return
-        ask_unsaved(self.app, "Unsaved effects: " + " ".join(self.draft.summary()),
+        ask_unsaved(self.app, words.effects_unsaved(self.draft),
                     save=lambda: self.action_save(), discard=lambda: self.dismiss(None),
                     leave="close the effects")

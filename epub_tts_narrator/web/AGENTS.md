@@ -43,6 +43,20 @@ Root `AGENTS.md` owns the map; this file owns the web server's details.
   with failures or unjudged takes stays open (Stop closes it; Run again resumes inside the same job; after
   `[web] idle_render_minutes` with nothing asked it closes). Auto-resume never runs for `--remote`, which is refused
   anyway with the paid commands.
+- **An interactive command's own screen is a surface in its job's worker.** `cast BOOK`, `accents BOOK`,
+  `pronounce`, `pronunciations BOOK` (the queue) and `notes BOOK` run as jobs of layout `surface`; under
+  `tui_support.surface_host` they hand their Textual-free controller (`CastController`, `AccentController`,
+  `NotesModel`, the pronounce/queue command) to `Worker._show_screen` instead of opening Textual
+  (`tui_support.wants_screen` decides; `--plain` keeps the line interface), and everything after (saving,
+  reopening after a merge) runs as on the terminal. The screen's actions are the terminal's flows (`cast_flows`,
+  `accent_flows`, `notes_flows`); the editors those flows open (`Open`) are sub-surfaces
+  (`editor_surfaces`: effects, sample words, scripts, revisions, murmur takes, the accent plan and its picker,
+  and pronounce, which runs inside the cast's worker on its own thread with a thread-local `surface_host`).
+  Their words and rules are Textual-free modules shared with the terminal (`renderer/cast_editors`,
+  `accent_review`'s views, `renderer/pronounce_words`). Background changes redraw (`Surface.redraw`: listeners told,
+  version kept), so an open dialog stays answerable; only the surface's own changes bump its version. A flow's
+  result can name the flow to start next (`then`: notes' check-again question, the cast's notes →
+  description revision).
 - **No folder of this machine reaches the page.** A worker's audio goes as `worker.AUDIO` + path and becomes a token
   on the server (`Jobs.audio_urls`, library files only); every word a job shows passes `Jobs.shown` (library roots
   by name, this program's source by package path, the home as `~`).
@@ -73,6 +87,11 @@ Root `AGENTS.md` owns the map; this file owns the web server's details.
 | `run_surface.py` | A render's run view (`RunSurface`): snapshot of every run-shell view as cells, `failure(id)` and `chapter(key)` details, `RUN_FLOWS` targeted by failure/book/rejection, `takes` opening a takes view in the worker |
 | `wire.py` | `Connection`: JSON lines, a bounded send queue (views and logs dropped when full, the next message marked `gap`), shutdown on close |
 | `findings_surface.py` | verify-attribution's findings (`finding_flows`) as a surface inside the worker |
+| `cast_surface.py` | The cast screen (`CastSurface` over `CastController`, `cast_flows`): rows, jobs, log, list settings (`view`), one voice's details and takes (`voice`); `work_result` turns a work's `Done` into notice + `then`; `job_rows`/`log_rows` shared with the accent plan |
+| `accent_surface.py` | The accent plan (`AccentSurface` over `AccentController`, `accent_flows`): groups and a group's words as tone pieces (`accent_review` views), `first` = the flow asked on opening (`accent_review.opening`), `leave` result `ok` closes the view; `AccentPickerSurface` (the picker sub-surface) |
+| `editor_surfaces.py` | The cast flows' `Open` editors: `EffectsEditor`, `SampleEditor` (sample words or scripts), `RevisionEditor`, murmur takes (`TakesSurface`), the accent plan, `PronounceFromCast`; `edit(action, values)` changes a draft or listens, `result_of_open` turns the page's answer into the flow's; `dispose` when dropped |
+| `pronounce_surface.py` | `pronounce` and the pronunciation queue (`PronounceSurface`): runs the tool's command on its thread with line input from the page, plays words in the browser and waits for the page to say they ended; actions and needs from `renderer/pronounce_words` |
+| `notes_surface.py` | The series notes screen (`NotesSurface` over `notes_flows.NotesModel`); a saved change's result names `check_after` as `then` when the book offers it |
 | `frontend.py` | Build check: `static/build.json` source digest vs `webui/` (`--record` after `npm run build`) |
 
 ## Routes
@@ -91,7 +110,11 @@ Jobs: `GET /api/catalog` · `POST /api/uploads?name=` (raw body) · `POST /api/j
 `{route}`) · `GET /api/jobs` · `GET /api/jobs/{id}` · `POST /api/jobs/{id}/stop|stop_now|again` ·
 `POST /api/jobs/{id}/questions/{qid} {answer, request_id}` · `GET /api/jobs/{id}/outputs/{name}` ·
 `GET /api/job-surfaces/{id}` · `GET /api/job-surfaces/{id}/findings/{n}` · `GET /api/job-surfaces/{id}/failures/{n}` ·
-`GET /api/job-surfaces/{id}/chapter?key=` · `POST /api/job-surfaces/{id}/expand {expanded}`; a job surface's flows
+`GET /api/job-surfaces/{id}/chapter?key=` · `POST /api/job-surfaces/{id}/expand {expanded}` ·
+`GET /api/job-surfaces/{id}/voice?voice=` (cast) · `POST /api/job-surfaces/{id}/view` (cast list settings) ·
+`GET /api/job-surfaces/{id}/group?group=` (accents) · `GET /api/job-surfaces/{id}/note?note=` (notes) ·
+`POST /api/job-surfaces/{id}/editor {action, values}` · `POST /api/job-surfaces/{id}/pronounce {action, values}` ·
+`POST /api/job-surfaces/{id}/close {now}` (a hosted screen: `{closed, running}`); a job surface's flows
 and takes views use the ordinary routes (relayed). `GET /api/live?book=` (a web render of the book) ·
 `POST /api/surfaces/{id}/rerender` (the Re-render bar's job; `then` starts assemble once it finishes cleanly).
 Events add `job_changed`, `live_changed`.
