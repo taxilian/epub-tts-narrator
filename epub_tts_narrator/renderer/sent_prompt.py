@@ -219,6 +219,13 @@ def describe(clip_directory, *, voice_names=None):
         if transcript is None:
             note = (note + " " if note else "") + f"The reference transcript of speaker {speaker} is not recorded."
             transcript = ""
+        clips = (reference.get("sent_as_clips") or {}).get("scripts")
+        if clips:
+            # Sent as its clips, each its own reference with the voice's speaker tag (reference_parts).
+            prompt_references += [(f"<|speaker:{speaker}|> {script}",
+                                   Audio(f"{label(asset)}'s reference clip {number} of {len(clips)}"))
+                                  for number, script in enumerate(clips, 1)]
+            continue
         prompt_references.append((f"<|speaker:{speaker}|> {transcript}",
                                   Audio(f"{label(asset)}'s reference recording")))
     history_parts = [(words, Audio(f"take of {turn['where']} \"{_short(turn['words'])}\", "

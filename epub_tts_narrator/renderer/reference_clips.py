@@ -4,8 +4,9 @@ Drama 3 clones a voice more closely from more reference speech (its technical
 report: speaker similarity 0.605 from one clip, 0.633 from three), and Fish
 recommends two or three clips of 15–20 seconds. Drama 3 was trained both on
 several clips joined into one reference and on separate reference blocks
-(Appendix A, Figure 8). A joined reference needs nothing new from any engine,
-worker or transport: it is one longer recording with its exact transcript.
+(Appendix A, Figure 8). The voice store keeps the joined recording; rendering
+sends its clips again as separate references, cut back out at the joining
+pauses (``reference_parts``).
 
 Casting and automatic voice creation ask the voice designer for the first clip
 as before (the voice's audition script), then for up to two more clips of the

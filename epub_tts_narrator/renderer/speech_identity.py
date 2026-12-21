@@ -193,8 +193,15 @@ def voice_conditioning_identity(voice):
     checksum = voice.get("reference_sha256", voice.get("reference_audio_sha256"))
     if not isinstance(checksum, str) or re.fullmatch(r"[0-9a-f]{64}", checksum) is None:
         raise ValueError("Speech identity requires the reference audio checksum")
-    return {"kind": "reference", "reference_sha256": checksum,
-            "reference_text": _text(voice.get("reference_text"), "reference_text")}
+    identity = {"kind": "reference", "reference_sha256": checksum,
+                "reference_text": _text(voice.get("reference_text"), "reference_text")}
+    # A voice recorded from several clips is sent as those clips (reference_parts): their scripts
+    # join its identity, so a take made from the joined recording is not reused as one made from them.
+    from .reference_parts import VERSION, sent_clips
+    clips = sent_clips(voice)
+    if clips is not None:
+        identity["sent_as_clips"] = {"version": VERSION, "scripts": clips}
+    return identity
 
 
 def _voice(asset, voices_by_asset):

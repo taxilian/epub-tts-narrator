@@ -297,6 +297,9 @@ class HistorySynthesis:
         from .continuity import _CONTINUATION, compose, current, generated_codes, recovery_mode, verified_outside
         from .history_echo import VERSION, apply_recovery
         references, history = compose(text, voices)
+        # A voice recorded from several clips is sent as those clips, each its own reference (reference_parts).
+        from .reference_parts import expand
+        references = expand(references)
         scope = current()
         requested = recovery_mode() if scope is not None else None
         applied, text, history, layout = apply_recovery(

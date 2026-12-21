@@ -235,6 +235,10 @@ same voice, each with that voice's speaker tag, in order): a worker's
 `/health` says how many it takes for one speaker as `references_per_speaker`
 (3); a worker that does not say takes one, and the client refuses to send it
 more, asking for the worker to be updated and restarted.
+Rendering sends every voice recorded from several clips this way
+(`renderer/reference_parts.py`), so update and restart every `serve` worker
+before rendering. A remote chapter service registers a voice as one recording
+and keeps sending the joined recording.
 
 For Linux recognition, `verification.type = "faster_whisper"` uses a local
 CTranslate2 Whisper model directory containing `config.json`, `model.bin`, and

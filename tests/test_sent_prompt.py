@@ -141,6 +141,17 @@ class DescribeTakes(unittest.TestCase):
         self.assertIn("history turns heard: 2 of 2", text)
         self.assertIn("Confirmed against the take's recorded history digest.", text)
 
+    def test_a_voice_sent_as_its_clips_shows_each_clip_as_its_own_reference(self):
+        self.reference = {**self.reference, "sent_as_clips": {"version": 1, "scripts": [
+            "The blood is shared.", "Between us.", "Always."]}}
+        self.clip("line", text="<|speaker:0|> [Scandinavian accent] Where do we go?", spoken="Where do we go?")
+        described = sent_prompt.describe(self.clips / "line", voice_names={"voice-milla": "Milla"})
+        self.assertIn("[Reference 1]\nText: <|speaker:0|> The blood is shared.\n"
+                      "Speech: «audio: Milla's reference clip 1 of 3»", described["prompt"])
+        self.assertIn("[Reference 3]\nText: <|speaker:0|> Always.\nSpeech: «audio: Milla's reference clip 3 of 3»",
+                      described["prompt"])
+        self.assertNotIn("reference recording", described["prompt"])
+
     def test_a_prompt_that_dropped_the_latest_turn_shows_only_the_first(self):
         first = self.clip("first", text="<|speaker:0|> Run!", spoken="Run!")
         latest = self.clip("latest", text="<|speaker:0|> Five times.", spoken="Five times.", codes=[[5], [6]])
