@@ -32,6 +32,7 @@ epub-tts-narrator/
 ├── REMOTE_RENDERING.md       # remote/distributed rendering manual
 ├── DRAMA3_SAMPLING.md        # what we know about Drama 3 temperature/top-p/top-k: sources, our measurements, open questions
 ├── TUI_DESIGN.md             # phased plan for full-screen terminal UIs (casting and render shell done)
+├── WEB_DESIGN.md             # approved plan for the web interface (web/ + webui/): flows, surfaces, workers, phases P0–P7
 ├── COLLECTIVE_VOICES.md      # approved design + status (§10): group roles heard as several voices (ensembles, crowd murmur)
 └── SERIES_NOTES.md           # proposed design: a person's notes saved with a scope, inherited by later books, routed by topic
 ```
