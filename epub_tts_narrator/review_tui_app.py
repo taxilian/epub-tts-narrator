@@ -251,7 +251,7 @@ class ReviewTuiApp(VimKeysMixin, CapturePrintMixin, App):
             self._passage_keys = []
             return
         rows = controller.passage_rows()
-        styles = role_styles(controller.role_order())
+        styles = role_styles(controller.role_order(), controller.main_narrator)
         cells = []
         for row in rows:
             badge = Text(_KIND_BADGES.get(row["kind"], "?"))
@@ -837,14 +837,8 @@ class ReviewTuiApp(VimKeysMixin, CapturePrintMixin, App):
 
 def run_review_tui(directory, *, player_command=None):
     """Open a completed book in the full-screen review; never creates voices or calls models."""
-    from pathlib import Path
-    from .analysis_revision import read_for_revision, related_directories, revise_directories
-    from .review_tui import ReviewApp, _audio_player
-    directory = Path(directory).resolve()
-    document, _, receipt = read_for_revision(directory)
-    controller = ReviewApp(directory, document, revise_directories=revise_directories,
-                           related_directories=related_directories, receipt=receipt,
-                           player=_audio_player(player_command or ["/usr/bin/afplay"]))
+    from .review_tui import open_review
+    controller = open_review(directory, player_command=player_command)
     app = ReviewTuiApp(controller)
     app.run()
     from .tui_support import end_forced_quit

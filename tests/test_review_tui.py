@@ -543,9 +543,23 @@ class ReviewAppTests(unittest.TestCase):
         mara = next(row for row in screen.current if row["text"] == "Mara")
         # Narration reads plainly, as on the speaker screen; each character has its colour.
         self.assertIsNone(narrator["attributes"]["role"])
-        self.assertEqual(mara["attributes"]["role"], 1)
+        # Slots count coloured voices only, the most-heard first: Mara has the first colour.
+        self.assertEqual(mara["attributes"]["role"], 0)
         self.assertTrue(any("D!" in row["text"] for row in screen.current))
         self.assertTrue(any(row["attributes"]["reverse"] for row in screen.current if row["y"] == 3))
+
+    def test_colours_go_to_the_most_heard_speakers_and_stay_fixed_until_a_save(self):
+        from epub_tts_narrator.review_tui_model import role_line_counts
+        app, _, _ = self.app()
+        counts = role_line_counts(app.document)
+        coloured = [role["id"] for role in app.role_order() if app.role_slots()[role["id"]] is not None]
+        self.assertEqual(coloured, sorted(coloured, key=lambda role_id: -counts.get(role_id, 0)))
+        before = app.role_slots()
+        app.info_segment_id = next(segment["id"] for segment in app.document["segments"]
+                                   if segment.get("role_id") == coloured[-1])
+        # Staged edits change no colour.
+        app.set_direction("calmly")
+        self.assertEqual(app.role_slots(), before)
 
     def test_info_dialog_displays_passage_attribution_and_delivery_metadata(self):
         app, _, _ = self.app()

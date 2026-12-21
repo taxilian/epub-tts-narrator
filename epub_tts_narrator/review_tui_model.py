@@ -59,9 +59,57 @@ def contrast_ok(index):
             and contrast_ratio(rgb, (255, 255, 255)) >= 3.0)
 
 
+def _lab(rgb):
+    """CIELAB (D65) of an sRGB 8-bit triple, for telling colours apart as people see them."""
+    def linear(channel):
+        value = channel / 255
+        return value / 12.92 if value <= 0.04045 else ((value + 0.055) / 1.055) ** 2.4
+    red, green, blue = (linear(channel) for channel in rgb)
+    x = (0.4124 * red + 0.3576 * green + 0.1805 * blue) / 0.95047
+    y = 0.2126 * red + 0.7152 * green + 0.0722 * blue
+    z = (0.0193 * red + 0.1192 * green + 0.9505 * blue) / 1.08883
+
+    def f(t):
+        return t ** (1 / 3) if t > 216 / 24389 else (24389 / 27 * t + 16) / 116
+    return 116 * f(y) - 16, 500 * (f(x) - f(y)), 200 * (f(y) - f(z))
+
+
+def _spread(candidates, chosen):
+    """``candidates`` (RGB triples) in farthest-first order from ``chosen``: each next one is the colour least
+    like every colour before it (CIE76), ties in the given order, so a large cast's later colours stay distinct."""
+    remaining = list(dict.fromkeys(candidates))
+    labs = {rgb: _lab(rgb) for rgb in remaining}
+
+    def distance(first, second):
+        return sum((a - b) ** 2 for a, b in zip(first, second))
+    nearest = {rgb: min((distance(labs[rgb], _lab(other)) for other in chosen), default=float("inf"))
+               for rgb in remaining}
+    ordered = []
+    while remaining:
+        best = max(remaining, key=lambda rgb: nearest[rgb])
+        ordered.append(best)
+        remaining.remove(best)
+        for rgb in remaining:
+            nearest[rgb] = min(nearest[rgb], distance(labs[rgb], labs[best]))
+    return ordered
+
+
+def _readable(rgb):
+    return contrast_ratio(rgb, (0, 0, 0)) >= 3.0 and contrast_ratio(rgb, (255, 255, 255)) >= 3.0
+
+
 _ELIGIBLE_COLORS = tuple(index for index in range(16, len(XTERM_RGB)) if contrast_ok(index))
 _PREFERRED = tuple(index for index in _PREFERRED_COLORS if contrast_ok(index))
-_PALETTE = _PREFERRED + tuple(index for index in _ELIGIBLE_COLORS if index not in _PREFERRED)
+_BY_RGB = {XTERM_RGB[index]: index for index in reversed(_ELIGIBLE_COLORS)}
+_PALETTE = _PREFERRED + tuple(_BY_RGB[rgb] for rgb in _spread(
+    [XTERM_RGB[index] for index in _ELIGIBLE_COLORS if index not in _PREFERRED],
+    [XTERM_RGB[index] for index in _PREFERRED]))
+# The web page draws the same slots in the same colours, then, past the terminal's, in more colours a
+# browser can show (a 16-level grid, readable at 3:1 on black and white, farthest-first).
+WEB_SLOTS = 160
+_WEB_EXTRA = _spread([rgb for rgb in ((red, green, blue) for red in range(0, 256, 17) for green in range(0, 256, 17)
+                                      for blue in range(0, 256, 17)) if _readable(rgb) and rgb not in _BY_RGB],
+                     [XTERM_RGB[index] for index in _PALETTE])[:WEB_SLOTS - len(_PALETTE)]
 
 
 def palette(n):
@@ -69,6 +117,39 @@ def palette(n):
     if type(n) is not int or n < 0:
         raise ValueError("Palette size must be a nonnegative integer")
     return [_PALETTE[index % len(_PALETTE)] for index in range(n)]
+
+
+def web_palette():
+    """The web page's colour per slot (hex): the terminal's colours in the same slots, then more."""
+    rgbs = [XTERM_RGB[index] for index in _PALETTE] + list(_WEB_EXTRA)
+    return ["#%02x%02x%02x" % rgb for rgb in rgbs]
+
+
+def role_line_counts(document):
+    """``{role_id: passages it speaks or reads}`` over the whole book (each speaker of a joint line counts)."""
+    counts = Counter()
+    for segment in document["segments"]:
+        for role_id in _role_ids(segment):
+            counts[role_id] += 1
+    return dict(counts)
+
+
+def main_narrator(document, counts=None):
+    """The role that reads the book's narration: ``narrator_main`` when the book has it, else the narration role
+    with the most passages; None without one."""
+    from .narrator_review import MAIN
+    narration = [role["id"] for role in document["cast"]["roles"] if role.get("kind") == "narration"]
+    if MAIN in narration:
+        return MAIN
+    counts = role_line_counts(document) if counts is None else counts
+    return max(narration, key=lambda role_id: counts.get(role_id, 0), default=None)
+
+
+def ranked_roles(roles, counts):
+    """``roles`` with the most-heard first (``counts``: ``role_line_counts``), ties and unheard ones in their
+    given order, so the speakers heard most get the most distinct colours."""
+    roles = list(roles)
+    return sorted(roles, key=lambda role: -counts.get(role.get("role_id", role.get("id")), 0))
 
 
 # How every review screen writes speakers (the passage list, the speaker screen's story and menu,
@@ -81,20 +162,37 @@ UNASSIGNED = "Unassigned"
 JOINER = " & "
 
 
-def role_colors(roles):
-    """``{role_id: xterm colour index, or None for a narrator}`` for ``roles`` (dicts with ``id`` or
-    ``role_id`` and ``kind``) in the order that fixes their colours: the cast's, then earlier books'
-    characters, then new ones made in this review."""
-    roles = list(roles)
-    colors = palette(len(roles))
-    return {role.get("role_id", role.get("id")): None if role.get("kind") == "narration" else colors[index]
-            for index, role in enumerate(roles)}
+def role_slots(roles, main=None):
+    """``{role_id: colour slot, or None}`` for ``roles`` (dicts with ``id`` or ``role_id`` and ``kind``) in the
+    order that fixes their colours (``ranked_roles`` in the review). A narrator has no slot, except, when the
+    book's narrator ``main`` is named, the other narration readers (a viewpoint narrator, a first-person
+    teller), whose slots tint their narration so a change of teller shows."""
+    slots, taken = {}, 0
+    for role in roles:
+        role_id = role.get("role_id", role.get("id"))
+        if role.get("kind") == "narration" and (main is None or role_id == main):
+            slots[role_id] = None
+            continue
+        slots[role_id] = taken
+        taken += 1
+    return slots
 
 
-def role_styles(roles):
-    """Rich style text by role ID (``role_colors``): ``color(N)``, or ``NARRATION_STYLE`` for a narrator."""
-    return {role_id: NARRATION_STYLE if color is None else f"color({color})"
-            for role_id, color in role_colors(roles).items()}
+def role_colors(roles, main=None):
+    """``{role_id: xterm colour index, or None for a narrator}`` (``role_slots``): the cast's, then earlier books'
+    characters, then new ones made in this review, in the order given."""
+    slots = role_slots(roles, main)
+    colors = palette(sum(slot is not None for slot in slots.values()))
+    return {role_id: None if slot is None else colors[slot] for role_id, slot in slots.items()}
+
+
+def role_styles(roles, main=None):
+    """Rich style text by role ID (``role_colors``): ``color(N)``, ``NARRATION_STYLE`` for the narrator, and
+    ``italic color(N)`` for another narration reader."""
+    kinds = {role.get("role_id", role.get("id")): role.get("kind") for role in roles}
+    return {role_id: NARRATION_STYLE if color is None
+            else (f"{NARRATION_STYLE} color({color})" if kinds.get(role_id) == "narration" else f"color({color})")
+            for role_id, color in role_colors(roles, main).items()}
 
 
 def _role_ids(segment):

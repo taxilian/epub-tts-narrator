@@ -513,5 +513,36 @@ class RenderReviewModelTests(unittest.TestCase):
         self.assertNotIn("\x1b", notice)
 
 
+
+
+class SharedColourTests(unittest.TestCase):
+    def test_other_narration_readers_get_a_tint_and_the_narrator_stays_plain(self):
+        from epub_tts_narrator.review_tui_model import role_slots, role_styles
+        roles = [{"id": "narrator_main", "kind": "narration"}, {"id": "viewpoint_c1", "kind": "narration"},
+                 {"id": "mara", "kind": "dialogue"}]
+        self.assertEqual(role_slots(roles, "narrator_main"), {"narrator_main": None, "viewpoint_c1": 0, "mara": 1})
+        styles = role_styles(roles, "narrator_main")
+        self.assertEqual(styles["narrator_main"], "italic")
+        self.assertTrue(styles["viewpoint_c1"].startswith("italic color("))
+        # Without a named narrator every narration reader reads plainly, as before.
+        self.assertIsNone(role_slots(roles)["viewpoint_c1"])
+
+    def test_large_casts_keep_distinct_colours_and_the_web_draws_the_same_ones_first(self):
+        from epub_tts_narrator.review_tui_model import (XTERM_RGB, WEB_SLOTS, _lab, palette, web_palette)
+        colours = palette(40)
+        self.assertEqual(len(set(colours)), 40)
+        web = web_palette()
+        self.assertEqual(len(web), WEB_SLOTS)
+        self.assertEqual(len(set(web)), WEB_SLOTS)
+        self.assertEqual(web[:40], ["#%02x%02x%02x" % XTERM_RGB[index] for index in colours])
+
+        def nearest(rgbs):
+            labs = [_lab(rgb) for rgb in rgbs]
+            return min(sum((a - b) ** 2 for a, b in zip(first, second)) ** 0.5
+                       for index, first in enumerate(labs) for second in labs[index + 1:])
+        # Colours 22-40 used to follow xterm index order, where neighbours look alike.
+        self.assertGreater(nearest([XTERM_RGB[index] for index in colours[21:40]]), 10)
+
+
 if __name__ == "__main__":
     unittest.main()

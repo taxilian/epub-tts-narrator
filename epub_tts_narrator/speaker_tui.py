@@ -31,7 +31,7 @@ TARGET_STYLE = "bold black on yellow"
 
 def speaker_styles(view):
     """Rich styles by role ID, as every review screen colours speakers (``review_tui_model.role_styles``)."""
-    return role_styles(view["roles"])
+    return role_styles(view["roles"], view.get("main_narrator"))
 
 
 def speaker_names(role_ids, names, styles, *, piece=None):

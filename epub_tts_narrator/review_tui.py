@@ -110,6 +110,7 @@ class ReviewApp:
         self.directories = [Path(path).resolve() for path in related_directories([self.directory])]
         self.expected_manifest_hashes = dict(receipt) if receipt is not None else self._manifest_hashes()
         self.canonical_manifest_hash = self._canonical_manifest_hash()
+        self._rank_colours()
         self.player = player if player is not None else _audio_player(["/usr/bin/afplay"])
         self._play_sample = play_sample
         self._list_takes = list_takes
@@ -236,6 +237,7 @@ class ReviewApp:
             self.document = document
             self.expected_manifest_hashes = self._manifest_hashes()
             self.canonical_manifest_hash = self._canonical_manifest_hash()
+            self._rank_colours()
             return
         from .renderer.common import digest, regular_file
         import hashlib
@@ -247,6 +249,7 @@ class ReviewApp:
         self.document = document
         self.expected_manifest_hashes = {str(self.directory): written}
         self.canonical_manifest_hash = digest(json.loads(data))
+        self._rank_colours()
 
     def reload(self):
         """Read the saved book again (receipt first, ``read_for_revision``), keeping pending edits that still apply.
@@ -265,6 +268,7 @@ class ReviewApp:
         self.document = document
         self.expected_manifest_hashes = dict(taken)
         self.canonical_manifest_hash = self._canonical_manifest_hash()
+        self._rank_colours()
         self._cast_labels(document)
         for role_id, records in self.taken.items():
             self.roles.setdefault(role_id, records["role"])
@@ -459,7 +463,7 @@ class ReviewApp:
         failure = self._chapter_failure()
         known_ids = {row["segment_id"] for row in rows}
         failed_ids = set(failure["segment_ids"]) & known_ids if failure else set()
-        colors = self.role_colors()
+        slots = self.role_slots()
         for row in rows:
             row["failed"] = row["segment_id"] in failed_ids
             row["ignored"] = row["segment_id"] in self.ignored_lines
@@ -469,7 +473,7 @@ class ReviewApp:
                 from .speaker_decisions import NEW
                 name = self.new_characters[row["segment_id"]]["name"]
                 row["speaker_labels"], row["role_ids"] = [name + " (new)"], [NEW + name]
-            row["role_indices"] = [self.role_slot(role_id, colors) for role_id in row["role_ids"]]
+            row["role_indices"] = [slots.get(role_id) for role_id in row["role_ids"]]
         if not self.show_ignored:
             rows = [row for row in rows if not row["ignored"]]
         if self.voice_filter is not None:
@@ -605,7 +609,9 @@ class ReviewApp:
         roles = [role for role in self.role_order() if not role["id"].startswith(NEW)]
         view = review_view(self._effective_document(), self._segment(self.info_segment_id), labels=self.labels,
                            roles=roles, earlier={**self.earlier, **self.taken}, paragraphs=paragraphs)
-        return offer_new_names(view, self.new_names())
+        view = offer_new_names(view, self.new_names())
+        view["main_narrator"] = self.main_narrator
+        return view
 
     def new_names(self):
         """Names of the new characters staged in this review, in first-use order."""
@@ -659,19 +665,35 @@ class ReviewApp:
         document = self.document  # the saved cast: a character taken in keeps its colour
         cast_ids = {role["id"] for role in document["cast"]["roles"]}
         earlier = {**self.earlier, **self.taken}
-        return [*document["cast"]["roles"],
-                *(records["role"] for role_id, records in earlier.items() if role_id not in cast_ids),
+        from .review_tui_model import ranked_roles
+        return [*ranked_roles([*document["cast"]["roles"],
+                               *(records["role"] for role_id, records in earlier.items() if role_id not in cast_ids)],
+                              self.line_counts),
                 *({"id": NEW + name, "kind": "dialogue"} for name in self.new_names())]
 
+    def _rank_colours(self):
+        """Fix the speakers' colour order from the saved book (``line_counts``, ``main_narrator``).
+
+        Done when the review opens and after each save or reload, never while the
+        person reads, so no speaker's colour shifts under them.
+        """
+        from .review_tui_model import main_narrator, role_line_counts
+        self.line_counts = role_line_counts(self.document)
+        self.main_narrator = main_narrator(self.document, self.line_counts)
+
+    def role_slots(self):
+        """``review_tui_model.role_slots`` over ``role_order``: each voice's colour slot, None for the narrator."""
+        from .review_tui_model import role_slots
+        return role_slots(self.role_order(), self.main_narrator)
+
     def role_colors(self):
-        """``review_tui_model.role_colors`` over ``role_order``: an xterm colour per voice, None for narrators."""
+        """``review_tui_model.role_colors`` over ``role_order``: an xterm colour per voice, None for the narrator."""
         from .review_tui_model import role_colors
-        return role_colors(self.role_order())
+        return role_colors(self.role_order(), self.main_narrator)
 
     def role_slot(self, role_id, colors=None):
-        """The voice's place in ``role_order`` (its colour), or None for a narrator or an unknown voice."""
-        colors = self.role_colors() if colors is None else colors
-        return list(colors).index(role_id) if colors.get(role_id) is not None else None
+        """The voice's colour slot (its place among coloured voices), or None for the narrator or an unknown voice."""
+        return self.role_slots().get(role_id)
 
     def set_speakers(self, role_ids):
         """Reassign the focused passage to existing cast members (two or more: simultaneous)."""
@@ -711,16 +733,36 @@ class ReviewApp:
             return []
         return [match.span() for match in self._search_pattern(self.search_query).finditer(text)]
 
-    def search_matches(self):
-        """Row indexes of ``passage_rows`` whose text, speaker names or direction the active search matches."""
+    def search_matches(self, scope="chapter"):
+        """Where the active search matches a listed passage's text, speaker names or direction.
+
+        ``scope="chapter"`` (the terminal's): row indexes of ``passage_rows``.
+        ``scope="book"`` (the web page's): ``[(chapter_index, segment_id)]`` over every
+        listed chapter in order, each chapter's rows listed as ``passage_rows`` lists them.
+        """
         if not self.search_query:
             return []
         pattern = self._search_pattern(self.search_query)
         directions = {segment["id"]: segment["delivery"]["direction"]
                       for segment in self._effective_document()["segments"]}
-        return [index for index, row in enumerate(self._passage_rows())
-                if any(pattern.search(_flat(field)) for field in
-                       (row["text"], *row["speaker_labels"], directions.get(row["segment_id"]) or ""))]
+
+        def hits(rows):
+            return [index for index, row in enumerate(rows)
+                    if any(pattern.search(_flat(field)) for field in
+                           (row["text"], *row["speaker_labels"], directions.get(row["segment_id"]) or ""))]
+        if scope == "chapter":
+            return hits(self._passage_rows())
+        if scope != "book":
+            raise ValueError("search scope must be chapter or book")
+        found, here = [], self.chapter_index
+        try:
+            for chapter in self._toc_rows():
+                self.chapter_index = chapter["id"]
+                rows = self._passage_rows()
+                found += [(chapter["id"], rows[index]["segment_id"]) for index in hits(rows)]
+        finally:
+            self.chapter_index = here
+        return found
 
     def search(self, query, backward=False, current=None):
         """Find ``query`` in the current chapter's listed passages (vim ``/``, or ``?`` with ``backward``).
@@ -1018,6 +1060,27 @@ class ReviewApp:
             return False
         self._store_edit(edited)
         return True
+
+    CUE_FIELDS = ("ensemble", "simultaneous_speakers", "simultaneous_mode", "overlap", "voice_space", "murmur")
+
+    def passage_cues(self, segment_id):
+        """``[(kind, words)]`` for one passage, worded as its details say them: several voices or said over
+        the line before (``voices_text``), a murmur, a space, and how many performance controls it has."""
+        segment = self._segment(segment_id)
+        cues = []
+        if any(field in segment for field in self.CUE_FIELDS):
+            here = self.info_segment_id
+            self.info_segment_id = segment_id
+            try:
+                cues += [(kind, text) for kind, text in (("voices", self.voices_text()),
+                                                         ("murmur", self.murmur_text()),
+                                                         ("space", self.space_text())) if text]
+            finally:
+                self.info_segment_id = here
+        controls = (segment.get("performance_controls") or {}).get("controls") or []
+        if controls:
+            cues.append(("controls", f"{len(controls)} performance control" + ("s" if len(controls) != 1 else "")))
+        return cues
 
     def murmur_text(self):
         value = self.murmur_here()
@@ -2318,15 +2381,22 @@ def _drive(app, screen):
     return app
 
 
+def open_review(directory, *, player=None, player_command=None, render_config=None):
+    """The review of a completed book (``ReviewApp``), read with its receipt; every front end opens it here."""
+    directory = Path(directory).resolve()
+    document, _, receipt = read_for_revision(directory)
+    player = player if player is not None else _audio_player(player_command or ["/usr/bin/afplay"])
+    return ReviewApp(directory, document, revise_directories=revise_directories,
+                     related_directories=related_directories, player=player, receipt=receipt,
+                     render_config=render_config)
+
+
 def run_review(directory, *, screen=None, player_command=None):
     """Open a completed book in the review UI; never create voices or call models."""
     directory = Path(directory).resolve()
     if screen is None and (not sys.stdin.isatty() or not sys.stdout.isatty() or not os.environ.get("TERM")):
         raise ValueError("review-ui requires an interactive terminal")
-    document, _, receipt = read_for_revision(directory)
-    player = _audio_player(player_command or ["/usr/bin/afplay"])
-    app = ReviewApp(directory, document, revise_directories=revise_directories,
-                    related_directories=related_directories, player=player, receipt=receipt)
+    app = open_review(directory, player_command=player_command)
     if screen is not None:
         return _drive(app, screen)
     import curses
