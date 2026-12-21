@@ -141,13 +141,15 @@ class OrchestrationTests(unittest.TestCase):
         return pool
 
     def render_chapter(self, pool, chap, owner_run="run"):
-        with patch("epub_tts_narrator.renderer.workflow._render_chunk",
-                   side_effect=chunk_runner(self.recorder, self.gates, self.failures)):
-            return _render_chapter_chunks(
-                chap, {}, pool, pool.identity, object(), configuration(), self.work,
-                notify=lambda _: None, retry_budget=object(),
-                take_locks={}, take_locks_guard=threading.Lock(),
-                scheduler_owner=(owner_run, chap["number"]))
+        # Callers hold the ``_render_chunk`` stand-in for the whole test, on
+        # the test's thread: chapter threads that each put their own in place
+        # and back would restore it out of order and leave one installed.
+        return _render_chapter_chunks(
+            chap, {}, pool, pool.identity, object(), configuration(), self.work,
+            notify=lambda _: None, retry_budget=object(),
+            take_locks={}, take_locks_guard=threading.Lock(),
+            scheduler_owner=(owner_run, chap["number"]))
+
     def test_pipeline_pool_owns_one_scheduler_and_legacy_builds_none(self):
         legacy = self.pool(scheduler="legacy")
         self.assertIsNone(legacy.logical)
@@ -221,7 +223,7 @@ class OrchestrationTests(unittest.TestCase):
             self.assertEqual([clip["chunk_id"] for clip in clips],
                              [f"{chapter_index}-{i}" for i in range(3)])
 
-    def test_terminal_failure_stops_its_chapter_and_new_chapters_while_started_ones_drain(self):
+    def test_a_failed_chapter_stops_only_itself_and_later_chapters_still_run(self):
         # A wide global window: only chapter history keeps a chapter serial.
         self.gates = {"1-0": threading.Event(), "2-0": threading.Event()}
         self.failures = {"1-1": RuntimeError("terminal clip failure")}
@@ -257,16 +259,19 @@ class OrchestrationTests(unittest.TestCase):
             self.recorder.expect_absent("1-1", "2-1")
             self.gates["1-0"].set()
             self.recorder.expect("1-1")  # fails terminally while 2-0 is still running
-            wait_until(lambda: admission.failure is not None)
-            self.recorder.expect_absent("1-2", "3-0")
-            self.gates["2-0"].set()  # the already-started chapter drains
+            # Its coordinator takes the next chapter at once; the failed
+            # chapter's own later clip never starts.
+            self.recorder.expect("3-0")
+            self.recorder.expect_absent("1-2")
+            self.gates["2-0"].set()
             thread.join(30)
         self.assertFalse(thread.is_alive())
-        self.assertIsInstance(errors[0], RuntimeError)
+        # The chapter's error is raised once every chapter has finished.
+        self.assertEqual([str(error) for error in errors], ["terminal clip failure"])
         self.recorder.expect("2-1")
-        self.recorder.expect_absent("1-2", "3-0")
-        with self.assertRaises(RuntimeError):
-            admission.enter()
+        self.recorder.expect_absent("1-2")
+        self.assertIsNone(admission.failure)
+        admission.enter()  # a chapter error never closes admission
 
     def test_chapter_results_keep_source_order_while_another_chapter_completes_first(self):
         self.gates = {"1-0": threading.Event()}
@@ -309,7 +314,9 @@ class OrchestrationTests(unittest.TestCase):
                 self.render_chapter(pool, chapter(1, 2))
         self.assertFalse(scheduler.retire_owner(("run", 1)))
         self.failures = {}  # paragraph fallback replan: fresh generation, same budget
-        clips, _ = self.render_chapter(pool, chapter(1, 2))
+        with patch("epub_tts_narrator.renderer.workflow._render_chunk",
+                   side_effect=chunk_runner(self.recorder, self.gates, self.failures)):
+            clips, _ = self.render_chapter(pool, chapter(1, 2))
         self.assertEqual([clip["chunk_id"] for clip in clips], ["1-0", "1-1"])
         # The chapter flow retires the owner on completion: no scheduling
         # residue accumulates on a warm server.
