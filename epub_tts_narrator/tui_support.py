@@ -58,13 +58,17 @@ def interactive_terminal(stdin=None, stdout=None, environ=None):
     return bool(interactive and environ.get("TERM") not in (None, "", "dumb"))
 
 
+# Set in a web job's worker: a command there never opens a full-screen app of its own.
+HEADLESS = False
+
+
 def wants_tui(args=None, *, stdin=None, stdout=None, environ=None, available=None, warn=None):
     """Whether to open the full-screen UI for this invocation.
 
     On an interactive terminal without Textual, ``warn`` (default: stderr)
     receives one hint and the line interface is used.
     """
-    if getattr(args, "plain", False) or not interactive_terminal(stdin, stdout, environ):
+    if HEADLESS or getattr(args, "plain", False) or not interactive_terminal(stdin, stdout, environ):
         return False
     if available is None:
         available = textual_available()

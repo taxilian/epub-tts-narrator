@@ -29,6 +29,15 @@ Root `AGENTS.md` owns the map; this file owns the web server's details.
   (`flow_arguments`). Never write an action as a route of its own.
 - **Option IDs are the server's.** A choice is answered by the ID `_ask` minted for that question; the value never
   comes from the browser. Every reply has every key (`_response`), so the page never tests for one.
+- **A job's argv is built by the server, never taken from the page** (`catalog.build_argv`: `--opt=value`, `--`
+  before positionals, the server's `--config`; `round_trip` re-parses it with the whole CLI and checks each dest was
+  set only by its own field). Paths come from book IDs, upload IDs, a new book's name or an output slot; a field
+  the catalog cannot classify fails `catalog()`. Runpod commands that start Pods (`PAID`) and `--remote` are refused.
+- **A job runs its command exactly as the run shell does**: `worker.py` = `RunHost` + `main(argv, in_shell=True)`,
+  with `tui_support.HEADLESS` so nothing opens a terminal UI. Everything it sends is scrubbed in the worker
+  (`Worker.safe`). When the server goes, the socket closes: questions raise `HostGone`, a render stops at safe
+  boundaries, and the next run resumes (journals, checkpoints). Locks are the command's own `flock`s, freed with
+  its process; nothing here deletes or reclaims a lock.
 - **A surface's own writes are not news.** `changed()` rebaselines the change watch; another program's save reloads
   the book when nothing is unsaved, else sets `stale` and a banner offers to read it again.
 
@@ -50,6 +59,11 @@ Root `AGENTS.md` owns the map; this file owns the web server's details.
 | `journal.py` | Unsaved review edits in `state_dir/review-edits/` (0600), keyed by book ID and manifest hash; offered, never applied by themselves |
 | `watch.py` | `ChangeWatch`: 1 s poll of each surface's `check_files` (mtimes and sizes only) |
 | `schema.py` / `typescript.py` | Data shapes and their TypeScript |
+| `catalog.py` | Every offered CLI command as a `CommandSpec` of `FieldSpec`s (kind, path kind, picker, danger, exclusive group); `build_argv`, `round_trip`; `NOT_OFFERED`, `PAID`, `NEVER` |
+| `jobs.py` | `Jobs`: start (form → argv → `shell_spec`: a `route` returns the page instead), the writer and model rules, `Uploads` (0600, one file per ID; an EPUB for a new book is linked as `ROOT/epubs/<name>.epub`), questions (`_question` shapes each kind, `_check_answer`), `again`, stop/stop now, `JobSurface` relaying flow calls to the worker; records `state_dir/jobs/<id>/job.json`, `result.json`, `worker.log` |
+| `worker.py` | The job process: start message, `RunHost` with `WEB_KEYS`, logs in batches and the task view twice a second, questions, the findings surface with its own `FlowSessions`, the result with `again` |
+| `wire.py` | `Connection`: JSON lines, a bounded send queue (views and logs dropped when full, the next message marked `gap`), shutdown on close |
+| `findings_surface.py` | verify-attribution's findings (`finding_flows`) as a surface inside the worker |
 | `frontend.py` | Build check: `static/build.json` source digest vs `webui/` (`--record` after `npm run build`) |
 
 ## Routes
@@ -64,7 +78,14 @@ Others: `GET /api/events` (SSE) · `GET /api/audio/{token}` · `GET /api/surface
 `GET /api/surfaces/{id}/chapters/{n}/listen?start=` · `POST /api/surfaces/{id}/reload` ·
 `POST /api/surfaces/{id}/journal {action: restore|drop}`.
 
+Jobs: `GET /api/catalog` · `POST /api/uploads?name=` (raw body) · `POST /api/jobs {key, fields, request_id}` (a job, or
+`{route}`) · `GET /api/jobs` · `GET /api/jobs/{id}` · `POST /api/jobs/{id}/stop|stop_now|again` ·
+`POST /api/jobs/{id}/questions/{qid} {answer, request_id}` · `GET /api/jobs/{id}/outputs/{name}` ·
+`GET /api/job-surfaces/{id}` · `GET /api/job-surfaces/{id}/findings/{n}`; a job surface's flows use the ordinary
+flow routes (relayed). Events add `job_changed`.
+
 ## Checks
 
-- Python: `tests/run_detached.py -p "test_web.py"` (FastAPI `TestClient`; no Node).
+- Python: `tests/run_detached.py -p "test_web*.py"` (FastAPI `TestClient`; no Node; `test_web_jobs` starts one
+  real worker process on `validate`).
 - Page: `just web-check` (`tsc`, ESLint, Vitest). `just web-build` rebuilds `static/` when stale.

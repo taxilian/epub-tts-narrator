@@ -913,7 +913,7 @@ Each phase is a vertical slice that is useful on its own: a commit or a few, wit
 | **P0 Bug fixes** | S | The seven existing bugs of §1, in the terminal, with regression tests. Useful whatever is decided about the web. |
 | **P1 The colour-coded book, read-only** (done) | M | `web/` skeleton, `[web]` config, login and request checks, library scan, static serving; `just web` with the build check; front-end scaffold and generated types; `review_surface` snapshots and `ChapterPage` queries; shared colour slots (terminal included); the whole book, chapter list, hover cards, legend filter, book-wide search. |
 | **P2 Review actions and listening** (done) | L | `ui_flows` with the Textual and line drivers; every review flow and the web flow protocol; `ReviewTuiApp` onto the flows; SSE; change watch; audio tokens and the browser `AudioPlayer`; play a passage, listen through a chapter; the takes sub-surface outside renders, with the take/failure/history view builders; staged saves, reload, the edits journal. |
-| **P3 Jobs and analysis** | L | `shell_spec` and `route`; `question_channel`/`question_host`; `RunHost` and `TaskApp` onto it; child workers and their protocol; catalog, hints and generated forms; job pages in the task layout; every question kind and the findings surface; new book from an EPUB upload; the writer registry, request IDs, epochs, lock reclaim, speaker-journal carry-over. Every analysis command runs from the web from here on. |
+| **P3 Jobs and analysis** (done) | L | `shell_spec` and `route`; `question_channel`/`question_host`; `RunHost` and `TaskApp` onto it; child workers and their protocol; catalog, hints and generated forms; job pages in the task layout; every question kind and the findings surface; new book from an EPUB upload; the writer registry, request IDs, epochs, lock reclaim, speaker-journal carry-over. Every analysis command runs from the web from here on. |
 | **P4 Render** | XL (riskiest) | `RunController` with `RunPolicy`, `RunApp` onto it; the render events; the run surface and all its views; the live book view; take actions inside the render worker; batched re-rendering; failure repairs; ending a render; `BRIEF_WAITS` on render and voice-store locks; the paid-Pod quote; the one-Drama-3-worker rule. |
 | **P5 Cast and accents** | L | The cast worker per chain; `open_cast` and listener lists; every cast and accent flow and sub-surface; `CastApp`/`AccentScreen` onto the flows. |
 | **P6 Pronunciations and notes** | M | The pronounce worker with the `NameTool` driver moved out of Textual; the pronunciation queue and its silence rule; notes and its old-notes move; their apps onto the flows. |
@@ -998,3 +998,10 @@ Each phase is a vertical slice that is useful on its own: a commit or a few, wit
   - the parity allowlist that only shrinks
   - re-phased into vertical slices with sizes, bug fixes first
   - a seventh existing bug (exit status 2)
+- P3 built (2026-12-20):
+  - analyzer commands that read an `analysis.json` file (validate, review, apply, export, review-attribution, series-import) take a book and get its `analysis.json` (path kind `book_analysis`)
+  - run again: `shell_spec.resume_argv` returns an argv (inserted before `--`, `--resume=RUN_ID` as one token), shared by the run shell's R and the web's Run again, which checks it differs only by the resume option or fewer books
+  - the run model names the front end's controls through `RunModel(keys=)` (`TERMINAL_KEYS`, `WEB_KEYS`), so the web never says "R resumes"
+  - lock reclaim needs nothing of the web: commands hold `flock`s that end with their process; speaker answers carry over through the command's own journal (`HostGone` is an interrupt)
+  - pickers: character, voice and chapter fields are typed text for now; P5 fills them from the cast surface
+

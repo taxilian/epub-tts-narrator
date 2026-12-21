@@ -1626,7 +1626,7 @@ class RendererCliShellTests(unittest.TestCase):
             model.book_states = {"book-a": {"state": "done"}, "book-b": {"state": "failed"}}
             with patch.object(cli, "main", return_value=0) as rerun:
                 kwargs["resume_command"](model)()
-                rerun.assert_called_once_with(["render", "book-b"], in_shell=True)
+                rerun.assert_called_once_with(["render", "--", "book-b"], in_shell=True)
             self.assertIsNone(kwargs["resume_command"](RunModel("x")))
             cli.main(["assemble", "book-a"])
             self.assertFalse(shell.call_args.kwargs["graceful_render_stop"])
@@ -1657,8 +1657,8 @@ class AnalyzerShellTests(unittest.TestCase):
             bus.log("Fresh verification run: 20261112-abc")
             with patch.object(cli, "main", return_value=0) as rerun:
                 kwargs["resume_command"](model)()
-            rerun.assert_called_once_with(["verify-attribution", "/books/one", "--chapter", "3", "--resume",
-                                           "20261112-abc"], in_shell=True)
+            rerun.assert_called_once_with(["verify-attribution", "/books/one", "--chapter", "3",
+                                           "--resume=20261112-abc"], in_shell=True)
             cli.main(["analyze", "book.epub"])
             self.assertIsNone(shell.call_args.kwargs["resume_command"])
         with (patch("epub_tts_narrator.tui_support.wants_tui", return_value=False),

@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { api } from "./api";
 import type { LibraryBook } from "./api.gen";
 import { Problem } from "./Problem";
-import { bookHref } from "./route";
+import { bookHref, commandHref } from "./route";
 
 function chains(books: readonly LibraryBook[]): LibraryBook[][] {
   const grouped = new Map<string, LibraryBook[]>();
@@ -26,7 +26,7 @@ export function Library() {
   const { roots, books } = library.data;
   return (
     <main className="library">
-      <h1>Books</h1>
+      <h1>Books <a className="button" href={commandHref("analyzer:analyze")}>Add a book</a></h1>
       {roots.filter((root) => !root.exists).map((root) => (
         <p className="problem" key={root.index}>The book folder “{root.name}” does not exist.</p>
       ))}
@@ -43,7 +43,7 @@ export function Library() {
                 <tr key={book.book_id}>
                   <td>
                     <div className="title">{book.title}</div>
-                    <div className="quiet">{book.authors.join(", ")} · {book.root}/{book.name}</div>
+                    <div className="quiet">{book.authors.join(", ")} · {book.root}/{book.book_id.slice(book.book_id.indexOf(":") + 1)}</div>
                   </td>
                   <td>{book.state === "published" ? (book.ready ? "saved" : "saved, needs review")
                     : `in progress${book.stage ? ` (${book.stage})` : ""}`}</td>
@@ -52,7 +52,10 @@ export function Library() {
                     {renderState(book)}
                     {book.in_use.length > 0 && <div className="badge">in use: {book.in_use.join(", ")}</div>}
                   </td>
-                  <td>{book.state === "published" && <a className="button" href={bookHref(book.book_id)}>Open</a>}</td>
+                  <td>
+                    {book.state === "published" && <a className="button" href={bookHref(book.book_id)}>Open</a>}{" "}
+                    <a className="button" href={commandHref(null, book.book_id)}>Commands</a>
+                  </td>
                 </tr>
               ))}
             </tbody>

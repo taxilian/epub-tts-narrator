@@ -1,13 +1,35 @@
-// The page's own routes, in the address's hash: #/ (library) and #/book/<book id>.
+// The page's own routes, in the address's hash: #/ (library), #/book/<book id>, #/commands[/<key>[?book=…]],
+// #/jobs and #/jobs/<job id>.
 import { useEffect, useState } from "react";
 
-export type Route = { page: "library" } | { page: "book"; book: string };
+export type Route =
+  | { page: "library" }
+  | { page: "book"; book: string }
+  | { page: "commands"; command: string | null; book: string | null }
+  | { page: "jobs" }
+  | { page: "job"; job: string };
 
 export function parseRoute(hash: string): Route {
-  const path = hash.replace(/^#/, "");
-  const match = /^\/book\/(.+)$/.exec(path);
-  if (match && match[1]) return { page: "book", book: decodeURIComponent(match[1]) };
+  const [path = "", search = ""] = hash.replace(/^#/, "").split("?", 2);
+  const params = new URLSearchParams(search);
+  const book = /^\/book\/(.+)$/.exec(path);
+  if (book && book[1]) return { page: "book", book: decodeURIComponent(book[1]) };
+  const command = /^\/commands(?:\/(.+))?$/.exec(path);
+  if (command) return { page: "commands", command: command[1] ? decodeURIComponent(command[1]) : null,
+                        book: params.get("book") };
+  const job = /^\/jobs\/(.+)$/.exec(path);
+  if (job && job[1]) return { page: "job", job: decodeURIComponent(job[1]) };
+  if (path === "/jobs") return { page: "jobs" };
   return { page: "library" };
+}
+
+export function commandHref(command: string | null, book?: string | null): string {
+  const base = command ? `#/commands/${encodeURIComponent(command)}` : "#/commands";
+  return book ? `${base}?book=${encodeURIComponent(book)}` : base;
+}
+
+export function jobHref(job: string): string {
+  return `#/jobs/${encodeURIComponent(job)}`;
 }
 
 export function bookHref(book: string): string {

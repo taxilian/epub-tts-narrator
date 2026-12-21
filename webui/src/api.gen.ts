@@ -50,6 +50,7 @@ export interface FlowRow {
   help: string;
   available: boolean;
   menu: boolean;
+  scope: string;
 }
 
 export interface FlowList {
@@ -299,6 +300,16 @@ export interface SpeakerAsk {
   menu: SpeakerMenuRow[];
   words: SpeakerWords;
   together: string[];
+  colours: Record<string, string>;
+}
+
+export interface NewCharacterAsk {
+  kind: "new_character";
+  ask_id: string;
+  title: string;
+  help: string;
+  error: string | null;
+  words: SpeakerWords;
 }
 
 export interface PlayAsk {
@@ -336,7 +347,7 @@ export interface FlowResult {
 
 export interface FlowResponse {
   flow_id: string;
-  ask: ChoiceAsk | MultiAsk | TextAsk | ConfirmAsk | SpeakerAsk | PlayAsk | OpenAsk | null;
+  ask: ChoiceAsk | MultiAsk | TextAsk | ConfirmAsk | SpeakerAsk | NewCharacterAsk | PlayAsk | OpenAsk | null;
   waiting: string | null;
   busy: string | null;
   result: FlowResult | null;
@@ -345,7 +356,7 @@ export interface FlowResponse {
 export interface FlowEvent {
   flow_id: string;
   surface_id: string;
-  ask: ChoiceAsk | MultiAsk | TextAsk | ConfirmAsk | SpeakerAsk | PlayAsk | OpenAsk | null;
+  ask: ChoiceAsk | MultiAsk | TextAsk | ConfirmAsk | SpeakerAsk | NewCharacterAsk | PlayAsk | OpenAsk | null;
   result: FlowResult | null;
 }
 
@@ -403,4 +414,212 @@ export interface Notice {
   notice: string;
 }
 
-export type FlowAsk = ChoiceAsk | MultiAsk | TextAsk | ConfirmAsk | SpeakerAsk | PlayAsk | OpenAsk;
+export interface FieldSpec {
+  dest: string;
+  flags: string[];
+  kind: "flag" | "switch" | "choice" | "text" | "integer" | "number" | "path" | "list";
+  help: string;
+  required: boolean;
+  positional: boolean;
+  multiple: boolean;
+  choices: string[];
+  default: string | number | number | boolean | string[] | null;
+  path: "book" | "book_or_epub" | "book_analysis" | "upload" | "new_book" | "output" | null;
+  picker: "voice" | "character" | "chapters" | "chapter" | null;
+  danger: boolean;
+  group: number | null;
+  metavar: string;
+}
+
+export interface CommandSpec {
+  cli: "analyzer" | "renderer";
+  command: string;
+  key: string;
+  help: string;
+  paid: boolean;
+  fields: FieldSpec[];
+}
+
+export interface Catalog {
+  commands: CommandSpec[];
+}
+
+export interface Upload {
+  upload_id: string;
+  name: string;
+  size: number;
+}
+
+export interface Route {
+  page: string;
+  state: Record<string, string>;
+  book: string | null;
+}
+
+export interface RouteResponse {
+  route: Route;
+}
+
+export interface JobSummary {
+  job_id: string;
+  key: string;
+  command: string;
+  title: string;
+  state: "starting" | "running" | "stopping" | "finished" | "failed" | "stopped" | "needs you";
+  status: number | null;
+  words: string;
+  started: number;
+  ended: number | null;
+  books: string[];
+  questions: number;
+  counter: number;
+  can_run_again: boolean;
+}
+
+export interface JobList {
+  jobs: JobSummary[];
+}
+
+export interface GlanceTile {
+  name: string;
+  value: string;
+  detail: string;
+  level: string;
+}
+
+export interface JobFailure {
+  id: number | null;
+  text: string;
+}
+
+export interface JobView {
+  state: string;
+  running: boolean;
+  summary: string;
+  glance: GlanceTile[];
+  failures: JobFailure[];
+}
+
+export interface LogLine {
+  seq: number;
+  text: string;
+  severity: "info" | "warning" | "error";
+}
+
+export interface QuestionBlock {
+  style: "why" | "summary" | "note" | "box" | "plain" | "details" | "cards";
+  parts: string[][];
+  cards: QuestionBlock[][] | null;
+}
+
+export interface LetterChoice {
+  letter: string;
+  label: string;
+  primary: boolean;
+}
+
+export interface PromptView {
+  text: string;
+  question: string;
+  context: string;
+  choices: string[][];
+}
+
+export interface JobQuestion {
+  id: string;
+  kind: "speaker" | "merge" | "gender" | "narrator" | "joint" | "split" | "prompt";
+  asked: number;
+  title: string | null;
+  blocks: QuestionBlock[] | null;
+  choices: LetterChoice[] | null;
+  later: string | null;
+  later_words: string | null;
+  view: SpeakerView | PromptView | null;
+  actions: string[] | null;
+  note: string | null;
+  menu: SpeakerMenuRow[] | null;
+  words: SpeakerWords | null;
+  together: string[] | null;
+  colours: Record<string, string> | null;
+}
+
+export interface JobSurfaceRef {
+  surface_id: string;
+  kind: string;
+}
+
+export interface Job {
+  job_id: string;
+  key: string;
+  command: string;
+  title: string;
+  state: "starting" | "running" | "stopping" | "finished" | "failed" | "stopped" | "needs you";
+  status: number | null;
+  words: string;
+  started: number;
+  ended: number | null;
+  books: string[];
+  questions: JobQuestion[];
+  counter: number;
+  can_run_again: boolean;
+  layout: string;
+  view: JobView | null;
+  logs: LogLine[];
+  closing: string[];
+  outputs: string[];
+  surfaces: JobSurfaceRef[];
+}
+
+export interface FindingRow {
+  index: number;
+  status: string;
+  mark: string;
+  text: string;
+  review_only: boolean;
+  saved: string[];
+  proposed: string[];
+}
+
+export interface FindingsSnapshot {
+  surface_id: string;
+  kind: "findings";
+  version: Version;
+  heading: string;
+  book: string;
+  names: Record<string, string>;
+  statuses: Record<string, string>;
+  rows: FindingRow[];
+  flows: FlowRow[];
+}
+
+export interface NewCharacterDecision {
+  name: string;
+  description: string;
+}
+
+export interface FindingDetail {
+  number: number;
+  total: number;
+  chapter: string;
+  segment_id: string;
+  saved: string[];
+  review_only: boolean;
+  proposed: string[];
+  evidence: string[];
+  status: string;
+  mark: string;
+  status_words: string;
+  will_save: string[];
+  new: NewCharacterDecision | null;
+  direction: string;
+  review_flag: boolean;
+}
+
+export interface Finding {
+  index: number;
+  detail: FindingDetail;
+  view: SpeakerView;
+  colours: Record<string, string>;
+}
+
+export type FlowAsk = ChoiceAsk | MultiAsk | TextAsk | ConfirmAsk | SpeakerAsk | NewCharacterAsk | PlayAsk | OpenAsk;

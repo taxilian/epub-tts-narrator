@@ -112,12 +112,12 @@ class QuestionScreenTests(unittest.IsolatedAsyncioTestCase):
         from textual.widgets import Static
 
         def hidden(screen):
-            self.assertEqual(len(screen.query(".merge-card")), 2)
-            self.assertIn("Mara Vell", str(screen.query(".merge-card").last().render()))
-            self.assertFalse(screen.query_one("#merge-details", Static).display)
+            self.assertEqual(len(screen.query(".question-card")), 2)
+            self.assertIn("Mara Vell", str(screen.query(".question-card").last().render()))
+            self.assertFalse(screen.query_one(".question-details", Static).display)
 
         def shown(screen):
-            self.assertTrue(screen.query_one("#merge-details", Static).display)
+            self.assertTrue(screen.query_one(".question-details", Static).display)
 
         self.assertEqual(await self.answer("MergeScreen", MERGE, check=hidden), [])
         self.assertEqual(await self.answer("MergeScreen", MERGE, "d", check=shown), [])
@@ -130,7 +130,7 @@ class QuestionScreenTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_narrator_applies_or_leaves(self):
         def sections(screen):
-            text = str(screen.query_one(".narrator-sections").render())
+            text = str(screen.query(".question-box").last().render())
             # What changes, from what to what, shown once for neighbouring parts with the same change.
             self.assertIn("Opening, paragraph 1  to  Opening, paragraph 9", text)
             self.assertIn("3 passage(s): now Tom (main narration voice)  →  Mara (own narration voice)", text)

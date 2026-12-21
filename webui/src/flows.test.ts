@@ -8,7 +8,7 @@ function key(init: { key: string; ctrlKey?: boolean; metaKey?: boolean; shiftKey
 }
 
 const flow = (id: string, keys: string, available = true): FlowRow =>
-  ({ id, label: id, keys, help: "", available, menu: true });
+  ({ id, label: id, keys, help: "", available, menu: true, scope: "passage" });
 
 describe("review-ui keys on the page", () => {
   it("names keys as the terminal does", () => {

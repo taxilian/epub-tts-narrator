@@ -135,7 +135,7 @@ class EveryAppTests(unittest.TestCase):
 
         self.assertEqual(action(TakesScreen, "g"), "mark('good')")
         self.assertEqual(action(HistoryTakesScreen, "h"), "immediate")
-        self.assertEqual(action(FindingsScreen, "l"), "leave_finding")
+        self.assertEqual(action(FindingsScreen, "l"), "flow('leave')")
         self.assertEqual(action(TakesScreen, "j"), "vim_key('j')")
         self.assertEqual(action(ChoiceScreen, "G"), "vim_key('G')")
         self.assertEqual(action(ConfirmScreen, "n"), "answer(False)")

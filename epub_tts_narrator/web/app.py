@@ -32,7 +32,7 @@ SURFACE_KINDS = ("review",)
 
 class WebServer:
     def __init__(self, settings, config, *, guard=None, static=STATIC, dev_origins=(), surface_limit=8,
-                 review_opener=None):
+                 review_opener=None, spawn=None):
         self.settings = settings
         self.config = config
         self.guard = guard or Guard(settings.port, dev_origins=dev_origins)
@@ -45,16 +45,19 @@ class WebServer:
         self.flows = FlowSessions(self.hub, self.audio, self.surfaces)
         self.watch = ChangeWatch(self.surfaces)
         self._review_opener = review_opener
+        from .jobs import Jobs
+        self.jobs = Jobs(hub=self.hub, settings=settings, safe=self.safe, spawn=spawn)
 
     def _surface_changed(self, surface):
         self.hub.publish("surface_changed", {"surface_id": surface.surface_id, "version": surface.version()})
 
     def busy(self) -> list[str]:
         """What still runs (said before the server stops)."""
-        return self.lanes.busy()
+        return [*self.lanes.busy(), *self.jobs.busy()]
 
-    def shutdown(self):
+    def shutdown(self, *, now=False):
         self.watch.stop()
+        self.jobs.shutdown(now=now)
         self.lanes.shutdown()
 
     @property
@@ -203,10 +206,19 @@ def create_app(server: WebServer):
     @app.post("/api/surfaces/{surface_id}/flows")
     async def start_flow(surface_id: str, request: Request):
         body = await _json_object(request)
-        surface = server.surfaces.get(surface_id)
         flow_id, target = body.get("flow"), body.get("target")
         if not isinstance(flow_id, str) or (target is not None and not isinstance(target, dict)):
             raise ValueError("Give flow and target")
+        if surface_id in server.jobs.surfaces:
+            remote = server.jobs.surface(surface_id)
+            try:
+                return await _in_thread(lambda: remote.call("start", flow=flow_id, target=target,
+                                                            version=body.get("version"),
+                                                            request_id=_request_id(body)))
+            except Refresh:
+                return JSONResponse({"refresh": True, "error": "This changed since you opened it; nothing was "
+                                     "changed. Look again."}, status_code=409)
+        surface = server.surfaces.get(surface_id)
         try:
             return await _in_thread(server.flows.start, surface, flow_id, target, body.get("version"),
                                     _request_id(body))
@@ -216,7 +228,11 @@ def create_app(server: WebServer):
     @app.post("/api/flows/{flow_id}")
     async def answer_flow(flow_id: str, request: Request):
         body = await _json_object(request)
+        remote = server.jobs.flow_surface(flow_id)
         try:
+            if remote is not None:
+                return await _in_thread(lambda: remote.call("answer", flow_id=flow_id, ask_id=body.get("ask_id"),
+                                                            answer=body.get("answer"), request_id=_request_id(body)))
             return await _in_thread(server.flows.answer, flow_id, body.get("ask_id"), body.get("answer"),
                                     _request_id(body))
         except Refresh:
@@ -225,7 +241,97 @@ def create_app(server: WebServer):
 
     @app.delete("/api/flows/{flow_id}")
     def cancel_flow(flow_id: str):
+        remote = server.jobs.flow_surface(flow_id)
+        if remote is not None:
+            return remote.call("cancel", flow_id=flow_id)
         return server.flows.cancel(flow_id)
+
+    # Commands as jobs -----------------------------------------------------------------------
+
+    @app.get("/api/catalog")
+    def get_catalog():
+        return {"commands": server.jobs.commands()}
+
+    @app.post("/api/uploads")
+    async def upload(request: Request, name: str = ""):
+        import asyncio
+        import queue as queues
+        chunks: queues.Queue = queues.Queue(maxsize=64)
+        done = object()
+
+        def receive():
+            def iterate():
+                while (chunk := chunks.get()) is not done:
+                    yield chunk
+            return server.jobs.uploads.save(name, iterate())
+        saving = asyncio.ensure_future(_in_thread(receive))
+        try:
+            async for chunk in request.stream():
+                if saving.done():
+                    break
+                while True:
+                    try:
+                        chunks.put_nowait(chunk)
+                        break
+                    except queues.Full:
+                        if saving.done():
+                            break
+                        await asyncio.sleep(0.01)
+        finally:
+            while not saving.done():
+                try:
+                    chunks.put_nowait(done)
+                    break
+                except queues.Full:
+                    await asyncio.sleep(0.01)
+        return await saving
+
+    @app.post("/api/jobs")
+    async def start_job(request: Request):
+        body = await _json_object(request)
+        key, fields = body.get("key"), body.get("fields") or {}
+        if not isinstance(key, str) or not isinstance(fields, dict):
+            raise ValueError("Give the command and its fields")
+        return await _in_thread(server.jobs.start, key, fields, _request_id(body))
+
+    @app.get("/api/jobs")
+    def list_jobs():
+        return {"jobs": server.jobs.list()}
+
+    @app.get("/api/jobs/{job_id}")
+    def get_job(job_id: str, after: int = 0):
+        return server.jobs.get(job_id).snapshot(after)
+
+    @app.post("/api/jobs/{job_id}/again")
+    async def run_again(job_id: str, request: Request):
+        body = await _json_object(request)
+        return await _in_thread(server.jobs.again, job_id, _request_id(body))
+
+    @app.post("/api/jobs/{job_id}/stop")
+    def stop_job(job_id: str):
+        return server.jobs.stop(job_id)
+
+    @app.post("/api/jobs/{job_id}/stop_now")
+    def stop_job_now(job_id: str):
+        return server.jobs.stop(job_id, now=True)
+
+    @app.post("/api/jobs/{job_id}/questions/{question_id}")
+    async def answer_job(job_id: str, question_id: str, request: Request):
+        body = await _json_object(request)
+        return await _in_thread(server.jobs.answer, job_id, question_id, body.get("answer"), _request_id(body))
+
+    @app.get("/api/jobs/{job_id}/outputs/{name}")
+    def job_output(job_id: str, name: str):
+        path = server.jobs.output(job_id, name)
+        return FileResponse(path, filename=path.name, media_type="application/octet-stream")
+
+    @app.get("/api/job-surfaces/{surface_id}")
+    def job_surface(surface_id: str):
+        return server.jobs.surface(surface_id).snapshot()
+
+    @app.get("/api/job-surfaces/{surface_id}/findings/{index}")
+    def job_finding(surface_id: str, index: int):
+        return server.jobs.surface(surface_id).call("finding", index=index)
 
     @app.get("/api/audio/{token}")
     def audio(token: str):

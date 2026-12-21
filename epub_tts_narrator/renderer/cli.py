@@ -28,11 +28,39 @@ CAST_SHELL_ACTIONS = {"generate-missing": True, "prepare-samples": True, "normal
                       "regenerate-all": False}
 
 
+# What each book command does, for --help and the web's command list.
+COMMAND_HELP = {
+    "plan": "Show the render plan: chapters, chunks and voices, without rendering",
+    "cache-report": "Report which takes a render would reuse and which it would make",
+    "render": "Render the audiobook: verified takes, chapters and the published M4B",
+    "assemble": "Build the chapters and the M4B again from verified takes, without new speech",
+    "refresh-metadata": "Write the published audiobook's title, authors, chapters and cover again",
+    "cleanup": "Delete intermediate render files a resumable render no longer needs",
+    "prune": "Delete superseded render audio (voices, chapters, takes) the next render does not reuse",
+    "convert-flac": "Keep an older book's WAV audio as FLAC, byte for byte",
+    "history-echoes": "Find takes that repeat a heard history turn instead of their own words",
+    "voices": "List the book's voices and their recordings",
+    "create-voices": "Make every voice the book still needs a recording for",
+    "import-voice": "Use a recording you have as one voice's reference",
+    "import-voices": "Reuse another book's voices for characters with the same names",
+    "cast": "Cast the book's voices: listen, generate, edit and accept",
+    "voice-aliases": "Let one voice read for another, or stop sharing a voice",
+    "prepare-performance": "Plan expressive performance controls for chosen chapters",
+    "compare-performance": "Render one chapter with and without the performance plan, side by side",
+    "pronunciations": "Review, set or play pronunciation choices",
+    "pronounce": "Choose how a name or invented word is said, by listening",
+    "pronounce-name": "Choose how a name or invented word is said, by listening (same as pronounce)",
+    "take-feedback": "Write the takes you judged differently from verification, for later study",
+    "accents": "Choose each character's accent, grouped by where they come from",
+    "doctor": "Check that rendering is set up: tools, models and packages",
+}
+
+
 def parser():
     root = argparse.ArgumentParser(description=__doc__)
     commands = root.add_subparsers(dest="command", required=True)
     for name in ("plan", "cache-report", "render", "assemble", "refresh-metadata", "cleanup", "prune", "convert-flac", "history-echoes", "voices", "create-voices", "import-voice", "import-voices", "cast", "voice-aliases", "prepare-performance", "compare-performance", "pronunciations", "pronounce", "pronounce-name", "take-feedback", "accents"):
-        command = commands.add_parser(name)
+        command = commands.add_parser(name, help=COMMAND_HELP[name])
         if name == "render":
             command.add_argument("bundle", type=Path, nargs="+",
                                  help="One book directory, or several books rendered in order through one queue")
@@ -257,7 +285,7 @@ def parser():
     rename.add_argument("--dry-run", action="store_true", help="Show the change; save nothing")
     rename.add_argument("--config", type=Path, help="Global TOML file (default: ./epub-tts-narrator.toml; legacy fallback: ./epub-audiobook.toml)")
     rename.set_defaults(work_dir=None, output=None, epub=None)
-    doctor = commands.add_parser("doctor")
+    doctor = commands.add_parser("doctor", help=COMMAND_HELP["doctor"])
     doctor.add_argument("--config", type=Path, help="Global TOML file (default: ./epub-tts-narrator.toml; legacy fallback: ./epub-audiobook.toml)")
     serve = commands.add_parser("serve", help="Serve local Drama 3 through a Fish-compatible /v1/tts endpoint")
     serve.add_argument("--config", type=Path, help="Global TOML settings; a missing server.api_key is generated and saved here")
@@ -433,8 +461,62 @@ def _resume_books(argv, books):
         selected = list(dict.fromkeys([*(str(book) for book in books if Path(book).name in names), *listed]))
         if not selected or [Path(book) for book in selected] == [Path(book) for book in books]:
             return None
-        return lambda: main([argv[0], *selected, *options], in_shell=True)
+        options_only = [token for token in options if token != "--"]
+        return [argv[0], *options_only, "--", *selected]
     return resume
+
+
+# Commands that may load a Drama 3 model of their own (not through the shared local server) unless remote.
+_MODEL_COMMANDS = frozenset({"render", "assemble", "create-voices", "import-voice", "import-voices", "pronounce",
+                             "pronounce-name", "prepare-performance", "compare-performance", "accents"})
+_CAST_MODEL_ACTIONS = frozenset({"interactive", "generate", "generate-missing", "regenerate-all", "recover",
+                                 "prepare-samples", "normalize-samples"})
+
+
+def _main_again(argv, **kwargs):
+    """``main``, looked up when a run shell resumes a command (not when its spec was made)."""
+    return main(argv, **kwargs)
+
+
+def shell_spec(args, argv=None):
+    """How this parsed command runs under the run shell or a web job (``shell_spec.ShellSpec``).
+
+    ``route`` sends the interactive commands to the page that does them: cast,
+    accents (without ``--apply``), pronounce (not its list/export/import/remove)
+    and the pronunciation queue; everything else is a job.
+    """
+    from epub_tts_narrator.shell_spec import RENDERER_EXITS, Route, ShellSpec
+    argv = list(sys.argv[1:] if argv is None else argv)
+    bundles = getattr(args, "bundle", None)
+    books = tuple(Path(book) for book in (bundles if isinstance(bundles, list) else [bundles]) if book)
+    action = getattr(args, "action", None)
+    cast_bulk = args.command == "cast" and action in CAST_SHELL_ACTIONS
+    title = f"{args.command} — " + ", ".join(book.name for book in books)
+    if cast_bulk:
+        title = f"cast {action} — " + books[0].name
+    remote = bool(getattr(args, "remote", False))
+    loads_model = not remote and (args.command in _MODEL_COMMANDS or args.command == "cast" and action in _CAST_MODEL_ACTIONS)
+    route = Route()
+    if args.command == "cast" and action == "interactive":
+        route = Route("cast")
+    elif args.command == "accents" and not getattr(args, "apply", False):
+        route = Route("accents")
+    elif args.command in {"pronounce", "pronounce-name"} and not any(
+            getattr(args, name, None) for name in ("list", "export", "import_file", "remove")):
+        state = {key: value for key, value in (("word", getattr(args, "name", None)), ("sound", getattr(args, "sound", None)),
+                                               ("parts", getattr(args, "parts_of_speech", None)),
+                                               ("say_as", getattr(args, "say_as", None)),
+                                               ("phonemes", getattr(args, "phonemes", None)),
+                                               ("voice_id", getattr(args, "voice_id", None)),
+                                               ("review_tags", getattr(args, "review_tags", None))) if value}
+        route = Route("pronounce", state)
+    elif args.command == "pronunciations" and action == "review":
+        route = Route("queue")
+    return ShellSpec(title=title, layout="render" if args.command == "render" else "task",
+                     graceful_render_stop=args.command == "render",
+                     resumable=CAST_SHELL_ACTIONS.get(action, True) if cast_bulk else True,
+                     resume_argv=_resume_books(argv, list(books)) if args.command == "render" else None, main=_main_again,
+                     exit_meanings=dict(RENDERER_EXITS), loads_model=loads_model, remote=remote, route=route, books=books)
 
 
 _STACK_DUMPS = None
@@ -540,17 +622,7 @@ def _main(argv=None, *, in_shell=False):
             # The same command, inside the full-screen run shell; errors and
             # their locations read exactly as they do in the line interface.
             from epub_tts_narrator.run_shell import run_in_shell
-            from epub_tts_narrator.run_shell_model import RENDERER_EXITS
-            books = args.bundle if isinstance(args.bundle, list) else [args.bundle]
-            title = f"{args.command} — " + ", ".join(Path(book).name for book in books)
-            if cast_bulk:
-                title = f"cast {args.action} — " + Path(args.bundle).name
-            return run_in_shell(lambda: main(argv, in_shell=True), title=title,
-                                graceful_render_stop=args.command == "render",
-                                resumable=CAST_SHELL_ACTIONS.get(args.action, True) if cast_bulk else True,
-                                resume_command=_resume_books(argv, books) if args.command == "render" else None,
-                                layout="render" if args.command == "render" else "task",
-                                exit_meanings=RENDERER_EXITS)
+            return run_in_shell(lambda: main(argv, in_shell=True), **shell_spec(args, argv).shell_options())
     engine = verifier = None
     config = None
     interrupts = None

@@ -41,6 +41,18 @@ class Surface:
     def has_unsaved(self) -> bool:
         return False
 
+    def flow_rows(self, model, scope=None) -> list[dict]:
+        """Its actions (``schema.FlowRow``) for ``model``, with labels as they read now; ``scope`` narrows them."""
+        rows = []
+        for spec in self.flows.values():
+            if scope is not None and spec.scope != scope:
+                continue
+            available = spec.available(model) if spec.available else True
+            rows.append({"id": spec.id, "label": spec.label_for(model) if spec.label_for else spec.label,
+                         "keys": spec.keys, "help": spec.help, "available": bool(available), "menu": spec.menu,
+                         "scope": spec.scope})
+        return rows
+
     def flow_arguments(self, spec, model, target):
         """What a flow of this surface is called with (after the model the focus gives)."""
         return (model,)

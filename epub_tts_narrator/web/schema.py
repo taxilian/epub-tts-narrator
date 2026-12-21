@@ -60,6 +60,7 @@ class FlowRow(TypedDict):
     help: str
     available: bool
     menu: bool
+    scope: str
 
 
 class FlowList(TypedDict):
@@ -314,6 +315,16 @@ class SpeakerAsk(TypedDict):
     menu: list[SpeakerMenuRow]
     words: SpeakerWords
     together: list[str]
+    colours: dict[str, str]
+
+
+class NewCharacterAsk(TypedDict):
+    kind: Literal["new_character"]
+    ask_id: str
+    title: str
+    help: str
+    error: str | None
+    words: SpeakerWords
 
 
 class PlayAsk(TypedDict):
@@ -421,13 +432,232 @@ class Notice(TypedDict):
     notice: str
 
 
+# Commands and jobs (P3) ----------------------------------------------------------------------
+
+class FieldSpec(TypedDict):
+    """One option of a command's form (``catalog.FieldSpec``)."""
+    dest: str
+    flags: list[str]
+    kind: Literal["flag", "switch", "choice", "text", "integer", "number", "path", "list"]
+    help: str
+    required: bool
+    positional: bool
+    multiple: bool
+    choices: list[str]
+    default: str | int | float | bool | list[str] | None
+    path: Literal["book", "book_or_epub", "book_analysis", "upload", "new_book", "output"] | None
+    picker: Literal["voice", "character", "chapters", "chapter"] | None
+    danger: bool
+    group: int | None
+    metavar: str
+
+
+class CommandSpec(TypedDict):
+    cli: Literal["analyzer", "renderer"]
+    command: str
+    key: str
+    help: str
+    paid: bool
+    fields: list[FieldSpec]
+
+
+class Catalog(TypedDict):
+    commands: list[CommandSpec]
+
+
+class Upload(TypedDict):
+    upload_id: str
+    name: str
+    size: int
+
+
+class Route(TypedDict):
+    page: str
+    state: dict[str, str]
+    book: str | None
+
+
+class RouteResponse(TypedDict):
+    """A command the web does on a page of its own (review-ui → the book page)."""
+    route: Route
+
+
+class JobSummary(TypedDict):
+    job_id: str
+    key: str
+    command: str
+    title: str
+    state: Literal["starting", "running", "stopping", "finished", "failed", "stopped", "needs you"]
+    status: int | None
+    words: str
+    started: float
+    ended: float | None
+    books: list[str]
+    questions: int
+    counter: int
+    can_run_again: bool
+
+
+class JobList(TypedDict):
+    jobs: list[JobSummary]
+
+
+class GlanceTile(TypedDict):
+    name: str
+    value: str
+    detail: str
+    level: str
+
+
+class JobFailure(TypedDict):
+    id: int | None
+    text: str
+
+
+class JobView(TypedDict):
+    """The run shell's task layout for a job (``RunModel``): its health, step, requests and failures."""
+    state: str
+    running: bool
+    summary: str
+    glance: list[GlanceTile]
+    failures: list[JobFailure]
+
+
+class LogLine(TypedDict):
+    seq: int
+    text: str
+    severity: Literal["info", "warning", "error"]
+
+
+class QuestionBlock(TypedDict):
+    """Part of a rerun question (``rerun_questions.question_blocks``); ``parts`` are [text, emphasis] pairs."""
+    style: Literal["why", "summary", "note", "box", "plain", "details", "cards"]
+    parts: list[list[str]]
+    cards: list[list[QuestionBlock]] | None
+
+
+class LetterChoice(TypedDict):
+    letter: str
+    label: str
+    primary: bool
+
+
+class PromptView(TypedDict):
+    text: str
+    question: str
+    context: str
+    choices: list[list[str]]
+
+
+class JobQuestion(TypedDict):
+    """A question a job's command asks: ``speaker`` (the speaker dialog's shape), a rerun kind (merge, gender,
+    narrator, joint, split: ``blocks`` and lettered ``choices``) or ``prompt`` (a typed line)."""
+    id: str
+    kind: Literal["speaker", "merge", "gender", "narrator", "joint", "split", "prompt"]
+    asked: float
+    title: str | None
+    blocks: list[QuestionBlock] | None
+    choices: list[LetterChoice] | None
+    later: str | None
+    later_words: str | None
+    view: SpeakerView | PromptView | None
+    actions: list[str] | None
+    note: str | None
+    menu: list[SpeakerMenuRow] | None
+    words: SpeakerWords | None
+    together: list[str] | None
+    colours: dict[str, str] | None
+
+
+class JobSurfaceRef(TypedDict):
+    surface_id: str
+    kind: str
+
+
+class Job(TypedDict):
+    job_id: str
+    key: str
+    command: str
+    title: str
+    state: Literal["starting", "running", "stopping", "finished", "failed", "stopped", "needs you"]
+    status: int | None
+    words: str
+    started: float
+    ended: float | None
+    books: list[str]
+    questions: list[JobQuestion]
+    counter: int
+    can_run_again: bool
+    layout: str
+    view: JobView | None
+    logs: list[LogLine]
+    closing: list[str]
+    outputs: list[str]
+    surfaces: list[JobSurfaceRef]
+
+
+class FindingRow(TypedDict):
+    index: int
+    status: str
+    mark: str
+    text: str
+    review_only: bool
+    saved: list[str]
+    proposed: list[str]
+
+
+class FindingsSnapshot(TypedDict):
+    surface_id: str
+    kind: Literal["findings"]
+    version: Version
+    heading: str
+    book: str
+    names: dict[str, str]
+    statuses: dict[str, str]
+    rows: list[FindingRow]
+    flows: list[FlowRow]
+
+
+class NewCharacterDecision(TypedDict):
+    name: str
+    description: str
+
+
+class FindingDetail(TypedDict):
+    number: int
+    total: int
+    chapter: str
+    segment_id: str
+    saved: list[str]
+    review_only: bool
+    proposed: list[str]
+    evidence: list[str]
+    status: str
+    mark: str
+    status_words: str
+    will_save: list[str]
+    new: NewCharacterDecision | None
+    direction: str
+    review_flag: bool
+
+
+class Finding(TypedDict):
+    index: int
+    detail: FindingDetail
+    view: SpeakerView
+    colours: dict[str, str]
+
+
 # A question of any kind (``kind`` tells them apart).
-FlowAsk = ChoiceAsk | MultiAsk | TextAsk | ConfirmAsk | SpeakerAsk | PlayAsk | OpenAsk
+FlowAsk = ChoiceAsk | MultiAsk | TextAsk | ConfirmAsk | SpeakerAsk | NewCharacterAsk | PlayAsk | OpenAsk
 
 # The shapes the TypeScript types are generated for, in the order they are written; then the unions.
 EXPORTED = (Version, RenderMark, Cue, PassageRow, FlowRow, FlowList, ChapterPage, ChapterRow, LegendRole, BannerAction, Banner, BookView,
             SearchMatch, SearchResult, RenderSummary, LibraryBook, LibraryRoot, Library, ErrorBody, FlowOption,
             ChoiceAsk, MultiAsk, TextAsk, ConfirmAsk, SpeakerRun, SpeakerParagraph, SpeakerSuggestion, SpeakerRole,
-            SpeakerGroup, SpeakerView, SpeakerMenuRow, SpeakerWords, SpeakerAsk, PlayAsk, OpenAsk, TakeChoice, FlowResult, FlowResponse, FlowEvent,
-            SurfaceChanged, TakeRow, TakeAction, TakesView, ListenItem, ListenList, Notice)
+            SpeakerGroup, SpeakerView, SpeakerMenuRow, SpeakerWords, SpeakerAsk, NewCharacterAsk, PlayAsk, OpenAsk, TakeChoice, FlowResult, FlowResponse, FlowEvent,
+            SurfaceChanged, TakeRow, TakeAction, TakesView, ListenItem, ListenList, Notice,
+            FieldSpec, CommandSpec, Catalog, Upload, Route, RouteResponse, JobSummary, JobList, GlanceTile, JobFailure,
+            JobView, LogLine, QuestionBlock, LetterChoice, PromptView, JobQuestion, JobSurfaceRef, Job, FindingRow,
+            FindingsSnapshot, NewCharacterDecision, FindingDetail, Finding)
 UNIONS = {"FlowAsk": FlowAsk}

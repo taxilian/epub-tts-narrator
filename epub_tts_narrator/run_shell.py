@@ -26,31 +26,12 @@ from textual.binding import Binding
 from textual.containers import Grid
 from textual.widgets import DataTable, Footer, Header, Input, RichLog, Static, TabbedContent, TabPane
 
-from .run_events import EventBus
-from .run_shell_model import CHAPTER_STATES, RunModel, book_paths, next_severity, plain_failure, repair_hint
-from .tui_support import prompt_streams, screen_host
+from .run_host import raise_interrupts  # noqa: F401  (the default stop; tests use it from here)
+from .run_shell_model import CHAPTER_STATES, book_paths, next_severity, plain_failure, repair_hint
 from .tui_widgets import (
     BASE_CSS, CapturePrintMixin, ChoiceScreen, VimKeysMixin, ConfirmScreen, DetailScreen, KeysScreen, PromptBridge,
     InlineFilter, QuitWaitScreen, log_line, SEVERITY_STYLES, TextEditScreen, format_seconds, highlighted_key, sync_table,
 )
-
-
-@contextmanager
-def raise_interrupts():
-    """Default stop for commands without safe stop boundaries: Ctrl-C as ``KeyboardInterrupt``.
-
-    Yields a ``request`` callable that raises ``KeyboardInterrupt`` in the
-    command's thread at its next Python instruction, as Ctrl-C would in the
-    line interface (blocking calls finish first).
-    """
-    thread_id = threading.get_ident()
-
-    def request():
-        # Requests waiting for a lost connection give up at once, so the command's workers let it stop.
-        from .provider import stop_connection_waits
-        stop_connection_waits()
-        ctypes.pythonapi.PyThreadState_SetAsyncExc(ctypes.c_ulong(thread_id), ctypes.py_object(KeyboardInterrupt))
-    yield request
 
 
 def _verdict_cell(verdict):
@@ -1855,12 +1836,15 @@ def run_in_shell(command, *, title, graceful_render_stop=False, interactive_inpu
     latest output). ``exit_meanings``: what the command's exit statuses mean
     (``run_shell_model.RENDERER_EXITS`` for the renderer; the analyzer's by default).
     """
-    from .renderer.progress import shell_board
-    bus = EventBus()
-    model = RunModel(title, exit_meanings=exit_meanings)
-    bus.subscribe(model.on_event)
-    from .run_events import set_active_bus
-    bridge = PromptBridge(None, on_answer=lambda answer: bus.log("> " + (answer or "(no answer)")))
+    from .run_host import RunHost
+    from .shell_spec import ShellSpec
+    spec = ShellSpec(title=title, layout=layout, interactive_input=interactive_input,
+                     graceful_render_stop=graceful_render_stop, resumable=resumable, resume_command=resume_command,
+                     **({} if exit_meanings is None else {"exit_meanings": dict(exit_meanings)}))
+    bridge = PromptBridge(None)
+    host = RunHost(spec, channel=bridge.channel)
+    bridge.channel.on_answer = host.answered
+    bus, model = host.bus, host.model
     # A render's dashboard (books, chapters, nodes, rejected takes) or the plainer task layout.
     app_class = RunApp if layout == "render" else TaskApp
     app = app_class(model, bus, command, title=title, interactive_input=interactive_input,
@@ -1868,15 +1852,8 @@ def run_in_shell(command, *, title, graceful_render_stop=False, interactive_inpu
     bridge.app = app
     if graceful_render_stop:
         app.interrupt_scope = _render_interrupts(app)
-    previous_bus, previous_stdin = set_active_bus(bus), sys.stdin
-    try:
-        if interactive_input:
-            sys.stdin = bridge.input
-        with shell_board(bus), prompt_streams(bridge.input, bridge.output), screen_host(bridge.show):
-            app.run()
-    finally:
-        sys.stdin = previous_stdin
-        set_active_bus(previous_bus)
+    with host.active(screen=bridge.show):
+        app.run()
     output = closing_output or (lambda line: print(line, file=sys.stderr))
     for line in model.closing_lines():
         output(line)

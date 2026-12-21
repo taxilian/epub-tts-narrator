@@ -22,7 +22,6 @@ optional extra, and nothing else in the package imports it at module level.
 
 from __future__ import annotations
 
-import re
 import sys
 import threading
 import time
@@ -36,6 +35,8 @@ from textual.widgets import Button, DataTable, Input, Label, OptionList, RichLog
 from textual.widgets.option_list import Option
 
 from .tui_jobs import CANCELLED, DONE, FAILED, QUEUED, RUNNING, described
+from .question_channel import letter_of, prompt_choices, visible
+from .run_host import LineWriter
 from .tui_support import matches
 
 
@@ -63,45 +64,10 @@ SEVERITY_STYLES = {"error": "bold red", "warning": "yellow", "info": "", "debug"
 JOB_STYLES = {QUEUED: "dim", RUNNING: "bold cyan", DONE: "green", FAILED: "bold red", CANCELLED: "yellow"}
 
 
-class _LineWriter:
-    """A text stream that hands each complete line to ``deliver(line)`` in the writing thread."""
-
-    def __init__(self, deliver, *, tty=False, tee=None):
-        self._deliver = deliver
-        self._partial = {}
-        self._lock = threading.Lock()
-        self._tty = tty
-        self._tee = tee
-        self.encoding = "utf-8"
-
-    def write(self, text):
-        if self._tee is not None:
-            self._tee.write(text)
-        key = threading.get_ident()
-        with self._lock:
-            pending = self._partial.pop(key, "") + str(text)
-            *lines, rest = pending.split("\n")
-            if rest:
-                self._partial[key] = rest
-        for line in lines:
-            line = _visible(line)
-            if line.strip():
-                self._deliver(line)
-        return len(text)
-
-    def flush(self):
-        pass
-
-    def isatty(self):
-        return self._tty
+_LineWriter = LineWriter
 
 
-_ESCAPE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[@-Z\\-_]")
-
-
-def _visible(line):
-    """What a terminal would show: the text after the last carriage return, without escapes."""
-    return _ESCAPE.sub("", line.rstrip("\r").rsplit("\r", 1)[-1])
+_visible = visible
 
 
 class CapturePrintMixin:
@@ -493,6 +459,9 @@ def ask_screen(ask):
                               validate=validate)
     if isinstance(ask, ui_flows.Confirm):
         return ConfirmScreen(ask.message, title=ask.title, yes=ask.yes, no=ask.no, danger=ask.danger)
+    if isinstance(ask, ui_flows.NewCharacter):
+        from .speaker_tui import NewVoiceScreen
+        return NewVoiceScreen()
     if isinstance(ask, ui_flows.Speaker):
         from .speaker_tui import SpeakerScreen
         return SpeakerScreen(ask.view, actions=ask.actions, back=True, title=ask.title)
@@ -575,10 +544,11 @@ def run_flow(app, flow_function, *args, log, on_end, play=None, opens=None, **kw
     step(item)
 
 
-def flow_bindings(flows, *ids):
-    """Textual key bindings for registered flows (``ui_flows.FlowSpec``), in the order given."""
+def flow_bindings(flows, *ids, priority=()):
+    """Textual key bindings for registered flows (``ui_flows.FlowSpec``), in the order given (every flow when
+    none is named); ``priority``: the flow IDs whose keys come before a focused widget's own."""
     return [Binding(flows[flow_id].keys, f"flow('{flow_id}')", flows[flow_id].label, show=flows[flow_id].show,
-                    tooltip=flows[flow_id].help) for flow_id in ids]
+                    tooltip=flows[flow_id].help, priority=flow_id in priority) for flow_id in ids or flows]
 
 
 def first_enabled(choices, start=0):
@@ -729,11 +699,11 @@ class UnsavedChangesScreen(ChoiceScreen):
     BINDINGS = [Binding("s", "pick('save')", "Save", show=False), Binding("d", "pick('discard')", "Discard", show=False)]
 
     def __init__(self, summary, *, leave="quit", can_save=True, save_note=""):
+        from .ui_flows import unsaved_choice
         self.can_save = can_save
-        options = ([("save", f"Save{save_note}, then {leave}")] if can_save else []) + [
-            ("discard", f"Discard the changes and {leave}"), ("stay", "Stay")]
-        super().__init__(summary, options, filterable=False,
-                         help_text=("s saves · " if can_save else "") + "d discards · Enter chooses · Escape stays")
+        ask = unsaved_choice(summary, leave=leave, can_save=can_save, save_note=save_note)
+        super().__init__(summary, [(option.value, option.label) for option in ask.choices], filterable=False,
+                         help_text=ask.help)
 
     def action_pick(self, value):
         if value != "save" or self.can_save:
@@ -875,22 +845,8 @@ class MultiChoiceScreen(Dialog):
         self.dismiss(None)
 
 
-_CHOICE = re.compile(r"\[([A-Za-z0-9])\]\s*([^/\[]*?)\s*(?=/|\[|$)")
-_YES_NO = re.compile(r"\[(y/N|Y/n|y/n)\]\s*:?\s*$")
 
 
-def prompt_choices(question):
-    """``[(key, label)]`` from a question like ``[A] apply the new directions / [L] leave it``.
-
-    A yes/no question (``… now? [y/N]``) gets Yes and No, the default first.
-    """
-    yes_no = _YES_NO.search(question.rstrip())
-    if yes_no:
-        choices = [("y", "Yes"), ("n", "No")]
-        return choices[::-1] if yes_no.group(1) == "y/N" else choices
-    text = question.rstrip().rstrip(":").rstrip()
-    choices = [(key, label.strip(" :")) for key, label in _CHOICE.findall(text)]
-    return choices if len(choices) >= 2 else []
 
 
 def confirm(app, message, then, *, title="Confirm", **options):
@@ -996,10 +952,6 @@ class ChoiceRow(Horizontal):
             self.screen.dismiss(event.button.id.removeprefix("choice-"))
 
 
-def letter_of(key, choices):
-    """The choice a pressed key answers, any case (``[A] …`` answers ``a`` and ``A``), else None."""
-    key = (key or "").casefold()
-    return next((choice[0] for choice in choices if key and choice[0].casefold() == key), None)
 
 
 class PromptScreen(Dialog):
@@ -1067,73 +1019,30 @@ class PromptScreen(Dialog):
         self.dismiss(None)
 
 
-class _BridgeOutput:
-    def __init__(self, bridge):
-        self._bridge = bridge
-
-    def write(self, text):
-        with self._bridge.lock:
-            # Bounded: long runs print far more than any one question needs.
-            self._bridge.pending = (self._bridge.pending + str(text))[-20000:]
-        return len(text)
-
-    def flush(self):
-        pass
-
-    def isatty(self):
-        return True
-
-
-class _BridgeInput:
-    def __init__(self, bridge):
-        self._bridge = bridge
-
-    def readline(self):
-        answer = self._bridge.ask()
-        # Escape in the dialog ends input, as end-of-file does on a terminal.
-        return "" if answer is None else answer + "\n"
-
-    def isatty(self):
-        return True
-
-
 class PromptBridge:
-    """Line prompts from a worker thread, answered in a ``PromptScreen``.
+    """Line prompts from a worker thread, answered in a ``PromptScreen`` (a ``question_channel.QuestionChannel``
+    whose questions open on ``app``).
 
-    Text written to ``output`` accumulates until the worker calls
+    Text written to ``output`` accumulates per thread until that thread calls
     ``input.readline()``; the accumulated text becomes the dialog's question.
     Must never be used from the UI thread itself (that would deadlock).
     """
 
-    CONTEXT_LINES = 400
-
     def __init__(self, app, *, on_answer=None):
+        from .question_channel import QuestionChannel
         self.app = app
-        self.lock = threading.Lock()
-        self.pending = ""
-        self.on_answer = on_answer
-        self.output = _BridgeOutput(self)
-        self.input = _BridgeInput(self)
+        self.channel = QuestionChannel(self.answer, on_answer=on_answer)
+        self.output, self.input = self.channel.output, self.channel.input
 
     def ask(self):
-        with self.lock:
-            # Only the latest lines are the question's context; the full text is in the log.
-            lines = [_visible(line) for line in self.pending.split("\n")]
-            text = "\n".join(line for line in lines if line.strip())
-            text = "\n".join(text.split("\n")[-self.CONTEXT_LINES:])
-            self.pending = ""
-        answered = threading.Event()
-        result = {"value": None}
+        return self.channel.ask_line()
 
-        def done(value):
-            result["value"] = value
-            answered.set()
-
-        self.app.call_from_thread(self.app.push_screen, PromptScreen(text), done)
-        self._wait(answered)
-        if self.on_answer is not None:
-            self.on_answer(result["value"] if result["value"] is not None else "(input ended)")
-        return result["value"]
+    def answer(self, question):
+        """The answer to a ``question_channel.Question`` on its screen (``tui_questions``)."""
+        def make():
+            from .tui_questions import screen_for
+            return screen_for(question)
+        return self.show(make)
 
     def show(self, make_screen):
         """Open ``make_screen()`` (built on the UI thread) and wait for its dismissal value."""

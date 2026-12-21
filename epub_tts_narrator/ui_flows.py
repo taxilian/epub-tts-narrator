@@ -132,6 +132,21 @@ class Confirm(Ask):
 
 
 @dataclass
+class NewCharacter(Ask):
+    """A character the cast lacks: a name and how the voice should sound (``speaker_decisions.SPEAKER_WORDS``)."""
+    title: str = ""
+    kind = "new_character"
+
+    def check(self, answer):
+        if not isinstance(answer, dict):
+            raise ValueError("A new character needs a name and a voice description")
+        name, description = answer.get("name"), answer.get("description")
+        if not isinstance(name, str) or not isinstance(description, str) or not name.strip() or not description.strip():
+            raise ValueError("A new character needs a name and a voice description")
+        return {"name": name.strip(), "description": description.strip()}
+
+
+@dataclass
 class Speaker(Ask):
     """Who speaks a passage, on the shared speaker screen (``speaker_decisions`` views and answers)."""
     view: dict
@@ -305,6 +320,18 @@ def registry(*specs: FlowSpec) -> dict[str, FlowSpec]:
             raise ValueError(f"Two flows are called {spec.id}")
         found[spec.id] = spec
     return found
+
+
+def unsaved_options(*, leave="quit", can_save=True, save_note=""):
+    """Leaving unsaved work, the same words on every screen: save, discard or stay."""
+    return ([("save", f"Save{save_note}, then {leave}")] if can_save else []) + [
+        ("discard", f"Discard the changes and {leave}"), ("stay", "Stay")]
+
+
+def unsaved_choice(summary, *, leave="quit", can_save=True, save_note=""):
+    """The question before leaving unsaved work; answers ``"save"``, ``"discard"`` or ``"stay"``."""
+    return Choice(summary, unsaved_options(leave=leave, can_save=can_save, save_note=save_note), filterable=False,
+                  help=("s saves · " if can_save else "") + "d discards · Enter chooses · Escape stays")
 
 
 # The line driver -------------------------------------------------------------------------------

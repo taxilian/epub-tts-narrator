@@ -1,7 +1,9 @@
 // One question of a flow as a dialog: a choice, several, text, a yes, or who speaks. Every word is the server's.
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { FlowAnswer, SpeakerAnswer } from "./api";
-import type { ChoiceAsk, ConfirmAsk, FlowAsk, MultiAsk, SpeakerAsk, SpeakerMenuRow, TextAsk } from "./api.gen";
+import type {
+  ChoiceAsk, ConfirmAsk, FlowAsk, MultiAsk, NewCharacterAsk, SpeakerAsk, SpeakerMenuRow, SpeakerWords, TextAsk,
+} from "./api.gen";
 
 interface DialogProps {
   ask: FlowAsk;
@@ -17,7 +19,7 @@ export function matches(text: string, typed: string): boolean {
   return words.every((word) => haystack.includes(word));
 }
 
-function Frame({ title, help, error, wide, onCancel, children }: {
+export function Frame({ title, help, error, wide, onCancel, children }: {
   title: string; help: string; error: string | null; wide?: boolean; onCancel: () => void; children: React.ReactNode;
 }) {
   useEffect(() => {
@@ -52,6 +54,7 @@ export function FlowDialog(props: DialogProps) {
     case "text": return <TextDialog {...props} ask={ask} />;
     case "confirm": return <ConfirmDialog {...props} ask={ask} />;
     case "speaker": return <SpeakerDialog {...props} ask={ask} />;
+    case "new_character": return <NewCharacterDialog {...props} ask={ask} />;
     default: return null;
   }
 }
@@ -166,13 +169,59 @@ function ConfirmDialog({ ask, onAnswer, onCancel }: DialogProps & { ask: Confirm
   );
 }
 
-function SpeakerDialog({ ask, colour, onAnswer, onCancel }: DialogProps & { ask: SpeakerAsk }) {
+/** What the speaker dialog draws: a flow's speaker question, or a job's (``flows.speaker_shape``). */
+export type SpeakerShape = Pick<SpeakerAsk, "title" | "help" | "error" | "view" | "note" | "menu" | "words"
+  | "together" | "colours">;
+
+function NewCharacterFields({ words, onDone, onBack }: {
+  words: SpeakerWords; onDone: (name: string, description: string) => void; onBack: () => void;
+}) {
+  const [name, setName] = useState("");
+  const [description, setDescription] = useState("");
+  return (
+    <div className="new-character">
+      <h3>{words.new_title}</h3>
+      <div className="quiet">{words.new_note}</div>
+      <input placeholder={words.name} value={name} onChange={(event) => setName(event.target.value)} autoFocus />
+      <textarea placeholder={words.description} rows={3} value={description}
+                onChange={(event) => setDescription(event.target.value)} />
+      <div className="buttons">
+        <button type="button" onClick={onBack}>Back</button>
+        <button type="button" className="primary" disabled={!name.trim() || !description.trim()}
+                onClick={() => onDone(name.trim(), description.trim())}>
+          Done
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function NewCharacterDialog({ ask, onAnswer, onCancel }: DialogProps & { ask: NewCharacterAsk }) {
+  return (
+    <Frame title={ask.title || ask.words.new_title} help={ask.help} error={ask.error} onCancel={onCancel}>
+      <NewCharacterFields words={ask.words} onBack={onCancel}
+                          onDone={(name, description) => onAnswer({ action: "new", name, description })} />
+    </Frame>
+  );
+}
+
+function SpeakerDialog(props: DialogProps & { ask: SpeakerAsk }) {
+  return <SpeakerPanel shape={props.ask} colour={props.colour} onAnswer={props.onAnswer} onCancel={props.onCancel} />;
+}
+
+/** Who speaks a passage (the terminal's speaker screen): voices, groups, said together, a new character, and the
+ * screen's other actions (skip, stop, back) when the question offers them. */
+export function SpeakerPanel({ shape: ask, colour: given, onAnswer, onCancel }: {
+  shape: SpeakerShape;
+  colour?: ((roleId: string) => string | undefined) | undefined;
+  onAnswer: (answer: SpeakerAnswer) => void;
+  onCancel: () => void;
+}) {
   const { view, words } = ask;
+  const colour = given ?? ((roleId: string) => ask.colours[roleId]);
   const [typed, setTyped] = useState("");
   const [mode, setMode] = useState<"menu" | "together" | "new">("menu");
   const [marked, setMarked] = useState<string[]>([]);
-  const [name, setName] = useState("");
-  const [description, setDescription] = useState("");
   const send = (value: SpeakerAnswer) => onAnswer(value);
   const typing = typed.trim() !== "";
   // While typing, as on the terminal: only voices and groups whose names fit, without headings or other choices.
@@ -189,8 +238,9 @@ function SpeakerDialog({ ask, colour, onAnswer, onCancel }: DialogProps & { ask:
     else if (row.kind === "group") send({ action: "assign", roles: row.roles });
     else if (row.action === "together") setMode("together");
     else if (row.action === "new") setMode("new");
-    else if (row.action === "more") send({ action: "more" });
-    else if (row.action === "unresolved") send({ action: "unresolved" });
+    else if (row.action === "more" || row.action === "unresolved" || row.action === "skip" || row.action === "stop")
+      send({ action: row.action });
+    else if (row.action === "previous") send({ action: "back" });
   };
   const roles = new Map(view.roles.map((role) => [role.role_id, role]));
   const dialogue = ask.together.flatMap((roleId) => roles.get(roleId) ?? []);
@@ -257,20 +307,8 @@ function SpeakerDialog({ ask, colour, onAnswer, onCancel }: DialogProps & { ask:
             </>
           )}
           {mode === "new" && (
-            <div className="new-character">
-              <h3>{words.new_title}</h3>
-              <div className="quiet">{words.new_note}</div>
-              <input placeholder={words.name} value={name} onChange={(event) => setName(event.target.value)} autoFocus />
-              <textarea placeholder={words.description} rows={3} value={description}
-                        onChange={(event) => setDescription(event.target.value)} />
-              <div className="buttons">
-                <button type="button" onClick={() => setMode("menu")}>Back</button>
-                <button type="button" className="primary" disabled={!name.trim() || !description.trim()}
-                        onClick={() => send({ action: "new", name: name.trim(), description: description.trim() })}>
-                  Done
-                </button>
-              </div>
-            </div>
+            <NewCharacterFields words={words} onBack={() => setMode("menu")}
+                                onDone={(name, description) => send({ action: "new", name, description })} />
           )}
         </div>
       </div>

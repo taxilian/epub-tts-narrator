@@ -118,16 +118,8 @@ class ReviewSurface(Surface):
         """The actions offered for a target, with their labels as they read now."""
         scope = ("passage" if target and "segment_id" in target else "chapter" if target and "chapter" in target
                  else "book")
-        rows = []
         with self.focused(target) as app:
-            for spec in self.flows.values():
-                if spec.scope != scope:
-                    continue
-                available = spec.available(app) if spec.available else True
-                rows.append({"id": spec.id, "label": spec.label_for(app) if spec.label_for else spec.label,
-                             "keys": spec.keys, "help": spec.help, "available": bool(available),
-                             "menu": spec.menu})
-        return rows
+            return self.flow_rows(app, scope)
 
     def result(self, flow_id, ending, value):
         notice = self.app.notice if isinstance(ending, ui_flows.Run) else ""

@@ -63,6 +63,13 @@ export function useServerEvents(): void {
     source.addEventListener("flow_ask", flow);
     source.addEventListener("flow_result", flow);
     source.addEventListener("surface_changed", changed);
+    // A job's state, output or questions changed: its page and the job list read it again.
+    source.addEventListener("job_changed", (message: MessageEvent<string>) => {
+      const value = parse(message.data);
+      if (!isObject(value) || typeof value.job_id !== "string") return;
+      void client.invalidateQueries({ queryKey: ["job", value.job_id] });
+      void client.invalidateQueries({ queryKey: ["jobs"] });
+    });
     // After a gap the page fetches everything it shows again.
     source.addEventListener("resync", () => void client.invalidateQueries());
     return () => source.close();

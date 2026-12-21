@@ -136,3 +136,68 @@ label.option input { margin-right: 0.5rem; }
 .expected { margin: 0; font-style: italic; }
 .take-detail { display: flex; flex-direction: column; gap: 0.3rem; }
 .differs { color: var(--warn); }
+
+.top-nav { display: flex; gap: 0.8rem; }
+.top-nav a { color: var(--quiet); text-decoration: none; }
+.top-nav a.chosen { color: var(--text); border-bottom: 2px solid var(--accent); }
+.library h1 .button { font-size: 0.85rem; vertical-align: middle; margin-left: 0.8rem; }
+
+.commands { display: flex; flex: 1; min-height: 0; }
+.command-list { width: 17rem; flex: none; overflow: auto; padding: 1rem; border-right: 1px solid var(--line); background: var(--panel); }
+.command-list h2 { font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--quiet); margin: 1rem 0 0.3rem; }
+.command-list ul { list-style: none; margin: 0; padding: 0; }
+.command-list a { display: block; padding: 0.15rem 0.3rem; text-decoration: none; color: var(--text); border-radius: 0.2rem; }
+.command-list a.chosen { background: var(--line); }
+.command-list .filter, .findings .filter { width: 100%; }
+.command-form { flex: 1; overflow: auto; padding: 1rem 2rem; max-width: 60rem; }
+.command-form fieldset { border: 1px solid var(--line); border-radius: 0.4rem; margin: 0 0 1rem; padding: 0.6rem 1rem; }
+.command-form legend { color: var(--quiet); padding: 0 0.3rem; }
+.field { display: grid; grid-template-columns: 14rem 1fr; gap: 0.2rem 1rem; padding: 0.35rem 0; border-bottom: 1px solid #ffffff08; }
+.field-name { font-family: ui-monospace, monospace; font-size: 0.88rem; }
+.field-help { grid-column: 2; }
+.field.danger .field-name { color: var(--warn); }
+.field input[type=text], .field input[type=number], .field select, .field textarea, .text { background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 0.3rem; padding: 0.25rem 0.4rem; font: inherit; max-width: 100%; }
+.field input[type=text], .field textarea { width: 100%; }
+.path-choice { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
+
+.job { flex: 1; overflow: auto; padding: 1rem 2rem; display: flex; flex-direction: column; gap: 0.8rem; min-height: 0; }
+.job-head { display: flex; align-items: center; gap: 0.6rem; }
+.job-head h1 { margin: 0; font-size: 1.3rem; }
+.spacer { flex: 1; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr)); gap: 0.6rem; }
+.tile { background: var(--panel); border: 1px solid var(--line); border-radius: 0.4rem; padding: 0.5rem 0.7rem; }
+.tile-name { font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--quiet); }
+.tile-value { font-size: 1.05rem; margin: 0.15rem 0; }
+.tile.level-error { border-color: var(--fail); }
+.tile.level-warning { border-color: var(--warn); }
+.tile.level-busy .tile-value { color: var(--accent); }
+.latest { font-family: ui-monospace, monospace; font-size: 0.85rem; color: var(--quiet); white-space: pre-wrap; }
+.closing { background: var(--panel); border: 1px solid var(--line); border-radius: 0.4rem; padding: 0.6rem 0.8rem; white-space: pre-wrap; margin: 0; }
+.tabs { display: flex; gap: 0.3rem; }
+.tabs button.chosen { border-color: var(--accent); }
+.log { flex: 1; min-height: 12rem; overflow: auto; background: #0e1014; border: 1px solid var(--line); border-radius: 0.4rem; padding: 0.4rem 0.6rem; font-family: ui-monospace, monospace; font-size: 0.82rem; }
+.log .line { white-space: pre-wrap; }
+.log .line.warning { color: var(--warn); }
+.log .line.error { color: var(--fail); }
+.banner { display: flex; gap: 0.8rem; align-items: center; padding: 0.5rem 0.8rem; border: 1px solid var(--warn); border-radius: 0.4rem; }
+
+.question-body { max-height: 60vh; overflow: auto; display: flex; flex-direction: column; gap: 0.5rem; }
+.question-why, .question-note { color: var(--quiet); white-space: pre-wrap; }
+.question-summary { font-weight: 600; white-space: pre-wrap; }
+.question-box, .question-details, .question-card { border: 1px solid var(--line); border-radius: 0.4rem; padding: 0.4rem 0.6rem; white-space: pre-wrap; }
+.question-plain { white-space: pre-wrap; }
+.question-cards { display: flex; gap: 0.6rem; }
+.question-card { flex: 1; }
+.em-bold { font-weight: 600; }
+.em-quiet { color: var(--quiet); }
+.em-italic { color: var(--quiet); font-style: italic; }
+.em-warn { color: var(--warn); }
+
+.findings { border: 1px solid var(--line); border-radius: 0.4rem; padding: 0.6rem 0.8rem; }
+.findings h2 { margin: 0 0 0.5rem; font-size: 1.05rem; }
+.findings-body { display: flex; gap: 1rem; }
+.finding-list { width: 24rem; flex: none; max-height: 60vh; overflow: auto; list-style: none; margin: 0; padding: 0; }
+.finding-detail { flex: 1; display: flex; flex-direction: column; gap: 0.5rem; }
+.finding-detail dl { display: grid; grid-template-columns: 8rem 1fr; gap: 0.2rem 0.6rem; margin: 0; }
+.finding-detail dd { margin: 0; }
+.mark { font-family: ui-monospace, monospace; }

@@ -1,7 +1,7 @@
 // Requests to the server. Every word a person reads comes from the server; this file only moves data.
 import type {
-  BookView, ChapterPage, ErrorBody, FlowList, FlowResponse, Library, ListenList, Notice, SearchResult, TakesView,
-  Version,
+  BookView, Catalog, ChapterPage, ErrorBody, Finding, FindingsSnapshot, FlowList, FlowResponse, Job, JobList,
+  JobSummary, Library, ListenList, Notice, RouteResponse, SearchResult, TakesView, Upload, Version,
 } from "./api.gen";
 
 export class ApiError extends Error {
@@ -57,16 +57,16 @@ export interface ViewOptions {
   voice: string | null;
 }
 
-/** What a flow acts on: a passage, a chapter, a take, or (null) the book. */
-export type FlowTarget = { segment_id: string } | { chapter: number } | { attempt: number; verdict?: string | null } | null;
+/** What a flow acts on: a passage, a chapter, a take, a finding, or (null) the book. */
+export type FlowTarget = { segment_id: string } | { chapter: number } | { attempt: number; verdict?: string | null }
+  | { index: number } | null;
 
 /** An answer to a question: an option ID, several, typed text, a yes, how playback ended, a speaker choice. */
 export type FlowAnswer = string | string[] | boolean | null | SpeakerAnswer | TakeAnswer;
 export type SpeakerAnswer =
   | { action: "assign"; roles: string[] }
   | { action: "new"; name: string; description: string }
-  | { action: "unresolved" }
-  | { action: "more" };
+  | { action: "unresolved" | "more" | "skip" | "stop" | "back" };
 export interface TakeAnswer { attempt: number; learn: boolean }
 
 let requests = 0;
@@ -75,7 +75,42 @@ function requestId(): string {
   return `${Date.now().toString(36)}-${requests}`;
 }
 
+/** A form's values by option (``catalog.FieldSpec.dest``). */
+export type FormValue = string | number | boolean | string[] | null;
+export type FormFields = Record<string, FormValue>;
+
+/** A job's answer: a speaker choice, a letter, or a typed line (null: the input ended). */
+export type JobAnswer = SpeakerAnswer | string | null;
+
+async function upload(file: File): Promise<Upload> {
+  const response = await fetch(`/api/uploads${query({ name: file.name })}`, {
+    method: "POST", credentials: "same-origin", body: file,
+    headers: { Accept: "application/json", "Content-Type": "application/octet-stream" },
+  });
+  const value: unknown = await response.json().catch(() => null);
+  if (!response.ok) {
+    throw new ApiError(response.status, isErrorBody(value) ? value.error : `The server answered ${response.status}`);
+  }
+  return value as Upload;
+}
+
 export const api = {
+  catalog: () => request<Catalog>("GET", "/api/catalog"),
+  upload,
+  startJob: (key: string, fields: FormFields) =>
+    request<JobSummary | RouteResponse>("POST", "/api/jobs", { key, fields, request_id: requestId() }),
+  jobs: () => request<JobList>("GET", "/api/jobs"),
+  job: (job: string) => request<Job>("GET", `/api/jobs/${encodeURIComponent(job)}`),
+  runAgain: (job: string) =>
+    request<JobSummary>("POST", `/api/jobs/${encodeURIComponent(job)}/again`, { request_id: requestId() }),
+  stopJob: (job: string, now: boolean) =>
+    request<JobSummary>("POST", `/api/jobs/${encodeURIComponent(job)}/${now ? "stop_now" : "stop"}`, {}),
+  answerJob: (job: string, question: string, answer: JobAnswer) =>
+    request<{ ok: boolean }>("POST", `/api/jobs/${encodeURIComponent(job)}/questions/${encodeURIComponent(question)}`,
+                             { answer, request_id: requestId() }),
+  jobSurface: (surface: string) => request<FindingsSnapshot>("GET", `/api/job-surfaces/${surface}`),
+  finding: (surface: string, index: number) =>
+    request<Finding>("GET", `/api/job-surfaces/${surface}/findings/${index}`),
   library: () => request<Library>("GET", "/api/library"),
   openSurface: (kind: string, book: string) => request<OpenedSurface>("POST", "/api/surfaces", { kind, book }),
   book: (surface: string, view: ViewOptions) =>

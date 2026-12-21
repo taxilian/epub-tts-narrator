@@ -223,10 +223,10 @@ class FlowSessions:
         elif isinstance(ask, ui_flows.Confirm):
             shape.update(message=ask.message, yes=ask.yes, no=ask.no, danger=ask.danger)
         elif isinstance(ask, ui_flows.Speaker):
-            from ..speaker_decisions import SPEAKER_WORDS, speaker_menu, together_choices
-            shape.update(view=ask.view, actions=list(ask.actions), note=ask.note, words=dict(SPEAKER_WORDS),
-                         menu=[_menu_row(row) for row in speaker_menu(ask.view, ask.actions)],
-                         together=[role["role_id"] for role in together_choices(ask.view)])
+            shape.update(speaker_shape(ask.view, ask.actions, ask.note))
+        elif isinstance(ask, ui_flows.NewCharacter):
+            from ..speaker_decisions import SPEAKER_WORDS
+            shape.update(words=dict(SPEAKER_WORDS))
         elif isinstance(ask, ui_flows.Play):
             shape.update(audio=self.audio.url(ask.audio))
         elif isinstance(ask, ui_flows.Open):
@@ -315,6 +315,18 @@ class FlowSessions:
 
 MENU_ROW = {"kind": "", "text": "", "role_id": None, "roles": [], "label": "", "number": None, "note": "",
             "best": False, "action": None, "detail": ""}
+
+
+def speaker_shape(view, actions, note="") -> dict:
+    """What the speaker dialog draws (``SpeakerAsk``), for a flow's question and a job's alike."""
+    from ..review_tui_model import role_slots, web_palette
+    from ..speaker_decisions import SPEAKER_WORDS, speaker_menu, together_choices
+    palette = web_palette()
+    slots = role_slots(view.get("roles", []))
+    colours = {role_id: palette[slot % len(palette)] for role_id, slot in slots.items() if slot is not None}
+    return {"view": view, "actions": list(actions), "note": note, "words": dict(SPEAKER_WORDS), "colours": colours,
+            "menu": [_menu_row(row) for row in speaker_menu(view, actions)],
+            "together": [role["role_id"] for role in together_choices(view)]}
 
 
 def _menu_row(row) -> dict:

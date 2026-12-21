@@ -20,23 +20,14 @@ from textual.containers import Horizontal, Vertical
 from textual.widgets import OptionList, Static
 from textual.widgets.option_list import Option
 
+from . import finding_flows
+from .finding_flows import STATUS, finding_detail, finding_view, heading, speakers_of
 from .review_tui_model import role_styles
-from .speaker_tui import NewVoiceScreen, SpeakerScreen, StoryPane, speaker_names, speaker_styles
-from .tui_widgets import BASE_CSS, ConfirmScreen, Dialog, ask_unsaved, direction_editor
+from .speaker_tui import StoryPane, speaker_names, speaker_styles
+from .tui_widgets import BASE_CSS, Dialog, flow_bindings, run_flow
 
 
-MARKS = {"undecided": ("·", "dim"), "accept": ("✓", "green"), "leave": ("✗", "red"),
-         "edit": ("✎", "yellow"), "new": ("+", "magenta")}
-STATUS = {"undecided": "undecided", "accept": "accept the proposal", "leave": "leave as saved",
-          "edit": "your edit", "new": "new character"}
-
-
-def _speaker_names(segment, review):
-    if segment.get("simultaneous_speakers"):
-        role_ids = [speaker["role_id"] for speaker in segment["simultaneous_speakers"]]
-    else:
-        role_ids = [segment["role_id"]] if segment.get("role_id") else []
-    return role_ids, " & ".join(review.labels[role_id] for role_id in role_ids) or "unresolved"
+MARK_STYLES = {"undecided": "dim", "accept": "green", "leave": "red", "edit": "yellow", "new": "magenta"}
 
 
 class FindingsScreen(Dialog):
@@ -53,11 +44,7 @@ class FindingsScreen(Dialog):
     FindingsScreen #review-help { color: $text-muted; height: auto; }
     """
     BINDINGS = [
-        Binding("a,enter", "accept", "Accept", priority=True), Binding("l", "leave_finding", "Leave"),
-        Binding("s", "speaker", "Speaker…"), Binding("n", "new", "New character…"),
-        Binding("d", "direction", "Direction…"), Binding("v", "review_flag", "Review flag"),
-        Binding("u", "undo", "Undo"), Binding("y", "accept_rest", "Accept the rest"),
-        Binding("w", "save", "Save"), Binding("q,escape", "quit", "Quit"),
+        *flow_bindings(finding_flows.FLOWS, priority=("accept",)),
         Binding("pageup", "scroll_story(-1)", show=False), Binding("pagedown", "scroll_story(1)", show=False),
         Binding("c", "center", "Back to the passage", show=False),
     ]
@@ -83,9 +70,9 @@ class FindingsScreen(Dialog):
         review, options = self.review, []
         styles = role_styles(review.roles)
         for index, finding in enumerate(review.found):
-            mark, style = MARKS[review.status(index)]
+            status = review.status(index)
             label = Text()
-            label.append(f"{mark} ", style=f"bold {style}")
+            label.append(f"{finding_flows.MARKS[status]} ", style=f"bold {MARK_STYLES[status]}")
             label.append(f"{index + 1}. ")
             if finding["review_only"]:
                 label.append("needs review", style="yellow")
@@ -115,65 +102,47 @@ class FindingsScreen(Dialog):
         self.refresh_finding()
 
     def view(self, index):
-        from .speaker_decisions import review_view
-        review = self.review
-        segment = review.originals[review.segment_id(index)]
-        proposal = review.proposals[review.segment_id(index)]
-        suggestions = []
-        for source, reason in ((proposal, "Proposed by verification."), (segment, "As saved.")):
-            for role_id in _speaker_names(source, review)[0]:
-                if role_id not in {row["role_id"] for row in suggestions}:
-                    suggestions.append({"role_id": role_id, "reason": reason})
-        # The same view review-ui's speaker screen shows: these two first, then the likely speakers.
-        return review_view(review.document, segment, labels=review.labels, roles=review.roles, first=suggestions,
-                           number=index + 1, total=len(review.found))
+        return finding_view(self.review, index)
 
     def refresh_finding(self):
         review = self.review
-        counts = review.counts()
-        self.query_one("#review-heading", Static).update(Text(
-            f"Attribution review{' · ' + self.book if self.book else ''} · {len(review.found)} finding(s) · "
-            f"{counts['accept']} accepted · {counts['edit'] + counts['new']} edited · {counts['leave']} left · "
-            f"{counts['undecided']} undecided"))
+        self.query_one("#review-heading", Static).update(Text(heading(review, self.book)))
         if not review.found:
             return
         index = self.index
         view = self.view(index)
         styles = speaker_styles(view)
         self.query_one(StoryPane).show(view, styles)
-        finding = review.found[index]
-        saved = review.originals[review.segment_id(index)]
-        staged = review.staged(index)
-        status = review.status(index)
+        shown = finding_detail(review, index)
+        names = lambda role_ids: speaker_names(role_ids, review.names, styles)  # noqa: E731
         detail = Text()
-        detail.append(f"Finding {index + 1} of {len(review.found)} · chapter {finding['chapter_id']}\n", style="bold")
+        detail.append(f"Finding {shown['number']} of {shown['total']} · chapter {shown['chapter']}\n", style="bold")
         detail.append("Saved: ")
-        detail.append_text(self._voices(saved, styles))
+        detail.append_text(names(shown["saved"]))
         detail.append("   Verification proposes: ")
-        detail.append("a review flag" if finding["review_only"] else "", style="yellow")
-        if not finding["review_only"]:
-            detail.append_text(self._voices(review.proposals[review.segment_id(index)], styles))
+        if shown["review_only"]:
+            detail.append("a review flag", style="yellow")
+        else:
+            detail.append_text(names(shown["proposed"]))
         detail.append("\n")
-        for item in finding["evidence"]:
-            detail.append(f"Evidence: “{item['quote']}”\n", style="dim")
-        mark, style = MARKS[status]
-        detail.append(f"{mark} Decision: {STATUS[status]}", style=f"bold {style}")
+        for quote in shown["evidence"]:
+            detail.append(f"Evidence: “{quote}”\n", style="dim")
+        status = shown["status"]
+        detail.append(f"{shown['mark']} Decision: {STATUS[status]}", style=f"bold {MARK_STYLES[status]}")
         if status != "undecided":
             detail.append(" — will save ")
-            if status == "new":
-                decision = review.decisions[review.segment_id(index)]
-                detail.append(f"{decision['name']} (new: {decision['description']})", style="bold magenta")
+            if shown["new"]:
+                detail.append(f"{shown['new']['name']} (new: {shown['new']['description']})", style="bold magenta")
             else:
-                detail.append_text(self._voices(staged, styles))
-        direction = staged["delivery"]["direction"] or "(none)"
-        detail.append(f"\nDirection: {direction}   Review flag: "
-                      f"{'yes' if staged['attribution']['review_required'] else 'no'}")
+                detail.append_text(names(shown["will_save"]))
+        detail.append(f"\nDirection: {shown['direction'] or '(none)'}   Review flag: "
+                      f"{'yes' if shown['review_flag'] else 'no'}")
         if self.error:
             detail.append(f"\n{self.error}", style="bold red")
         self.query_one("#review-detail", Static).update(detail)
 
     def _voices(self, segment, styles):
-        return speaker_names(_speaker_names(segment, self.review)[0], self.review.names, styles)
+        return speaker_names(speakers_of(segment), self.review.names, styles)
 
     def _refresh_list(self, advance=False):
         menu = self.query_one("#review-list", OptionList)
@@ -183,91 +152,50 @@ class FindingsScreen(Dialog):
         menu.highlighted = min(index + (1 if advance else 0), menu.option_count - 1)
         self.refresh_finding()
 
-    def _attempt(self, change, advance=False):
-        try:
-            change()
-        except ValueError as error:
-            self.error = str(error)
-            self.refresh_finding()
-            return
-        self.error = ""
-        self._refresh_list(advance)
+    def action_flow(self, flow_id):
+        """Run one of ``finding_flows.FLOWS`` on the highlighted finding."""
+        index = self.index if self.review.found else 0
 
-    def action_accept(self):
-        self._attempt(lambda: self.review.accept(self.index), advance=True)
+        def report(text, severity):
+            if severity == "warning":
+                self.error = text
+                self.refresh_finding()
 
-    def action_leave_finding(self):
-        self._attempt(lambda: self.review.leave(self.index), advance=True)
+        def ended(ending, result):
+            from .ui_flows import Done, Run
+            if isinstance(ending, Done) and ending.value in {"save", "leave"}:
+                self.dismiss(ending.value)
+            elif isinstance(ending, Run):
+                self.error = ""
+                self._refresh_list(advance=flow_id in finding_flows.ADVANCE)
 
-    def action_undo(self):
-        self._attempt(lambda: self.review.undo(self.index))
+        def guarded(review, index):
+            # A refused change (a speaker the review cannot take) is said under the finding.
+            import inspect
+            from .ui_flows import Run
+            made = finding_flows.FLOWS[flow_id].flow(review, index)
+            ending = (yield from made) if inspect.isgenerator(made) else made
+            if isinstance(ending, Run):
+                work = ending.work
 
-    def action_accept_rest(self):
-        self._attempt(self.review.accept_undecided)
+                def attempt():
+                    try:
+                        return work()
+                    except ValueError as error:
+                        self.error = str(error)
+                        return error
+                return Run(attempt)
+            return ending
 
-    def action_review_flag(self):
-        staged = self.review.staged(self.index)
-        self._attempt(lambda: self.review.set_review(self.index, not staged["attribution"]["review_required"]))
-
-    def action_speaker(self):
-        from .speaker_decisions import offer_new_names, staged_answer
-        index = self.index
-        view = offer_new_names(self.view(index), self.review.new_names())
-
-        def chosen(answer):
-            def apply():
-                choice = staged_answer(answer)
-                if choice is None:
-                    return
-                if choice[0] == "new":
-                    self.review.new_character(index, choice[1], choice[2])
-                else:
-                    self.review.set_speaker(index, choice[1] if choice[0] == "assign" else [])
-            self._attempt(apply)
-        self.app.push_screen(SpeakerScreen(view, actions=("together", "new", "unresolved"), back=True,
-                                           title=f"Who speaks finding {index + 1}?"), chosen)
-
-    def action_new(self):
-        index = self.index
-
-        def chosen(answer):
-            if answer:
-                self._attempt(lambda: self.review.new_character(index, answer["name"], answer["description"]))
-        self.app.push_screen(NewVoiceScreen(), chosen)
-
-    def action_direction(self):
-        index = self.index
-
-        def chosen(text):
-            if text is not None:
-                self._attempt(lambda: self.review.set_direction(index, text))
-
-        self.app.push_screen(direction_editor(self.review.staged(index)["delivery"]["direction"],
-                                              where=f"Finding {index + 1}", note="saved with the review (W)"), chosen)
+        def done(ending, result):
+            if isinstance(result, ValueError):
+                self.refresh_finding()
+                return
+            ended(ending, result)
+        run_flow(self.app, guarded, self.review, index, log=report, on_end=done)
 
     def action_scroll_story(self, direction):
         self.query_one(StoryPane).page(direction)
 
     def action_center(self):
         self.query_one(StoryPane).center()
-
-    def action_save(self):
-        counts = self.review.counts()
-        changes = counts["accept"] + counts["edit"] + counts["new"]
-        if not changes:
-            self.error = "Nothing to save yet: accept or edit a finding first, or Q to quit."
-            self.refresh_finding()
-            return
-        message = (f"Save {changes} change(s)? {counts['leave'] + counts['undecided']} finding(s) stay as saved."
-                   + (f" {len(self.review.new_names())} new character(s) join the cast." if counts["new"] else ""))
-        self.app.push_screen(ConfirmScreen(message, title="Save these decisions?", yes="Save"),
-                             lambda yes: self.dismiss("save") if yes else None)
-
-    def action_quit(self):
-        counts = self.review.counts()
-        if counts["accept"] + counts["edit"] + counts["new"] == 0:
-            self.dismiss("leave")
-            return
-        ask_unsaved(self.app, f"{counts['accept'] + counts['edit'] + counts['new']} decision(s) here are not saved; "
-                    "discarding them leaves the book as it is.", save=lambda: self.dismiss("save"),
-                    discard=lambda: self.dismiss("leave"))

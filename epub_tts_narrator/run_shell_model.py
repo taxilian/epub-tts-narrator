@@ -41,6 +41,18 @@ CHAPTER_STATES = ("rendering", "assembling", "retrying", "queued", "not started"
 _UNFINISHED_CHAPTER = ("rendering", "assembling", "retrying")
 
 
+# How a front end's own controls are named in the model's words: the run shell's keys, or the web page's
+# buttons (``RunModel(keys=WEB_KEYS)``).
+TERMINAL_KEYS = {
+    "again": "R", "pause": "p", "nodes": "o", "add": "a", "close": "q", "rejected": "Rejected, 6",
+    "retry": "r", "finish": "F",
+}
+WEB_KEYS = {
+    "again": "Run again", "pause": "Resume", "nodes": "Speech nodes", "add": "Add books", "close": "Close",
+    "rejected": "Rejected", "retry": "Retry", "finish": "Finish",
+}
+
+
 def repair_hint(item):
     """One plain-language suggestion for a failure, from its saved type and message."""
     if item["kind"] == "chapter" and (item.get("record") or {}).get("unexpected"):
@@ -176,16 +188,17 @@ def next_severity(current):
 # What a command's exit status means, per CLI (AGENTS.md "Exit codes"): the analyzer's 2 saved its work
 # but needs a person; the renderer's 2 stopped (a provider, value, runtime, OS or key error, doctor not
 # ready, a plan error, unmatched imported voices).
-ANALYZER_EXITS = {2: "needs your decision"}
-RENDERER_EXITS = {2: "stopped"}
+from .shell_spec import ANALYZER_EXITS, RENDERER_EXITS  # noqa: E402  (re-exported: the run shell's defaults)
 
 
 class RunModel:
     """Everything the run shell displays, updated from events on any thread."""
 
-    def __init__(self, title, *, clock=time.monotonic, log_limit=20000, exit_meanings=None):
+    def __init__(self, title, *, clock=time.monotonic, log_limit=20000, exit_meanings=None, keys=None):
         """``exit_meanings``: what this command's exit statuses mean (``{2: "needs your decision"}``, the
-        analyzer's, by default); the renderer's 2 means it stopped (``RENDERER_EXITS``)."""
+        analyzer's, by default); the renderer's 2 means it stopped (``RENDERER_EXITS``). ``keys``: how the
+        front end names its controls in the model's words (``TERMINAL_KEYS``, the default, or ``WEB_KEYS``)."""
+        self.keys = dict(TERMINAL_KEYS if keys is None else keys)
         self.exit_meanings = dict(ANALYZER_EXITS if exit_meanings is None else exit_meanings)
         self.title = title
         self._clock = clock
@@ -836,7 +849,7 @@ class RunModel:
             return False, "Highlight a book first"
         if not callable(handler):
             return False, ("Books can be cancelled or refreshed while a render on this computer's worker pool "
-                           "runs" if self.running else "This render has ended; R runs it again")
+                           "runs" if self.running else f"This render has ended; {self.keys['again']} runs it again")
         with self._lock:
             state = self.book_states.get(book) or {}
             before = state.get("state")
@@ -1132,8 +1145,9 @@ class RunModel:
             since = f" for {_duration(now - self.paused_since)}" if self.paused_since is not None else ""
             ended = not self.running
         if ended:
-            return f"PAUSED{since} — the next render (R) starts paused; p resumes"
-        return f"PAUSED{since} — no new speech or model request starts; running ones finish. p resumes"
+            return f"PAUSED{since} — the next render ({self.keys['again']}) starts paused; {self.keys['pause']} resumes"
+        return (f"PAUSED{since} — no new speech or model request starts; running ones finish. "
+                f"{self.keys['pause']} resumes")
 
     def health(self, now=None):
         """``(level, text)``: ok, busy, warning or error, for the at-a-glance view."""
@@ -1143,23 +1157,23 @@ class RunModel:
             if self.state == "finished":
                 waiting = len(self.unjudged())
                 if waiting:
-                    return "warning", f"Finished — {waiting} rejected take(s) not judged yet (Rejected, 6)"
+                    return "warning", f"Finished — {waiting} rejected take(s) not judged yet ({self.keys['rejected']})"
                 return "ok", "Finished"
             if self.state == "interrupted":
-                return "warning", "Stopped — R resumes from where it stopped"
+                return "warning", f"Stopped — {self.keys['again']} resumes from where it stopped"
             if self.state == "failed":
                 if failures and all(item["record"].get("error_type") == "needs your decision"
                                     for item in self.current_failures()):
-                    return "warning", "Saved, but it needs your decision (see Errors) — R runs it again"
-                return "error", f"Ended with {failures or 'an'} error{'s' if failures != 1 else ''} — R resumes"
+                    return "warning", f"Saved, but it needs your decision (see Errors) — {self.keys['again']} runs it again"
+                return "error", f"Ended with {failures or 'an'} error{'s' if failures != 1 else ''} — {self.keys['again']} resumes"
             if self.stopping:
                 return "warning", "Stopping at safe boundaries"
             if self.paused:
-                return "warning", "Paused — no new requests start; running ones finish (p resumes)"
+                return "warning", f"Paused — no new requests start; running ones finish ({self.keys['pause']} resumes)"
             if self.speech_nodes_off and self.rows:
-                return "warning", "Every speech node is off — the render waits (o turns one on)"
+                return "warning", f"Every speech node is off — the render waits ({self.keys['nodes']} turns one on)"
             if self.holds and not any(self.hold_failed.values()) and not failures and not self.rows:
-                return "ok", "Every book finished — a adds a book, q closes"
+                return "ok", f"Every book finished — {self.keys['add']} adds a book, {self.keys['close']} closes"
             if self.holds:
                 return "error", f"Waiting for retries: {failures} failure(s)"
             if self.rows and now - self.last_progress > STALL_SECONDS:
@@ -1392,9 +1406,9 @@ class RunModel:
             if failures:
                 parts.append(f"{failures} failure(s)")
             if self.holds and self.running:
-                parts.append("waiting for more books (a adds, q closes)"
+                parts.append(f"waiting for more books ({self.keys['add']} adds, {self.keys['close']} closes)"
                              if not any(self.hold_failed.values()) and not failures
-                             else "waiting for retries (r retries, F finishes)")
+                             else f"waiting for retries ({self.keys['retry']} retries, {self.keys['finish']} finishes)")
             parts.append({"running": "stopping…" if self.stopping else "running", "finished": "finished",
                           "failed": "finished with errors", "interrupted": "stopped"}[self.state])
             if self.attempt > 1:

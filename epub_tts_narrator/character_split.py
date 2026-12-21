@@ -262,7 +262,7 @@ def review_splits(directory, config, client_factory, progress, *, instructions=N
     from .analysis_revision import publish, read_for_revision
     from .pipeline import CachedRequests
     from .rerun_questions import split_view
-    from .tui_support import active_screen_host
+    from .question_channel import active_host
     instructions = (instructions or "").strip()
     if not instructions:
         return False
@@ -293,7 +293,7 @@ def review_splits(directory, config, client_factory, progress, *, instructions=N
         if not moved:
             continue
         view = split_view(document, character_id, split, target, created, moved, held)
-        if not (interactive or active_screen_host() is not None):
+        if not (interactive or active_host() is not None):
             print(f"Character split: {view['summary']} Rerun analyze in a terminal to decide.")
             continue
         from .analysis_revision import refuse_before_asking

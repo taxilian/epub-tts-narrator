@@ -378,19 +378,49 @@ _RUN_ID = {"verify-attribution": re.compile(r"(?:Fresh|Resuming) verification ru
            "refresh-directions": re.compile(r"(?:Fresh|Resuming) direction run: (\S+)")}
 
 
+def _main_again(argv, **kwargs):
+    """``main``, looked up when a run shell resumes a command (not when its spec was made)."""
+    return main(argv, **kwargs)
+
+
+def shell_spec(args, argv=None):
+    """How this parsed command runs under the run shell or a web job (``shell_spec.ShellSpec``).
+
+    Every analyzer command asks its terminal questions as dialogs; a fresh-run
+    command resumes with the run ID it printed (``--resume RUN_ID``);
+    ``review-ui`` and ``notes`` lead to their pages. None loads a Drama 3 model.
+    """
+    from .shell_spec import ANALYZER_EXITS, Route, ShellSpec
+    argv = list(sys.argv[1:] if argv is None else argv)
+    books = [getattr(args, "input", None), getattr(args, "directory", None), *(getattr(args, "directories", None) or [])]
+    if args.command == "analyze":
+        # analyze EPUB -o BOOK writes BOOK; analyze BOOK writes the book it names.
+        books = [getattr(args, "output", None) or args.input, getattr(args, "continue_from", None)]
+    books = tuple(Path(book) for book in books if book)
+    target = books[0] if books else Path("")
+    resume = None
+    if args.command in _RUN_ID and "--resume" not in argv and not any(token.startswith("--resume=") for token in argv):
+        def resume(model, chosen=None):
+            found = next((match.group(1) for _, event in reversed(model.logs)
+                          if (match := _RUN_ID[args.command].search(event.text))), None)
+            if not found:
+                return None
+            # Before any "--" (a web job's argv ends with its positionals after one), as one token.
+            end = argv.index("--") if "--" in argv else len(argv)
+            return [*argv[:end], f"--resume={found}", *argv[end:]]
+    route = Route()
+    if args.command == "review-ui":
+        route = Route("read")
+    elif args.command == "notes" and not getattr(args, "plain", False):
+        route = Route("notes")
+    return ShellSpec(title=f"{args.command} — {target.name}", interactive_input=True, resume_argv=resume, main=_main_again,
+                     exit_meanings=dict(ANALYZER_EXITS), route=route, books=books)
+
+
 def _shell(argv, args):
     """Run this same command inside the run shell; its questions become dialogs."""
     from .run_shell import run_in_shell
-    argv = list(sys.argv[1:] if argv is None else argv)
-    target = getattr(args, "input", None) or getattr(args, "directory", None) or (getattr(args, "directories", None) or [""])[0]
-    resume = None
-    if args.command in _RUN_ID and "--resume" not in argv:
-        def resume(model, books=None):
-            found = next((match.group(1) for _, event in reversed(model.logs)
-                          if (match := _RUN_ID[args.command].search(event.text))), None)
-            return (lambda: main([*argv, "--resume", found], in_shell=True)) if found else None
-    return run_in_shell(lambda: main(argv, in_shell=True), title=f"{args.command} — {Path(target).name}",
-                        interactive_input=True, resume_command=resume)
+    return run_in_shell(lambda: main(argv, in_shell=True), **shell_spec(args, argv).shell_options())
 
 
 def _stop_waits_on_interrupt():

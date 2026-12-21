@@ -37,8 +37,14 @@ def _local_head():
 def add_parser(commands):
     group = commands.add_parser("runpod", help="Bootstrap, update, and encode with an idle-shutdown Runpod worker")
     actions = group.add_subparsers(dest="runpod_action", required=True)
+    helps = {"bootstrap": "Create or start a Pod and install the pinned worker (paid)",
+             "update": "Update the running Pod's worker to this checkout (paid while it runs)",
+             "encode": "Encode a book's voices on the Pod (paid while it runs)",
+             "status": "Show the Pod and service state", "stop": "Stop the running Pod",
+             "progress": "Follow the managed service's render progress",
+             "cleanup": "Delete stopped Pods and their leftover state"}
     for action in ("bootstrap", "update", "encode", "status", "stop", "progress", "cleanup"):
-        command = actions.add_parser(action)
+        command = actions.add_parser(action, help=helps[action])
         if action == "cleanup":
             command.add_argument("--yes", action="store_true",
                                  help="Delete without the interactive confirmation")

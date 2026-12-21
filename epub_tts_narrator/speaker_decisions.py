@@ -470,15 +470,11 @@ def staged_chooser(new):
 
 def _screen_chooser():
     """A chooser on the open full-screen UI, or None for the line prompt."""
-    from .tui_support import active_screen_host
-    show = active_screen_host()
-    if show is None:
+    from .question_channel import Question, active_host
+    ask = active_host()
+    if ask is None:
         return None
-
-    def choose(view):
-        from .speaker_tui import SpeakerScreen
-        return show(lambda: SpeakerScreen(view))
-    return choose
+    return lambda view: ask(Question("speaker", view))
 
 
 _STATE_CHARACTERS = 60

@@ -198,7 +198,7 @@ def review_joint_lines(directory, config, client_factory, progress, *, interacti
     from .analysis_revision import publish, read_for_revision
     from .pipeline import CachedRequests
     from .rerun_questions import joint_view
-    from .tui_support import active_screen_host
+    from .question_channel import active_host
     directory = Path(directory).resolve()
     interactive = (sys.stdin.isatty() and sys.stdout.isatty()) if interactive is None else interactive
     document, _, receipt = read_for_revision(directory)
@@ -231,7 +231,7 @@ def review_joint_lines(directory, config, client_factory, progress, *, interacti
                        if rows[segment_id]["attribution"].get("basis") == "user" and not reconsider_choices]:
         # A person chose this line's speaker: only that person changes it.
         speakers = confirmed[segment_id][0]
-        if not (interactive or active_screen_host() is not None):
+        if not (interactive or active_host() is not None):
             print(f"Joint-line check: {segment_id}, which you assigned, reads as said together; rerun analyze in "
                   "a terminal to decide.")
             del confirmed[segment_id]

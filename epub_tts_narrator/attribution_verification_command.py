@@ -159,19 +159,15 @@ def run_attribution_verification(args, config, client_factory, progress):
             print("No attribution corrections or new review flags. No changes applied.")
             return 0
 
-        from .tui_support import active_screen_host
-        show = active_screen_host() if not args.apply else None
-        if show is not None:
+        from .question_channel import Question, active_host
+        ask = active_host() if not args.apply else None
+        if ask is not None:
             # On screen: decide every finding beside its story, then save once.
             from .attribution_manual_review import FindingReview
             from .analysis_revision import save_blocked
             review = FindingReview(document, audited, found, blocked=lambda: save_blocked(
                 [directory], "speaker-decisions", action="adding a character"))
-
-            def screen():
-                from .attribution_review_tui import FindingsScreen
-                return FindingsScreen(review, book=directory.name)
-            if show(screen) != "save":
+            if ask(Question("findings", {"book": directory.name}, review)) != "save":
                 outcome("Leave unchanged", 0)
                 return 0
             candidate, speaker_input, proposals, manual = review.finish()

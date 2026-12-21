@@ -1,0 +1,690 @@
+"""Commands run from the web: each in its own worker process (``worker.py``); stdlib only.
+
+``Jobs.start`` takes a command's form (``catalog``), builds its argv, checks
+where it leads (``shell_spec.route``: a page instead of a job) and what may
+run beside it:
+
+- one job that writes a book per series chain (two ``analyze BOOK`` runs would
+  double the cost and race each other's records);
+- one job that may load a Drama 3 model of its own;
+- never a paid Runpod Pod (``catalog.PAID_WORDS``).
+
+A job's questions wait here for the person's answer; verify-attribution's
+findings are a surface the worker hosts (``JobSurface`` relays its flow calls).
+Records: ``state_dir/jobs/<id>/job.json`` and ``result.json`` (0600, in 0700
+folders: argv may hold a person's instructions).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import secrets as tokens
+import socket
+import subprocess
+import sys
+import threading
+import time
+from collections import deque
+from pathlib import Path
+
+from . import catalog as forms
+from .wire import Connection
+
+LOG_LIMIT = 5000
+CALL_SECONDS = 60
+UPLOAD_LIMIT = 64 * 1024 * 1024
+# Commands that only read: they never take a chain's one writer place.
+READ_ONLY = {"analyzer:validate", "analyzer:review", "analyzer:extract", "analyzer:plan", "renderer:plan",
+             "renderer:cache-report", "renderer:voices", "renderer:doctor", "renderer:history-echoes",
+             "renderer:take-feedback", "renderer:runpod status", "renderer:runpod progress"}
+_NAME = re.compile(r"^[^./\\\-][^/\\]*$")
+_UPLOAD = re.compile(r"^upload:[A-Za-z0-9_-]{8,64}$")
+
+
+def _private_dir(path):
+    path.mkdir(parents=True, exist_ok=True, mode=0o700)
+    os.chmod(path, 0o700)
+    return path
+
+
+def _write_private(path, data):
+    temporary = path.with_name(path.name + ".tmp")
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+        json.dump(data, handle, ensure_ascii=False, indent=2, default=str)
+    os.replace(temporary, path)
+
+
+class Uploads:
+    """Files sent from the page (an EPUB for a new book, an edits file): private, each only usable as the argument
+    it was sent for."""
+
+    def __init__(self, state_dir):
+        self.root = Path(state_dir) / "uploads"
+
+    def save(self, name, chunks, *, limit=None):
+        from ..epub import MAX_ARCHIVE_BYTES
+        _private_dir(self.root.parent)
+        name = Path(str(name or "upload")).name.strip() or "upload"
+        if not _NAME.match(name) or len(name) > 200:
+            raise forms.FormError("That file name cannot be used")
+        limit = limit or (MAX_ARCHIVE_BYTES if name.lower().endswith(".epub") else UPLOAD_LIMIT)
+        upload_id = tokens.token_urlsafe(12)
+        folder = _private_dir(_private_dir(self.root) / upload_id)
+        path = folder / name
+        size = 0
+        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(descriptor, "wb") as handle:
+            for chunk in chunks:
+                size += len(chunk)
+                if size > limit:
+                    handle.close()
+                    path.unlink(missing_ok=True)
+                    raise forms.FormError(f"The file is larger than {limit // (1024 * 1024)} MiB")
+                handle.write(chunk)
+        return {"upload_id": f"upload:{upload_id}", "name": name, "size": size}
+
+    def path(self, upload_id):
+        if not isinstance(upload_id, str) or not _UPLOAD.match(upload_id):
+            raise forms.FormError("Send the file first")
+        folder = self.root / upload_id.removeprefix("upload:")
+        files = [item for item in folder.iterdir() if item.is_file() and not item.is_symlink()] if folder.is_dir() else []
+        if len(files) != 1:
+            raise forms.FormError("That file is no longer here; send it again")
+        return files[0]
+
+
+class Job:
+    def __init__(self, job_id, spec, argv, shell, books, folder):
+        self.id = job_id
+        self.key = spec.key
+        self.cli = spec.cli
+        self.command = spec.command
+        self.argv = argv
+        # A book's own name, never the file a command reads inside it (validate — analysis.json).
+        self.title = f"{spec.command} — {Path(books[0][1]).name}" if books else shell.title
+        self.layout = shell.layout
+        self.loads_model = shell.loads_model
+        self.writes = spec.key not in READ_ONLY
+        self.books = books               # [(book ID or None, path)]
+        self.folder = folder
+        self.started = time.time()
+        self.ended = None
+        self.state = "starting"
+        self.status = None
+        self.words = ""
+        self.closing = []
+        self.view = {}
+        self.logs = deque(maxlen=LOG_LIMIT)
+        self.questions = {}
+        self.answered = {}
+        self.surfaces = []
+        self.outputs = []
+        self.fields = {}
+        self.again = None                # the argv that resumes it (a fresh run's --resume RUN_ID)
+        self.resumable = True
+        self.pid = None
+        self.conn = None
+        self.process = None
+        self.counter = 0
+        self.calls = {}
+        self.lock = threading.Lock()
+
+    @property
+    def running(self):
+        return self.state in {"starting", "running", "stopping"}
+
+    def summary(self):
+        return {"job_id": self.id, "key": self.key, "command": self.command, "title": self.title,
+                "state": self.state, "status": self.status, "words": self.words, "started": self.started,
+                "ended": self.ended, "books": [book for book, _ in self.books if book],
+                "questions": len(self.questions), "counter": self.counter,
+                "can_run_again": self.state in {"failed", "stopped", "needs you"} and self.resumable}
+
+    def snapshot(self, after=0):
+        with self.lock:
+            logs = [item for item in self.logs if item["seq"] > after]
+            return {**self.summary(), "layout": self.layout, "view": self.view or None, "logs": logs[-3000:],
+                    "closing": list(self.closing), "outputs": list(self.outputs),
+                    "questions": list(self.questions.values()), "surfaces": list(self.surfaces)}
+
+
+class JobSurface:
+    """A surface a job's worker hosts (verify-attribution's findings); every flow call goes to the worker."""
+
+    def __init__(self, jobs, job, surface_id, kind, snapshot):
+        self.jobs, self.job, self.surface_id, self.kind, self.latest = jobs, job, surface_id, kind, snapshot
+
+    def snapshot(self):
+        return self.latest
+
+    def call(self, operation, **values):
+        reply = self.jobs.call(self.job, {"operation": operation, "surface_id": self.surface_id, **values})
+        result = reply.get("result")
+        if operation in {"start", "answer"} and isinstance(result, dict) and result.get("flow_id"):
+            self.jobs.flow_owners[result["flow_id"]] = self
+        return result
+
+
+class Jobs:
+    def __init__(self, *, hub, settings, safe=str, spawn=None, roots=None):
+        self.hub = hub
+        self.settings = settings
+        self.safe = safe
+        self.roots = tuple(roots if roots is not None else settings.roots)
+        self.folder = Path(settings.state_dir) / "jobs"
+        self.uploads = Uploads(settings.state_dir)
+        self.spawn = spawn or spawn_worker
+        self.jobs = {}
+        self.started = {}
+        self.surfaces = {}
+        self.flow_owners = {}
+        self.reserved = set()
+        self.lock = threading.Lock()
+        self._catalog = None
+
+    # The forms ------------------------------------------------------------------------------
+
+    def catalog(self):
+        if self._catalog is None:
+            self._catalog = forms.catalog()
+        return self._catalog
+
+    def commands(self):
+        return [spec.as_dict() for spec in self.catalog().values()]
+
+    # Starting a job -------------------------------------------------------------------------
+
+    def start(self, key, fields, request_id=None):
+        """A started job's summary, or ``{"route": …}`` when the command is done on a page instead."""
+        with self.lock:
+            if request_id and request_id in self.started:
+                return self.started[request_id]
+        spec = self.catalog().get(key)
+        if spec is None:
+            raise LookupError("No such command here")
+        if spec.paid:
+            raise forms.FormError(forms.PAID_WORDS)
+        if not isinstance(fields, dict):
+            raise forms.FormError("Give the form's fields")
+        job_id = tokens.token_urlsafe(9)
+        folder = self.folder / job_id
+        books, reserved = [], []
+        try:
+            fields = self._prepare_new_book(spec, dict(fields), reserved)
+
+            def resolve(kind, value):
+                return self._resolve(kind, value, folder, books, reserved)
+            config = self.settings.config_path
+            argv, expected = forms.build_argv(spec, fields, resolve, config)
+            args = forms.round_trip(spec, argv, expected, config)
+            shell = self._module(spec.cli).shell_spec(args, argv)
+            if shell.remote:
+                raise forms.FormError(forms.PAID_WORDS)
+            if shell.route.page:
+                book = next((book for book, _ in books if book), None)
+                return {"route": {"page": shell.route.page, "state": shell.route.state, "book": book}}
+            job = Job(job_id, spec, argv, shell, books, folder)
+            job.fields = fields
+            with self.lock:
+                self._check_beside(job)
+                self.jobs[job_id] = job
+                self.reserved.update(reserved)
+        except BaseException:
+            with self.lock:
+                self.reserved.difference_update(reserved)
+            raise
+        for each in (self.folder.parent, self.folder, folder):
+            _private_dir(each)
+        _write_private(folder / "job.json", {"job_id": job_id, "cli": spec.cli, "argv": argv, "books": [
+            str(path) for _, path in books], "started": job.started, "code": _code_version()})
+        self._launch(job, reserved)
+        summary = job.summary()
+        if request_id:
+            with self.lock:
+                self.started[request_id] = summary
+        self._changed(job)
+        return summary
+
+    @staticmethod
+    def _module(cli):
+        if cli == "renderer":
+            from ..renderer import cli as module
+        else:
+            from .. import cli as module
+        return module
+
+    def _book(self, value):
+        from .library import resolve_book
+        try:
+            path = resolve_book(self.roots, value)
+        except LookupError:
+            raise forms.FormError("Choose a book from the library") from None
+        return value, path
+
+    def _new_book_path(self, value):
+        value = str(value or "").strip()
+        index, separator, name = value.partition(":") if ":" in value else ("0", ":", value)
+        if not separator or not index.isdigit() or int(index) >= len(self.roots):
+            raise forms.FormError("Choose where the new book goes")
+        if not name or not _NAME.match(name) or ".." in name or len(name) > 120:
+            raise forms.FormError("A book's name cannot start with . or -, or hold a / or ..")
+        root = Path(self.roots[int(index)])
+        taken = {child.name.casefold() for child in root.iterdir()} if root.is_dir() else set()
+        if name.casefold() in taken or (str(root), name.casefold()) in self.reserved:
+            raise forms.FormError(f"There is already a book called {name}; updating a book from a new EPUB is its own action")
+        return root, name
+
+    def _prepare_new_book(self, spec, fields, reserved):
+        """A new book from an uploaded EPUB: the upload is linked as ``ROOT/epubs/<name>.epub`` (never replacing
+        another book's remembered EPUB) and the form then names that file."""
+        if spec.key != "analyzer:analyze" or not _UPLOAD.match(str(fields.get("input") or "")):
+            return fields
+        if not fields.get("output"):
+            raise forms.FormError("Give the new book a name")
+        root, name = self._new_book_path(fields["output"])
+        upload = self.uploads.path(fields["input"])
+        if upload.suffix.lower() != ".epub":
+            raise forms.FormError("A new book starts from an EPUB file")
+        target = _private_dir(root / "epubs") / f"{name}.epub"
+        try:
+            os.link(upload, target)
+        except FileExistsError:
+            raise forms.FormError(f"{target.name} is already another book's EPUB") from None
+        except OSError:
+            descriptor = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(descriptor, "wb") as handle, open(upload, "rb") as source:
+                while chunk := source.read(1 << 20):
+                    handle.write(chunk)
+        reserved.append((str(root), name.casefold()))
+        return {**fields, "input": f"linked:{target}"}
+
+    def _resolve(self, kind, value, folder, books, reserved):
+        if kind == "book_or_epub" and isinstance(value, str) and value.startswith("linked:"):
+            path = Path(value.removeprefix("linked:"))
+            if path.parent.name != "epubs" or not any(path.parent.parent == Path(root) for root in self.roots):
+                raise forms.FormError("Choose a book from the library")
+            return path
+        if kind == "book_analysis":
+            book, path = self._book(value)
+            books.append((book, path))
+            if not (path / "analysis.json").is_file():
+                raise forms.FormError("This book has no analysis.json")
+            return path / "analysis.json"
+        if kind in {"book", "book_or_epub"} and not (kind == "book_or_epub" and _UPLOAD.match(str(value))):
+            book, path = self._book(value)
+            books.append((book, path))
+            return path
+        if kind in {"upload", "book_or_epub"}:
+            return self.uploads.path(value)
+        if kind == "new_book":
+            root, name = self._new_book_path(value)
+            if (str(root), name.casefold()) not in reserved:
+                reserved.append((str(root), name.casefold()))
+            path = root / name
+            books.insert(0, (None, path))
+            return path
+        if kind == "output":
+            name = Path(str(value or "")).name
+            if not name or not _NAME.match(name):
+                raise forms.FormError("Give the file a plain name")
+            return _private_dir(folder / "outputs") / name
+        raise forms.FormError("This field cannot be set here")
+
+    def _chain(self, path):
+        """The series chain a book folder belongs to (its first book's ID), or the folder itself."""
+        from .library import scan
+        for book in scan(self.roots)["books"]:
+            try:
+                from .library import resolve_book
+                if resolve_book(self.roots, book["book_id"]).resolve() == Path(path).resolve():
+                    return book["chain"]
+            except LookupError:
+                continue
+        return str(Path(path).resolve())
+
+    def _check_beside(self, job):
+        running = [other for other in self.jobs.values() if other.running]
+        if job.loads_model:
+            for other in running:
+                if other.loads_model:
+                    raise forms.FormError(f"{other.title} is using a Drama 3 model; only one runs at a time. "
+                                          "Start this once it ends.")
+        if not job.writes or not job.books:
+            return
+        chains = {self._chain(path) for _, path in job.books[:1]}
+        for other in running:
+            if other.writes and other.books and self._chain(other.books[0][1]) in chains:
+                raise forms.FormError(f"{other.title} is already changing this series; start this once it ends.")
+
+    def _launch(self, job, reserved):
+        start = {"type": "start", "job_id": job.id, "cli": job.cli, "argv": job.argv,
+                 "config": str(self.settings.config_path)}
+        try:
+            job.conn, job.process = self.spawn(start, job.folder)
+        except OSError as error:
+            self._end(job, {"status": 1, "words": "failed", "closing": [f"The job could not start: {error}"]}, reserved)
+            return
+        job.pid = getattr(job.process, "pid", None)
+        job.state = "running"
+        threading.Thread(target=self._read, args=(job, reserved), name=f"web-job-{job.id}", daemon=True).start()
+
+    # Messages from a worker -----------------------------------------------------------------
+
+    def _read(self, job, reserved):
+        result = None
+        while True:
+            message = job.conn.receive()
+            if message is None:
+                break
+            kind = message.get("type")
+            with job.lock:
+                if kind == "hello":
+                    job.pid = message.get("pid") or job.pid
+                elif kind == "logs":
+                    job.logs.extend(message.get("items") or [])
+                elif kind == "view":
+                    job.view = message.get("view") or {}
+                elif kind == "question":
+                    job.questions[message["id"]] = self._question(message)
+                elif kind == "result":
+                    result = message
+                elif kind == "reply":
+                    waiting = job.calls.pop(message.get("call"), None)
+                    if waiting is not None:
+                        waiting["reply"] = message
+                        waiting["event"].set()
+                    continue
+            if kind == "event":
+                data = message.get("data") or {}
+                self.hub.publish(message.get("kind"), data)
+                continue
+            if kind == "surface":
+                self._surface(job, message)
+                continue
+            if kind == "surface_closed":
+                self._close_surface(job, message.get("surface_id"))
+            self._changed(job)
+        process = job.process
+        if process is not None:
+            try:
+                process.wait(timeout=10)
+            except Exception:  # noqa: BLE001 - a worker that does not end is left to its own stop
+                pass
+        if result is None:
+            code = getattr(process, "returncode", None)
+            result = {"status": code if isinstance(code, int) else 1, "words": "ended without a result",
+                      "closing": ["The job's process ended without saying how; its book may need its last command "
+                                  "run again."]}
+        self._end(job, result, reserved)
+
+    def _question(self, message):
+        from ..rerun_questions import CHOICES, LATER, question_blocks
+        kind = message.get("kind")
+        view = message.get("view")
+        question = {"id": message["id"], "kind": kind, "asked": time.time()}
+        if kind == "speaker":
+            from .flows import speaker_shape
+            # The speaker screen's own choices in a command (``speaker_tui.SpeakerScreen``); going back to the
+            # previous passage is a menu row of its own when the view has one.
+            question.update(speaker_shape(view, ("more", "together", "new", "skip", "stop")))
+        elif kind == "prompt":
+            question.update(view=view)
+        elif kind in CHOICES:
+            question.update(title=view.get("title", ""), blocks=question_blocks(kind, view),
+                            choices=[{"letter": letter, "label": label, "primary": variant == "primary"}
+                                     for letter, label, variant in CHOICES[kind]],
+                            later=LATER[kind][0], later_words=LATER[kind][1])
+        return question
+
+    def _surface(self, job, message):
+        surface_id = message.get("surface_id")
+        if not isinstance(surface_id, str):
+            return
+        with self.lock:
+            surface = self.surfaces.get(surface_id)
+            if surface is None:
+                surface = self.surfaces[surface_id] = JobSurface(self, job, surface_id, message.get("kind"),
+                                                                message.get("snapshot"))
+                with job.lock:
+                    job.surfaces.append({"surface_id": surface_id, "kind": message.get("kind")})
+            else:
+                surface.latest = message.get("snapshot")
+        self.hub.publish("surface_changed", {"surface_id": surface_id, "version": (surface.latest or {}).get("version")})
+        self._changed(job)
+
+    def _close_surface(self, job, surface_id):
+        with self.lock:
+            self.surfaces.pop(surface_id, None)
+        with job.lock:
+            job.surfaces = [item for item in job.surfaces if item["surface_id"] != surface_id]
+
+    def _end(self, job, result, reserved):
+        with job.lock:
+            job.again = result.get("again") if isinstance(result.get("again"), list) else None
+            job.resumable = result.get("resumable", True) is not False
+            job.status = result.get("status")
+            job.words = result.get("words") or ""
+            job.closing = list(result.get("closing") or [])
+            job.state = "stopped" if job.status == 130 else "finished" if job.status == 0 else (
+                "needs you" if job.words == "needs your decision" else "failed")
+            job.ended = time.time()
+            job.questions.clear()
+            outputs = job.folder / "outputs"
+            job.outputs = sorted(item.name for item in outputs.iterdir() if item.is_file()) if outputs.is_dir() else []
+            for waiting in job.calls.values():
+                waiting["event"].set()
+        for item in list(job.surfaces):
+            self._close_surface(job, item["surface_id"])
+        with self.lock:
+            self.reserved.difference_update(reserved)
+        if job.folder.is_dir():
+            _write_private(job.folder / "result.json", {"status": job.status, "words": job.words,
+                                                       "closing": job.closing, "ended": job.ended})
+        self._changed(job)
+
+    def _changed(self, job):
+        job.counter += 1
+        self.hub.publish("job_changed", {"job_id": job.id, "state": job.state, "counter": job.counter})
+
+    # What the page asks ---------------------------------------------------------------------
+
+    def get(self, job_id):
+        job = self.jobs.get(job_id)
+        if job is None:
+            raise LookupError("No such job")
+        return job
+
+    def list(self):
+        return [job.summary() for job in sorted(self.jobs.values(), key=lambda item: -item.started)]
+
+    def answer(self, job_id, question_id, answer, request_id=None):
+        job = self.get(job_id)
+        key = f"{question_id}:{request_id}"
+        with job.lock:
+            if request_id and key in job.answered:
+                return job.answered[key]
+            question = job.questions.get(question_id)
+            if question is None:
+                raise ValueError("This question was already answered")
+            _check_answer(question, answer)
+            job.questions.pop(question_id)
+            response = {"ok": True}
+            if request_id:
+                job.answered[key] = response
+        job.conn.send({"type": "answer", "id": question_id, "answer": answer})
+        self._changed(job)
+        return response
+
+    def again(self, job_id, request_id=None):
+        """Run an ended job's command again (the run shell's R): resuming it where it stopped, as its own new job.
+
+        Its argv may differ from the first only by the resume option the command itself printed (``--resume=RUN_ID``
+        before the positionals; a queue's unfinished books); anything else is refused."""
+        with self.lock:
+            if request_id and request_id in self.started:
+                return self.started[request_id]
+        old = self.get(job_id)
+        if old.running or not old.resumable:
+            raise forms.FormError("Only a job that has ended without finishing can be run again")
+        spec = self.catalog()[old.key]
+        argv = list(old.again or old.argv)
+        args = self._same_command(spec, old.argv, argv)
+        shell = self._module(spec.cli).shell_spec(args, argv)
+        job_id = tokens.token_urlsafe(9)
+        job = Job(job_id, spec, argv, shell, old.books, self.folder / job_id)
+        job.fields = old.fields
+        with self.lock:
+            self._check_beside(job)
+            self.jobs[job_id] = job
+        for each in (self.folder.parent, self.folder, job.folder):
+            _private_dir(each)
+        _write_private(job.folder / "job.json", {"job_id": job_id, "cli": spec.cli, "argv": argv, "again": old.id,
+                                                 "started": job.started, "code": _code_version()})
+        self._launch(job, [])
+        summary = job.summary()
+        if request_id:
+            with self.lock:
+                self.started[request_id] = summary
+        self._changed(job)
+        return summary
+
+    def _same_command(self, spec, first, again):
+        """``again`` parsed, when it is ``first`` but for its resume option and the books it names."""
+        parser = forms.parsers()[spec.cli]
+        try:
+            before, after = forms._parse(parser, first), forms._parse(parser, again)
+        except forms._ParseError as error:
+            raise forms.FormError(str(error)) from None
+        books = {"bundles", "directories", "bundle", "directory"}
+        for name, value in vars(after).items():
+            if name == "resume" or name in books:
+                continue
+            if getattr(before, name, None) != value:
+                raise forms.FormError("Running it again would change the command")
+        for name in books & set(vars(after)):
+            chosen = getattr(after, name)
+            first_books = getattr(before, name)
+            if isinstance(chosen, list) and not set(map(str, chosen)) <= set(map(str, first_books or [])):
+                raise forms.FormError("Running it again would change the command")
+            if not isinstance(chosen, list) and str(chosen) != str(first_books):
+                raise forms.FormError("Running it again would change the command")
+        return after
+
+    def stop(self, job_id, *, now=False):
+        job = self.get(job_id)
+        if job.running and job.conn is not None:
+            if not now and job.state == "stopping":
+                return job.summary()
+            job.state = "stopping"
+            job.conn.send({"type": "stop_now" if now else "stop"})
+            self._changed(job)
+        return job.summary()
+
+    def output(self, job_id, name):
+        job = self.get(job_id)
+        if name not in job.outputs:
+            raise LookupError("No such file")
+        return job.folder / "outputs" / name
+
+    # Calls to a worker's hosted surface -------------------------------------------------------
+
+    def call(self, job, message):
+        if not job.running or job.conn is None:
+            raise LookupError("The job has ended")
+        call_id = tokens.token_urlsafe(8)
+        waiting = {"event": threading.Event(), "reply": None}
+        with job.lock:
+            job.calls[call_id] = waiting
+        job.conn.send({"type": "call", "call": call_id, **message})
+        if not waiting["event"].wait(CALL_SECONDS) or waiting["reply"] is None:
+            with job.lock:
+                job.calls.pop(call_id, None)
+            raise LookupError("The job did not answer")
+        reply = waiting["reply"]
+        if reply.get("ok"):
+            return reply
+        if reply.get("refresh"):
+            from .flows import Refresh
+            raise Refresh()
+        if reply.get("status") == 404:
+            raise LookupError(reply.get("error") or "Not found")
+        raise ValueError(reply.get("error") or "Refused")
+
+    def surface(self, surface_id):
+        surface = self.surfaces.get(surface_id)
+        if surface is None:
+            raise LookupError("That view has closed")
+        return surface
+
+    def flow_surface(self, flow_id):
+        return self.flow_owners.get(flow_id)
+
+    # Ending -----------------------------------------------------------------------------------
+
+    def busy(self):
+        return [job.title for job in self.jobs.values() if job.running]
+
+    def shutdown(self, *, now=False):
+        """Ask every running job to stop (at safe boundaries, or ``now``); their sockets close with the server."""
+        for job in list(self.jobs.values()):
+            if job.running and job.conn is not None:
+                job.conn.send({"type": "stop_now" if now else "stop"})
+
+
+def _check_answer(question, answer):
+    kind = question["kind"]
+    if kind == "prompt":
+        if answer is not None and (not isinstance(answer, str) or len(answer) > 10000):
+            raise ValueError("Type an answer")
+    elif kind == "speaker":
+        if not isinstance(answer, dict) or answer.get("action") not in {
+                "assign", "new", "skip", "stop", "back", "more", "unresolved"}:
+            raise ValueError("Choose who speaks")
+        if answer["action"] == "assign" and not (isinstance(answer.get("roles"), list) and answer["roles"]
+                                                 and all(isinstance(role, str) for role in answer["roles"])):
+            raise ValueError("Choose voices from the list")
+        if answer["action"] == "new" and not all(isinstance(answer.get(key), str) and answer[key].strip()
+                                                 for key in ("name", "description")):
+            raise ValueError("A new character needs a name and a voice description")
+    else:
+        letters = {choice["letter"] for choice in question.get("choices", [])}
+        if answer not in letters:
+            raise ValueError("Choose one of the answers")
+
+
+def _code_version():
+    try:
+        root = Path(__file__).resolve().parents[2]
+        head = (root / ".git" / "HEAD")
+        return head.read_text(encoding="utf-8").strip()[:200] if head.is_file() else ""
+    except OSError:
+        return ""
+
+
+def _worker_environment():
+    """The server's environment, importing this same package first (a worker runs the server's code)."""
+    environment = dict(os.environ)
+    package_root = str(Path(__file__).resolve().parents[2])
+    environment["PYTHONPATH"] = os.pathsep.join(filter(None, [package_root, environment.get("PYTHONPATH", "")]))
+    return environment
+
+
+def spawn_worker(start, folder):
+    """Start ``python -m epub_tts_narrator.web.worker`` over one end of a socket pair; ``(connection, process)``."""
+    _private_dir(folder)
+    parent, child = socket.socketpair()
+    log = os.open(folder / "worker.log", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    try:
+        process = subprocess.Popen(
+            [sys.executable, "-m", "epub_tts_narrator.web.worker", "--fd", str(child.fileno())],
+            pass_fds=(child.fileno(),), stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True,
+            cwd=str(Path(start["config"]).parent), env=_worker_environment())
+    finally:
+        os.close(log)
+        child.close()
+    conn = Connection(parent)
+    conn.send(start)
+    return conn, process
