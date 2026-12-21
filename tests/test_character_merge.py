@@ -464,6 +464,17 @@ class CharacterMergeTests(unittest.TestCase):
         replayed = next(row for row in resumed["segments"] if row["id"] == "b4:1")
         self.assertEqual((replayed["role_id"], replayed["attribution"]["basis"]), ("mara_talk", "user"))
 
+    def test_the_narration_a_merged_entry_told_or_followed_is_the_kept_ones(self):
+        document = build("solo", "Solo", [("a", "Ann", ()), ("b", "Bea", ())],
+                         [[("I walked.", None)], [("She ran.", None)]])
+        document["provenance"]["narrator_review"] = {"version": "spans-4", "kind": "tellers", "notes": "", "checked": {},
+                                                     "spans": [{"start": "b1", "narrator": "b", "evidence": [], "basis": "analysis"},
+                                                               {"start": "b2", "narrator": None, "view": "b", "evidence": [],
+                                                                "basis": "analysis"}]}
+        merged = merge_document(document, receipt("a", "b", "Ann"))
+        self.assertEqual([(span["narrator"], span.get("view")) for span in merged["provenance"]["narrator_review"]["spans"]],
+                         [("a", None), (None, "a")])
+
     def test_merge_maps_simultaneous_groups_changed_voices_and_issue_targets(self):
         document = build("solo", "Solo", [("a", "Ann", ()), ("b", "Bea", ()), ("c", "Cy", ())],
                          [[("“All three!”", ("a", "b", "c"))], [("“Both!”", ("a", "b"))], [("Calm.", None)]])

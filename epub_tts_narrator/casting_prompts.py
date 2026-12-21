@@ -9,10 +9,11 @@ defer_merges semantics; only the guidance and allocation rules are new.
 """
 
 from .prompts import COMMON, PERFORMANCE_POLICY_GUIDANCE
+from .voice_rules import NARRATION_RULES
 
 
-DISCOVERY_PROMPT_VERSION = "2"
-COVERAGE_PROMPT_VERSION = "2"
+DISCOVERY_PROMPT_VERSION = "3"
+COVERAGE_PROMPT_VERSION = "3"
 
 _SAMPLE_ID_COUNT = 8
 
@@ -131,5 +132,5 @@ allocation contract: unbounded c/r/v locals, namespaced per region by the
 application; never reference another region's allocated IDs.
 """
 
-DISCOVERY_SYSTEM = COMMON + PERFORMANCE_POLICY_GUIDANCE + _DISCOVERY_BODY
-COVERAGE_SYSTEM = COMMON + PERFORMANCE_POLICY_GUIDANCE + _COVERAGE_BODY
+DISCOVERY_SYSTEM = COMMON + PERFORMANCE_POLICY_GUIDANCE + _DISCOVERY_BODY + "\n" + NARRATION_RULES
+COVERAGE_SYSTEM = COMMON + PERFORMANCE_POLICY_GUIDANCE + _COVERAGE_BODY + "\n" + NARRATION_RULES

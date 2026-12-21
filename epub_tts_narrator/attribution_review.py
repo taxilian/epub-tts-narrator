@@ -632,6 +632,9 @@ def audit_attribution(document, requests, *, workers=5, review_chunk_chars=60000
                 decorated_blocks[item["block_id"]].append(item)
         result["segments"] = [item for block in source["blocks"]
                               for item in decorated_blocks.get(block["id"], deepcopy(originals[block["id"]]))]
+    # Who reads narration is the narration rules' decision (narration spans), never this review's.
+    from .narrator_review import keep_span_readers
+    result, _ = keep_span_readers(document, result)
     for change in changes:
         if change["status"] == "applied":
             change["applied_segments"] = [deepcopy(item) for item in result["segments"] if item["block_id"] == change["block_id"]]

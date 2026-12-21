@@ -957,6 +957,11 @@ def publish_update(directory, document, *, expected_manifest_sha256, progress=pr
         before, after = transaction / "book-0001" / "before", transaction / "book-0001" / "after"
         before.mkdir(parents=True)
         document = deepcopy(document)
+        # Narration this update re-read keeps the reader the narration rules gave it (narrator_review).
+        from .narrator_review import keep_span_readers
+        document, kept_readers = keep_span_readers(original, document, directory)
+        if kept_readers:
+            progress(f"{len(kept_readers)} re-read narration passage(s) keep the reader the narration rules give them.")
         document["readiness"] = readiness(document)
         registry = deepcopy(registry)
         registry["books"][-1] = _snapshot(document)

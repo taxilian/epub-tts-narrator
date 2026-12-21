@@ -1,10 +1,10 @@
 """Attribution semantic review scanner and jury request instructions and reviewer lenses."""
 
 from .prompts import COMMON, PERFORMANCE_POLICY_GUIDANCE
-from .voice_rules import SPEAKER_RULES
+from .voice_rules import NARRATION_RULES, READER_DECIDED, SEGMENT_RULES, SPEAKER_RULES
 
 
-REVIEW_VERSION = "3"
+REVIEW_VERSION = "4"
 LENSES = (
     ("attribution_reviewer_1", "Trace the actual speaker through speech tags, scene context, and continuing quotations."),
     ("attribution_reviewer_2", "Check every boundary between communicated words and narrative tags/actions; apply narrator and thought policies."),
@@ -12,40 +12,15 @@ LENSES = (
 )
 
 RUBRIC = PERFORMANCE_POLICY_GUIDANCE + """
-Audit the actual performer of every word, not just JSON validity. Narration and
-speech tags/actions belong to the applicable narrator; a character's directly
-communicated speech, thought, or letter follows performance_policy. A narrator's
-frame includes tags between two quotations by the SAME character: that pattern
-requires character/narrator/character spans, even when voices happen to match.
-Inspect each closing quotation and intervening text; continuing dialogue must
-not absorb narrative words such as 'she said' or 'he added with a shrug'. A narrator's
-frame must not absorb another speaker's words. A first-person narrator can have
-a separate dialogue role for explicit direct thought or speech. Typography alone
-does not prove thought or speaker. A glance, reaction, or mention of someone else
-does not transfer the speaking turn. A line that names a character in the third
-person ("Malus will find you") is evidence it is said about them, not by them,
-unless the text shows that character speaking of itself that way elsewhere. A
-message, notification, or sign that appears to a character is read by whoever
-the book gives its other such messages to; whom it names or concerns does not
-make it theirs. Trace ongoing and multi-paragraph dialogue
-by the speaker rules below. Nested
-quotations normally retain the current speaker, as performance_policy directs.
-Distinguish narrative reflection from directly rendered thought. Narrative
-descriptions of sending/receiving are separate from the communicated message.
-Uncertain solo speech is not collective/unison speech. For the SAME words spoken
-together by known characters, use simultaneous_role_ids containing their existing
-dialogue roles, role_id=null, basis=explicit or context, candidates=[], and
-review_required=false. Ground the joint delivery and every member in exact source
-evidence. This is resolved speech, not an ambiguity requiring a new chorus role.
-List at least two distinct dialogue roles with distinct voices; never a narrator.
-Use an existing anonymous group role only when the source supports that group.
-If the final cast lacks the actual speaker or the evidence is ambiguous,
-use role_id=null without simultaneous_role_ids, basis=unresolved,
-review_required=true, and any plausible existing role IDs in candidates.
+Audit the actual performer of every word, not just JSON validity, by the rules
+below. A line that names a character in the third person ("Malus will find you")
+is evidence it is said about them, not by them, unless the text shows that
+character speaking of itself that way elsewhere. A message, notification, or sign
+that appears to a character is read by whoever the book gives its other such
+messages to; whom it names or concerns does not make it theirs.
 Do not change the cast, identities, roles, voices, source, or performance_policy.
-Only existing role IDs may be selected. Never change an explicit user correction
-(original segment basis=user). Brackets receive deterministic performance cues
-after this review; preserve every bracket and all source punctuation exactly.
+Never change an explicit user correction (original segment basis=user).
+Brackets receive deterministic performance cues after this review; preserve every bracket and all source punctuation exactly.
 Some books mark direct speech with dashes instead of quotation marks, as in
 "-I learned the language- she replied.- A very long time ago-" or a paragraph
 that closes with a stray apostrophe. Copy source punctuation exactly: never
@@ -62,8 +37,7 @@ Canonical proposed_segments encode resolved groups as simultaneous_speakers,
 an array of {role_id, voice_id} records derived from simultaneous_role_ids.
 These are the same actual joint performers; null primary IDs do not mean that
 such a group is unresolved. Check each member against the source and cast.
-The likely speakers of an unresolved line are its candidates.
-""" + SPEAKER_RULES + "\n"
+""" + NARRATION_RULES + "\n" + READER_DECIDED + "\n" + SPEAKER_RULES + "\n" + SEGMENT_RULES + "\n"
 
 SCAN = COMMON + "\nAttribution semantic review scanner, version " + REVIEW_VERSION + ".\n" + RUBRIC + """
 Inspect every target block against its original_segments. Return ONLY blocks
@@ -79,17 +53,12 @@ Return exactly {"corrections":[{"block_id":"target block ID",
    "role_id":"existing role ID or null", "basis":"explicit|context|unresolved",
    "reason":"brief attribution explanation", "evidence":[],
    "candidates":[], "review_required":false,
-   "delivery":{"direction":"", "evidence":[]}}]}]}.
-Only for explicitly simultaneous known speakers, a segment may also contain
-"simultaneous_role_ids":["existing dialogue role ID","another dialogue role ID"].
-Omit this optional array otherwise. It lists actual performers of the same text,
-not alternatives. Existing compact original_segments use this same field.
+   "delivery":{"direction":"", "evidence":[]}}]}]}; a segment may add
+"simultaneous_role_ids" (segment rule 4), the field compact original_segments use.
 Each correction must replace the COMPLETE target block. Its segment texts must
 concatenate to the block exactly, in order, including whitespace and punctuation.
-Separate narration from character speech even within one paragraph. Include a
-nonempty evidence array for each correction. Segment evidence and any nonempty
-delivery direction must also be source-grounded; a nonempty delivery direction
-requires supporting exact quotations. Keep unsupported delivery direction empty.
+Include a nonempty evidence array for each correction; segment evidence must be
+source-grounded too.
 Provide no cast records, IDs to allocate, voice IDs, or other output properties.
 Do not propose merely cosmetic segmentation/reason changes. Preserve established
 local delivery for unaffected text. An empty corrections array is valid.

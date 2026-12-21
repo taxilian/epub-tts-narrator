@@ -19,7 +19,7 @@ from .pipeline import DEFAULT_POLICY, align_units, complete_empty_delivery, fing
 from .provider import ProviderError
 from .speaker_completion_prompts import FINAL_CONTEXT_GUIDANCE, REVIEWERS, SYSTEM
 
-COMPLETION_VERSION = "2"
+COMPLETION_VERSION = "3"
 CONTEXT_CHARS = (12000, 100000, 160000)
 OUTPUT_TRUNCATED_MESSAGE = "The model output was truncated. Increase the output token limit or reduce the input."
 ATTRIBUTION_ISSUE_KINDS = frozenset({
@@ -661,6 +661,9 @@ def complete_speakers(document, requests, *, workers=5, progress=lambda message:
     for case in cases:
         if case["block_id"] in replacements:
             case["applied_segments"] = [deepcopy(item) for item in result["segments"] if item["block_id"] == case["block_id"]]
+    # Who reads narration is the narration rules' decision (narration spans), never this completion's.
+    from .narrator_review import keep_span_readers
+    result, _ = keep_span_readers(document, result)
     # Unassigned spans already carry mandatory review flags. A second block
     # issue would double-count the same decision and remain stale after the
     # user explicitly assigns that span. All failed votes remain in this audit.

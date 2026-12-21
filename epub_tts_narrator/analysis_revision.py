@@ -801,6 +801,16 @@ def _revise_directories(revisions, *, directories=None, expected_manifest_hashes
             added_voices = validate_manual_speaker_revision(
                 document, speaker_decision_inputs[path], candidate, registry)
             _rebind_auditions(path, document, candidate, added_voices, sidecars, names, original_hashes)
+        if path in revisions:
+            # Who reads narration is the narration rules' decision (the narration spans), whatever else this
+            # change is: narration it touched goes back to that reader (``narrator_review.keep_span_readers``).
+            # After the scope's own checks, which hold the change as its maker made it.
+            from .narrator_review import keep_span_readers
+            candidate, kept_readers = keep_span_readers(document, revisions[path], path)
+            revisions[path] = candidate
+            if kept_readers:
+                progress(f"{len(kept_readers)} narration passage(s) this change gave another reader keep the "
+                         "reader the narration rules give them.")
         if readiness(candidate)["errors"]:
             raise ValueError("Cannot publish an invalid speaker revision")
         if scope not in RENDER_ALLOWED_SCOPES and path in revisions:

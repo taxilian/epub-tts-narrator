@@ -406,6 +406,13 @@ def merge_document(document, merge):
             samples.pop("pending")
         if "cast_fingerprint" in samples:
             samples["cast_fingerprint"] = fingerprint(cast)
+    # Who reads narration follows the person too: a stretch the absorbed entry told, or followed, is the kept one's.
+    review = provenance.get("narrator_review")
+    if isinstance(review, dict) and isinstance(review.get("spans"), list):
+        for span in review["spans"]:
+            for field in ("narrator", "view"):
+                if isinstance(span, dict) and span.get(field) == absorbed_id:
+                    span[field] = kept_id
     record = {**{key: deepcopy(value) for key, value in merge.items()},
               "kept_voice_id": kept_voice, "absorbed_voice_id": absorbed_voice,
               "absorbed_names": _names(absorbed), "role_map": role_map, "revoiced_segments": revoiced,

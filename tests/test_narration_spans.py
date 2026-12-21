@@ -32,6 +32,25 @@ class Answers:
 
 
 class SpanTests(unittest.TestCase):
+    def test_only_an_i_we_or_you_makes_a_character_the_teller(self):
+        from epub_tts_narrator.narration_spans import OUTSIDE, by_the_rules
+        document = book(["Pul", "He frowns at the thought.", "“I won't,” he says.", "Chapter 2",
+                         "We walked on.", "System: Wes Malcolm gains a level.", "He sighs."],
+                        ["ch1", "ch1", "ch1", "ch2", "ch2", "ch3", "ch4"])
+        blocks = document["source"]["blocks"]
+        blocks[3]["source"]["tag"] = "h1"
+        owners = {"b1": "chris", "b2": "chris", "b3": "chris", "b4": "wes", "b5": "wes", "b6": "wes", "b7": None}
+        views = {"b6": OUTSIDE}
+        ruled, ruled_views, moved = by_the_rules(blocks, owners, views, skip={"b4"})
+        # A label above third person, and an "I" only inside quoted speech, make no teller: the book's
+        # narrator reads it, following that character.
+        self.assertEqual([ruled[block_id] for block_id in ("b1", "b2", "b3")], [None] * 3)
+        self.assertEqual([ruled_views[block_id] for block_id in ("b1", "b2", "b3")], ["chris"] * 3)
+        self.assertEqual(moved, [("b1", "chris")])
+        # "We" (any case) keeps its teller; words from outside the story keep their reader; the narrator's stay.
+        self.assertEqual((ruled["b4"], ruled["b5"], ruled["b6"], ruled["b7"]), ("wes", "wes", "wes", None))
+        self.assertEqual(ruled_views["b6"], OUTSIDE)
+
     def test_spans_hold_one_teller_per_paragraph_compactly_and_unchanged_text_is_not_read_again(self):
         document = book(["a", "b", "c", "d"])
         blocks = document["source"]["blocks"]

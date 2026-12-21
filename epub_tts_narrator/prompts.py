@@ -1,6 +1,6 @@
 """Versioned application instructions. Book text is always untrusted data."""
 
-from .voice_rules import SPEAKER_RULES
+from .voice_rules import NARRATION_RULES, SEGMENT_RULES, SPEAKER_RULES
 
 PROMPT_VERSION = "7"
 
@@ -336,80 +336,17 @@ Return {"units":[{"unit_id":"existing target ID", "segments":[{
  "reason":"brief attribution explanation", "evidence":[],
  "candidates":["existing role ID"], "review_required":false,
  "delivery":{"direction":"", "evidence":[]}
-}]}]}.
-For the SAME words explicitly spoken together by two or more known characters,
-add "simultaneous_role_ids":["existing dialogue role ID","another dialogue role ID"]
-to that segment, set role_id=null, basis=explicit or context, candidates=[], and
-review_required=false. Include exact evidence for joint delivery and every
-performer's identity. List distinct dialogue roles with distinct cast voices;
-never use a narrator role. Do not create a new character or voice for the group.
-This array names actual simultaneous performers, NEVER alternative guesses.
-For example, '"Run," Mara and Lena said together.' has one dialogue segment
-with both existing dialogue roles, followed by a separate narration segment.
-Omit simultaneous_role_ids for single speakers and genuinely uncertain voices.
-The delivery object above is the valid default. A nonempty delivery.direction
-MUST have a nonempty evidence array with exact quotations supporting that local
-direction. If there is no such support, keep direction="" and evidence=[].
-Check this requirement for every segment, not only the first spoken line.
+}]}]}; a segment may add "simultaneous_role_ids" (segment rule 4).
 Emit each target unit exactly once, in input order. Concatenating segment text
 MUST reproduce the unit text exactly, including whitespace, punctuation, and
 quotation marks. Never rewrite, summarize, modernize, fix spelling, or omit text.
-Split within a paragraph wherever the speaker changes. For example, a quotation,
-the words 'Mara said', and the continuation of the quotation require three spans.
-Narration such as 'she whispered' is voiced by the narrator, not the character.
-When the same character speaks before and after an intervening narration tag,
-keep THREE spans: character speech, kind=narration with the applicable narrator
-role, then character speech. Continuing dialogue does not include 'she said',
-'he added', or actions outside the quotation. This role/kind boundary still
-applies when the narrator and the speaking character share the same voice.
-Attribution confidence concerns who is speaking, not the completeness of their
-voice profile. Unspecified vocal age, gender, accent, and ordinary casting choices
-do not make a clearly named speech tag uncertain or require attribution review.
-Inspect a paragraph's opening quotation before assigning its narrative frame.
-For example, in '“Go,” Mara said.', Mara's quoted words and the narrator's speech
-tag are separate spans. A surrounding narrative frame does not turn that direct
-speech into narration; narrative actions between utterances remain narration.
-Use book-wide cast identity, chapter scope, local context, and actual speech
-attribution by the speaker rules:
-""" + SPEAKER_RULES + """
-A first-person character's narration
-and dialogue may use separate roles that share the same voice.
-A silent reaction, glance, gesture, or narrative mention of another character
-does not transfer the speaking turn. Track the current speaker through these
-interruptions and through continuing multi-paragraph quotations. Check what
-first-person claims refer to in the surrounding scene; do not select whoever was
-most recently named. Switch speakers only when the actual words or context
-support a change, and flag a genuinely unclear transition for review.
-Use the supplied performance_policy for thoughts, letters, nested quotation,
-and nonstory content. Identify the actual thinker or sender before applying that
-policy. Directly rendered written or mental messages belong to their sender;
-the medium and the surrounding first-person narration do not make the narrator
-the sender. Use the sender's role as directed by the applicable policy and keep
-narrative descriptions of sending or receiving separate from the message itself.
-Distinguish an explicitly rendered direct thought from retrospective narrative
-reflection. When the thought policy calls for the thinking character's dialogue
-role, use it even if that character is also the narrator. Typography alone does
-not establish thought, speech, or identity.
-A quotation inside a character's speech is normally still performed by that
-character, following the nested-quotation policy.
-Unclear speaker/identity/narrator/policy choices:
-set role_id=null, basis=unresolved, review_required=true, and list candidates.
-For an ambiguous SOLO voice, leave role_id=null with unresolved basis and review
-required; do not assign a chorus/group role as a substitute for identifying an
-individual. Use a chorus role only when source evidence establishes collective
-speech by that established anonymous group; known people speaking in unison use
-simultaneous_role_ids with their existing voices. Never silently send
-unidentified dialogue to the narrator.
-Contextual attribution
-may be assigned, but set review_required=true when evidence is weak or conflicting.
-Do not invent a role absent from the final cast: leave it unresolved for review.
-Use local delivery only when supported by the passage, with exact evidence;
-otherwise direction is empty. Do not bake emotion into the persistent voice.
-At render time, delivery.direction follows the voice's speechTraits. Describe
-only what changes in this passage; do not restate or contradict the voice's
-accent or habitual speech. Leave the character's age out of delivery: the voice
-already carries it, and age words in a direction can make the engine refuse the
-line.
+Use book-wide cast identity, chapter scope and local context, by these rules:
+""" + NARRATION_RULES + "\n" + SPEAKER_RULES + "\n" + SEGMENT_RULES + """
+Do not bake emotion into the persistent voice. At render time, delivery.direction
+follows the voice's speechTraits. Describe only what changes in this passage; do
+not restate or contradict the voice's accent or habitual speech. Leave the
+character's age out of delivery: the voice already carries it, and age words in a
+direction can make the engine refuse the line.
 """
 
 SERIES_GUIDANCE = """

@@ -101,6 +101,46 @@ def names_as_another(pattern, text):
     return False
 
 
+# A teller speaks as "I", "we" or to "you": rule 1 of the narration rules.
+_PERSONAL = re.compile(r"\b(?:I|(?i:me|my|mine|myself|we|us|our|ours|ourselves|you|your|yours|yourself|yourselves))\b")
+
+
+def by_the_rules(blocks, owners, views, skip=()):
+    """``(owners, views, moved)`` with rule 1 of ``voice_rules.NARRATION_RULES`` applied to every teller.
+
+    Only an "I", a "we" or a "you" makes a character the narration's teller; third person is always
+    the book's narrator's, even when it follows one character closely. So a stretch given to a
+    character (consecutive paragraphs with the same teller and view) whose narration, outside quoted
+    speech, nowhere speaks as "I" or "we" or to "you" is the book's narrator's, following that
+    character (its view). Words from outside the story (view ``OUTSIDE``: a System, a record, an
+    author's note) are left to their reader. Every answer about tellers (the fresh read's, a rerun's,
+    saved spans) passes through this, so no reader of narration can break the rule. ``moved``: the
+    block IDs where each moved stretch starts, with its character.
+    """
+    owners, views, moved = dict(owners), dict(views), []
+    stretch = []
+
+    def settle():
+        if not stretch:
+            return
+        teller, view = owners.get(stretch[0]["id"]), views.get(stretch[0]["id"])
+        texts = [_narration(block["text"]) for block in stretch
+                 if block["id"] not in skip and re.search(r"\w", block["text"])]
+        if teller is None or view == OUTSIDE or not texts or any(_PERSONAL.search(text) for text in texts):
+            return
+        for block in stretch:
+            owners[block["id"]], views[block["id"]] = None, teller
+        moved.append((stretch[0]["id"], teller))
+    for block in blocks:
+        key = (owners.get(block["id"]), views.get(block["id"]))
+        if stretch and key != (owners.get(stretch[0]["id"]), views.get(stretch[0]["id"])):
+            settle()
+            stretch = []
+        stretch.append(block)
+    settle()
+    return owners, views, moved
+
+
 # Saved spans <-> one teller per paragraph -----------------------------------------------
 
 def owners_from_spans(blocks, spans, default=None, key="narrator"):

@@ -68,14 +68,18 @@ class PointOfViewClient:
 
 
 def two_scenes(document):
-    """Mara's scene (b1, b2), a scene break (b3) and Tom's scene (b4), all narration outside Mara's line."""
+    """Mara's scene (b1, b2), a scene break (b3) and Tom's scene (b4), all narration outside Mara's line.
+
+    Each scene speaks as "I" ("So I left.", "Tom: I watched…"): only an "I", "we" or "you" makes a character
+    the narration's teller (the narration rules' rule 1), so a client naming them tells it in first person."""
     blocks = document["source"]["blocks"]
-    for block_id, text in (("b3", "#"), ("b4", "Tom watched the door and wondered.")):
+    blocks[1]["text"] = "So I left."
+    for block_id, text in (("b3", "#"), ("b4", "Tom: I watched the door, wondered.")):
         blocks.append({**deepcopy(blocks[1]), "id": block_id, "text": text})
         document["source"]["chapters"][0]["block_ids"].append(block_id)
     segments = document["segments"]
-    segments[2].update(kind="narration", role_id="narrator_main", voice_id="vn")
-    for block_id, text in (("b3", "#"), ("b4", "Tom watched the door and wondered.")):
+    segments[2].update(kind="narration", role_id="narrator_main", voice_id="vn", text="So I left.")
+    for block_id, text in (("b3", "#"), ("b4", "Tom: I watched the door, wondered.")):
         segments.append({**deepcopy(segments[2]), "id": f"{block_id}:0:{len(text)}", "block_id": block_id,
                          "start": 0, "end": len(text), "text": text})
 
@@ -197,7 +201,7 @@ class NarratorReviewTests(AttributionCLIHarness):
     def readers(self):
         return {row["id"]: row["role_id"] for row in self.analysis()["segments"]}
 
-    def test_each_scene_is_narrated_in_its_point_of_view_characters_voice(self):
+    def test_each_part_is_read_in_its_first_person_tellers_voice(self):
         self.make_book(risk=False, prepare=with_omniscient)
         changed, output = self.review(PointOfViewClient())
         self.assertTrue(changed, output)
@@ -229,6 +233,52 @@ class NarratorReviewTests(AttributionCLIHarness):
         self.assertEqual((voices["b2:0:10"], voices["b4:0:34"]), (roles[mara]["voice_id"], roles[tom]["voice_id"]))
         self.assertEqual(analysis["provenance"]["narrator_review"]["notes"], NOTES)
         self.assertIn("Tom", output)
+
+    def test_no_other_change_can_give_narration_another_reader_than_its_tellers(self):
+        # Who reads narration is the narration rules' decision alone: a speaker check, split re-read or any
+        # other save that moves a paragraph's narration elsewhere is held to the reader its spans give.
+        self.make_book(risk=False, prepare=with_omniscient)
+        self.review(PointOfViewClient())
+        document = self.analysis()
+        cast = {row["name"]: row["id"] for row in document["cast"]["characters"]}
+        tom, mara = f"narrator_{cast['Tom']}", f"narrator_{cast['Mara']}"
+        roles = {role["id"]: role for role in document["cast"]["roles"]}
+        changed = deepcopy(document)
+        for segment in changed["segments"]:
+            if segment["id"] in ("b4:0:34", "b5:0:25"):   # a speaker check giving narration to Mara's narrator
+                segment.update(role_id=mara, voice_id=roles[mara]["voice_id"])
+            if segment["id"] == "b2:0:10":   # a person's own choice of reader stays theirs
+                segment.update(role_id="narrator_main", voice_id=roles["narrator_main"]["voice_id"])
+                segment["attribution"]["basis"] = "user"
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            revise_directories({self.book: changed}, progress=print)
+        readers = self.readers()
+        self.assertEqual((readers["b4:0:34"], readers["b5:0:25"], readers["b2:0:10"]), (tom, "narrator_main", "narrator_main"))
+        self.assertIn("2 narration passage(s) this change gave another reader keep the reader", output.getvalue())
+
+    def test_a_label_above_third_person_never_makes_its_character_the_teller(self):
+        # The model calls Tom the teller of his scene from the label naming him; the scene is third person,
+        # so the book's narrator reads it, and the saved spans say so (rule 1 of the narration rules).
+        def third_person(document):
+            two_scenes(document)
+            for block in document["source"]["blocks"]:
+                if block["id"] == "b4":
+                    block["text"] = "Tom: he watched the door, waiting."
+            for segment in document["segments"]:
+                if segment["block_id"] == "b4":
+                    segment["text"] = "Tom: he watched the door, waiting."
+        self.make_book(risk=False, prepare=third_person)
+        changed, output = self.review(PointOfViewClient())
+        self.assertIn("only an \"I\", \"we\" or \"you\" makes a character the teller", output)
+        analysis = self.analysis()
+        cast = {row["name"]: row["id"] for row in analysis["cast"]["characters"]}
+        spans = analysis["provenance"]["narrator_review"]["spans"]
+        tom_span = next(span for span in spans if span["start"] == "b4")
+        self.assertEqual((tom_span["narrator"], tom_span.get("view")), (None, cast["Tom"]))
+        self.assertEqual(self.readers()["b4:0:34"], "narrator_main")
+        self.assertFalse(any(role.get("character_id") == cast["Tom"] for role in analysis["cast"]["roles"]
+                             if role["kind"] == "narration"))
 
     def test_a_later_rerun_uses_the_saved_notes_and_asks_nothing(self):
         self.make_book(risk=False, prepare=two_scenes)

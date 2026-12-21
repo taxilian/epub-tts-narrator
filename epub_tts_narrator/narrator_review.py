@@ -717,8 +717,8 @@ def review_narrators(directory, config, client_factory, progress, *, instruction
                                       repair_attempts=settings["repair_attempts"],
                                       max_request_chars=settings["max_request_chars"], progress=progress)
         return requests
-    from .narration_spans import (apply_found, clues, main_teller, narration_style, owners_from_spans, read_runs,
-                                  recheck, spans_from_owners, text_hash, unchecked_runs, views_from_spans)
+    from .narration_spans import (apply_found, by_the_rules, clues, main_teller, narration_style, owners_from_spans,
+                                  read_runs, recheck, spans_from_owners, text_hash, unchecked_runs, views_from_spans)
     from .narrator_read import HEADING_TAGS
     blocks = document["source"]["blocks"]
     headings = {block["id"] for block in blocks if block["source"].get("tag") in HEADING_TAGS}
@@ -735,6 +735,18 @@ def review_narrators(directory, config, client_factory, progress, *, instruction
     else:
         owners, evidence, basis, checked = current_tellers(document), {}, {}, {}
         views = current_views(document)
+    skip = headings | _ignored_blocks(directory, document)
+
+    def ruled(tellers, tellers_views, when):
+        """The tellers with the narration rules' rule 1 applied (third person is the book's narrator's)."""
+        tellers, tellers_views, moved = by_the_rules(blocks, tellers, tellers_views, skip)
+        for block_id, character_id in moved:
+            index = next(position for position, block in enumerate(blocks) if block["id"] == block_id)
+            print(f"Narrator check: {_where(blocks[index], document)}: {when} {names.get(character_id, character_id)} "
+                  "as the teller of third-person narration; the book's narrator reads it, following "
+                  f"{names.get(character_id, character_id)} (only an \"I\", \"we\" or \"you\" makes a character the teller).")
+        return tellers, tellers_views
+    owners, views = ruled(owners, views, "the saved readers had")
     before, before_evidence, before_basis, before_views = dict(owners), dict(evidence), dict(basis), dict(views)
     runs = unchecked_runs(blocks, checked)
     settings = config["analysis"]
@@ -752,11 +764,11 @@ def review_narrators(directory, config, client_factory, progress, *, instruction
             print(f"  {_where(blocks[index], document)}: {reason}")
         owners, evidence, basis, _ = recheck(document, model_requests(), owners, evidence, basis, signs, notes=notes,
                                              views=views)
+    owners, views = ruled(owners, views, "this run's reading named")
 
     def seen(found):
         return {block_id: view for block_id, view in found.items() if view is not None}
     answered = owners != before or seen(views) != seen(before_views)
-    skip = headings | _ignored_blocks(directory, document)
     designed, viewpoint_voices = [], {}
     made_roles = {role["id"] for role in document["cast"]["roles"]}
 
@@ -907,3 +919,90 @@ def _ignored_blocks(directory, document):
         return set()
     return {block_id for index, part in enumerate(script_partitions(document)) if index in ignored
             for block_id in part["block_ids"]}
+
+
+def span_readers(document, directory=None):
+    """``{block_id: narration role}``: who reads each paragraph's narration by the book's saved narration spans.
+
+    The narration spans are the one decision of who reads narration, made by the narration rules
+    (``voice_rules.NARRATION_RULES``; rule 1 applied by ``narration_spans.by_the_rules``) in the fresh
+    read and the narrator check. Empty when there is none to follow: no spans in the current format,
+    a book a person keeps to one narrator, or spans whose main narration does not match the cast yet
+    (the next narrator check settles them). A paragraph whose reader has no role yet is left out.
+    """
+    from .narration_spans import (by_the_rules, main_teller, narration_style, owners_from_spans, text_hash,
+                                  views_from_spans)
+    from .narrator_read import HEADING_TAGS
+    saved = (document.get("provenance") or {}).get("narrator_review") or {}
+    if (saved.get("version") != SPANS_FORMAT or saved.get("kind") != KIND or not isinstance(saved.get("spans"), list)
+            or (directory is not None and kept_one_narrator(directory))):
+        return {}
+    blocks = document["source"]["blocks"]
+    skip = {block["id"] for block in blocks if block["source"].get("tag") in HEADING_TAGS}
+    if directory is not None:
+        skip |= _ignored_blocks(directory, document)
+    owners, views, _ = by_the_rules(blocks, owners_from_spans(blocks, saved["spans"]),
+                                    views_from_spans(blocks, saved["spans"]), skip)
+    roles = {role["id"]: role for role in document["cast"]["roles"]}
+    if MAIN not in roles or main_teller(blocks, owners, skip) != roles[MAIN].get("character_id"):
+        return {}
+    main = roles[MAIN].get("character_id")
+    followed = set(narration_style(blocks, owners, views, skip)["viewpoints"])
+    own = {}
+    for role in document["cast"]["roles"]:   # the character's first narration role, as apply_readers picks it
+        if role["kind"] == "narration" and role["id"] != MAIN and role.get("character_id"):
+            own.setdefault(role["character_id"], role)
+    readers = {}
+    checked = saved.get("checked") or {}
+    for block in blocks:
+        if block["source"].get("tag") in HEADING_TAGS:
+            continue   # a heading keeps its reader, as apply_readers leaves it
+        if checked.get(block["id"]) != text_hash(block["text"]):
+            continue   # text the spans never read (a new chapter, an edit): the next narrator check reads it
+        teller = owners.get(block["id"])
+        if teller is None or teller == main:
+            view = views.get(block["id"])
+            role = roles.get(viewpoint_role_id(view)) if teller is None and view in followed else None
+            readers[block["id"]] = role or roles[MAIN]
+        elif teller in own:
+            readers[block["id"]] = own[teller]
+    return readers
+
+
+def keep_span_readers(original, candidate, directory=None):
+    """``(candidate, moved)``: narration this change touched read by the reader its narration spans give.
+
+    Every save of a book passes through this (``analysis_revision._revise_directories``), so whatever
+    changed a paragraph (a speaker check, a split re-read, a book update, a merge) cannot change who
+    reads its narration: that is the narration rules' decision alone. Only paragraphs whose lines
+    this change altered are looked at; a person's own choice of reader (``attribution.basis`` "user")
+    and headings keep theirs. ``moved``: segment IDs given back to their narration reader.
+    """
+    readers = span_readers(candidate, directory)
+    if not readers:
+        return candidate, []
+
+    def lines(document):
+        found = {}
+        for segment in document["segments"]:
+            found.setdefault(segment["block_id"], []).append(
+                (segment["id"], segment["kind"], segment.get("role_id"), segment.get("voice_id")))
+        return found
+    before, after = lines(original), lines(candidate)
+    changed = {block_id for block_id, rows in after.items() if before.get(block_id) != rows}
+    if not changed:
+        return candidate, []
+    kinds = {role["id"]: role["kind"] for role in candidate["cast"]["roles"]}
+    revised, moved = None, []
+    for index, segment in enumerate(candidate["segments"]):
+        role = readers.get(segment["block_id"])
+        if (segment["block_id"] not in changed or role is None or segment["kind"] != "narration"
+                or kinds.get(segment.get("role_id")) is None
+                or (segment.get("attribution") or {}).get("basis") == "user"
+                or (segment.get("role_id"), segment.get("voice_id")) == (role["id"], role["voice_id"])):
+            continue
+        if revised is None:
+            revised = deepcopy(candidate)
+        revised["segments"][index].update(role_id=role["id"], voice_id=role["voice_id"])
+        moved.append(segment["id"])
+    return (revised if revised is not None else candidate), moved

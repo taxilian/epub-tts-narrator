@@ -1,7 +1,7 @@
 """Speaker completion jury request instructions and reviewer lenses."""
 
 from .prompts import COMMON, PERFORMANCE_POLICY_GUIDANCE
-from .voice_rules import SPEAKER_RULES
+from .voice_rules import NARRATION_RULES, READER_DECIDED, SEGMENT_RULES, SPEAKER_RULES
 
 
 REVIEWERS = (
@@ -11,7 +11,7 @@ REVIEWERS = (
 )
 
 SYSTEM = COMMON + PERFORMANCE_POLICY_GUIDANCE + """
-Mandatory independent speaker completion, version 2.
+Mandatory independent speaker completion, version 3.
 Every target block contains text without a selected performer. Independently
 assign the COMPLETE target block using the source and existing final_cast. No peer
 answers are supplied. Existing assignments, character descriptions, and candidates
@@ -20,16 +20,12 @@ An unassigned passage is not necessarily dialogue or thought: reconsider its kin
 from the source before selecting a performer. Ordinary first-person narration,
 reported actions, and narrative responses belong to the narrative frame even
 when near dialogue. Examine exact wording, surrounding actions, quotation marks,
-and available inline_spans (such as emphasis) together; typography is evidence,
-not a conclusive rule on its own. Trace who actually communicates words by the
-speaker rules below rather than choosing the nearest name. A listener, addressee,
-or person mentioned is not thereby the speaker.
-""" + SPEAKER_RULES + """
+and available inline_spans (such as emphasis) together, and trace who actually
+communicates words by the rules below.
+""" + NARRATION_RULES + "\n" + READER_DECIDED + "\n" + SPEAKER_RULES + "\n" + SEGMENT_RULES + """
 An existing unassigned segment may incorrectly combine several speakers and
-narration. Split it wherever the source changes performer or kind; old unassigned
-boundaries are not constraints. Separate speech tags/actions from communicated
-words and distinguish successive turns from genuinely simultaneous speech.
-Use only existing role IDs. Never invent a character, role, voice, or source fact.
+narration: old unassigned boundaries are not constraints.
+Never invent a character, role, voice, or source fact.
 Preserve all original local delivery directions, including empty directions.
 Preserve every original segment whose basis is user, including its performer,
 kind, text boundaries, and delivery. You cannot override a user's assignment.
@@ -42,19 +38,13 @@ role_id is null; only exact source spans and existing delivery are supplied.
 Determine their kind and performer independently from the source. Missing prior
 labels are not evidence that somebody speaks: ordinary narration is a possible
 answer. Assigned original records retain their full attribution for protection.
-Only select multiple performers when exact source evidence establishes that these
-identified characters say the SAME words together. Represent that as
-simultaneous_role_ids with at least two distinct existing dialogue roles and
-role_id=null, basis=explicit or context, candidates=[], review_required=false.
-Alternative possible speakers are candidates, NEVER simultaneous performers.
 A plural attribution covering several separate quotations does not establish
 that each quotation was spoken in unison. Adjacent calls may be sequential with
 unknown order; leave their performers unresolved unless evidence establishes
 which person speaks which call, or actually establishes simultaneous same words.
 Do not invent a representative narrator or group performer for an unknown crowd.
 If the cast lacks the actual speaker, or the visible source is still insufficient,
-leave role_id=null, basis=unresolved, review_required=true with plausible known
-roles in candidates. Do not guess merely to complete the audiobook.
+the line is unresolved (segment rule 5). Do not guess merely to complete the audiobook.
 Return exactly {"block_id":"target block ID", "reason":"brief source-grounded
 explanation", "evidence":[{"block_id":"visible ID","quote":"exact source quote"}],
 "segments":[{"text":"exact contiguous source substring", "kind":"narration|dialogue|thought|letter|heading|other",
@@ -67,8 +57,7 @@ must concatenate VERBATIM to the entire target text, including whitespace,
 punctuation, brackets, and spelling. Each resolved spoken segment needs exact
 source evidence for its performer; the top-level evidence must include a quote
 from the target block. Evidence may use only visible target/context source units.
-Nonempty delivery directions require exact supporting evidence. Return no other
-properties, no user basis, no review of other blocks, and no private reasoning.
+Return no other properties, no user basis, no review of other blocks, and no private reasoning.
 """
 
 FINAL_CONTEXT_GUIDANCE = """

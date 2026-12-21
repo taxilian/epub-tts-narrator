@@ -26,7 +26,7 @@ import re
 import threading
 import time
 
-from .narrator_ledger import (EFFECT_PRESETS, IDENTITY_CHANGES, apply_delta, character, contextual_series_evidence, exact_quote, ledger_id, main_narrator, merge, merge_refused, narration_owners, narration_views,
+from .narrator_ledger import (EFFECT_PRESETS, IDENTITY_CHANGES, apply_delta, character, contextual_series_evidence, exact_quote, ledger_id, main_narrator, merge, ruled_claims, merge_refused, narration_owners, narration_views,
                               name_index, new_ledger, recheck_aliases, render, tag_character, undo_merge, _clean, _norm)
 from .direction_policy import VERSION as DIRECTION_POLICY
 from .narrator_prompts import (HINTS, MARKUP, MERGE_CHECK, PREP, SERIES_CHECK, SERIES_NAME_CHECK, VERIFY, VERIFY_TIEBREAK, VOICE,
@@ -2365,6 +2365,8 @@ def narrated_analyze(source, client, cache_dir, *, series_registry=None, policy=
             source, requests, meter, ledger, workers=workers, progress=progress, kept_apart=kept_apart))
         ledger, alias_outcomes = stage("identity_check", 0.37, lambda: check_aliases(
             source, requests, meter, ledger, workers=workers, progress=progress))
+        # Only an "I", "we" or "you" makes a character the teller (the narration rules' rule 1).
+        ruled_claims(ledger, source["blocks"])
         if any(claim[1] == "first" for claim in ledger["narration"].get("claims") or []):
             # The "I" telling most of the book, not the last one the read named (another character's chapter);
             # none when most of it is told by no "I" (an author's notes around a third-person story).
@@ -2519,8 +2521,11 @@ def narrated_analyze(source, client, cache_dir, *, series_registry=None, policy=
         owners, evidence = narration_owners(ledger, source["blocks"], cast_id)
         # The character each third-person stretch follows (narration_spans.narration_style decides from it).
         views = narration_views(ledger, source["blocks"], cast_id)
+        # Rule 1 of the narration rules, checked on the read's answer: only an "I", "we" or "you" makes a teller.
+        from .narration_spans import by_the_rules, spans_from_owners, text_hash
+        owners, views, _ = by_the_rules(source["blocks"], owners, views, {
+            block["id"] for block in source["blocks"] if block["source"].get("tag") in HEADING_TAGS})
         # Saved whether or not a character tells any of it: the read applied the narration rules to every paragraph.
-        from .narration_spans import spans_from_owners, text_hash
         from .narrator_review import KIND, SPANS_FORMAT
         provenance["narrator_review"] = {
             "version": SPANS_FORMAT, "kind": KIND, "notes": "",

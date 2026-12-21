@@ -662,6 +662,10 @@ class NarratedAnalyzeTests(unittest.TestCase):
                     if numbers[-1] == len(self_source["blocks"]):
                         result["nar"].append(["first", name("Jon"), numbers[-1], ""])
                 return result
+        # Each stretch speaks as "I": only an "I", "we" or "you" makes a character the teller (rule 1).
+        for block in self.source["blocks"]:
+            if block["text"].startswith(("Mara put down", "The sign read")):
+                block["text"] += " I watched."
         self_source = self.source
         document = self.analyze(TwoTellers())
         names = {row["id"]: row["name"] for row in document["cast"]["characters"]}
@@ -672,6 +676,27 @@ class NarratedAnalyzeTests(unittest.TestCase):
                          {block["id"] for block in document["source"]["blocks"]})
         main = next(role for role in document["cast"]["roles"] if role["id"] == "narrator_main")
         self.assertEqual(names[main["character_id"]], "Mara", "the teller of most of the book")
+
+    def test_a_stretch_the_read_calls_first_person_with_no_i_is_the_books_narrators_following_its_character(self):
+        class LabelTeller(NarratorClient):
+            """Calls Jon the teller of the second chapter, whose narration is all third person."""
+            def complete(self, system, payload):
+                result = super().complete(system, payload)
+                if payload.get("mode") == "narrator_prep":
+                    numbers = [int(line.partition("|")[0]) for line in payload["text"].splitlines()]
+                    known = self._cast(payload["cast"])
+                    result["nar"] = [["narrator", "", numbers[0], ""]]
+                    if numbers[-1] == len(self_source["blocks"]):
+                        result["nar"].append(["teller", known.get("Jon", "Jon"), numbers[-2], ""])
+                return result
+        self_source = self.source
+        document = self.analyze(LabelTeller())
+        names = {row["id"]: row["name"] for row in document["cast"]["characters"]}
+        spans = document["provenance"]["narrator_review"]["spans"]
+        self.assertTrue(all(span["narrator"] is None for span in spans), spans)
+        self.assertEqual([names.get(span.get("view")) for span in spans], [None, "Jon"])
+        main = next(role for role in document["cast"]["roles"] if role["id"] == "narrator_main")
+        self.assertIsNone(main["character_id"])
 
     def test_extra_nesting_and_unexpected_value_types_never_crash_validation(self):
         class OddShapes(NarratorClient):

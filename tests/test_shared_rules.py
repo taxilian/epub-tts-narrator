@@ -272,6 +272,34 @@ class NarrationRulesTests(unittest.TestCase):
         self.assertIn(NARRATION_RULES, PREP)
         self.assertIn(NARRATION_RULES, NARRATION_SPANS)
 
+    def test_every_request_that_can_give_narration_a_reader_carries_the_narration_rules(self):
+        from epub_tts_narrator import (attribution_compact_prompts, attribution_review_prompts, casting_prompts,
+                                       identity_prompts, narrator_prompts, prompts, rerun_review_prompts,
+                                       speaker_completion_prompts)
+        from epub_tts_narrator.voice_rules import NARRATION_RULES
+        for name, prompt in (("prep", narrator_prompts.PREP), ("markup", narrator_prompts.MARKUP),
+                             ("verify", narrator_prompts.VERIFY), ("narrator check", rerun_review_prompts.NARRATION_SPANS),
+                             ("scan", attribution_review_prompts.SCAN), ("vote", attribution_review_prompts.VOTE),
+                             ("scan with notes", attribution_review_prompts.SCAN_WITH_NOTES),
+                             ("vote with notes", attribution_review_prompts.VOTE_WITH_NOTES),
+                             ("completion", speaker_completion_prompts.SYSTEM),
+                             ("consensus", prompts.ATTRIBUTE), ("compact", attribution_compact_prompts.ATTRIBUTE_COMPACT),
+                             ("discovery", casting_prompts.DISCOVERY_SYSTEM), ("coverage", casting_prompts.COVERAGE_SYSTEM),
+                             ("identity split", identity_prompts.PREPARE_SPLIT)):
+            with self.subTest(name):
+                self.assertIn(NARRATION_RULES, prompt)
+        # A request that only reads narration is told once, in the shared words, that its reader is decided.
+        from epub_tts_narrator.voice_rules import READER_DECIDED
+        for prompt in (attribution_review_prompts.SCAN, attribution_review_prompts.VOTE,
+                       speaker_completion_prompts.SYSTEM):
+            self.assertIn(READER_DECIDED, prompt)
+        # Every request that divides a paragraph into segments shares one statement of how.
+        from epub_tts_narrator.voice_rules import SEGMENT_RULES
+        for prompt in (attribution_review_prompts.SCAN, attribution_review_prompts.VOTE,
+                       speaker_completion_prompts.SYSTEM, prompts.ATTRIBUTE):
+            self.assertIn(SEGMENT_RULES, prompt)
+            self.assertEqual(prompt.count("simultaneous_role_ids\":[\"existing dialogue role ID"), 0)
+
     def test_the_main_narration_is_a_characters_only_when_no_narration_is_the_books_narrators(self):
         from epub_tts_narrator.narration_spans import main_teller
         rows = [{"id": "b1", "text": "I walked in."}, {"id": "b2", "text": "* * *"}, {"id": "b3", "text": "I sat."},

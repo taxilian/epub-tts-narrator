@@ -556,6 +556,33 @@ def merge(ledger, source_id, target_id, evidence):
     ledger["merges"].append({"from": source_id, "into": target_id, "evidence": evidence, "status": "applied"})
 
 
+def ruled_claims(ledger, blocks):
+    """The read's narration claims with rule 1 of the narration rules applied, in place; the block IDs moved.
+
+    A "first" claim whose stretch nowhere speaks as "I"/"we" or to "you" (``narration_spans.by_the_rules``)
+    is third person: it becomes the book's narrator's, following that character, before anything
+    (``main_narrator``, the later markup's idea of who "I" is) takes it as the teller.
+    """
+    from .narration_spans import by_the_rules
+    same = lambda ledger_id: ledger_id
+    owners, _ = narration_owners(ledger, blocks, same)
+    views = narration_views(ledger, blocks, same)
+    headings = {block["id"] for block in blocks if block["source"].get("tag") in {"h1", "h2", "h3", "h4", "h5", "h6"}}
+    ruled, _, moved = by_the_rules(blocks, owners, views, headings)
+    changed = []
+    for claim in ledger["narration"].get("claims") or []:
+        if claim[1] == "first" and claim[2] is not None and claim[0] in ruled and ruled[claim[0]] is None:
+            follows = claim[2]
+            claim[1], claim[2] = "third", None
+            del claim[4:]
+            claim.append({"follows": follows})
+            changed.append(claim[0])
+    if changed and ledger["narration"].get("mode") == "first" and not any(
+            claim[1] == "first" for claim in ledger["narration"].get("claims") or []):
+        ledger["narration"].update(mode="third", narrator=None)
+    return changed
+
+
 def main_narrator(ledger, blocks):
     """The character whose claims cover the most text (``blocks`` in book order), else the latest claim.
 

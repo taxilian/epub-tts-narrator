@@ -262,7 +262,7 @@ class SpeakerCompletionRetryTests(unittest.TestCase):
 
         unchanged = complete_speakers(document, Requests(disagree_kind), retry_unresolved=True)
         self.assertEqual(unchanged["segments"], document["segments"])
-        self.assertIn("typography is evidence", SYSTEM)
+        self.assertIn("inline_spans", SYSTEM)
         self.assertIn("old unassigned", SYSTEM)
         self.assertIn("Adjacent calls may be sequential", SYSTEM)
 

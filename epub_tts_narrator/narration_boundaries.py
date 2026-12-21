@@ -72,10 +72,13 @@ def narration_tag_ranges(text, *, names=()):
             if 0 < len(text[start:end].strip()) <= 600 and tag.match(text[start:end])]
 
 
-def _narrator_choices(block, originals, chapter_narrators, roles):
+def _narrator_choices(block, originals, chapter_narrators, roles, readers=None):
     local = {item["role_id"] for item in originals
              if item["kind"] == "narration" and roles.get(item["role_id"], {}).get("kind") == "narration"}
-    choices = local or chapter_narrators[block["chapter_id"]]
+    # A paragraph with no narration of its own takes the reader the narration rules give it (its narration
+    # spans) before any guess from its chapter.
+    spans = {readers[block["id"]]["id"]} if readers and block["id"] in readers else set()
+    choices = local or spans or chapter_narrators[block["chapter_id"]]
     if not choices:
         choices = {key for key, role in roles.items() if role["kind"] == "narration"}
     return sorted(choices)
@@ -93,6 +96,8 @@ unassigned with narration-role candidates. Explicit user decisions always win.
         raise ValueError("Invalid input analysis: " + "; ".join(errors[:12]))
     result = deepcopy(document)
     roles = {item["id"]: item for item in document["cast"]["roles"]}
+    from .narrator_review import span_readers
+    readers = span_readers(document)
     names = [name for character in document["cast"]["characters"]
              for name in [character["name"], *character["aliases"]]]
     originals, chapter_narrators = defaultdict(list), defaultdict(set)
@@ -139,7 +144,7 @@ unassigned with narration-role candidates. Explicit user decisions always win.
                                 block["text"][max(start, item["start"]):min(end, item["end"])])]
             if not affected:
                 continue
-            candidates = _narrator_choices(block, originals[block["id"]], chapter_narrators, roles)
+            candidates = _narrator_choices(block, originals[block["id"]], chapter_narrators, roles, readers)
             narrator = roles[candidates[0]] if len(candidates) == 1 else None
             repair = {"block_id": block["id"], "start": start, "end": end,
                       "original_segment_ids": [item["id"] for item in affected],

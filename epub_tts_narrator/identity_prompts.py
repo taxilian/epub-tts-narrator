@@ -1,6 +1,7 @@
 """Identity audit and series-continuity request instructions and reviewer lenses."""
 
 from .prompts import COMMON, VOICE_PROFILE_GUIDANCE
+from .voice_rules import NARRATION_RULES
 
 
 SERIES_SCAN = COMMON + """
@@ -158,14 +159,15 @@ unrelated character, role, or voice. Never change an existing voice record.
 Include complete updated records for EVERY existing role tied to the affected
 character, deciding which split person it actually belongs to. Each split person
 needs a dialogue role. Preserve existing role IDs/kinds and narrator_main. A
-narration role tied to this character may change to the appropriate split person;
-do not casually change the narrative frame's established separate voice.
+narration role tied to this character goes to the split person the narration rules
+below make its teller; do not casually change the narrative frame's established
+separate voice.
 Do not include series_identity or inherited series metadata on split parts:
 previous continuity assertions no longer identify an unambiguous person.
 merges must be empty. issues should list remaining uncertainty. Do not delete
 records, invent unallocated IDs, or change unrelated records. This proposal will
 be checked and independently reviewed before any modification is applied.
-"""
+""" + NARRATION_RULES + "\n"
 
 VOTE = COMMON + """
 Independently verify ONE concrete identity decision. You are one of three blind
