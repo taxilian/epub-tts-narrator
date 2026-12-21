@@ -10,6 +10,7 @@ below (``--plain``, or without Textual) through ``handle_key``/``draw``.
 
 from __future__ import annotations
 
+from contextlib import ExitStack, contextmanager
 from copy import deepcopy
 import json
 import os
@@ -60,6 +61,39 @@ VIM_KEYS = {"\x04": "NPAGE", "\x15": "PPAGE", "g": "HOME", "G": "END"}
 
 # The audit note of a take a person chose in review-ui (``take_selection``'s manual selection).
 TAKE_NOTE = "Accepted by a person listening in review-ui"
+
+
+CHANGED_AFTER_SAVE = ("Another save changed this book right after yours; it was read again, so your next save "
+                      "keeps that change.")
+TAKES_BUSY = ("A render of this book is running, and it writes these takes too. Use or mark them in that "
+              "render's run shell, or here after it finishes.")
+
+
+@contextmanager
+def no_render_running(work):
+    """Hold the book's render locks while takes change (``workflow.exclusive_book_locks``), so no render races it.
+
+    A running render makes it refuse (``ValueError``, ``TAKES_BUSY``); a render
+    that starts meanwhile waits for the lock or refuses, as it would beside prune.
+    """
+    from .renderer.workflow import RenderBlocked, exclusive_book_locks
+    with ExitStack() as stack:
+        try:
+            stack.enter_context(exclusive_book_locks(work))
+        except RenderBlocked as exc:
+            raise ValueError(TAKES_BUSY) from exc
+        yield
+
+
+def rerender_commands(directory, chapters):
+    """The renderer argvs that rebuild ``chapters`` (manifest numbers) of a book, then package it again.
+
+    ``--chapters-only`` takes no value, so the chapters go to ``--chapters``;
+    ``assemble`` then republishes the whole book from its chapter audio.
+    """
+    book = str(directory)
+    numbers = ",".join(str(number) for number in sorted(set(chapters)))
+    return [["render", book, "--chapters", numbers, "--chapters-only"], ["assemble", book]]
 
 
 class ReviewApp:
@@ -187,12 +221,64 @@ class ReviewApp:
         return publish({self.directory: candidate}, scope, self.expected_manifest_hashes,
                        progress=messages.append, revise=self._revise, directories=self.directories, **options)
 
-    def _saved(self, document, messages):
-        """After a save: the saved ``document`` and a fresh receipt; ``messages`` join the progress lines."""
-        self.document = document
-        self.expected_manifest_hashes = self._manifest_hashes()
-        self.canonical_manifest_hash = self._canonical_manifest_hash()
+    def _saved(self, document, messages, result=None):
+        """After a save: the saved ``document`` and its receipt; ``messages`` join the progress lines.
+
+        The receipt is the manifest hash the save itself wrote (``result``'s
+        ``manifest_sha256``). When the book on disk no longer has it, another save
+        landed after this one: the book is read again (``reload``), so the next save
+        never writes this older document over that change.
+        """
         self.progress.extend(messages)
+        written = ((result.get("manifest_sha256") or {}).get(str(self.directory))
+                   if isinstance(result, dict) else None)
+        if written is None:
+            self.document = document
+            self.expected_manifest_hashes = self._manifest_hashes()
+            self.canonical_manifest_hash = self._canonical_manifest_hash()
+            return
+        from .renderer.common import digest, regular_file
+        import hashlib
+        data = regular_file(self.directory / "manifest.json").read_bytes()
+        if hashlib.sha256(data).hexdigest() != written:
+            self.reload()
+            self.progress.append(CHANGED_AFTER_SAVE)
+            return
+        self.document = document
+        self.expected_manifest_hashes = {str(self.directory): written}
+        self.canonical_manifest_hash = digest(json.loads(data))
+
+    def reload(self):
+        """Read the saved book again (receipt first, ``read_for_revision``), keeping pending edits that still apply.
+
+        A pending edit whose passage changed on disk is dropped and named in the
+        returned list (segment IDs); the others stay staged.
+        """
+        document, _, taken = read_for_revision(self.directory)
+        before = {segment["id"]: segment for segment in self.document["segments"]}
+        after = {segment["id"]: segment for segment in document["segments"]}
+        dropped = [segment_id for segment_id in self.pending
+                   if after.get(segment_id) != before.get(segment_id)]
+        for segment_id in dropped:
+            self.pending.pop(segment_id, None)
+            self.new_characters.pop(segment_id, None)
+        self.document = document
+        self.expected_manifest_hashes = dict(taken)
+        self.canonical_manifest_hash = self._canonical_manifest_hash()
+        self._cast_labels(document)
+        for role_id, records in self.taken.items():
+            self.roles.setdefault(role_id, records["role"])
+            self.labels.setdefault(role_id, records["character"]["name"])
+        self.earlier = self._earlier_choices()
+        self.render_index.reset()
+        return dropped
+
+    def discard(self):
+        """Drop every unsaved edit and staged new character."""
+        self.pending.clear()
+        self.new_characters.clear()
+        self.taken = {}
+        self.notice = "No unsaved changes"
 
     def _canonical_manifest_hash(self):
         """Canonical digest of this book's manifest (chapter_ignores' staleness key)."""
@@ -1010,7 +1096,8 @@ class ReviewApp:
         from .book_details import document_book
         return document_book(self.document)
 
-    def book_text(self):
+    def book_details_text(self):
+        """The book's title and authors in one line, as the save notice says them."""
         from .book_details import describe
         return describe(self.book())
 
@@ -1035,8 +1122,8 @@ class ReviewApp:
         if result is None:
             self.notice = "The title and author are unchanged"
             return True
-        self._saved(result["document"], messages)
-        self.notice = ("Saved: " + _flat(self.book_text())
+        self._saved(result["document"], messages, result)
+        self.notice = ("Saved: " + _flat(self.book_details_text())
                        + ". The next render or assemble uses it (spoken ending, tags, file name).")
         return True
 
@@ -1072,7 +1159,7 @@ class ReviewApp:
             self.notice = "The chapter's title is unchanged"
             return True
         candidate = result["document"]
-        self._saved(candidate, messages)
+        self._saved(candidate, messages, result)
         self.notice = (f"Chapter {chapter_index + 1} is now “{_flat(script_partitions(candidate)[chapter_index]['title'])}”. "
                        "The next render or assemble retags its audio; nothing is rendered again.")
         return True
@@ -1166,6 +1253,7 @@ class ReviewApp:
         if not clips:
             return None
         from .renderer import sent_prompt
+        from .renderer.take_feedback import clip_folder
         names = {voice_id: self._sent_voice_name(voice_id) for voice_id in self._voices_by_id()}
         result = []
         for index, clip in enumerate(clips):
@@ -1174,8 +1262,10 @@ class ReviewApp:
                        else f"chunk {index + 1} of {len(clips)}")
                 result += [*([""] if result else []), f"── {who} ──"]
             try:
-                described = sent_prompt.describe(chapter["work_directory"] / "clips" / clip["request_hash"],
-                                                 voice_names=names)
+                folder = clip_folder(chapter["work_directory"], clip["request_hash"])
+                if folder is None:
+                    raise ValueError("This passage's take folder is missing from the render work.")
+                described = sent_prompt.describe(folder, voice_names=names)
                 result += sent_prompt.lines(described)
             except (ValueError, OSError) as exc:
                 result.append(_flat(exc))
@@ -1213,8 +1303,10 @@ class ReviewApp:
     def take_review(self, chapter, clip):
         """The shared take review (``renderer/take_review``) of one rendered chunk: list, listen, use, mark."""
         from .renderer.take_review import TakeReview
-        return TakeReview(chapter["work_directory"], {"casting": {}}, None, clip["request_hash"],
-                          list_takes=self._take_lister(), select_take=self._take_selector(), note=TAKE_NOTE)
+        work = chapter["work_directory"]
+        return TakeReview(work, {"casting": {}}, None, clip["request_hash"],
+                          list_takes=self._take_lister(), select_take=self._take_selector(), note=TAKE_NOTE,
+                          guard=lambda: no_render_running(work))
 
     def use_take(self, chapter, clip, attempt, *, learn=False, review=None):
         """Use one take for a chunk, as the run shell does (``TakeReview.accept``: judged good, and with
@@ -1235,14 +1327,14 @@ class ReviewApp:
         """Supersede the focused chapter's checkpoint after its takes changed; say how to rerender."""
         chapter_number = self.chapter_index + 1
         try:
-            archived = archive_checkpoint(chapter["work_directory"], chapter_number, token=token)
+            with no_render_running(chapter["work_directory"]):
+                archived = archive_checkpoint(chapter["work_directory"], chapter_number, token=token)
             archive_error = ""
-        except OSError as exc:
+        except (ValueError, OSError) as exc:
             archived = None
             archive_error = _flat(exc)
-        book = shlex.quote(str(self.directory))
-        command = (f"audiobook-render render {book} --chapters-only {chapter_number} && "
-                   f"audiobook-render assemble {book}")
+        command = " && ".join(shlex.join(["audiobook-render", *argv])
+                              for argv in rerender_commands(self.directory, [chapter_number]))
         archived_notice = "Chapter checkpoint archived. " if archived else ""
         if archive_error:
             archived_notice = "Checkpoint archive failed: " + archive_error + ". "
@@ -1488,32 +1580,50 @@ class ReviewApp:
         from .speaker_decisions import prompt_speaker_decisions, staged_chooser
         messages = []
         names = self.new_names()
+        characters = deepcopy(self.new_characters)
         try:
-            candidate = prompt_speaker_decisions(self.document, chooser=staged_chooser(self.new_characters),
+            candidate = prompt_speaker_decisions(self.document, chooser=staged_chooser(characters),
                                                  output_stream=io.StringIO())
             result = self._publish(candidate, "speaker-decisions", messages,
                                    speaker_decision_inputs={self.directory: self.document})
         except (ValueError, OSError) as exc:
             self.notice = "Adding the new character(s) failed: " + str(exc)
             return False
-        self.new_characters.clear()
-        self._after_save(candidate, result, messages)
+        self._after_save(candidate, result, messages, characters=characters)
         self.notice = f"Saved; {', '.join(names)} joined the cast (design their voices in the cast screen)"
         return True
 
-    def _after_save(self, revised, result, messages):
-        self._saved(revised, messages)
-        self.pending.clear()
-        self._cast_labels(revised)
-        self.taken = {}
+    def _after_save(self, revised, result, messages, *, published=None, characters=None):
+        """After a save: clear only what it published (``published``/``characters``, the snapshots it saved).
+
+        The full-screen review saves on a worker while the person keeps editing,
+        so an edit staged or changed meanwhile stays pending.
+        """
+        self._saved(revised, messages, result)
+        for segment_id, segment in (published or {}).items():
+            if self.pending.get(segment_id) == segment:
+                del self.pending[segment_id]
+        for segment_id, staged in (characters or {}).items():
+            if self.new_characters.get(segment_id) == staged:
+                del self.new_characters[segment_id]
+        for segment_id in [segment_id for segment_id, segment in self.pending.items()
+                           if segment == self._original(segment_id)]:
+            del self.pending[segment_id]
+        self._cast_labels(self.document)
+        saved_roles = set(self.roles)
+        self.taken = {role_id: records for role_id, records in self.taken.items() if role_id not in saved_roles}
+        for role_id, records in self.taken.items():
+            self.roles[role_id] = records["role"]
+            self.labels[role_id] = records["character"]["name"]
         self.earlier = self._earlier_choices()
         self.render_index.reset()
 
     def _save_edits(self):
-        revised = apply_edits(self._with_taken(self.document, self.pending), self.pending)
+        published = deepcopy(self.pending)
+        revised = apply_edits(self._with_taken(self.document, published), published)
         from .spoken_text import build_spoken
         reworded = sum(build_spoken(segment)[0] != build_spoken(self._original(segment_id))[0]
-                       for segment_id, segment in self.pending.items())
+                       for segment_id, segment in published.items())
         messages = []
         try:
             # The edits state the person's text corrections themselves, removals included.
@@ -1521,7 +1631,7 @@ class ReviewApp:
         except (ValueError, OSError) as exc:
             self.notice = "Save failed: " + str(exc)
             return False
-        self._after_save(revised, result, messages)
+        self._after_save(revised, result, messages, published=published)
         self.notice = "Saved revision"
         if reworded:
             self.notice = (f"Saved revision; {reworded} passage(s) with changed text render again "

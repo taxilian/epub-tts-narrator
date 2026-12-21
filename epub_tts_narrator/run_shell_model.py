@@ -173,10 +173,20 @@ def next_severity(current):
     return SEVERITY_LEVELS[(index + 1) % len(SEVERITY_LEVELS)]
 
 
+# What a command's exit status means, per CLI (AGENTS.md "Exit codes"): the analyzer's 2 saved its work
+# but needs a person; the renderer's 2 stopped (a provider, value, runtime, OS or key error, doctor not
+# ready, a plan error, unmatched imported voices).
+ANALYZER_EXITS = {2: "needs your decision"}
+RENDERER_EXITS = {2: "stopped"}
+
+
 class RunModel:
     """Everything the run shell displays, updated from events on any thread."""
 
-    def __init__(self, title, *, clock=time.monotonic, log_limit=20000):
+    def __init__(self, title, *, clock=time.monotonic, log_limit=20000, exit_meanings=None):
+        """``exit_meanings``: what this command's exit statuses mean (``{2: "needs your decision"}``, the
+        analyzer's, by default); the renderer's 2 means it stopped (``RENDERER_EXITS``)."""
+        self.exit_meanings = dict(ANALYZER_EXITS if exit_meanings is None else exit_meanings)
         self.title = title
         self._clock = clock
         self._lock = threading.RLock()
@@ -539,8 +549,9 @@ class RunModel:
     def _command_failure(self, exit_code, error):
         """A command that ended badly with no failure of its own is listed with why: its own words, else its status.
 
-        A command that saved its work but needs a person (status 2) says so
-        in the line naming its status; that line is the reason shown.
+        A status with a meaning for this command (``exit_meanings``: the
+        analyzer's 2 needs a person, the renderer's 2 stopped) is named by it;
+        the line naming its status is the reason shown.
         """
         events = [event for sequence, event in self.logs if sequence > self._attempt_logs]
         said = (error or next((event.text for event in reversed(events)
@@ -549,7 +560,8 @@ class RunModel:
                 or next((event.text for event in reversed(events) if event.severity == "warning"), None)
                 or f"The command ended with exit status {exit_code} without saying why; the Log has its output.")
         self.failures.append({"id": next(self._failure_ids), "kind": "command", "scope": {}, "error": said,
-                              "record": {"error_type": "needs your decision" if exit_code == 2 and error is None
+                              "record": {"error_type": self.exit_meanings[exit_code]
+                                         if exit_code in self.exit_meanings and error is None
                                          else f"exit status {exit_code}"},
                               "retry": None, "state": "failed", "attempt": self.attempt})
 

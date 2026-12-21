@@ -1839,7 +1839,7 @@ def _render_interrupts(app, *, exit_process=None, grace=FORCED_EXIT_GRACE_SECOND
 
 
 def run_in_shell(command, *, title, graceful_render_stop=False, interactive_input=False, resumable=True,
-                 resume_command=None, closing_output=None, layout="task"):
+                 resume_command=None, closing_output=None, layout="task", exit_meanings=None):
     """Run ``command()`` inside the run shell; return its result (or re-raise its error).
 
     Render boards, prints and terminal prompts go to the screen while it is
@@ -1852,11 +1852,12 @@ def run_in_shell(command, *, title, graceful_render_stop=False, interactive_inpu
     for that (one that resumes the printed run ID). When the screen closes, the final messages and every error
     are printed so the terminal keeps a record. ``layout`` is ``"render"``
     for the render dashboard, else the task layout (step, model requests,
-    latest output).
+    latest output). ``exit_meanings``: what the command's exit statuses mean
+    (``run_shell_model.RENDERER_EXITS`` for the renderer; the analyzer's by default).
     """
     from .renderer.progress import shell_board
     bus = EventBus()
-    model = RunModel(title)
+    model = RunModel(title, exit_meanings=exit_meanings)
     bus.subscribe(model.on_event)
     from .run_events import set_active_bus
     bridge = PromptBridge(None, on_answer=lambda answer: bus.log("> " + (answer or "(no answer)")))

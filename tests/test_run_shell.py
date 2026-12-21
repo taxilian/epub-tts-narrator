@@ -548,6 +548,17 @@ class RunModelTests(unittest.TestCase):
         self.assertEqual(self.model.health()[0], "warning")
         self.assertIn("needs your decision", self.model.health()[1])
 
+    def test_a_renderer_command_ending_with_status_2_stopped_and_needs_no_decision(self):
+        from epub_tts_narrator.run_shell_model import RENDERER_EXITS, RunModel
+        model = RunModel("render", exit_meanings=RENDERER_EXITS)
+        self.bus.subscribe(model.on_event)
+        self.bus.log("Renderer stopped: the provider refused the request.")
+        model.finish(2)
+        failure, = model.current_failures()
+        self.assertEqual(failure["record"]["error_type"], "stopped")
+        self.assertEqual(model.health()[0], "error")
+        self.assertNotIn("needs your decision", model.health()[1])
+
     def test_a_command_that_ends_badly_without_saying_why_still_lists_its_status(self):
         self.bus.log("Checks finished (10 of 10).")
         self.model.finish(1)

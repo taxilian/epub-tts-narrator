@@ -913,7 +913,12 @@ def _revise_directories(revisions, *, directories=None, expected_manifest_hashes
             continuation_directories(path)
         journal["status"] = "complete"
         write_json(transaction / "revision.json", journal, overwrite=True)
-        return {"directories": [str(path) for path in paths], "backup_directory": str(transaction)}
+        # The manifest hash each rewritten book was given: a caller's next receipt, which
+        # re-reading the manifest after the save could not give (another save may follow).
+        written = {str(Path(entry["directory"]).resolve()): entry["after_sha256"]["manifest.json"]
+                   for entry in journal["books"] if "manifest.json" in entry["after_sha256"]}
+        return {"directories": [str(path) for path in paths], "backup_directory": str(transaction),
+                "manifest_sha256": written}
     except BaseException:
         rollback_errors = []
         for entry, name in reversed(installed):

@@ -526,7 +526,7 @@ class ReviewAppTests(unittest.TestCase):
         s2_hash = next(key for key, clip in fixture["clips"].items() if clip["segment_id"] == "s2")
         self.assertEqual({call[1] for call in takes.list_calls}, {s2_hash})
         self.assertEqual(len(takes.select_calls), 1)
-        self.assertIn("--chapters-only 2", app.notice)
+        self.assertIn("--chapters 2 --chapters-only", app.notice)
         self.assertFalse(fixture["checkpoint"].exists())
         archived = list(fixture["checkpoint"].parent.glob("chapter-0002.json.superseded-*"))
         self.assertEqual(len(archived), 1)
@@ -844,8 +844,99 @@ class ReviewAppTests(unittest.TestCase):
         self.assertEqual(len(archived[0].name.rsplit("-", 1)[1]), 12)
         self.assertTrue(app.takes_rows[0]["accepted"])
         self.assertFalse(app.takes_rows[1]["accepted"])
-        self.assertIn("--chapters-only 1", app.notice)
+        self.assertIn("--chapters 1 --chapters-only", app.notice)
         self.assertIn("audiobook-render assemble", app.notice)
+
+    def test_a_save_another_process_follows_at_once_rereads_the_book_instead_of_keeping_a_stale_receipt(self):
+        import hashlib
+        from epub_tts_narrator.review_tui import CHANGED_AFTER_SAVE
+        app, revision, _ = self.app()
+        directory = app.directory
+        manifest = directory / "manifest.json"
+        written = hashlib.sha256(manifest.read_bytes()).hexdigest()
+
+        def save_then_another(revisions, **kwargs):
+            kwargs["progress"]("Updated fixture revision")
+            # Another process publishes right after this save, before the review reads the manifest again.
+            manifest.write_bytes(manifest.read_bytes() + b" ")
+            return {"backup_directory": str(directory / "backup"), "manifest_sha256": {str(directory): written}}
+        app._revise = save_then_another
+        app.info_segment_id = "s3"
+        app.set_direction("calmly")
+        self.assertTrue(app.save())
+        self.assertIn(CHANGED_AFTER_SAVE, app.progress)
+        # The receipt is the book as it is now, read with it; the next save cannot overwrite the other change.
+        self.assertEqual(app.expected_manifest_hashes,
+                         {str(directory): hashlib.sha256(manifest.read_bytes()).hexdigest()})
+
+    def test_a_save_keeps_its_own_written_receipt_when_nothing_followed(self):
+        import hashlib
+        app, _, _ = self.app()
+        directory = app.directory
+        written = hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest()
+        app._revise = lambda revisions, **kwargs: {"manifest_sha256": {str(directory): written}}
+        app.info_segment_id = "s3"
+        app.set_direction("calmly")
+        self.assertTrue(app.save())
+        self.assertEqual(app.expected_manifest_hashes, {str(directory): written})
+        self.assertEqual(app.pending, {})
+        self.assertEqual(app.direction(), "calmly")
+
+    def test_edits_made_while_a_save_runs_stay_pending(self):
+        app, revision, _ = self.app()
+        app.info_segment_id = "s3"
+        app.set_direction("calmly")
+
+        def while_saving(revisions, **kwargs):
+            # The full-screen review saves on a worker; the person keeps editing meanwhile.
+            app.info_segment_id = "s3"
+            app.set_direction("softly")
+            app.info_segment_id = "s2"
+            app.set_direction("loudly")
+            return revision(revisions, **kwargs)
+        app._revise = while_saving
+        self.assertTrue(app.save())
+        self.assertEqual(set(app.pending), {"s2", "s3"})
+        app.info_segment_id = "s3"
+        self.assertEqual(app.direction(), "softly")
+
+    def test_takes_are_neither_used_nor_marked_while_a_render_of_the_book_runs(self):
+        from epub_tts_narrator.renderer.run_locks import acquire_directory_lock
+        from epub_tts_narrator.review_tui import TAKES_BUSY
+        app, fixture, takes, _ = self.rendered_app()
+        self.open_second_passage(app)
+        app.handle_key("t")
+        lock = acquire_directory_lock(fixture["work"] / ".render.lock")
+        try:
+            app.handle_key("a")
+            app.handle_key("y")
+            self.assertEqual(takes.select_calls, [])
+            self.assertEqual(app.notice, TAKES_BUSY)
+            self.assertTrue(fixture["checkpoint"].exists())
+            review = app.take_review(app.takes_chapter, app.takes_clips[0])
+            with self.assertRaisesRegex(ValueError, "render of this book is running"):
+                review.mark(1, "bad")
+        finally:
+            lock.rmdir()
+        from epub_tts_narrator.renderer.take_feedback import verdicts
+        self.assertEqual(verdicts(fixture["work"], app.takes_clips[0]["request_hash"]), {})
+
+    def test_the_rerender_commands_parse_as_the_renderer_reads_them(self):
+        from epub_tts_narrator.renderer.cli import parser
+        from epub_tts_narrator.review_tui import rerender_commands
+        render, assemble = rerender_commands(Path("/books/A Book"), [5, 3, 5])
+        arguments = parser().parse_args(render)
+        self.assertEqual((arguments.command, arguments.chapters, arguments.chapters_only),
+                         ("render", "3,5", True))
+        self.assertEqual(parser().parse_args(assemble).command, "assemble")
+
+    def test_book_text_is_the_passages_own_words_and_the_title_has_its_own_name(self):
+        app, _, _ = self.app()
+        app.info_segment_id = "s3"
+        self.assertIsNone(app.book_text())
+        app.set_spoken_text("They lft.")
+        self.assertEqual(app.book_text(), "They left.")
+        self.assertIn(app.book()["title"], app.book_details_text())
 
     def test_take_selection_refusal_changes_no_acceptance_or_checkpoint(self):
         app, fixture, takes, _ = self.rendered_app()

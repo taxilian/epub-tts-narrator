@@ -25,6 +25,7 @@ passage and
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from pathlib import Path
 
 from .take_selection import ACCEPTANCE_FILES
@@ -112,10 +113,17 @@ class TakeReview:
     """Takes of one passage, and a person's decisions about them. Safe to call from a UI thread."""
 
     def __init__(self, work, config, verifier, request_hash, *, directory=None, book=None, list_takes=None,
-                 select_take=None, note=NOTE):
-        """``list_takes``/``select_take`` default to ``take_selection``'s; review-ui passes its own."""
+                 select_take=None, note=NOTE, guard=None):
+        """``list_takes``/``select_take`` default to ``take_selection``'s; review-ui passes its own.
+
+        ``guard`` (a context-manager factory) wraps every change to the takes:
+        review-ui passes one that refuses while a render of the book runs
+        (``workflow.exclusive_book_locks``), since a render writes the same
+        files. The run shell, inside the render, passes none.
+        """
         from .take_feedback import clip_folder
         self.work = Path(work)
+        self.guard = guard if guard is not None else nullcontext
         self._list_takes, self._select_take, self.note = list_takes, select_take, note
         # The book (bundle) directory, for edits a person makes to the passage.
         self.book = Path(book) if book is not None else None
@@ -230,7 +238,8 @@ class TakeReview:
                  if (self.directory / name).exists() or (self.directory / name).is_symlink()]
         if not names:
             return []
-        return retire_files(self.directory, names, "fresh-retry", {"reason": "person_requested_fresh_takes"})
+        with self.guard():
+            return retire_files(self.directory, names, "fresh-retry", {"reason": "person_requested_fresh_takes"})
 
     def rejected_attempts(self):
         """Attempt numbers of this passage's rejected takes with audio (cheap: no audio is read)."""
@@ -300,8 +309,9 @@ class TakeReview:
         """
         from .take_feedback import record_verdict
         row = self._row(attempt)
-        result = self._selector()(self.clips, self.request_hash, attempt, note=self.note)
-        record_verdict(self.work, self.request_hash, row, "good")
+        with self.guard():
+            result = self._selector()(self.clips, self.request_hash, attempt, note=self.note)
+            record_verdict(self.work, self.request_hash, row, "good")
         learned = self._learn(row) if learn else []
         return {"attempt": attempt, "basis": result.get("basis"), "learned": learned}
 
@@ -316,10 +326,11 @@ class TakeReview:
         """
         from .take_feedback import record_verdict
         row = self._row(attempt)
-        record_verdict(self.work, self.request_hash, row, verdict)
-        learned = self._learn(row) if learn and verdict == "good" else []
         from .take_feedback import UNUSABLE
-        retired = bool(retire_judged_bad(self.directory)) if verdict in UNUSABLE else False
+        with self.guard():
+            record_verdict(self.work, self.request_hash, row, verdict)
+            retired = bool(retire_judged_bad(self.directory)) if verdict in UNUSABLE else False
+        learned = self._learn(row) if learn and verdict == "good" else []
         return {"attempt": attempt, "verdict": verdict, "learned": learned, "retired": retired}
 
 

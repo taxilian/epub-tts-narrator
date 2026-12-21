@@ -443,7 +443,7 @@ class ReviewTuiAppTests(unittest.IsolatedAsyncioTestCase):
         from epub_tts_narrator.review_tui import TAKE_NOTE
         self.assertEqual(self.takes.select_calls[0][2:], (1, TAKE_NOTE))
         self.assertFalse(self.fixture["checkpoint"].exists())
-        self.assertIn("--chapters-only 1", self.logged())
+        self.assertIn("--chapters 1 --chapters-only", self.logged())
         feedback = json.loads((self.fixture["work"] / "take-feedback.json").read_text())
         self.assertEqual([entry["verdict"] for entry in feedback["takes"].values()], ["good"])
 

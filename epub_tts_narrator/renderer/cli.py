@@ -538,6 +538,7 @@ def _main(argv=None, *, in_shell=False):
             # The same command, inside the full-screen run shell; errors and
             # their locations read exactly as they do in the line interface.
             from epub_tts_narrator.run_shell import run_in_shell
+            from epub_tts_narrator.run_shell_model import RENDERER_EXITS
             books = args.bundle if isinstance(args.bundle, list) else [args.bundle]
             title = f"{args.command} — " + ", ".join(Path(book).name for book in books)
             if cast_bulk:
@@ -546,7 +547,8 @@ def _main(argv=None, *, in_shell=False):
                                 graceful_render_stop=args.command == "render",
                                 resumable=CAST_SHELL_ACTIONS.get(args.action, True) if cast_bulk else True,
                                 resume_command=_resume_books(argv, books) if args.command == "render" else None,
-                                layout="render" if args.command == "render" else "task")
+                                layout="render" if args.command == "render" else "task",
+                                exit_meanings=RENDERER_EXITS)
     engine = verifier = None
     config = None
     interrupts = None
