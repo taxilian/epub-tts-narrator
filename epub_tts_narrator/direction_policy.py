@@ -18,7 +18,8 @@ A direction a person typed (``delivery.basis == "user"``, set by
 """
 
 # 2: a direction only for a feeling the scene shows; ordinary lines get none (DRAMA3_SAMPLING.md, 2026-12-20).
-VERSION = 2
+# 3: only an emotion or an audible physical state; never a manner, intent or attitude ("teasing", "wry", "emphatic").
+VERSION = 3
 
 
 def current(document):

@@ -35,14 +35,14 @@ NOMINATE_WITH_INSTRUCTIONS = f"""You review the cast of an audiobook for entries
 "instructions": a listener's notes about this book's cast; fallible leads, the text is checked afterwards.
 Return {{"r":[[id,id]],"same":[[id,id]],"apart":[[id,id]]}}. "r": every pair of entries that may be the same person under different names: a description or epithet used before the name is revealed ("the hooded figure", "the stranger"), a title or rank, a nickname, a disguise, a first name and a full name, or a later name a listener's note gives; list a pair only when the cast or notes give a reason. "same": pairs the instructions say are one person. "apart": pairs the instructions say are different people. Omit a key with no pairs. Each pair is checked against the book's text afterwards."""
 
-DIRECTION_REVIEW_VERSION = "2"
+DIRECTION_REVIEW_VERSION = "3"
 
 DIRECTION_CHECK = f"""You review an audiobook director's line directions. Who speaks is already decided.
 {_DATA}
 
 Input: "before"/"after" = neighbouring text for context only, "text" = numbered paragraphs (N|text) where each line is prefixed by its id and speaker, like ‹q17 Mara›; ‹q18 Mara, thought› is a thought and ‹q19 Mara, written› written text read aloud. "d" = each line's current direction ("" = none). "cues" = for some lines, the narration beside the line that says how its speaker says it: a direction must agree with it.
 A direction is {_DELIVERY}
-Return {{"q":[[qid,delivery]]}} with a corrected delivery only for lines whose current direction is wrong: it contradicts the scene or a cue, invents a feeling, volume, pace or sound the text does not support, directs an ordinary line that needs none (correct it to ""), or misses a feeling the speech tag or the scene plainly shows. Leave out every line whose direction is acceptable; most are. Return {{"q":[]}} when none is wrong."""
+Return {{"q":[[qid,delivery]]}} with a corrected delivery only for lines whose current direction is wrong: it contradicts the scene or a cue, invents a feeling, volume, pace or sound the text does not support, directs an ordinary line that needs none (correct it to ""), names a manner, intent or attitude instead of an emotion (correct it to the emotion the scene shows, or ""), or misses an emotion the speech tag or the scene plainly shows. Leave out every line whose direction is acceptable; most are. Return {{"q":[]}} when none is wrong."""
 
 GENDER_REVIEW_VERSION = "1"
 

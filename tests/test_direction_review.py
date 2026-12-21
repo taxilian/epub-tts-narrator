@@ -85,6 +85,20 @@ class DirectionReviewTests(AttributionCLIHarness):
             self.assertIn(_DELIVERY, prompt)
         self.assertIn('directs an ordinary line that needs none (correct it to "")', DIRECTION_CHECK)
 
+    def test_the_rule_names_emotions_only_never_an_attitude_or_manner(self):
+        from epub_tts_narrator import direction_policy
+        from epub_tts_narrator.narrator_prompts import _CHANGE, _DELIVERY, _READ
+        from epub_tts_narrator.rerun_review_prompts import DIRECTION_CHECK
+        self.assertGreaterEqual(direction_policy.VERSION, 3)  # books directed under the attitude rule are directed again
+        self.assertIn("A direction names only what the speaker feels", _DELIVERY)
+        never = _DELIVERY[_DELIVERY.index("Never a manner"):]
+        for word in ("teasing", "wry", "emphatic", "mocking", "smug"):
+            self.assertIn(f'"{word}"', never)
+        self.assertNotIn("an attitude that colours the voice", _DELIVERY)
+        self.assertIn("the emotion of the rest", _CHANGE)
+        self.assertIn("never a manner", _READ)
+        self.assertIn("names a manner, intent or attitude instead of an emotion", DIRECTION_CHECK)
+
     def test_a_typed_direction_is_never_sent_or_changed(self):
         def typed(document):
             self.directed(document)
