@@ -4,6 +4,7 @@ from pathlib import Path
 import sys
 import tempfile
 import threading
+import time
 import unittest
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
@@ -289,6 +290,48 @@ class Renders(unittest.TestCase):
         follow_up = experiment.write_index(self.root, {**plan, "run": "follow-up"}, self.requests,
                                            ["local", "second-mac"], 2).read_text()
         self.assertIn('"accent-marks:voice-milla::follow-up"', follow_up)
+
+    def test_shared_workers_make_each_take_once_with_as_many_in_flight_as_each_batches(self):
+        class Slow(FakeEngine):
+            def __init__(self):
+                super().__init__()
+                self.active = self.most = 0
+
+            def synthesize_fish(self, *args, **kwargs):
+                with self.lock:
+                    self.active += 1
+                    self.most = max(self.most, self.active)
+                time.sleep(0.02)
+                try:
+                    return super().synthesize_fish(*args, **kwargs)
+                finally:
+                    with self.lock:
+                        self.active -= 1
+
+        engines = {"local": Slow(), "second-mac": Slow()}
+        experiment.render_shared(engines, self.root, "Milla", self.requests, self.references, seeds=2, seed_base=1729,
+                                 rows={"local": 3, "second-mac": 2}, notify=lambda _message: None)
+        calls = engines["local"].calls + engines["second-mac"].calls
+        self.assertEqual(len(calls), 12)  # 2 lines x 3 variants x 2 seeds, each once
+        self.assertEqual(len(list((self.root / "renders").rglob("*.json"))), 12)
+        self.assertEqual({path.parent.name for path in (self.root / "renders").rglob("*.json")}, {experiment.SHARED})
+        self.assertEqual({call["seed"] for call in calls}, {2729, 2829, 3729, 3829})  # the seeds render_all uses
+        self.assertLessEqual(engines["local"].most, 3)
+        self.assertLessEqual(engines["second-mac"].most, 2)
+        self.assertGreater(engines["local"].most + engines["second-mac"].most, 2)  # requests were sent together
+        made_by = {read_json(path)["worker"] for path in (self.root / "renders").rglob("*.json")}
+        self.assertLessEqual(made_by, {"local", "second-mac"})
+
+        again = {"local": Slow(), "second-mac": Slow()}
+        experiment.render_shared(again, self.root, "Milla", self.requests, self.references, seeds=2, seed_base=1729,
+                                 rows={"local": 1, "second-mac": 1}, notify=lambda _message: None)
+        self.assertEqual(again["local"].calls + again["second-mac"].calls, [])
+
+        plan = {"name": "Milla", "voice_id": "voice-milla", "lines": [{**{key: value for key, value in line(number).items() if key != "history"},
+                                            "history_turns": 1} for number in (1, 2)]}
+        page = experiment.write_index(self.root, plan, self.requests, [experiment.SHARED], 2).read_text()
+        self.assertEqual(page.count("<audio"), 2 * 3 * 2)
+        self.assertNotIn("not rendered", page)
 
     def test_separate_variants_send_every_clip_as_one_voices_references_and_otherwise_match_their_base(self):
         clips = [{"kind": "reference", "reference_audio": f"/clip-{n}.wav", "reference_text": f"Clip {n}.",

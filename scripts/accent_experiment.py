@@ -50,7 +50,10 @@ every variant and on every worker, so only the variant differs:
 
 Renders go to each worker named by ``--workers`` (``local`` is this Mac's
 ``serve`` worker, started if none is running; others are ``[[render_pool.workers]]``
-names). Nothing is verified or kept by the book: this writes only under
+names). With ``--share`` the workers share them instead: each take is made once,
+on whichever worker is free, each worker keeping as many requests in flight as its
+server decodes at once (``/health`` ``concurrent_requests``), and the page shows
+one column. Nothing is verified or kept by the book: this writes only under
 ``--output`` (default ``render-work/accent-experiment/<voice>``), with an
 ``index.html`` that puts each line's book take beside every variant.
 ``--run NAME`` makes a follow-up its own experiment: its own folder
@@ -527,10 +530,11 @@ def take_with_retries(make, output, *, seed, attempts, sampling=None):
     raise NoTake(failures)
 
 
-def render_one(engine, worker, request, reference, output, seed):
-    """One take; a saved one made from the same inputs is reused. Returns its record."""
+def render_one(engine, worker, request, reference, output, seed, *, bound_to=None):
+    """One take; a saved one made from the same inputs is reused. Returns its record. ``bound_to`` names
+    what the take is bound to instead of its worker (``SHARED`` when any worker may make it)."""
     record_path = output.with_suffix(".json")
-    key = binding(request, reference, worker, seed)
+    key = binding(request, reference, bound_to or worker, seed)
     if record_path.is_file() and audio_present(output):
         record = read_json(record_path)
         if record.get("binding_sha256") == key and record.get("audio_sha256") == audio_hash(output):
@@ -587,6 +591,56 @@ def render_all(engines, root, name, plan_requests, references, *, seeds, seed_ba
 
     with ThreadPoolExecutor(max_workers=len(engines)) as pool:
         list(pool.map(on_worker, list(engines)))
+
+
+SHARED = "shared"  # the take folder and page column of a run whose workers share the renders (--share)
+
+
+def worker_rows(engine):
+    """Requests a worker decodes at once: its ``/health`` ``concurrent_requests`` (1 when it does not say)."""
+    try:
+        health = engine._get_json(engine.url.rsplit("/v1/", 1)[0] + "/health")
+    except Exception:
+        return 1
+    rows = health.get("concurrent_requests")
+    return rows if isinstance(rows, int) and rows > 0 else 1
+
+
+def render_shared(engines, root, name, plan_requests, references, *, seeds, seed_base, rows, notify=print):
+    """Every request with every seed once, on whichever worker is free: each worker keeps ``rows[worker]``
+    requests in flight, so a batching server decodes them together. A take's seed does not depend on
+    its worker; its record says which one made it."""
+    import queue
+    import threading
+    jobs = queue.Queue()
+    for request in plan_requests:
+        for index in range(seeds):
+            jobs.put((request, index))
+    total = jobs.qsize()
+    done = [0]
+    lock = threading.Lock()
+
+    def slot(worker):
+        while True:
+            try:
+                request, index = jobs.get_nowait()
+            except queue.Empty:
+                return
+            output = render_path(root, name, request, SHARED, index + 1)
+            record_path = output.with_suffix(".json")
+            if record_path.is_file() and read_json(record_path).get("failed") and not audio_present(output):
+                record_path.unlink()  # a failed render is tried again on a rerun
+            seed = (seed_base + request["number"] * 1000 + index * 100) % 2**32
+            record = render_one(engines[worker], worker, request, references[request["reference"]], output, seed,
+                                bound_to=SHARED)
+            with lock:
+                done[0] += 1
+                notify(f"  {done[0]} of {total}: {worker} {request['variant']} line {request['number']}, "
+                       f"seed {index + 1}" + (" failed" if record.get("failed") else ""))
+
+    slots = [worker for worker in engines for _ in range(rows[worker])]
+    with ThreadPoolExecutor(max_workers=len(slots)) as pool:
+        list(pool.map(slot, slots))
 
 
 # ---------------------------------------------------------------- the page
@@ -931,7 +985,10 @@ def run(args):
                  not in (None, references["own"]["reference_sha256"])]
 
     print(f"{name} ({voice_id}): {len(lines)} lines, {len(variants)} variants, {args.seeds} seeds, "
-          f"workers {', '.join(args.workers)}: {len(plan_requests) * args.seeds * len(args.workers)} renders")
+          f"workers {', '.join(args.workers)}"
+          + (f" sharing {len(plan_requests) * args.seeds} renders" if args.share
+             else f": {len(plan_requests) * args.seeds * len(args.workers)} renders"))
+    columns = [SHARED] if args.share else list(args.workers)
     if differing:
         print(f"Note: {len(differing)} of these takes were made from an earlier recording of the voice; "
               "the experiment uses the current one.")
@@ -945,7 +1002,7 @@ def run(args):
         if clip_note and clip_note["audio"]:
             plan["sample_clip"] = clip_note
         write_json(root / "plan.json", plan)
-        print(f"Open {write_index(root, plan, plan_requests, list(args.workers), args.seeds)}")
+        print(f"Open {write_index(root, plan, plan_requests, plan.get('columns') or list(plan['workers']), args.seeds)}")
         return 0
     if args.dry_run:
         for request in plan_requests:
@@ -958,20 +1015,27 @@ def run(args):
     root.mkdir(parents=True, exist_ok=True)
     plan = {"format": "accent-experiment", "version": VERSION, "book": str(Path(args.book).resolve()),
             "voice_id": voice_id, "name": name, "run": args.run, "variants": variants, "workers": list(args.workers),
+            "columns": columns,
             "seeds": args.seeds, **({"sample_clip": clip_note} if clip_note else {}),
             "lines": [{key: value for key, value in item.items() if key != "history"} | {"history_turns": len(item["history"])}
                       for item in lines]}
     write_json(root / "plan.json", plan)
     engines = worker_engines(config, args.workers)
     try:
-        render_all(engines, root, name, plan_requests, references, seeds=args.seeds,
-                   seed_base=config["render"]["seed"])
+        if args.share:
+            rows = {worker: worker_rows(engine) for worker, engine in engines.items()}
+            print("In flight at once: " + ", ".join(f"{worker} {count}" for worker, count in rows.items()))
+            render_shared(engines, root, name, plan_requests, references, seeds=args.seeds,
+                          seed_base=config["render"]["seed"], rows=rows)
+        else:
+            render_all(engines, root, name, plan_requests, references, seeds=args.seeds,
+                       seed_base=config["render"]["seed"])
     finally:
         for engine in engines.values():
             close = getattr(engine, "close", None)
             if callable(close):
                 close()
-    page = write_index(root, plan, plan_requests, list(args.workers), args.seeds)
+    page = write_index(root, plan, plan_requests, columns, args.seeds)
     print(f"Open {page}")
     return 0
 
@@ -994,6 +1058,9 @@ def main(argv=None):
     run_parser.add_argument("--seeds", type=int, default=3, help="seeds per line and variant")
     run_parser.add_argument("--workers", nargs="+", default=["local"],
                             help="'local' and/or [[render_pool.workers]] names (default: local)")
+    run_parser.add_argument("--share", action="store_true",
+                            help="the workers share the renders (each take made once, on whichever is free, "
+                                 "as many at once as each batches) instead of every worker making every take")
     run_parser.add_argument("--variants", nargs="+", choices=VARIANTS, help="only these variants")
     run_parser.add_argument("--accented-take", nargs="+", default=[], metavar="SEGMENT",
                             help="segments whose takes clearly have the accent, used as history")
