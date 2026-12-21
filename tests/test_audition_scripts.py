@@ -179,16 +179,18 @@ class AuditionScriptTests(unittest.TestCase):
             self.assertEqual(prepared["samples"][voice_id]["source"]["kind"], "casting_script")
             self.assertIn("not a quotation", prepared["samples"][voice_id]["source"]["detail"])
 
-    def book_with_reading(self, word="river"):
-        """A bundle whose saved scripts say ``word``, a word a person chose a reading for."""
+    def book_with_reading(self, word="river", **reading):
+        """A bundle whose saved scripts say ``word``, a word a person chose a phoneme reading for
+        (no designer takes phonemes), or the ``reading`` given."""
         from epub_tts_narrator.name_pronunciations import save_definition
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         directory = Path(temporary.name)
         data = bundle()
         (directory / "source.json").write_text(json.dumps({"book": data["source"]["book"]}))
-        save_definition(directory, word, None, say_as="rivver", status="confirmed", source="manual",
-                        parts_of_speech=["common_noun"])
+        reading = reading or {"phonemes": "R IH1 V ER0"}
+        save_definition(directory, word, reading.pop("phonemes", None), status="confirmed", source="manual",
+                        parts_of_speech=["common_noun"], **reading)
         return dict(data, directory=str(directory), audition_scripts={
             voice["id"]: {"text": SCRIPT, "basis": "casting", "reason": "A calm original audition."}
             for voice in data["cast"]["voices"]})
@@ -213,6 +215,13 @@ class AuditionScriptTests(unittest.TestCase):
         result = prepare_samples(self.book_with_reading(), Requests(), allow_incomplete=True)
         self.assertTrue(result["pending"])
         self.assertTrue(all("avoid_words" in item["error"] for item in result["pending"].values()))
+
+    def test_a_say_as_word_is_no_word_to_avoid_since_it_is_spoken_as_its_spelling(self):
+        requests = Requests()
+        result = prepare_samples(self.book_with_reading(say_as="rivver"), requests)
+        self.assertTrue(all("avoid_words" not in call for call in requests.calls))
+        self.assertTrue(all("river" in script["text"] for script in result["scripts"].values()),
+                        "the saved scripts saying it are kept")
 
     def test_a_book_with_no_chosen_readings_asks_as_before(self):
         requests = Requests()

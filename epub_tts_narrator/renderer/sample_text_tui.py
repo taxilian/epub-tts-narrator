@@ -235,7 +235,7 @@ class ScriptsScreen(SampleTextScreen):
 
         def check(text):
             self.controller.validate_field(self.row, "reference_text", text)
-            problem = self.controller.check_sample_words(text)
+            problem = self.controller.check_sample_words(text, next_generation=True)
             if problem:
                 raise ValueError(problem.split(". Leave")[0] + ". Write the script without it")
 

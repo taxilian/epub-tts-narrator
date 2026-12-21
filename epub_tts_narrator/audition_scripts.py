@@ -229,7 +229,7 @@ def _prepare_samples(bundle, requests, *, canonical_id=lambda value: value, voic
     """
     from epub_tts_narrator.renderer.samples import (
         MissingSampleScript, ruled_word_in, ruled_words, select_book_sample, select_extra_samples, select_sample)
-    avoid = list(ruled_words(bundle))
+    avoid = list(ruled_words(bundle, said_as=False))  # say-as words are read as their spelling (as_spoken)
     if type(workers) is not int or not 1 <= workers <= 5:
         raise ValueError("Audition workers must be between one and five")
     per_voice = extra_clips.values() if isinstance(extra_clips, dict) else (extra_clips,)

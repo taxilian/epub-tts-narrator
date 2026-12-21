@@ -294,6 +294,38 @@ def occurrences(text, name):
     return result
 
 
+def reading_spans(text, definitions, applies=None):
+    """Every use in ``text`` of a defined word that takes its reading, in order, as tag spans.
+
+    ``definitions``: ``effective_definitions``-shaped. ``applies(definition, found)``
+    says whether one found use (``occurrences``) takes the reading (default: every use).
+    Each span is ``{"start", "end", "word", "name", "phonemes"|"say_as"}`` with the use's own
+    form derived (``word_pronunciation``). Two definitions claiming one word is an error.
+    """
+    items = []
+    for key, definition in sorted(definitions.items()):
+        reading = reading_of(definition)
+        for found in occurrences(text, definition["name"]):
+            if applies is not None and not applies(definition, found):
+                continue
+            pronunciation = word_pronunciation(definition["name"], reading, found["word"])
+            field = "phonemes" if pronunciation["alphabet"] == "cmu_arpabet" else "say_as"
+            items.append({"start": found["start"], "end": found["end"], "word": found["word"],
+                          field: pronunciation["value"], "name": key})
+    items.sort(key=lambda item: item["start"])
+    if any(a["end"] > b["start"] for a, b in zip(items, items[1:])):
+        raise ValueError("Two defined pronunciations claim overlapping words")
+    return items
+
+
+def said_as(text, spans):
+    """``text`` with every say-as span read as its spelling (``reading_spans``); phoneme spans unchanged."""
+    for item in reversed(spans):
+        if "say_as" in item:
+            text = text[:item["start"]] + item["say_as"] + text[item["end"]:]
+    return text
+
+
 def block_sha256(text):
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 

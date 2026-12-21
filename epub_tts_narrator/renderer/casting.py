@@ -1315,7 +1315,7 @@ class CastingSession:
         """
         from .samples import ruled_word_in, ruled_words
         texts = [" ".join(text.split()) for text in texts]
-        ruled = ruled_words(self.bundle)
+        ruled = ruled_words(self.bundle, said_as=False)  # a say-as word is read as its spelling
         for number, text in enumerate(texts, 1):
             _validate_text(text, f"Clip {number}'s script", MAX_REFERENCE_CHARACTERS)
             word = ruled_word_in(text, ruled)
@@ -2227,7 +2227,8 @@ class CastingSession:
         if base is None:
             raise RenderBlocked(f"Voice {voice_id} is cloned from {base_id}; cast {base_id} first.")
         draft = self._draft(voice_id, self.store.load(voice_id))
-        text = _validate_text(draft["reference_text"], "Sample text", MAX_REFERENCE_CHARACTERS)
+        from .samples import as_spoken
+        text = _validate_text(as_spoken(self.bundle, draft["reference_text"]), "Sample text", MAX_REFERENCE_CHARACTERS)
         engine, verifier = self._get_engine(), self._get_verifier()
         binding_identity = getattr(engine, "voice_binding_identity", engine.identity)
         self._save_draft(voice_id, draft)
@@ -2264,7 +2265,9 @@ class CastingSession:
         conflict = description_conflict(prompt, character_notes(self.bundle, self.config).get(voice_id))
         if conflict:
             self.notify(str(conflict))
-        text = _validate_text(draft["reference_text"], "Sample text", MAX_REFERENCE_CHARACTERS)
+        # A say-as word is spoken (and kept) as its chosen spelling (samples.as_spoken).
+        from .samples import as_spoken, scripts_as_spoken
+        text = _validate_text(as_spoken(self.bundle, draft["reference_text"]), "Sample text", MAX_REFERENCE_CHARACTERS)
         engine, designer = self._get_engine(), self._get_designer()
         # The voice is designed with the accent its lines will be cued with, so the recording and the cue agree;
         # Gemini is asked for a strong one, since a subtle accent is lost when Drama 3 clones its voice.
@@ -2295,7 +2298,7 @@ class CastingSession:
                                                      draft.get("extra_scripts", ()))
         if extra_scripts:
             # More clips of the same hosted voice, each kept as its own file (reference_clips).
-            request["reference_clips"] = extra_scripts
+            request["reference_clips"] = scripts_as_spoken(self.bundle, extra_scripts)
         directory = Path(self.config["render"]["work_dir"]) / "casting-candidates" / digest(request)
         try:
             pending = None if fresh else self._pending_confirmation(request, directory.parent)

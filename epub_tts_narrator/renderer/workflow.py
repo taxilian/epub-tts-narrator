@@ -1714,6 +1714,8 @@ def ensure_voice(store, voice_id, profile, engine, verifier, config, work, *, no
                     break
                 except MissingSampleScript:
                     continue
+        from .samples import as_spoken
+        text = as_spoken(bundle, text)  # a say-as word is spoken (and kept) as its chosen spelling
         accent = None
         if bundle is not None:
             try:
@@ -1744,6 +1746,8 @@ def ensure_voice(store, voice_id, profile, engine, verifier, config, work, *, no
                 bundle, requested_id, canonical_id=store.canonical_id, fallback_text=text)
             text = sample["reference_text"]
             sample_source = sample["source"]
+        from .samples import as_spoken, scripts_as_spoken
+        text = as_spoken(bundle, text)  # a say-as word is spoken (and kept) as its chosen spelling
         prompt = default_voice_prompt(profile)
         from . import accent_readiness
         accent_readiness.require(bundle, config, [requested_id], error=RenderBlocked)
@@ -1763,7 +1767,7 @@ def ensure_voice(store, voice_id, profile, engine, verifier, config, work, *, no
                                                      store.canonical_id, sample_source)
         if extra_scripts:
             # More clips of the same hosted voice, each kept as its own file (reference_clips).
-            request["reference_clips"] = extra_scripts
+            request["reference_clips"] = scripts_as_spoken(bundle, extra_scripts)
         notify(f"Creating persistent reference voice {voice_id}")
         gemini = request["designer"].get("engine") == "gemini_voice_design"
         if gemini and source_fingerprint:

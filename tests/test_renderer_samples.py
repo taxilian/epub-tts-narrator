@@ -67,19 +67,43 @@ class SampleSelectionTests(unittest.TestCase):
             fallback_text=FALLBACK,
         )
 
-    def test_a_line_saying_a_word_with_a_chosen_reading_is_never_a_sample(self):
-        # The designer would say the word its own way, and Drama 3 copies the sample's way into every line.
+    def chosen(self, word, **reading):
         import json
         from epub_tts_narrator.name_pronunciations import save_definition
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         (Path(temporary.name) / "source.json").write_text(json.dumps({"book": {"id": "book1"}}))
-        save_definition(temporary.name, "friends", None, say_as="frenz", status="confirmed", source="manual",
-                        parts_of_speech=["common_noun"])
-        data = dict(bundle(), directory=temporary.name)
+        save_definition(temporary.name, word, reading.pop("phonemes", None), status="confirmed", source="manual",
+                        **reading)
+        return dict(bundle(), directory=temporary.name)
+
+    def test_a_line_saying_a_word_with_a_phoneme_reading_is_never_a_sample(self):
+        # No voice designer takes phonemes: it would say the word its own way, and Drama 3 copies
+        # the sample's way into every line.
+        data = self.chosen("friends", phonemes="F R EH1 N Z", parts_of_speech=["common_noun"])
         self.assertIsNotNone(select_book_sample(bundle(), "v1", canonical_id=lambda value: value))
         self.assertIsNone(select_book_sample(data, "v1", canonical_id=lambda value: value))
         self.assertEqual(self.select(data)["source"]["kind"], "casting_script")
+
+    def test_a_say_as_word_may_be_in_a_sample_and_is_spoken_and_kept_as_its_spelling(self):
+        from epub_tts_narrator.renderer.samples import as_spoken, ruled_words, scripts_as_spoken
+        data = self.chosen("friends", say_as="frenz", parts_of_speech=["common_noun"])
+        sample = select_book_sample(data, "v1", canonical_id=lambda value: value)
+        self.assertIsNotNone(sample, "the designer is given the spelling, so the line may be a sample")
+        self.assertIn("find our frenz and", as_spoken(data, sample["reference_text"]))
+        self.assertEqual(ruled_words(data, said_as=False), ())
+        # A recording already made said it its own way, so saved scripts are still checked for it.
+        self.assertEqual(ruled_words(data), ("friends",))
+        # The spelling rendered lines send (``word_pronunciation``): written in capitals only for a word in capitals.
+        self.assertEqual(scripts_as_spoken(data, [{"text": "Friends, my friend's FRIENDS.", "source": {}}]),
+                         [{"text": "frenz, my friend's FRENZ.", "source": {}}])
+        self.assertEqual(as_spoken(bundle(), "Our friends."), "Our friends.", "no book, no readings")
+
+    def test_a_say_as_reading_for_the_proper_noun_only_is_spoken_only_where_capitalized(self):
+        from epub_tts_narrator.renderer.samples import as_spoken
+        data = self.chosen("Harbor", say_as="har-bore")  # a dictionary word: proper noun by default
+        self.assertEqual(as_spoken(data, "We left Harbor's gate for the harbor."),
+                         "We left har-bore's gate for the harbor.")
 
     def test_a_reading_chosen_only_for_a_proper_noun_counts_only_where_the_word_is_capitalized(self):
         from epub_tts_narrator.renderer.samples import ruled_word_in

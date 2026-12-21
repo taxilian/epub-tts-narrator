@@ -219,26 +219,64 @@ def _safe_text(text):
     return not sample_text_problems(text)
 
 
-def ruled_words(bundle):
-    """The words a person chose a reading for (``pronounce``) that this book sees, nearest book first.
-
-    A voice sample never says one: the designer does not know the reading, so
-    it would say the word its own way, and Drama 3 copies how the sample says
-    a word into every line of that voice.
-    """
+def _definitions(bundle):
+    """The confirmed readings this book sees (``pronounce``), nearest book first; {} without a book."""
     directory = bundle.get("directory") if isinstance(bundle, dict) else None
     if not directory:
-        return ()
-    from ..name_pronunciations import default_parts, effective_definitions
+        return {}
+    from ..name_pronunciations import effective_definitions
     try:
-        definitions = effective_definitions(directory)
+        return effective_definitions(directory)
     except (OSError, ValueError):
-        return ()
-    # A reading chosen only for the proper noun (a dictionary word's default: "Harbor" in a title)
-    # never applies to "the harbor", so only a capitalized use counts; "~" marks such a word.
-    return tuple(sorted((definition["name"] if set(definition.get("parts_of_speech")
-                                                    or default_parts(definition["name"])) - {"proper_noun"}
-                         else "~" + definition["name"]) for definition in definitions.values()))
+        return {}
+
+
+def _proper_only(definition):
+    """A reading chosen only for the proper noun (a dictionary word's default: "Harbor" in a title)
+    never applies to "the harbor", so in a sample only a capitalized use takes it."""
+    from ..name_pronunciations import default_parts
+    return not set(definition.get("parts_of_speech") or default_parts(definition["name"])) - {"proper_noun"}
+
+
+def _sample_use(definition, found):
+    return not _proper_only(definition) or found["word"][:1].isupper()
+
+
+def ruled_words(bundle, *, said_as=True):
+    """The words a person chose a reading for that a voice sample may not say as written, nearest book first.
+
+    A designer told nothing would say such a word its own way, and Drama 3
+    copies how the sample says a word into every line of that voice. A word
+    read as a spelling (``say_as``) is sent to whatever speaks the sample as
+    that spelling (``as_spoken``), so a script about to be generated may say
+    it: ``said_as=False`` leaves those words out, keeping only words whose
+    reading is phonemes no designer takes. A recording already made says
+    every such word its own way, so its scripts are checked against all of
+    them (the default). "~" marks a word whose reading is the proper noun's only.
+    """
+    return tuple(sorted(("~" if _proper_only(definition) else "") + definition["name"]
+                        for definition in _definitions(bundle).values()
+                        if said_as or definition.get("say_as") is None))
+
+
+def as_spoken(bundle, text):
+    """A sample script as it is spoken and kept: every use of a say-as word read as its chosen spelling.
+
+    The text given to the voice designer (Gemini, ElevenLabs) or to Drama 3
+    for a changed voice, checked against the take, and kept as the clip's
+    script, since it is what the recording says (renders send the same
+    spelling, ``performance_compiler``). Uses follow ``ruled_words``' rule.
+    """
+    definitions = {key: value for key, value in _definitions(bundle).items() if value.get("say_as") is not None}
+    if not definitions:
+        return text
+    from ..name_pronunciations import reading_spans, said_as
+    return said_as(text, reading_spans(text, definitions, _sample_use))
+
+
+def scripts_as_spoken(bundle, scripts):
+    """``as_spoken`` for each ``{"text", ...}`` script (a creation's extra clips)."""
+    return [dict(script, text=as_spoken(bundle, script["text"])) for script in scripts]
 
 
 def ruled_word_in(text, words):
@@ -302,7 +340,7 @@ def _candidate_data(bundle, voice_id, canonical_id):
         raise ValueError("Sample voice is not in the bundle cast")
     canonical = {item: canonical_id(item) for item in voice_ids}
     shared = _SHARED.get()
-    ruled = ruled_words(bundle)
+    ruled = ruled_words(bundle, said_as=False)
     if shared is None:
         return _find_candidates(bundle, voice_id, canonical, None, ruled)
     # The objects themselves are kept with the result, so their ids cannot be reused while it is.
@@ -505,7 +543,7 @@ def prepared_extra_samples(bundle, voice_id, *, canonical_id, count):
     script_voice_id = next((key for key in keys if saved.get(key)), None)
     if script_voice_id is None:
         return []
-    chosen, ruled = [], ruled_words(bundle)
+    chosen, ruled = [], ruled_words(bundle, said_as=False)
     for script in saved[script_voice_id]:
         if len(chosen) >= count:
             break
@@ -553,7 +591,7 @@ def select_sample(bundle, voice_id, *, canonical_id, fallback_text=None):
                     if profile["id"] not in overridden}]
     keys = list(dict.fromkeys([target, *[profile["id"] for profile in profiles]]))
     prepared = [(key, scripts[key]) for scripts in script_sets for key in keys if key in scripts]
-    ruled = ruled_words(bundle)
+    ruled = ruled_words(bundle, said_as=False)
     for script_voice_id, script in prepared:
         if script is None:
             continue

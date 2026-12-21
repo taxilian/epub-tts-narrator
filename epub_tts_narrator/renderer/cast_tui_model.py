@@ -990,10 +990,14 @@ class CastController(LoggedJobs):
         return self._submit_save(f"Save {label(row)}'s sample scripts",
                                  lambda: self.session.set_next_scripts(voice_id, texts), row)
 
-    def check_sample_words(self, text):
-        """Why ``text`` may not be a clip's words (it says a word whose reading a person chose), else None."""
+    def check_sample_words(self, text, *, next_generation=False):
+        """Why ``text`` may not be a clip's words (it says a word whose reading a person chose), else None.
+
+        ``next_generation``: a script still to be spoken, where a say-as word is read as its spelling
+        (``samples.as_spoken``); a recording already made said every such word its own way.
+        """
         from .samples import ruled_word_in, ruled_words
-        word = ruled_word_in(text, ruled_words(getattr(self.session, "bundle", None)))
+        word = ruled_word_in(text, ruled_words(getattr(self.session, "bundle", None), said_as=not next_generation))
         if word:
             return (f"It says {word!r}, a word whose reading you chose: the voice would learn its own way of "
                     "saying it. Leave this clip out (x), or make the voice again (g)")

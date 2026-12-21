@@ -355,6 +355,22 @@ class CastingTests(unittest.TestCase):
         self.assertEqual(self.engine.calls[0]["text"], script)
         self.assertEqual(selected["creation"]["requested_description"], expected)
 
+    def test_a_word_read_as_a_spelling_is_given_to_the_designer_as_it_and_kept_as_the_clips_script(self):
+        # Drama 3 copies how a sample says a word into every line, so the designer says it the chosen way.
+        from epub_tts_narrator.name_pronunciations import save_definition
+        book = self.root / "book"
+        shutil.copytree(EXAMPLE, book)
+        save_definition(book, "Mara", None, say_as="mahr-uh", status="confirmed", source="manual")
+        session = self.new_session(bundle=prepare_bundle(load_bundle(book)))
+        self.addCleanup(session.close)
+        session.update_prompt(self.voice_id, "Warm and low.", "Mara's lantern stayed lit for Mara.")
+        selected = session.generate(self.voice_id)
+        self.assertEqual(self.engine.calls[-1]["text"], "mahr-uh's lantern stayed lit for mahr-uh.")
+        self.assertEqual(selected["reference_text"], "mahr-uh's lantern stayed lit for mahr-uh.",
+                         "the clip's script is what its recording says")
+        self.assertEqual(session.rows()[0]["reference_text"], "Mara's lantern stayed lit for Mara.",
+                         "the draft keeps the person's own words")
+
     def test_narration_and_noncharacter_voices_have_readable_labels(self):
         bundle = deepcopy(self.bundle)
         bundle["cast"]["voices"].extend([
