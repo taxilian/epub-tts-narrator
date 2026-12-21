@@ -33,8 +33,19 @@ takes of every other voice between them, lists each chosen take for marking
 restart point as two unlabelled excerpts, one from ``one-take`` and one from
 ``split-at``, to mark whether a join can be heard.
 
-Renders go to ``--worker`` (``local`` is this Mac's ``serve`` worker, started
-if none is running). Nothing is verified or kept by the book: this writes only
+``--directions current`` sends each line as a render would send it now: its
+text, the book's current direction and the voice's accent cue, composed from
+the current plan (the book's take may have been directed under older rules);
+the default sends the book's take's own text. ``--references joined separate``
+runs every arm once per reference form: the joined recording, or the voice's
+clips as separate references (one ``[Reference N]`` each, in order).
+``--streams N`` runs every arm N times as independent streams with their own
+seeds, so a line's result is not one seed's luck.
+
+Renders go to ``--workers`` (``local`` is this Mac's ``serve`` worker, started
+if none is running). Streams run beside each other: each worker keeps as many
+requests in flight as its server decodes at once (``/health``
+``concurrent_requests``), so batching servers decode several streams together. Nothing is verified or kept by the book: this writes only
 under ``--output`` (default ``render-work/stream-experiment/<voice>-<run>``).
 Rerun the same command to resume; finished renders are reused. ``--dry-run``
 lists the lines and the arms without loading any model. Logs name lines by
@@ -150,11 +161,14 @@ def run_arm(arm, lines, *, render, score, candidates, gate, split_at=frozenset()
 
 # ---------------------------------------------------------------- the book's takes
 
-def chapter_takes(work_dir, chapter_id):
-    """Every accepted take of the chapter in reading order: ``{key, voice_id, clip, break_after, sequence}``."""
+def chapter_takes(work_dir, chapter_id, published=None):
+    """Every accepted take of the chapter in reading order: ``{key, voice_id, clip, break_after, sequence}``.
+
+    With ``published`` (the chapter checkpoint's ``acceptance``) only the takes the chapter uses, so a
+    line an older acceptance was left beside is listed once."""
     from accent_experiment import accepted_takes, is_single
     found = []
-    for clip, record, chunk, segment in accepted_takes(work_dir):
+    for clip, record, chunk, segment in accepted_takes(work_dir, published):
         if segment.get("chapter_id") != chapter_id:
             continue
         start = chunk.get("spoken_start", 0)
@@ -235,9 +249,12 @@ def blind_order(root, key):
 
 def render_take(engine, root, name, item, heard, *, seed, reference):
     """One take of ``item`` hearing ``heard``; a saved take of the same request is reused."""
+    from accent_experiment import reference_identity
     key = digest({"text": item["text"], "history": digest([[text, codes] for text, codes in heard]),
-                  "sampling": item["sampling"], "reference": reference["reference_sha256"], "seed": seed,
+                  "sampling": item["sampling"], "reference": reference_identity(reference), "seed": seed,
                   "version": VERSION})
+    # Separate clips are several references of one voice, all speaker 0, in their order.
+    voices = [{**clip, "speaker": 0} for clip in ([reference] if isinstance(reference, dict) else reference)]
     folder = Path(root) / "renders"
     output = folder / descriptive_audio_filename(f"{item['key']}-seed-{seed}-{key[:10]}", name, suffix=".wav")
     record_path, codes_path = output.with_suffix(".json"), output.with_suffix(".codes.json")
@@ -250,7 +267,7 @@ def render_take(engine, root, name, item, heard, *, seed, reference):
     from accent_experiment import NoTake, take_with_retries
     try:
         metadata, attempt = take_with_retries(
-            lambda attempt_seed: engine.synthesize_fish(item["text"], [{**reference, "speaker": 0}], output,
+            lambda attempt_seed: engine.synthesize_fish(item["text"], voices, output,
                                                         seed=attempt_seed, history=heard),
             output, seed=seed, attempts=ATTEMPTS, sampling=item["sampling"])
     except NoTake as exc:
@@ -261,6 +278,60 @@ def render_take(engine, root, name, item, heard, *, seed, reference):
               "duration_seconds": metadata.get("duration_seconds"), "finish_reason": metadata.get("finish_reason")}
     write_json(record_path, record)
     return {**record, "audio": str(output), "codes": metadata["codes"]}
+
+
+def current_texts(bundle, config, voice_id, chapter_id):
+    """``{key: wire text}`` of the voice's one-voice lines in the chapter as a render would send them now:
+    the current plan's text, direction and accent cue, composed by the engine's own ``prepare_synthesis``."""
+    from epub_tts_narrator.renderer.engines import prepare_synthesis
+    from epub_tts_narrator.renderer.performance_compiler import performance_kwargs
+    from epub_tts_narrator.renderer.performance_runtime import is_expressive, synthesis_direction
+    from epub_tts_narrator.renderer.speech_text import trim_speech_text
+    from epub_tts_narrator.renderer.workflow import make_render_plan
+    plan = make_render_plan(bundle, config, capabilities={"multi_speaker": False}, ending=False, read_only=True)
+    texts = {}
+    for chapter in plan["chapters"]:
+        for chunk in chapter["chunks"]:
+            segment = chunk["segment"]
+            if segment.get("chapter_id") != chapter_id or segment.get("voice_id") != voice_id or chunk.get("ensemble"):
+                continue
+            text = chunk["spoken_text"] if is_expressive(chunk) else trim_speech_text(chunk["spoken_text"])
+            _prepared, directed, _delivery = prepare_synthesis(text, synthesis_direction(chunk, voice_id),
+                                                               **performance_kwargs(chunk, voice_id))
+            texts[f"{segment['id']}@{chunk.get('spoken_start', 0)}"] = f"<|speaker:0|> {directed}"
+    return texts
+
+
+class Slots:
+    """Free request slots per worker: ``take`` waits for one (the worker with the most free), ``give`` returns it."""
+
+    def __init__(self, rows):
+        import threading
+        self.free, self.ready = dict(rows), threading.Condition()
+
+    def take(self):
+        with self.ready:
+            self.ready.wait_for(lambda: any(count > 0 for count in self.free.values()))
+            worker = max(self.free, key=self.free.get)
+            self.free[worker] -= 1
+            return worker
+
+    def give(self, worker):
+        with self.ready:
+            self.free[worker] += 1
+            self.ready.notify()
+
+
+def arm_key(arm, reference, stream, *, references, streams):
+    """An arm's key in the plan: the arm, with its reference form and stream number when there are several."""
+    return arm + (f":{reference}" if len(references) > 1 else "") + (f":s{stream}" if streams > 1 else "")
+
+
+def arm_label(key):
+    arm, *rest = key.split(":")
+    words = {"joined": "joined recording", "separate": "clips as separate references"}
+    extra = [words.get(part, f"stream {part[1:]}" if part.startswith("s") else part) for part in rest]
+    return LABELS[arm] + (f" ({', '.join(extra)})" if extra else "")
 
 
 class Checker:
@@ -315,9 +386,16 @@ def write_index(root, plan):
                 marks = buttons(f"seam|{restart['key']}|{label}", seam)
                 parts.append(f"<li>{label} {player(path)} {marks}</li>")
         parts.append("</ol>")
+    if plan.get("book_lines"):
+        parts.append("<h2>The book's takes</h2><ol>")
+        for line in plan["book_lines"]:
+            if line.get("audio"):
+                marks = buttons("book|" + line["key"], accent)
+                parts.append(f"<li>{player(line['audio'])} {marks}</li>")
+        parts.append("</ol>")
     for arm in plan["arms"]:
         result = plan["results"][arm]
-        parts.append(f"<h2>{html.escape(LABELS[arm])}</h2><p>The whole run: {player(result['joined'])}</p><ol>")
+        parts.append(f"<h2>{html.escape(arm_label(arm))}</h2><p>The whole run: {player(result['joined'])}</p><ol>")
         for line in result["lines"]:
             start = " <b>(new stream)</b>" if line["new_stream"] else ""
             marks = buttons(f"{arm}|{line['key']}", accent)
@@ -378,7 +456,13 @@ def run(args):
     names = {voice["id"]: voice_name(bundle, voice["id"]) for voice in bundle["cast"]["voices"]}
     describe = partial(sent_prompt.describe, voice_names=names)
 
-    takes = chapter_takes(work_dir, args.chapter)
+    from beat_experiment import checkpoint_of
+    try:
+        _number, checkpoint = checkpoint_of(work_dir, bundle["manifest"], args.chapter)
+        published = checkpoint["acceptance"]
+    except ValueError:
+        published = None  # a chapter not rendered whole: every accepted take of it
+    takes = chapter_takes(work_dir, args.chapter, published)
     for item in takes:
         item["audio"] = book_audio(item["clip"], read_json(Path(item["clip"]) / "accepted.json"))
     own = voice_lines(takes, voice_id, start=args.start, count=args.count)
@@ -389,6 +473,13 @@ def run(args):
         described = described_line(item["segment"], item["clip"], describe, voice_id)
         lines.append({"key": item["key"], "text": described["text"], "sampling": described["sampling"],
                       "book_audio": item["audio"]})
+    if args.directions == "current":
+        current = current_texts(bundle, config, voice_id, args.chapter)
+        missing = [item["key"] for item in lines if item["key"] not in current]
+        if missing:
+            raise ValueError(f"{', '.join(missing)} are no longer one-voice lines of {name} in the current plan")
+        for item in lines:
+            item["text"] = current[item["key"]]
     split_at = set(args.split_at or [])
     keys = {item["key"] for item in lines}
     expanded = set()
@@ -400,58 +491,95 @@ def run(args):
     arms = list(args.arms)
     if RESTARTING & set(arms) and not expanded:
         raise ValueError("The split-at and best-restart arms need --split-at lines")
-    renders = sum(1 if arm in ("one-take", "split-at") else args.candidates for arm in arms) * len(lines)
+    renders = (sum(1 if arm in ("one-take", "split-at") else args.candidates for arm in arms) * len(lines)
+               * len(args.references) * args.streams)
     print(f"{name} ({voice_id}), {args.chapter}: {len(lines)} lines, from {lines[0]['key']} to {lines[-1]['key']}; "
           f"arms {', '.join(arms)}; about {renders} renders before sharing and splits")
     if args.dry_run:
         for item in lines:
-            print(f"  {item['key']}{' (split)' if item['key'] in expanded else ''}")
+            tags = re.findall(r"\[[^\]]*\]", item["text"])
+            print(f"  {item['key']}{' (split)' if item['key'] in expanded else ''}: {''.join(tags)}")
         print(f"Output: {root}")
         return 0
 
     record = voice_store(bundle, config).load(voice_id)
     if record is None:
         raise ValueError(f"{name} has no selected voice recording")
-    reference = reference_of(record)
+    references = {}
+    for form in args.references:
+        if form == "joined":
+            references[form] = reference_of(record)
+        else:
+            from accent_experiment import separate_clips
+            clips = separate_clips(record, root, name)
+            if clips is None:
+                raise ValueError(f"{name}'s recording is one clip: it has no separate clips to send")
+            references[form] = clips
     checker = Checker(root, record, device=args.check_on) if CHECKED & set(arms) else None
-    engines = worker_engines(config, [args.worker])
-    engine = engines[args.worker]
+    engines = worker_engines(config, list(args.workers))
+    from accent_experiment import worker_rows
+    rows = {worker: worker_rows(engine) for worker, engine in engines.items()}
+    print("In flight at once: " + ", ".join(f"{worker} {count}" for worker, count in rows.items()), flush=True)
+    slots = Slots(rows)
     seed_base = config["render"]["seed"]
+    import threading
+    checking = threading.Lock()
 
-    def render(index, item, heard, candidate, fresh):
-        seed = (seed_base + index * 1000 + candidate * 100 + (50 if fresh else 0)) % 2**32
-        print(f"  {item['key']} candidate {candidate + 1}{' fresh' if fresh else ''}, {len(heard)} history turns",
-              flush=True)
-        try:
-            return {**render_take(engine, root, name, item, heard, seed=seed, reference=reference), "fresh": fresh}
-        except RuntimeError:
-            if not heard:
-                raise
-            # As a render's history-echo ladder ends: the line taken without history.
-            print(f"  {item['key']} candidate {candidate + 1}: no take with history; taken without it", flush=True)
-            return {**render_take(engine, root, name, item, [], seed=seed, reference=reference), "fresh": fresh,
-                    "history_dropped": True}
+    def scored(take):
+        with checking:  # one check at a time: its models and feature cache are shared
+            return checker(take)
+
+    def renderer(key, reference, stream):
+        def render(index, item, heard, candidate, fresh):
+            seed = (seed_base + index * 1000 + candidate * 100 + (50 if fresh else 0) + (stream - 1) * 7) % 2**32
+            worker = slots.take()
+            try:
+                print(f"  {key}: {item['key']} candidate {candidate + 1}{' fresh' if fresh else ''}, "
+                      f"{len(heard)} history turns, on {worker}", flush=True)
+                try:
+                    return {**render_take(engines[worker], root, name, item, heard, seed=seed, reference=reference),
+                            "fresh": fresh}
+                except RuntimeError:
+                    if not heard:
+                        raise
+                    # As a render's history-echo ladder ends: the line taken without history.
+                    print(f"  {key}: {item['key']} candidate {candidate + 1}: no take with history; taken without it",
+                          flush=True)
+                    return {**render_take(engines[worker], root, name, item, [], seed=seed, reference=reference),
+                            "fresh": fresh, "history_dropped": True}
+            finally:
+                slots.give(worker)
+        return render
 
     gate = {"match": args.gate_match, "foreign": args.gate_foreign}
-    results = {}
+    runs = [(arm_key(arm, form, stream, references=args.references, streams=args.streams), arm, form, stream)
+            for arm in arms for form in args.references for stream in range(1, args.streams + 1)]
+
+    def one(entry):
+        key, arm, form, stream = entry
+        return key, {"lines": run_arm(arm, lines, render=renderer(key, references[form], stream),
+                                      score=scored if checker else None, candidates=args.candidates,
+                                      gate=gate, split_at=expanded)}
+    from concurrent.futures import ThreadPoolExecutor
     try:
-        for arm in arms:
-            print(f"{LABELS[arm]}:")
-            results[arm] = {"lines": run_arm(arm, lines, render=render, score=checker, candidates=args.candidates,
-                                             gate=gate, split_at=expanded)}
+        with ThreadPoolExecutor(max_workers=max(1, min(len(runs), sum(rows.values())))) as pool:
+            results = dict(pool.map(one, runs))
     finally:
-        close = getattr(engine, "close", None)
-        if callable(close):
-            close()
+        for engine in engines.values():
+            close = getattr(engine, "close", None)
+            if callable(close):
+                close()
+    keys_of = {key: arm for key, arm, _form, _stream in runs}
     first, last = lines[0]["key"], lines[-1]["key"]
     starts = {}
-    for arm in arms:
+    for arm in keys_of:
         chosen = {line["key"]: line["audio"] for line in results[arm]["lines"]}
-        joined = root / "joined" / descriptive_audio_filename(f"{arm}-{args.chapter}-run", name, suffix=".flac")
+        label = arm.replace(":", "-")
+        joined = root / "joined" / descriptive_audio_filename(f"{label}-{args.chapter}-run", name, suffix=".flac")
         starts[arm] = join(timeline(takes, first, last, chosen), joined)
         results[arm]["joined"] = str(joined)
     restarts = []
-    if "split-at" in arms and "one-take" in arms:
+    if {"split-at", "one-take"} <= set(results):
         for key in sorted(expanded, key=[item["key"] for item in lines].index):
             pair = []
             for arm in ("split-at", "one-take"):
@@ -465,7 +593,9 @@ def run(args):
                              "split_at_is": "X" if split_first else "Y"})
     plan = {"format": "stream-experiment", "version": VERSION, "book": str(Path(args.book).resolve()),
             "voice_id": voice_id, "name": name, "chapter": args.chapter, "run": args.run,
-            "run_id": f"{Path(args.book).resolve()}|{voice_id}|{args.run}", "arms": arms,
+            "run_id": f"{Path(args.book).resolve()}|{voice_id}|{args.run}", "arms": list(keys_of),
+            "directions": args.directions, "references": list(args.references), "streams": args.streams,
+            "book_lines": [{"key": item["key"], "audio": item["book_audio"]} for item in lines],
             "candidates": args.candidates, "gate": gate, "split_at": sorted(expanded),
             "lines": [item["key"] for item in lines], "results": results, "restarts": restarts}
     write_json(root / "plan.json", plan)
@@ -487,7 +617,13 @@ def main(argv=None):
     parser.add_argument("--gate-foreign", type=float, default=0.5)
     parser.add_argument("--check-on", choices=("cpu", "gpu"), default="cpu",
                         help="where the accent check's Whisper runs (default cpu: on the GPU it can wait forever beside Drama 3)")
-    parser.add_argument("--worker", default="local", help="'local' or a [[render_pool.workers]] name")
+    parser.add_argument("--workers", nargs="+", default=["local"],
+                        help="'local' and/or [[render_pool.workers]] names; streams share them")
+    parser.add_argument("--directions", choices=("book-take", "current"), default="book-take",
+                        help="each line's text: the book take's own (default) or as a render would send it now")
+    parser.add_argument("--references", nargs="+", choices=("joined", "separate"), default=["joined"],
+                        help="the voice's recording joined, its clips as separate references, or both (each its own arm)")
+    parser.add_argument("--streams", type=int, default=1, help="independent streams of every arm, each with its own seeds")
     parser.add_argument("--run", default="streams", help="name of this run: its own folder and marks")
     parser.add_argument("--config", default=None)
     parser.add_argument("--output", help="output directory")
@@ -495,6 +631,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.candidates < 1:
         parser.error("--candidates must be at least 1")
+    if args.streams < 1:
+        parser.error("--streams must be at least 1")
     return run(args)
 
 

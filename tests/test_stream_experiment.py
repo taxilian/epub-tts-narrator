@@ -203,6 +203,62 @@ class Rendering(unittest.TestCase):
             from urllib.parse import quote
             self.assertIn(f'src="renders/{quote(audio.stem)}.flac"', page)
 
+    def test_separate_clips_reach_the_engine_in_order_as_one_voice_and_bind_the_take(self):
+        class Engine:
+            def __init__(self):
+                self.voices = []
+
+            def synthesize_fish(self, text, voices, output, *, seed, history):
+                self.voices.append(voices)
+                with wave.open(str(output), "wb") as audio:
+                    audio.setnchannels(1), audio.setsampwidth(2), audio.setframerate(8000)
+                    audio.writeframes(b"\1\0" * 800)
+                return {"codes": [[1]], "codebook_size": 4096, "synthesis_text": text, "duration_seconds": 0.1}
+
+        item = {"key": "b1@0", "text": "<|speaker:0|> [New York accent] hello there", "sampling": {}}
+        joined = {"reference_sha256": "j" * 64, "reference_text": "One. Two."}
+        clips = [{"reference_sha256": "a" * 64, "reference_text": "One."},
+                 {"reference_sha256": "b" * 64, "reference_text": "Two."}]
+        engine = Engine()
+        with tempfile.TemporaryDirectory() as folder:
+            whole = experiment.render_take(engine, folder, "Teemo", item, [], seed=7, reference=joined)
+            parts = experiment.render_take(engine, folder, "Teemo", item, [], seed=7, reference=clips)
+            again = experiment.render_take(engine, folder, "Teemo", item, [], seed=7, reference=clips)
+        self.assertEqual(len(engine.voices), 2)
+        self.assertEqual(engine.voices[0], [{**joined, "speaker": 0}])
+        self.assertEqual(engine.voices[1], [{**clip, "speaker": 0} for clip in clips])
+        self.assertNotEqual(parts["audio"], whole["audio"])
+        self.assertEqual(again["audio"], parts["audio"])
+
+    def test_streams_take_a_free_slot_never_more_than_a_worker_decodes_at_once(self):
+        import threading
+        import time
+        slots = experiment.Slots({"local": 2, "second-mac": 1})
+        busy, most, lock = {"local": 0, "second-mac": 0}, {"local": 0, "second-mac": 0}, threading.Lock()
+
+        def job(_number):
+            worker = slots.take()
+            with lock:
+                busy[worker] += 1
+                most[worker] = max(most[worker], busy[worker])
+            time.sleep(0.01)
+            with lock:
+                busy[worker] -= 1
+            slots.give(worker)
+
+        threads = [threading.Thread(target=job, args=(number,)) for number in range(12)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(most, {"local": 2, "second-mac": 1})
+
+    def test_an_arm_is_named_by_its_reference_form_and_stream_only_when_there_are_several(self):
+        key = experiment.arm_key("one-take", "separate", 2, references=["joined", "separate"], streams=3)
+        self.assertEqual(key, "one-take:separate:s2")
+        self.assertEqual(experiment.arm_key("one-take", "joined", 1, references=["joined"], streams=1), "one-take")
+        self.assertEqual(experiment.arm_label(key), experiment.LABELS["one-take"] + " (clips as separate references, stream 2)")
+
 
 if __name__ == "__main__":
     unittest.main()
