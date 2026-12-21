@@ -57,6 +57,17 @@ class VoiceLinesTests(unittest.TestCase):
         self.assertIn("Heard as: unison 1, pool 1 (1 with the line's own mode)", text)
         self.assertIn("— The Gate —", text)
 
+    def test_a_paragraph_holding_several_of_the_lines_is_shown_once(self):
+        book = bundle()
+        book["source"]["blocks"][0]["text"] = "“Halt!” the guards shouted. “Who goes there?” one asked."
+        book["chapters"][0]["rows"][1]["block_id"] = "b1"
+        book["cast"]["characters"][0]["group"]["evidence"] *= 2
+        text = describe(book, "v-guards", NAMES)
+        self.assertEqual(text.count("the guards shouted. “Who goes there?” one asked."), 1)
+        self.assertIn("    • “Halt!” — ", text)
+        self.assertIn("    • “Who goes there?” — one of the group", text)
+        self.assertEqual(text.count("“the guards shouted in unison”"), 1, "each tag the analysis went by once")
+
     def test_a_changed_group_mode_shows_at_once_on_its_lines(self):
         found = voice_lines(bundle("alternate"), "v-guards", NAMES)
         self.assertIn("taking turns: Guards this time", found["lines"][0]["how"])

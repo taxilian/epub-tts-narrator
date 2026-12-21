@@ -93,7 +93,8 @@ def voice_lines(bundle, voice_id, names=None, *, limit=LIMIT):
                 modes[resolution["mode"]] += 1
                 chosen = ensemble(voices.get(resolution["voice_id"])) or {}
                 own_modes += resolution["mode"] != chosen.get("mode")
-            found.append({"chapter": title, "kind": row.get("kind"), "text": row.get("text", ""),
+            found.append({"chapter": title, "block_id": row.get("block_id"), "kind": row.get("kind"),
+                          "text": row.get("text", ""),
                           "speaker": name(row.get("voice_id")),
                           "how": _how(row, resolution, voice_id, voices, name) if row.get("kind") in SPOKEN_KINDS else "",
                           "mode": resolution["mode"] if resolution else None,
@@ -115,7 +116,8 @@ def _group_words(bundle, voice_id, names):
         parts.append(f"Set up by {by} as {len(lanes_of(voices[voice_id]))} voices, {chosen['mode']}: "
                      f"{MODE_WORDS.get(chosen['mode'], '')}. C changes it; review-ui v changes one line.")
     if group:
-        quotes = "; ".join(f"“{item['quote']}”" for item in group.get("evidence", []) if item.get("quote"))
+        quotes = "; ".join(f"“{quote}”" for quote in dict.fromkeys(
+            item["quote"] for item in group.get("evidence", []) if item.get("quote")))
         parts.append(f"Proposed by the analysis as {group.get('proposed_mode') or 'unison'}"
                      + (f" from: {quotes}" if quotes else ""))
     return parts
@@ -135,16 +137,27 @@ def describe(bundle, voice_id, names=None, *, limit=LIMIT):
         head.append(f"Heard as: {counts}"
                     + (f" ({found['own_modes']} with the line's own mode)" if found["own_modes"] else ""))
     body = []
-    chapter = None
+    chapter = paragraph = None
+    own = (names or {}).get(voice_id, voice_id)
     for line in found["lines"]:
         if line["chapter"] != chapter:
-            chapter = line["chapter"]
+            chapter, paragraph = line["chapter"], None
             body += ["", f"— {chapter} —"]
-        body.append(f"  {line['text']}")
-        if line["how"]:
-            body.append(f"      heard: {line['how']}")
-        if line["speaker"] != (names or {}).get(voice_id, voice_id) and not line["how"]:
-            body.append(f"      speaker: {line['speaker']}")
-        if line["paragraph"] and line["paragraph"] != " ".join(str(line["text"]).split()):
-            body.append(f"      paragraph: {line['paragraph']}")
+        alone = line["paragraph"] == " ".join(str(line["text"]).split())
+        if line["block_id"] != paragraph:
+            # Each paragraph once (it holds the speech tags), then each of the voice's lines in it.
+            paragraph = line["block_id"]
+            body += ["", f"  {line['paragraph']}"]
+        what = line["how"] or (f"speaker: {line['speaker']}" if line["speaker"] != own else "")
+        if alone:
+            if what:
+                body.append(f"      {what}")
+            continue
+        body.append(f"    • {_short(line['text'])}" + (f" — {what}" if what else ""))
     return "\n".join(head + body)
+
+
+def _short(text, limit=70):
+    """A line named by its opening words (the paragraph above holds all of it)."""
+    text = " ".join(str(text).split())
+    return text if len(text) <= limit else text[:limit].rsplit(" ", 1)[0] + "…"
