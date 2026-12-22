@@ -54,9 +54,25 @@ class CastSurfaceTests(unittest.TestCase):
         details = self.controller.details(self.controller.row("v-ava"))
         self.assertEqual([item["title"] for item in voice["details"]], [title for title, _, _ in details])
         self.assertTrue(voice["takes"])
-        self.assertTrue(all(item["audio"] is None or item["audio"].startswith("audio-file:") for item in voice["takes"]))
+        self.assertTrue(all(url.startswith("audio-file:") for item in voice["takes"] for url in item["audio"]))
         with self.assertRaises(LookupError):
             self.surface.voice("v-nobody")
+
+    def test_a_voice_of_several_clips_plays_them_one_after_another(self):
+        row = self.controller.row("v-ava")
+        files = [f"/voices/c-ava-clip-{number}.flac" for number in (1, 2, 3)]
+        clips = [{"reference_audio": path, "reference_text": "Words."} for path in files]
+        accepted = next(take for take in row["candidates"] if take.get("selected"))
+        for take in (accepted, row["selected"]):
+            take.pop("reference_audio", None)
+            take["clips"] = clips
+        shown = next(item for item in self.surface.voice("v-ava")["takes"] if item["accepted"])
+        self.assertEqual((shown["clips"], shown["audio"]), (3, [f"audio-file:{path}" for path in files]))
+        target = {"voice_id": "v-ava", "take": None, "job": None}
+        asked = self.sessions.start(self.surface, "play", target, self.surface.version())["ask"]
+        self.assertEqual((asked["kind"], asked["audio"]), ("play", [f"audio:{path}" for path in files]))
+        # The terminal's playback is keyed by the same take, so it marks what plays.
+        self.assertEqual(self.controller.take_key(row, files), ("v-ava", None))
 
     def test_list_settings_filter_and_sort_as_the_terminal_does(self):
         every = len(self.surface.snapshot()["rows"])
@@ -135,7 +151,7 @@ class EditorTests(unittest.TestCase):
         self.assertTrue(editor.edit("set", {"field": "effect", "index": effect})["ok"])
         self.assertTrue(editor.snapshot()["changed"])
         heard = editor.edit("listen", {"dry": True})
-        self.assertTrue(heard["audio"].startswith("audio-file:"))
+        self.assertTrue(heard["audio"][0].startswith("audio-file:"))
         self.assertEqual(self.session.calls[-1][0], "effect_preview")
         self.assertEqual(self.session.calls[-1][1][1], None, "dry leaves the sound out")
         ending = self.sessions.answer(response["flow_id"], response["ask"]["ask_id"], "save")
@@ -151,9 +167,23 @@ class EditorTests(unittest.TestCase):
         self.assertTrue(editor.edit("leave_out", {"position": 1})["ok"])
         self.assertEqual(editor.edit("leave_out", {"position": 0})["error"],
                          "Keep at least one clip, or make the voice again (g)")
-        self.assertTrue(editor.edit("listen", {"position": 0})["audio"].endswith("sample-clip-1.flac"))
+        self.assertTrue(editor.edit("listen", {"position": 0})["audio"][0].endswith("sample-clip-1.flac"))
         ending = self.sessions.answer(response["flow_id"], response["ask"]["ask_id"], "save")
         self.assertEqual(ending["result"]["kind"], "run")
+
+    def test_a_next_generations_script_may_say_a_say_as_word_and_a_samples_words_may_not(self):
+        from epub_tts_narrator.renderer import cast_editors
+        asked = []
+
+        def check(text, *, next_generation=False):
+            asked.append(next_generation)
+            return None if next_generation else "It says 'Marnedra', a word whose reading you chose"
+        self.controller.check_sample_words = check
+        row = self.controller.row("v-ava")
+        cast_editors.check_script(self.controller, row, "Marnedra walked in.")
+        with self.assertRaisesRegex(ValueError, "Marnedra"):
+            cast_editors.check_sample_words(self.controller, "Marnedra walked in.")
+        self.assertEqual(asked, [True, False])
 
     def test_pronounce_from_the_cast_runs_the_command_here_with_its_own_screen(self):
         from unittest import mock

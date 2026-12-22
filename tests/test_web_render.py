@@ -225,6 +225,10 @@ class LiveTests(unittest.TestCase):
         self.assertTrue(live["takes"]["s1"]["audio"].startswith("/api/audio/"))
         self.assertIsNone(live["takes"]["s2"]["audio"], "audio outside the library is never served")
         self.assertNotIn(str(self.book), str(live))
+        both = self.jobs.audio_urls({"audio": [AUDIO + str(clip), AUDIO + str(clip)], "title": "a voice's clips"})
+        self.assertEqual([url.startswith("/api/audio/") for url in both["audio"]], [True, True])
+        self.assertEqual(self.jobs.audio_urls([AUDIO + str(clip), AUDIO + str(outside)]), [],
+                         "a voice's clips play together or not at all")
         self.fake.conn.send({"type": "notice", "text": "Retrying chapter 2 first", "severity": "info"})
         self.assertTrue(wait_for(lambda: job.snapshot()["notices"]))
         # No folder of this machine reaches the page: not the library's, not this program's, not the home.

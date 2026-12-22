@@ -11,7 +11,7 @@ import { Frame } from "./FlowDialog";
 import type { OpenProps, Openers } from "./flows";
 import { useNotify } from "./notices";
 import { Pieces } from "./pieces";
-import { usePlayer } from "./player";
+import { tracksOf, usePlayer } from "./player";
 import { PronounceView } from "./Pronounce";
 import { Problem } from "./Problem";
 
@@ -68,7 +68,8 @@ function useEdit(surface: string) {
   const edit = (action: string, values: Record<string, string | number | boolean | null> = {}, label = "") =>
     api.editor(surface, action, values).then((result) => {
       setError(result.ok ? null : result.error);
-      if (result.audio) player.play([{ audio: result.audio, label }]);
+      if (result.audio.length) player.play(tracksOf(result.audio, label));
+      else if (result.ok && action === "listen") notify("This audio is outside the library, so it cannot play here", "warning");
       return result.ok;
     }, (problem: unknown) => {
       notify(problem instanceof Error ? problem.message : "Not changed", "error");

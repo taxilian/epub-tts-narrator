@@ -8,6 +8,11 @@ export interface Track {
   segmentId?: string;
 }
 
+/** What the server says to play, in order: one recording, or a voice's clips one after another. */
+export function tracksOf(audio: string[], label: string): Track[] {
+  return audio.map((url) => ({ audio: url, label }));
+}
+
 export type Ended = "ended" | "stopped" | "interrupted";
 
 interface Player {

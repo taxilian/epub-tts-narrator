@@ -410,7 +410,7 @@ class FlowProtocolTests(ServerCase):
         rendered = self.rendered()
         started = self.start("play", {"segment_id": rendered["segment_id"]}).json()
         self.assertEqual((started["ask"] or {}).get("kind"), "play", started)
-        url = started["ask"]["audio"]
+        [url] = started["ask"]["audio"]
         self.assertTrue(url.startswith("/api/audio/"))
         self.assertNotIn(self.temporary.name, json.dumps(started))
         audio = self.client.get(url)

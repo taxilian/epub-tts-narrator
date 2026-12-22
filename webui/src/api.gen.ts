@@ -318,7 +318,7 @@ export interface PlayAsk {
   title: string;
   help: string;
   error: string | null;
-  audio: string;
+  audio: string[];
 }
 
 export interface OpenAsk {
@@ -853,7 +853,7 @@ export interface CastTake {
   designer: string;
   clips: number;
   verified: string;
-  audio: string | null;
+  audio: string[];
   marked: boolean;
 }
 
@@ -1115,7 +1115,7 @@ export interface RevisionSnapshot {
 export interface EditorResult {
   ok: boolean;
   error: string;
-  audio: string | null;
+  audio: string[];
 }
 
 export type FlowAsk = ChoiceAsk | MultiAsk | TextAsk | ConfirmAsk | SpeakerAsk | NewCharacterAsk | PlayAsk | OpenAsk;

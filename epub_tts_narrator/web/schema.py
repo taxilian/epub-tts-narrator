@@ -333,7 +333,7 @@ class PlayAsk(TypedDict):
     title: str
     help: str
     error: str | None
-    audio: str
+    audio: list[str]          # played in order: one recording, or a voice's clips
 
 
 class OpenAsk(TypedDict):
@@ -889,7 +889,7 @@ class CastTake(TypedDict):
     designer: str
     clips: int
     verified: str
-    audio: str | None
+    audio: list[str]          # played in order: one recording, or a voice's clips
     marked: bool
 
 
@@ -1161,7 +1161,7 @@ class RevisionSnapshot(TypedDict):
 class EditorResult(TypedDict):
     ok: bool
     error: str
-    audio: str | None
+    audio: list[str]          # played in order: one recording, or a voice's clips
 
 
 # A question of any kind (``kind`` tells them apart).

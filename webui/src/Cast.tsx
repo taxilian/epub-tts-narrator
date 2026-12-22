@@ -8,7 +8,7 @@ import type { CastSnapshot, CastTake, FlowRow } from "./api.gen";
 import { FlowButtons, flowForKey, modalOpen, useFlowRunner } from "./flows";
 import { EDITORS } from "./Editors";
 import { useNotify } from "./notices";
-import { isTyping, usePlayer } from "./player";
+import { isTyping, tracksOf, usePlayer } from "./player";
 import { Problem } from "./Problem";
 
 export function CastView({ surface, onClosed }: { surface: string; onClosed: () => void }) {
@@ -68,7 +68,7 @@ function CastPage({ data, onClosed }: { data: CastSnapshot; onClosed: () => void
   // The highlighted take, else the accepted one (as the terminal's Enter/p).
   const play = (item: CastTake | null) => {
     const chosen = item ?? shown?.takes.find((row) => row.accepted) ?? null;
-    if (chosen?.audio) player.play([{ audio: chosen.audio, label: `${shown?.label ?? ""} · ${chosen.take}` }]);
+    if (chosen?.audio.length) player.play(tracksOf(chosen.audio, `${shown?.label ?? ""} · ${chosen.take}`));
     else notify(chosen ? "That take has no saved audio" : `${shown?.label ?? "This voice"} has no voice yet: press g to generate it`,
                 "warning");
   };

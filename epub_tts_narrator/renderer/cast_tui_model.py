@@ -846,7 +846,7 @@ class CastController(LoggedJobs):
     def take_key(self, row, audio):
         """``(voice_id, candidate_id)`` of the take whose audio is ``audio``; ``candidate_id`` None for the accepted
         take played without a take chosen (what the screen's playback is keyed by)."""
-        if row.get("selected") is not None and str(row["selected"].get("reference_audio")) == str(audio):
+        if row.get("selected") is not None and str(clip_paths(row["selected"])) == str(audio):
             return row["voice_id"], None
         item = next((item for item in candidate_rows(row) if item["audio"] and str(item["audio"]) == str(audio)), None)
         return row["voice_id"], item["candidate_id"] if item else None

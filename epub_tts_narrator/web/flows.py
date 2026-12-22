@@ -17,6 +17,7 @@ from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 
 from .. import ui_flows
+from .audio import references
 
 IDLE_SECONDS = 30 * 60
 REQUESTS_KEPT = 500
@@ -228,7 +229,7 @@ class FlowSessions:
             from ..speaker_decisions import SPEAKER_WORDS
             shape.update(words=dict(SPEAKER_WORDS))
         elif isinstance(ask, ui_flows.Play):
-            shape.update(audio=self.audio.url(ask.audio))
+            shape.update(audio=references(ask.audio, self.audio.url))
         elif isinstance(ask, ui_flows.Open):
             if web_flow.sub is None:
                 web_flow.sub = web_flow.surface.open_sub(ask, self, web_flow)

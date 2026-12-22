@@ -18,6 +18,13 @@ MEDIA_TYPES = {".flac": "audio/flac", ".wav": "audio/wav", ".m4a": "audio/mp4", 
                ".mp3": "audio/mpeg", ".ogg": "audio/ogg"}
 
 
+def references(audio, url) -> list:
+    """What to play, in order, as ``url`` gives each file to the page: one recording, or a voice's clips one after
+    another (``cast_tui_model.clip_paths``); nothing to play is an empty list."""
+    paths = audio if isinstance(audio, (list, tuple)) else [audio] if audio else []
+    return [url(path) for path in paths]
+
+
 class AudioTokens:
     def __init__(self, limit: int = LIMIT):
         self.limit = limit

@@ -12,6 +12,7 @@ from __future__ import annotations
 import threading
 from contextlib import contextmanager
 
+from .audio import references
 from .flows import ending_result
 from .surfaces import Surface
 
@@ -138,7 +139,7 @@ class CastSurface(Surface):
                                 for title, value, key in ctl.details(row)],
                     "takes": [{"take": item["candidate_id"], "accepted": item["accepted"], "created": item["created"],
                                "designer": item["designer"], "clips": item["clips"], "verified": item["verified"],
-                               "audio": self.audio_ref(item["audio"]) if item.get("audio") else None,
+                               "audio": references(item.get("audio"), self.audio_ref),
                                "marked": ctl.compare == (voice_id, item["candidate_id"])}
                               for item in candidate_rows(row)],
                     "flows": self.flow_rows(ctl)}

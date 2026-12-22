@@ -420,7 +420,9 @@ class Jobs:
         if isinstance(value, dict):
             return {key: self.audio_urls(item) for key, item in value.items()}
         if isinstance(value, list):
-            return [self.audio_urls(item) for item in value]
+            found = [self.audio_urls(item) for item in value]
+            # A voice's clips play together or not at all: with one outside the library there is nothing to play.
+            return [] if any(item is None and isinstance(was, str) for item, was in zip(found, value)) else found
         return value
 
     def _in_library(self, path):

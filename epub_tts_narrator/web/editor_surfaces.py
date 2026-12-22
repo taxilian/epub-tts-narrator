@@ -15,6 +15,7 @@ from __future__ import annotations
 import threading
 from contextlib import contextmanager
 
+from .audio import references
 from .surfaces import Surface
 
 
@@ -46,9 +47,9 @@ class _Editor(Surface):
             try:
                 audio = method(values or {})
             except ValueError as error:
-                return {"ok": False, "error": str(error), "audio": None}
+                return {"ok": False, "error": str(error), "audio": []}
         self.changed()
-        return {"ok": True, "error": "", "audio": self.audio_ref(audio) if audio else None}
+        return {"ok": True, "error": "", "audio": references(audio, self.audio_ref)}
 
     def _position(self, values):
         position = values.get("position")

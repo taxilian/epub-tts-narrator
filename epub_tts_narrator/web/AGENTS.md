@@ -23,7 +23,8 @@ Root `AGENTS.md` owns the map; this file owns the web server's details.
 - **Every view setting is per request.** `ReviewSurface._view` sets the chapter, ignored/voice filter and search
   on the one `ReviewApp` under the surface lock, and puts them back afterwards.
 - **No audio plays on the server.** `ReviewSurface` gives `ReviewApp` a `BrowserPlayback` that refuses. The browser
-  plays files by token (`audio.AudioTokens`), never by path.
+  plays files by token (`audio.AudioTokens`), never by path. What a flow, a cast take or an editor plays is a list
+  (`audio.references`): one recording, or a voice's clips one after another; one clip outside the library → `[]`.
 - **Every action is a flow** (`ui_flows`; the review's in `review_flows`, a take's in `take_flows`). The web drives
   them through `flows.FlowSessions`; a surface lists them (`flow_list`) and gives their arguments
   (`flow_arguments`). Never write an action as a route of its own.
@@ -77,7 +78,7 @@ Root `AGENTS.md` owns the map; this file owns the web server's details.
 | `flows.py` | `FlowSessions`: start/answer/cancel, version check (`Refresh` → 409), minted option IDs, request-ID replay, 30-min idle expiry; `Run`/`Wait` on the surface's `Lanes` (one thread per lane), their end an event; an `Open` makes a sub-surface whose chosen value answers its opener (`_forward`/`answer_open`) |
 | `takes_surface.py` | One passage's takes (`TakeReview`) with `take_flows.mark`/`use` |
 | `events.py` | `EventHub`: SSE ring with `Last-Event-ID` replay, `resync` after a gap; events `surface_changed`, `flow_ask`, `flow_result` |
-| `audio.py` | `AudioTokens`: random tokens for kept audio files (`stored_audio.locate`), LRU |
+| `audio.py` | `references` (what to play, in order), `AudioTokens`: random tokens for kept audio files (`stored_audio.locate`), LRU |
 | `journal.py` | Unsaved review edits in `state_dir/review-edits/` (0600), keyed by book ID and manifest hash; offered, never applied by themselves |
 | `watch.py` | `ChangeWatch`: 1 s poll of each surface's `check_files` (mtimes and sizes only) |
 | `schema.py` / `typescript.py` | Data shapes and their TypeScript |

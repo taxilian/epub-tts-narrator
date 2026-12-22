@@ -7,7 +7,7 @@ import type { FlowAsk, FlowResponse, FlowResult, FlowRow, Version } from "./api.
 import { FlowDialog } from "./FlowDialog";
 import { onFlowEvent } from "./events";
 import { useNotify } from "./notices";
-import { usePlayer } from "./player";
+import { tracksOf, usePlayer } from "./player";
 import { Takes } from "./Takes";
 
 interface Running {
@@ -95,7 +95,12 @@ export function useFlowRunner(surface: string, version: Version | null, options:
     const ask = response.ask;
     if (ask && ask.kind === "play") {
       setRunning({ flowId, ask: null, busy: null });
-      player.play([{ audio: ask.audio, label: ask.title }], (how) => answer(flowId, ask.ask_id, how));
+      if (!ask.audio.length) {
+        notify("This audio is outside the library, so it cannot play here", "warning");
+        answer(flowId, ask.ask_id, "stopped");
+        return;
+      }
+      player.play(tracksOf(ask.audio, ask.title), (how) => answer(flowId, ask.ask_id, how));
       return;
     }
     if (ask) {
