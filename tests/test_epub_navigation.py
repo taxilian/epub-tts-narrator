@@ -304,6 +304,31 @@ class EpubNavigationTests(unittest.TestCase):
         self.assertIn("Chapter three began badly.", self.chapters(result)[1][1])
         self.assertNotIn("run-in-heading-paragraphs", result["extraction_policy"])
 
+    def test_royal_road_authors_notes_are_left_out(self):
+        """Royal Road's author-note markup, as FanFicFare keeps it: a note before and after the chapter."""
+        def note(words):
+            return ('<div class="portlet solid author-note-portlet"><div class="portlet-title"><div class="caption">'
+                    '<span class="caption-subject bold uppercase">A note from Khenal</span></div></div>'
+                    f'<div class="portlet-body author-note"><p id="inside">{words}</p></div></div><hr/>')
+        self.one_file_book(
+            '<h3>Chapter Four-Hundred Ten</h3><div class="chapter-inner chapter-content">'
+            + note("Thanks for reading! The donate button is above.") + "Before the story."
+            + "<p>Tal climbed.</p><p>Milla ran.</p>" + note("Khenal") + "</div>",
+            "<p>Crow hid.</p>")
+
+        result = extract_epub(self.path)
+
+        self.assertEqual([block["text"] for block in result["blocks"]],
+                         ["Chapter Four-Hundred Ten", "Before the story.", "Tal climbed.", "Milla ran.", "Crow hid."])
+        self.assertEqual([entry for entry in result["exclusions"] if "author" in entry["reason"]],
+                         [{"href": "OPS/text_0.html", "reason": "author's note omitted (Royal Road author-note markup)"}])
+        self.assertTrue(result["extraction_policy"].endswith("; author-notes=omit"))
+        # Only the class marks a note: the same words in ordinary paragraphs are read.
+        self.one_file_book("<p>A note from Khenal</p><p>Tal climbed.</p>")
+        result = extract_epub(self.path)
+        self.assertEqual([block["text"] for block in result["blocks"]], ["A note from Khenal", "Tal climbed."])
+        self.assertNotIn("author-notes", result["extraction_policy"])
+
     def test_one_heading_paragraph_or_none_leaves_the_file_one_chapter(self):
         self.one_file_book("<p>Chapter 1</p><p>Tal climbed.</p><p>The chapter ended.</p>")
 

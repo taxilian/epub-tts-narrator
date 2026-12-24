@@ -1305,6 +1305,34 @@ class SourceComparisonTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "different extraction settings"):
             compare_sources(saved, current)
 
+    def test_a_new_conversion_with_authors_notes_and_other_heading_levels_changes_nothing(self):
+        """The same chapters converted again: h3 headings instead of h1, and Royal Road author's notes."""
+        saved = self.source("one", [CHAPTER_ONE, CHAPTER_TWO])
+        epub = make_serial_epub(self.root / "reconverted.epub", "The Serial", "two", [CHAPTER_ONE, CHAPTER_TWO])
+        note = ('<div class="portlet solid author-note-portlet"><div class="portlet-title">A note from the author'
+                '</div><div class="portlet-body author-note"><p>Thank you for reading!</p></div></div>')
+        with zipfile.ZipFile(epub) as archive:
+            entries = {name: archive.read(name).decode() for name in archive.namelist()}
+        with zipfile.ZipFile(epub, "w") as archive:
+            for name, data in entries.items():
+                if name.startswith("chapter-"):
+                    data = (data.replace("<h1>", "<h3>").replace("</h1>", "</h3>" + note)
+                            .replace("</body>", note + "</body>"))
+                archive.writestr(name, data)
+        current = source_from(epub)
+        self.assertEqual([block["source"]["tag"] for block in current["blocks"]][:1], ["h3"])
+
+        comparison = compare_sources(saved, current)
+
+        self.assertEqual((comparison["unchanged_chapters"], comparison["edited_chapters"],
+                          comparison["appended_chapters"], comparison["changed_blocks"]), (2, [], [], []))
+        self.assertEqual([block["id"] for block in comparison["source"]["blocks"]],
+                         [block["id"] for block in saved["blocks"]])
+        self.assertTrue(comparison["source"]["extraction_policy"].endswith("; author-notes=omit"))
+        # A paragraph that becomes a heading is still a change.
+        current["blocks"][1]["source"]["tag"] = "h3"
+        self.assertEqual(len(compare_sources(saved, current)["changed_blocks"]), 1)
+
     def test_removed_inserted_or_reordered_chapters_are_refused(self):
         saved = self.source("one", [CHAPTER_ONE, CHAPTER_TWO])
         cases = {

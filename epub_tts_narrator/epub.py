@@ -36,6 +36,11 @@ _BLOCK_TAGS = frozenset({
 _SKIP_TAGS = frozenset({"script", "style", "template", "svg", "math", "canvas"})
 _NON_TEXT_TAGS = frozenset({"img", "image", "audio", "video", "object", "embed", "iframe"})
 _HEADINGS = frozenset({"h1", "h2", "h3", "h4", "h5", "h6"})
+# Royal Road wraps each author's note (its "A note from ..." heading and its text) in an element of
+# this class, and converters such as FanFicFare keep it. Notes are the author talking to readers
+# (thanks, donation links), never the story, so extraction leaves the whole element out.
+AUTHOR_NOTE_CLASSES = frozenset({"author-note-portlet"})
+AUTHOR_NOTE_REASON = "author's note omitted (Royal Road author-note markup)"
 _FONT_CUES = {"font-style": ("emphasis", "italic"), "font-weight": ("strong", "bold")}
 
 
@@ -445,7 +450,8 @@ def _body_blocks(root: ET.Element, href: str, warn, class_styles: dict,
     ``found`` receives, for each element ID or ``<a name>`` in ``anchors``, the
     index of the row it starts (navigation targets inside a resource). ``report``
     gets ``line_break_paragraphs`` set when an element's ``<br>``-separated
-    paragraphs became separate rows.
+    paragraphs became separate rows, and ``author_notes`` counts the author's
+    notes (``AUTHOR_NOTE_CLASSES``) left out.
     """
     bodies = [node for node in root if _tag(node) == "body"]
     if _tag(root) != "html" or len(bodies) != 1:
@@ -528,7 +534,17 @@ def _body_blocks(root: ET.Element, href: str, warn, class_styles: dict,
             chunks.append((node.text, cues))
         for child in node:
             tag = _tag(child)
-            if tag in _SKIP_TAGS:
+            if AUTHOR_NOTE_CLASSES & set(child.get("class", "").split()):
+                # Text before the note stays its own paragraph; an anchor inside it starts the next one.
+                flush(owner)
+                if anchors:
+                    for inner in child.iter():
+                        names = {inner.get("id"), inner.get("{http://www.w3.org/XML/1998/namespace}id"),
+                                 inner.get("name") if _tag(inner) == "a" else None}
+                        marks.extend((name, 0) for name in sorted(names & anchors))
+                if report is not None:
+                    report["author_notes"] = report.get("author_notes", 0) + 1
+            elif tag in _SKIP_TAGS:
                 warn(f"{href}: skipped <{tag}> content; no rendering or speech conversion was performed.")
             elif tag in _NON_TEXT_TAGS:
                 warn(f"{href}: <{tag}> media and alternative text are not narrated; review the source.")
@@ -949,8 +965,11 @@ def extract_epub(path: str | Path, *, include_auxiliary: bool = False) -> dict:
             class_styles = _class_emphasis(root, href, read_stylesheet, warn)
             entries = navigation_entries_by_path.get(href, [])
             found: dict[str, int] = {}
+            notes_before = layout.get("author_notes", 0)
             rows = _body_blocks(root, href, warn, class_styles,
                                 frozenset(fragment for fragment, _ in entries if fragment), found, layout)
+            if layout.get("author_notes", 0) > notes_before:
+                exclude(href, AUTHOR_NOTE_REASON)
             document_title = next((_normalize("".join(node.itertext())) for node in root.iter()
                                    if _tag(node) == "title"), "")
             parts = _navigation_parts(rows, entries, found)
@@ -1012,4 +1031,5 @@ def extract_epub(path: str | Path, *, include_auxiliary: bool = False) -> dict:
                 + ("; toc-anchor-chapters=split" if layout.get("navigation_chapters") else "")
                 + ("; line-break-paragraphs=indent" if layout.get("line_break_paragraphs") else "")
                 + ("; heading-paragraph-chapters=split" if layout.get("heading_chapters") else "")
-                + ("; run-in-heading-paragraphs=split" if layout.get("run_in_headings") else "")}
+                + ("; run-in-heading-paragraphs=split" if layout.get("run_in_headings") else "")
+                + ("; author-notes=omit" if layout.get("author_notes") else "")}

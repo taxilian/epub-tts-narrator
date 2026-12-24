@@ -58,15 +58,22 @@ _REFUSAL = ("A saved book can be updated with new chapters (appended or between 
             "chapters or paragraphs split apart, and with edits inside its existing chapters, but not with "
             "chapters removed or reordered. Analyze the new EPUB into a separate output directory instead; "
             "the saved book was not changed")
-# Extraction rules that only change how a book divides into chapters and paragraphs: an
-# update may add (or drop) them, because the alignment below keeps the saved IDs anyway.
+# Extraction rules that only change how a book divides into chapters and paragraphs, or leave
+# out text that is not the book's (author's notes): an update may add (or drop) them, because
+# the alignment below keeps the saved IDs anyway and treats left-out paragraphs as edits.
 LAYOUT_POLICY_PARTS = frozenset({"toc-anchor-chapters=split", "line-break-paragraphs=indent",
-                                 "heading-paragraph-chapters=split", "run-in-heading-paragraphs=split"})
+                                 "heading-paragraph-chapters=split", "run-in-heading-paragraphs=split",
+                                 "author-notes=omit"})
+
+
+_HEADING_TAGS = frozenset({"h1", "h2", "h3", "h4", "h5", "h6"})
 
 
 def _block_key(block):
-    """What a paragraph says and how it is marked up; its EPUB location is not content."""
-    return json.dumps({"text": block["text"], "tag": block.get("source", {}).get("tag"),
+    """What a paragraph says and how it is marked up; its EPUB location is not content, and
+    neither is a heading's level (another conversion of the book may use h3 where it used h1)."""
+    tag = block.get("source", {}).get("tag")
+    return json.dumps({"text": block["text"], "tag": "heading" if tag in _HEADING_TAGS else tag,
                        "inline_spans": block.get("inline_spans", []),
                        "break_before": block.get("break_before")}, sort_keys=True, ensure_ascii=False)
 
