@@ -444,7 +444,8 @@ def ask_screen(ask):
         return UnsavedChangesScreen(ask.title, ask=ask)  # leaving unsaved work: s, d and Escape answer it
     if isinstance(ask, ui_flows.Choice):
         return ChoiceScreen(ask.title, [(option.value, option.label) for option in ask.choices],
-                            help_text=ask.help, filterable=ask.filterable)
+                            help_text=ask.help, filterable=ask.filterable, filter_text=ask.filter,
+                            disabled=[option.value for option in ask.choices if option.disabled])
     if isinstance(ask, ui_flows.Multi):
         return MultiChoiceScreen(ask.title, [(option.value, option.label) for option in ask.choices],
                                  selected=ask.selected, help_text=ask.help, minimum=ask.minimum, order=ask.order,
@@ -642,30 +643,37 @@ class InlineFilter(Input):
 
 
 class ChoiceScreen(Dialog):
-    """Choose one of ``options`` (``[(value, label)]``); type to filter, Escape cancels."""
+    """Choose one of ``options`` (``[(value, label)]``); type to filter, Escape cancels.
+
+    ``filter_text`` is in the filter box when it opens; ``disabled`` values are
+    listed but cannot be chosen.
+    """
 
     DEFAULT_CSS = BASE_CSS
     BINDINGS = [Binding("escape", "cancel", "Cancel", priority=True)]
 
-    def __init__(self, title, options, *, help_text="", filterable=True):
+    def __init__(self, title, options, *, help_text="", filterable=True, filter_text="", disabled=()):
         super().__init__()
         self.title_text, self.options, self.help_text = title, list(options), help_text
-        self.filterable = filterable
+        # Not ``self.disabled``: that is Textual's own, and would switch the whole screen off.
+        self.filterable, self.filter_text, self.unavailable = filterable, filter_text, list(disabled)
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="dialog"):
             yield Label(Text(self.title_text), classes="dialog-title")
             if self.filterable:
-                yield FilterBox(placeholder="Type to filter", id="choice-filter")
-            yield OptionList(*self._options(""), id="choices")
+                yield FilterBox(self.filter_text, placeholder="Type to filter", id="choice-filter")
+            yield OptionList(*self._options(self.filter_text if self.filterable else ""), id="choices")
             yield Static(Text(self.help_text or "Enter chooses · Escape cancels"), classes="dialog-help")
 
     def _options(self, text):
-        return [Option(Text(label), id=str(index)) for index, (_, label) in enumerate(self.options)
-                if matches(text, label)]
+        return [Option(Text(label), id=str(index), disabled=value in self.unavailable)
+                for index, (value, label) in enumerate(self.options) if matches(text, label)]
 
     def on_mount(self):
         self.query_one("#choice-filter" if self.filterable else "#choices").focus()
+        choices = self.query_one("#choices", OptionList)
+        choices.highlighted = first_enabled(choices)
 
     def on_input_changed(self, event):
         choices = self.query_one("#choices", OptionList)

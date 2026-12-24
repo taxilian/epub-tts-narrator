@@ -60,7 +60,7 @@ export function FlowDialog(props: DialogProps) {
 }
 
 function ChoiceDialog({ ask, onAnswer, onCancel }: DialogProps & { ask: ChoiceAsk }) {
-  const [typed, setTyped] = useState("");
+  const [typed, setTyped] = useState(ask.filterable ? ask.filter : "");
   const shown = useMemo(() => ask.options.filter((option) => matches(option.label, typed)), [ask.options, typed]);
   const [highlight, setHighlight] = useState(0);
   const enabled = shown.filter((option) => !option.disabled);

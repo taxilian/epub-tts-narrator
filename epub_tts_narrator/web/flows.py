@@ -211,7 +211,7 @@ class FlowSessions:
             return rows
 
         if isinstance(ask, ui_flows.Choice):
-            shape.update(options=option_rows(ask.choices), filterable=ask.filterable)
+            shape.update(options=option_rows(ask.choices), filterable=ask.filterable, filter=ask.filter)
         elif isinstance(ask, ui_flows.Multi):
             rows = option_rows(ask.choices)
             selected = [row["id"] for row, option in zip(rows, ask.choices) if option.value in ask.selected

@@ -1256,6 +1256,17 @@ class BookUpdateTests(unittest.TestCase):
         """An omnibus: book one is chapters One-Two, book two starts at Three and keeps growing."""
         omnibus = self.epub("omnibus-v1", [CHAPTER_ONE, CHAPTER_TWO, CHAPTER_THREE], "omnibus")
         one = (self.root / "book-one").resolve()
+        # A bare option, or a title no chapter has, is chosen from the EPUB's chapters.
+        from epub_tts_narrator.question_channel import question_host
+        asked = []
+        with question_host(lambda question: asked.append(question.view) or "1"):
+            status, _, stderr = self.run_cli("extract", omnibus, "-o", self.root / "chosen.json",
+                                             "--first-chapter", "--last-chapter", "Thre")
+        self.assertEqual(status, 0, stderr)
+        chosen = json.loads((self.root / "chosen.json").read_text(encoding="utf-8"))["source"]
+        self.assertEqual([chapter["title"] for chapter in chosen["chapters"]], ["Two", "Three"])
+        self.assertEqual([view["filter"] for view in asked], ["", "Thre"])
+        self.assertEqual([row["label"] for row in asked[1]["options"]], ["2. Two", "3. Three"])
         # plan lists the titles a range can name.
         status, stdout, stderr = self.run_cli("plan", omnibus, "-o", self.root / "unplanned")
         self.assertEqual((status, json.loads(stdout)["chapters"]), (0, ["One", "Two", "Three"]), stderr)

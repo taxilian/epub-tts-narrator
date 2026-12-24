@@ -14,6 +14,9 @@ joint,
 split
 findings    ``{"book": name}``; ``live`` is the         ``"save"`` or ``"leave"``
             ``attribution_manual_review.FindingReview``
+choice      ``{"title", "help", "filter", "options":   the chosen option's index (an int,
+            [{"label", "detail", "disabled"}]}``        or its digits), or None
+            (``chapter_range.chapter_view``)
 prompt      ``{"text", "question", "choices"}``: the    a typed line, or None (input ended)
             asking thread's printed text
 ==========  =========================================  ===================================
@@ -39,7 +42,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
 
-KINDS = ("speaker", "merge", "gender", "narrator", "joint", "split", "findings", "prompt")
+KINDS = ("speaker", "merge", "gender", "narrator", "joint", "split", "findings", "choice", "prompt")
 # The rerun questions' screens (rerun_review_tui) by kind.
 SCREEN_KINDS = {"MergeScreen": "merge", "GenderScreen": "gender", "NarratorScreen": "narrator",
                 "JointLineScreen": "joint", "SplitScreen": "split"}

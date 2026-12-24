@@ -5,7 +5,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type JobAnswer } from "./api";
 import type { Job as JobData, JobQuestion, JobSummary, PromptView, QuestionBlock } from "./api.gen";
 import { Findings } from "./Findings";
-import { Frame, SpeakerPanel, type SpeakerShape } from "./FlowDialog";
+import { FlowDialog, Frame, SpeakerPanel, type SpeakerShape } from "./FlowDialog";
 import { useNotify } from "./notices";
 import { Problem } from "./Problem";
 import { jobHref } from "./route";
@@ -200,7 +200,7 @@ function Log({ lines, failures }: { lines: JobData["logs"]; failures: string[] }
   );
 }
 
-/** One of the command's questions: who speaks, a rerun check's lettered answers, or a typed line. */
+/** One of the command's questions: who speaks, a rerun check's lettered answers, a list to choose from, or a typed line. */
 function QuestionDialog({ question, onAnswer, onClose }: {
   question: JobQuestion; onAnswer: (answer: JobAnswer) => void; onClose: () => void;
 }) {
@@ -212,6 +212,10 @@ function QuestionDialog({ question, onAnswer, onClose }: {
       together: question.together, colours: question.colours,
     };
     return <SpeakerPanel shape={shape} onAnswer={onAnswer} onCancel={onClose} />;
+  }
+  if (question.kind === "choice" && question.ask) {
+    return <FlowDialog ask={question.ask} onAnswer={(answer) => { if (typeof answer === "string") onAnswer(answer); }}
+                       onCancel={onClose} />;
   }
   if (question.kind === "prompt" && question.view && "question" in question.view) {
     return <PromptDialog view={question.view} onAnswer={onAnswer} onClose={onClose} />;

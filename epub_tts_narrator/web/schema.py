@@ -194,6 +194,7 @@ class ChoiceAsk(TypedDict):
     error: str | None
     options: list[FlowOption]
     filterable: bool
+    filter: str
 
 
 class MultiAsk(TypedDict):
@@ -563,9 +564,10 @@ class PromptView(TypedDict):
 
 class JobQuestion(TypedDict):
     """A question a job's command asks: ``speaker`` (the speaker dialog's shape), a rerun kind (merge, gender,
-    narrator, joint, split: ``blocks`` and lettered ``choices``) or ``prompt`` (a typed line)."""
+    narrator, joint, split: ``blocks`` and lettered ``choices``), ``choice`` (``ask``: a list to choose from, drawn
+    as a flow's choice) or ``prompt`` (a typed line)."""
     id: str
-    kind: Literal["speaker", "merge", "gender", "narrator", "joint", "split", "prompt"]
+    kind: Literal["speaker", "merge", "gender", "narrator", "joint", "split", "choice", "prompt"]
     asked: float
     title: str | None
     blocks: list[QuestionBlock] | None
@@ -579,6 +581,7 @@ class JobQuestion(TypedDict):
     words: SpeakerWords | None
     together: list[str] | None
     colours: dict[str, str] | None
+    ask: ChoiceAsk | None
 
 
 class JobSurfaceRef(TypedDict):

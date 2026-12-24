@@ -53,6 +53,7 @@ class Choice(Ask):
     choices: list = field(default_factory=list)
     help: str = ""
     filterable: bool = True
+    filter: str = ""              # the filter box's words when the list opens
     kind = "choice"
 
     def __post_init__(self):

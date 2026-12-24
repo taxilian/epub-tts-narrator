@@ -245,6 +245,23 @@ class JobTests(unittest.TestCase):
         self.assertTrue(wait_for(lambda: not job.running))
         self.assertEqual(job.state, "finished")
 
+    def test_a_choice_question_is_a_flows_choice_list_and_only_what_can_be_chosen_answers_it(self):
+        from epub_tts_narrator.chapter_range import chapter_view
+        job = self.jobs.get(self.jobs.start("analyzer:verify-attribution", {"directory": "0:review-book"})["job_id"])
+        chapters = [{"title": title, "block_ids": ["b"]} for title in ("Interlude", "Arrival", "Interlude")]
+        self.fake.conn.send({"type": "question", "id": "q2", "kind": "choice",
+                             "view": chapter_view(chapters, "--first-chapter", "arr")})
+        self.assertTrue(wait_for(lambda: "q2" in job.questions))
+        ask = job.questions["q2"]["ask"]
+        self.assertEqual((ask["kind"], ask["filter"], ask["filterable"]), ("choice", "arr", True))
+        self.assertEqual([(option["id"], option["label"], option["disabled"]) for option in ask["options"]],
+                         [("0", "1. Interlude", True), ("1", "2. Arrival", False), ("2", "3. Interlude", True)])
+        for wrong in ("0", 1, "9"):
+            with self.assertRaisesRegex(ValueError, "Choose one of the options"):
+                self.jobs.answer(job.id, "q2", wrong)
+        self.jobs.answer(job.id, "q2", "1")
+        self.assertEqual(self.fake.conn.receive(), {"type": "answer", "id": "q2", "answer": "1"})
+
     def end(self, job, **result):
         self.fake.conn.send({"type": "result", "status": 1, "words": "failed", "closing": [], **result})
         self.fake.conn.close()

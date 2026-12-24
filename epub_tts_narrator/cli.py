@@ -14,7 +14,7 @@ import signal
 import sys
 import threading
 
-from . import __version__
+from . import __version__, chapter_range
 from .chapter_partitions import script_partitions
 from .config import load_config, resolve_config_path
 from .contracts import manifest_provenance, readiness, review_items, validate_document
@@ -339,13 +339,15 @@ def parser():
     refresh_profiles.add_argument("--workers", type=int, default=1,
                                   help="Concurrent model requests, 1-5 (default 1; capped by analysis.attribution_workers)")
     for command in (extract, plan, run):
-        command.add_argument("--first-chapter", metavar="TITLE",
+        command.add_argument("--first-chapter", metavar="TITLE", nargs="?", const=chapter_range.ASK,
                              help="Make the book from this chapter of the EPUB on (its title; case and spacing ignored): "
-                                  "chapters before it are left out. Saved with the book, so later updates from a "
+                                  "chapters before it are left out. Without a title, or with one no chapter has, "
+                                  "choose it from the EPUB's chapters. Saved with the book, so later updates from a "
                                   "longer EPUB read the same chapters; given again on an update, it replaces the saved one")
-        command.add_argument("--last-chapter", metavar="TITLE",
+        command.add_argument("--last-chapter", metavar="TITLE", nargs="?", const=chapter_range.ASK,
                              help="Make the book up to and including this chapter of the EPUB: chapters after it are "
-                                  "left out. Saved with the book like --first-chapter")
+                                  "left out. Without a title, choose it from the list. Saved with the book like "
+                                  "--first-chapter")
     for command in (plan, run):
         command.add_argument("--continue-from", type=Path, metavar="DIRECTORY",
                              help="Continue a series from a previous analysis output directory, without modifying it")

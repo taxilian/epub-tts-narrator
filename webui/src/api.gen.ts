@@ -181,6 +181,7 @@ export interface ChoiceAsk {
   error: string | null;
   options: FlowOption[];
   filterable: boolean;
+  filter: string;
 }
 
 export interface MultiAsk {
@@ -532,7 +533,7 @@ export interface PromptView {
 
 export interface JobQuestion {
   id: string;
-  kind: "speaker" | "merge" | "gender" | "narrator" | "joint" | "split" | "prompt";
+  kind: "speaker" | "merge" | "gender" | "narrator" | "joint" | "split" | "choice" | "prompt";
   asked: number;
   title: string | null;
   blocks: QuestionBlock[] | null;
@@ -546,6 +547,7 @@ export interface JobQuestion {
   words: SpeakerWords | null;
   together: string[] | null;
   colours: Record<string, string> | null;
+  ask: ChoiceAsk | null;
 }
 
 export interface JobSurfaceRef {

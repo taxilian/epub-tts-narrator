@@ -565,6 +565,14 @@ class Jobs:
             question.update(speaker_shape(view, ("more", "together", "new", "skip", "stop")))
         elif kind == "prompt":
             question.update(view=view)
+        elif kind == "choice":
+            # Drawn as a flow's choice list (FlowDialog); an option's ID is its index.
+            question.update(ask={"kind": "choice", "ask_id": message["id"], "title": view["title"],
+                                 "help": view.get("help", ""), "error": None, "filterable": True,
+                                 "filter": view.get("filter", ""),
+                                 "options": [{"id": str(index), "label": row["label"], "detail": row.get("detail", ""),
+                                              "disabled": bool(row.get("disabled"))}
+                                             for index, row in enumerate(view["options"])]})
         elif kind in CHOICES:
             question.update(title=view.get("title", ""), blocks=question_blocks(kind, view),
                             choices=[{"letter": letter, "label": label, "primary": variant == "primary"}
@@ -785,6 +793,9 @@ def _check_answer(question, answer):
     if kind == "prompt":
         if answer is not None and (not isinstance(answer, str) or len(answer) > 10000):
             raise ValueError("Type an answer")
+    elif kind == "choice":
+        if answer not in {option["id"] for option in question["ask"]["options"] if not option["disabled"]}:
+            raise ValueError("Choose one of the options")
     elif kind == "speaker":
         if not isinstance(answer, dict) or answer.get("action") not in {
                 "assign", "new", "skip", "stop", "back", "more", "unresolved"}:
