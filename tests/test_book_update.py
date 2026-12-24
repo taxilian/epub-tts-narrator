@@ -1252,6 +1252,52 @@ class BookUpdateTests(unittest.TestCase):
         self.assertEqual(status, 0)
         self.assertEqual(json.loads(stdout)["book_update"]["added_chapters"], [])
 
+    def test_two_books_made_from_one_growing_epub_by_first_and_last_chapter(self):
+        """An omnibus: book one is chapters One-Two, book two starts at Three and keeps growing."""
+        omnibus = self.epub("omnibus-v1", [CHAPTER_ONE, CHAPTER_TWO, CHAPTER_THREE], "omnibus")
+        one = (self.root / "book-one").resolve()
+        # plan lists the titles a range can name.
+        status, stdout, stderr = self.run_cli("plan", omnibus, "-o", self.root / "unplanned")
+        self.assertEqual((status, json.loads(stdout)["chapters"]), (0, ["One", "Two", "Three"]), stderr)
+        status, _, stderr = self.run_cli("analyze", omnibus, "-o", one, "--strategy", "consensus",
+                                         "--first-chapter", "one", "--last-chapter", "Two")
+        self.assertEqual(status, 0, stderr)
+        first = read_json(one / "analysis.json")
+        self.assertEqual([chapter["title"] for chapter in first["source"]["chapters"]], ["One", "Two"])
+        self.assertEqual(first["source"]["chapter_range"], {"first": "One", "last": "Two"})
+        status, _, stderr = self.run_cli("analyze", omnibus, "-o", self.book, "--strategy", "consensus",
+                                         "--first-chapter", "Three", "--continue-from", one)
+        self.assertEqual(status, 0, stderr)
+        second = read_json(self.book / "analysis.json")
+        self.assertEqual([chapter["title"] for chapter in second["source"]["chapters"]], ["Three"])
+        self.assertEqual(second["source"]["chapter_range"], {"first": "Three", "last": None})
+        # The whole EPUB's IDs: chapter Three is the omnibus's third chapter in both readings.
+        self.assertEqual(second["source"]["chapters"][0]["id"], "ch0003")
+        self.assertEqual(len(load_bundle(self.book)["chapters"]), 1)
+        # The returning character keeps book one's voice.
+        mara = [character["voice_id"] for document in (first, second)
+                for character in document["cast"]["characters"] if character["name"] == "Mara"]
+        self.assertEqual(len(set(mara)), 1, mara)
+
+        # A later download: chapter One taken down from the site, chapter Four added.
+        four = ("Four", ["Mara, the lighthouse keeper, said, “Morning.”"])
+        grown = self.epub("omnibus-v2", [CHAPTER_TWO, CHAPTER_THREE, four], "omnibus")
+        calls = len(self.model_payloads())
+        status, stdout, stderr = self.run_cli("plan", grown, "-o", self.book)
+        self.assertEqual(status, 0, stderr)
+        self.assertEqual([row["title"] for row in json.loads(stdout)["book_update"]["added_chapters"]], ["Four"])
+        status, stdout, stderr = self.analyze(grown)
+
+        self.assertEqual(status, 0, stderr + stdout)
+        updated = read_json(self.book / "analysis.json")
+        self.assertEqual([chapter["title"] for chapter in updated["source"]["chapters"]], ["Three", "Four"])
+        self.assertEqual(updated["source"]["chapter_range"], {"first": "Three", "last": None})
+        sent = json.dumps(self.model_payloads()[calls:], ensure_ascii=False)
+        self.assertIn("Morning", sent)
+        self.assertNotIn("The lamp is lit", sent)  # chapter Two, before the range, is never read
+        # Book one is untouched; its last chapter is still Two.
+        self.assertEqual(read_json(one / "analysis.json"), first)
+
     def test_update_is_refused_while_the_book_is_rendering(self):
         self.seed()
         (self.book / ".audio-render.lock").mkdir()

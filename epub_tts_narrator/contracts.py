@@ -138,6 +138,8 @@ class _Validator:
         self.array(source.get("exclusions"), "source.exclusions")
         self.strings(source.get("warnings"), "source.warnings")
         self.string(source.get("extraction_policy"), "source.extraction_policy")
+        from .chapter_range import validate as validate_chapter_range
+        validate_chapter_range(source, self.error)
 
         chapter_order: list[str] = []
         membership: dict[str, str] = {}

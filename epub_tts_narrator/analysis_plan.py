@@ -49,6 +49,8 @@ def plan_analysis(source, settings, policy, registry=None):
             "Characters are not tokens. No book-level request, partition or repair quota needs configuring."
         ),
         "exclusions": source["exclusions"],
+        # Every chapter's title in reading order: what --first-chapter / --last-chapter match.
+        "chapters": [chapter["title"] for chapter in source["chapters"]],
     }
     if context is not None:
         planned["series"] = {"series_id": registry["series_id"], "books": len(context["prior_books"]),

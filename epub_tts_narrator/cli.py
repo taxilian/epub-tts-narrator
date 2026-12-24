@@ -338,6 +338,14 @@ def parser():
                                   help="Global TOML file (default: ./epub-tts-narrator.toml; legacy fallback: ./epub-audiobook.toml)")
     refresh_profiles.add_argument("--workers", type=int, default=1,
                                   help="Concurrent model requests, 1-5 (default 1; capped by analysis.attribution_workers)")
+    for command in (extract, plan, run):
+        command.add_argument("--first-chapter", metavar="TITLE",
+                             help="Make the book from this chapter of the EPUB on (its title; case and spacing ignored): "
+                                  "chapters before it are left out. Saved with the book, so later updates from a "
+                                  "longer EPUB read the same chapters; given again on an update, it replaces the saved one")
+        command.add_argument("--last-chapter", metavar="TITLE",
+                             help="Make the book up to and including this chapter of the EPUB: chapters after it are "
+                                  "left out. Saved with the book like --first-chapter")
     for command in (plan, run):
         command.add_argument("--continue-from", type=Path, metavar="DIRECTORY",
                              help="Continue a series from a previous analysis output directory, without modifying it")
@@ -557,6 +565,10 @@ def main(argv=None, *, in_shell=False):
         else:
             source = source_from(args.input, config["extraction"]["include_auxiliary"]
                                  if args.input.suffix.lower() == ".epub" else False)
+            from .chapter_range import for_book, saved_range_of
+            # The chapters this book is made from: the range saved with it, or the options given now.
+            source = for_book(source, saved_range_of(directory), getattr(args, "first_chapter", None),
+                              getattr(args, "last_chapter", None))
             from .analysis_recovery import recover_analysis_directory
             recovery = recover_analysis_directory(directory, source)
             if recovery is not None:
@@ -1048,6 +1060,10 @@ def main(argv=None, *, in_shell=False):
             config = load_config(args.config)
             include_auxiliary = config["extraction"]["include_auxiliary"] if args.input.suffix.lower() == ".epub" else False
             source = source_from(args.input, include_auxiliary)
+            from .chapter_range import for_book, saved_range_of
+            # A saved book's own range (plan of an update); a new book takes only the options.
+            saved = saved_range_of(args.output or default_output(args.input)) if args.command == "plan" else None
+            source = for_book(source, saved, args.first_chapter, args.last_chapter)
             if args.command == "analyze" and args.strategy == "narrator":
                 from .front_matter import drop_front_matter
                 source = drop_front_matter(source)

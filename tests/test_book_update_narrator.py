@@ -99,6 +99,30 @@ class NarratorSourceEditTests(unittest.TestCase):
         _completed_directory(self.child)
         self.assertEqual(continuation_directories(self.child), [self.parent.resolve(), self.ancestor.resolve()])
 
+    def test_narrator_read_books_from_a_chapter_range_of_one_growing_epub(self):
+        chapters = [("One", ['"Earlier," Jon said.']), ("Two", ['"You never listen," Jon said.'])]
+        omnibus = self.epub("omnibus-v1", "Omnibus", "omnibus", chapters)
+        status, _, stderr = self.run_cli("analyze", omnibus, "-o", self.parent, "--last-chapter", "One")
+        self.assertEqual(status, 0, stderr)
+        status, _, stderr = self.run_cli("analyze", omnibus, "-o", self.child, "--first-chapter", "Two",
+                                         "--continue-from", self.parent)
+        self.assertEqual(status, 0, stderr)
+        grown = self.epub("omnibus-v2", "Omnibus", "omnibus",
+                          [*chapters, ("Three", ['Jon returned. "Back again," Jon said.'])])
+
+        status, stdout, stderr = self.run_cli("analyze", grown, "-o", self.child)
+
+        self.assertEqual(status, 0, stderr + stdout)
+        from epub_tts_narrator.analysis_directory import _completed_directory
+        one, _, _ = _completed_directory(self.parent)
+        two, _, _ = _completed_directory(self.child)
+        self.assertEqual([chapter["title"] for chapter in one["source"]["chapters"]], ["One"])
+        self.assertEqual([chapter["title"] for chapter in two["source"]["chapters"]], ["Two", "Three"])
+        self.assertEqual(two["provenance"]["book_updates"][-1]["strategy"], "narrator")
+        self.assertEqual({character["voice_id"] for document in (one, two)
+                          for character in document["cast"]["characters"] if character["name"] == "Jon"},
+                         {one["cast"]["characters"][0]["voice_id"]})
+
     def test_narrator_typo_update_preserves_cast_and_rebinds_continuation(self):
         original, fixed = self.seed_chain()
 

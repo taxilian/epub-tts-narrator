@@ -1364,12 +1364,14 @@ def same_book_epub(saved_source, epub):
     The candidate is re-extracted with the saved source's supported
     auxiliary-spine setting; any other policy difference still refuses.
     """
+    from .chapter_range import for_book, saved_range
     from .epub import extract_epub
     policy = saved_source.get("extraction_policy")
     include_auxiliary = isinstance(policy, str) and any(
         part.strip() == "auxiliary-spine=include" for part in policy.split(";"))
     try:
-        compare_sources(saved_source, extract_epub(epub, include_auxiliary=include_auxiliary))
+        compare_sources(saved_source, for_book(extract_epub(epub, include_auxiliary=include_auxiliary),
+                                               saved_range(saved_source)))
     except (ValueError, OSError, KeyError):
         return False
     return True
