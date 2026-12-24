@@ -1252,6 +1252,27 @@ class BookUpdateTests(unittest.TestCase):
         self.assertEqual(status, 0)
         self.assertEqual(json.loads(stdout)["book_update"]["added_chapters"], [])
 
+    def test_a_fresh_book_whose_epub_a_library_rewrites_while_it_is_read_still_saves(self):
+        """Calibre embedding metadata into the EPUB mid-analysis changes its bytes, not its book."""
+        from shared_fixtures import repack_epub
+        from epub_tts_narrator.source_epub import source_epub_hint
+        epub = self.epub("rewritten", [CHAPTER_ONE, CHAPTER_TWO], "rewritten")
+        book = (self.root / "rewritten-book").resolve()
+
+        def read_then_rewrite(path, include_auxiliary=False):
+            source = source_from(path, include_auxiliary)
+            repacked = repack_epub(path, self.root / "repacked.epub")
+            os.replace(repacked, path)
+            return source
+
+        with patch("epub_tts_narrator.cli.source_from", side_effect=read_then_rewrite):
+            status, stdout, stderr = self.run_cli("analyze", epub, "-o", book, "--strategy", "consensus",
+                                                  "--first-chapter", "Two")
+        self.assertEqual(status, 0, stderr + stdout)
+        document = read_json(book / "analysis.json")
+        self.assertNotEqual(hashlib.sha256(epub.read_bytes()).hexdigest(), document["source"]["book"]["id"])
+        self.assertEqual(source_epub_hint(book, document["source"]["book"]["id"]), epub.resolve())
+
     def test_two_books_made_from_one_growing_epub_by_first_and_last_chapter(self):
         """An omnibus: book one is chapters One-Two, book two starts at Three and keeps growing."""
         omnibus = self.epub("omnibus-v1", [CHAPTER_ONE, CHAPTER_TWO, CHAPTER_THREE], "omnibus")

@@ -396,7 +396,9 @@ def publish_directory(document, registry, output, exporter, *, continue_from=Non
         hint_names = []
         if source_epub is not None:
             from .source_epub import SOURCE_EPUB_HINT, remember_source_epub
-            remember_source_epub(bundle, source_epub, document["source"]["book"]["id"])
+            # The EPUB may have changed since it was read (a library rewriting its metadata): one that still
+            # reads as this book is remembered, as on an update.
+            remember_source_epub(bundle, source_epub, document["source"]["book"]["id"], saved_source=document["source"])
             hint_names.append(SOURCE_EPUB_HINT)
         names = ["analysis.json", "series-cast.json", *bundle_names, *hint_names, "manifest.json"]
         expected_files = {output / name: _identity(bundle / name) for name in names}

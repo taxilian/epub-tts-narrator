@@ -185,7 +185,8 @@ def export_bundle(document, output, *, allow_review=False, source_epub=None, sou
             raise FileExistsError(f"Output directory changed during export: {output}")
         hint_names = []
         if source_epub is not None:
-            remember_source_epub(staging, source_epub, document["source"]["book"]["id"])
+            remember_source_epub(staging, source_epub, document["source"]["book"]["id"],
+                                 saved_source=document["source"])
             hint_names.append(SOURCE_EPUB_HINT)
         elif source_epub_from is not None and copy_source_epub_hint(
                 source_epub_from, staging, document["source"]["book"]["id"]):
