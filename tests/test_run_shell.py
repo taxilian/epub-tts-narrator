@@ -1642,6 +1642,27 @@ class RendererCliShellTests(unittest.TestCase):
             self.assertEqual(cli.main(["render", "book-a", "--plain"]), 2)
             shell.assert_not_called()
 
+class RunInShellTests(unittest.TestCase):
+    def test_every_layout_opens_with_the_options_a_spec_gives(self):
+        # Every other shell test stands in for run_in_shell itself; this one runs it, so options a
+        # ShellSpec gives that run_in_shell cannot take fail here rather than on a person's terminal.
+        from epub_tts_narrator import run_shell
+        from epub_tts_narrator.shell_spec import ShellSpec
+
+        def finish(app):
+            # The screen's loop runs the command and records its end; nothing is drawn.
+            app.result = app.command()
+            app.ctl.command_done(app.result, None)
+        for layout, app_class in (("task", run_shell.TaskApp), ("render", run_shell.RunApp)):
+            spec = ShellSpec(title="analyze — book", layout=layout, interactive_input=True,
+                             graceful_render_stop=layout == "render", resume_argv=lambda model, chosen: ["again"],
+                             main=lambda argv, in_shell: 0)
+            with self.subTest(layout=layout), patch.object(app_class, "run", autospec=True, side_effect=finish) as run:
+                self.assertEqual(run_shell.run_in_shell(lambda: 0, **spec.shell_options()), 0)
+                app = run.call_args.args[0]
+                self.assertIsNotNone(app.resume_command(RunModel("x")))
+
+
 class AnalyzerShellTests(unittest.TestCase):
     def test_model_commands_open_the_shell_and_fresh_runs_resume_by_their_printed_id(self):
         from epub_tts_narrator import cli

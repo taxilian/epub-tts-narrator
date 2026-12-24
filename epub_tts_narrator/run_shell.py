@@ -1178,7 +1178,7 @@ def run_in_shell(command, *, title, graceful_render_stop=False, interactive_inpu
     from .run_host import RunHost
     from .shell_spec import ShellSpec
     spec = ShellSpec(title=title, layout=layout, interactive_input=interactive_input,
-                     graceful_render_stop=graceful_render_stop, resumable=resumable, resume_command=resume_command,
+                     graceful_render_stop=graceful_render_stop, resumable=resumable,
                      **({} if exit_meanings is None else {"exit_meanings": dict(exit_meanings)}))
     bridge = PromptBridge(None)
     host = RunHost(spec, channel=bridge.channel)
