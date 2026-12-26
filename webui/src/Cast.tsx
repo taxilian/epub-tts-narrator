@@ -1,52 +1,80 @@
-// A book's cast (web/cast_surface.py, hosted by its `cast BOOK` job): the terminal's cast screen. The voice
-// list with its status filter, sort and every series voice; one voice's details and takes; the queue's jobs
-// and the log. Every action is the terminal's cast flow, by its key or its button.
-import { useEffect, useMemo, useState } from "react";
+// A book's cast (web/cast_surface.py, hosted by its `cast BOOK` job): every voice on the left, the chosen one's page on
+// the right; on a phone one or the other, each voice with its own address (/book/cast/mara). Every action is the
+// terminal's cast flow with its own words; the keys work here too, but every action has a button.
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api, type CastTarget } from "./api";
-import type { CastSnapshot, CastTake, FlowRow } from "./api.gen";
+import type { CastDetail, CastJob, CastRow, CastSnapshot, CastTake, CastVoice, FlowRow, LibraryBook } from "./api.gen";
 import { FlowButtons, flowForKey, modalOpen, useFlowRunner } from "./flows";
 import { EDITORS } from "./Editors";
 import { useNotify } from "./notices";
 import { isTyping, tracksOf, usePlayer } from "./player";
 import { Problem } from "./Problem";
+import { useRemembered } from "./remembered";
+import { navigate, viewHref } from "./route";
 
-export function CastView({ surface, onClosed }: { surface: string; onClosed: () => void }) {
-  const cast = useQuery({ queryKey: ["cast", surface], queryFn: () => api.castView(surface) });
+interface CastProps {
+  surface: string;
+  /** The voice in the address, by its name there. */
+  item: string | null;
+  /** The book whose page this is; none on the activity page, where the address stays as it is. */
+  book: LibraryBook | null;
+  onClosed: () => void;
+}
+
+export function CastView(props: CastProps) {
+  const cast = useQuery({ queryKey: ["cast", props.surface], queryFn: () => api.castView(props.surface) });
   if (cast.isError) return <Problem error={cast.error} />;
-  if (!cast.data) return <p className="quiet">Reading the cast…</p>;
-  return <CastPage data={cast.data} onClosed={onClosed} />;
+  if (!cast.data) return <p className="quiet" role="status">Reading the cast…</p>;
+  return <CastPage {...props} data={cast.data} />;
 }
 
 type Focus = "voices" | "takes" | "jobs";
 
-function CastPage({ data, onClosed }: { data: CastSnapshot; onClosed: () => void }) {
-  const surface = data.surface_id;
+/** Room for the list and a voice beside each other (styles.css draws them so from the same width). */
+const sideBySide = () => window.matchMedia("(min-width: 821px)").matches;
+
+function CastPage({ surface, item, book, data, onClosed }: CastProps & { data: CastSnapshot }) {
   const notify = useNotify();
   const player = usePlayer();
   const runner = useFlowRunner(surface, data.version, { opens: EDITORS });
-  const { start } = runner;
-  const [voiceId, setVoiceId] = useState<string | null>(null);
+  const start = (flow: string, on: CastTarget) => {
+    // The accent plan is the book's own page, beside this one: the same plan, kept while going between them.
+    if (flow === "accents" && book) navigate(viewHref(book.slug, "accents"));
+    else runner.start(flow, on);
+  };
+  const [here, setHere] = useState<string | null>(null);      // the voice chosen where the address stays
+  const [last, setLast] = useRemembered(`voice:${book?.slug ?? ""}`);
   const [takeId, setTakeId] = useState<string | null>(null);
   const [jobId, setJobId] = useState<string | null>(null);
   const [focus, setFocus] = useState<Focus>("voices");
   const [text, setText] = useState(data.filter.text);
 
   const rows = data.rows;
-  const current = rows.find((row) => row.voice_id === voiceId) ?? rows[0] ?? null;
+  const chosen = book ? item : here;
+  const voiceId = data.slugs[chosen ?? last ?? ""] ?? rows[0]?.voice_id ?? null;
   const voice = useQuery({
-    queryKey: ["cast-voice", surface, current?.voice_id ?? "", data.drawn, data.version.counter],
-    queryFn: () => api.castVoice(surface, current?.voice_id ?? ""),
-    enabled: current !== null,
+    queryKey: ["cast-voice", surface, voiceId ?? "", data.drawn, data.version.counter],
+    queryFn: () => api.castVoice(surface, voiceId ?? ""),
+    enabled: voiceId !== null,
     placeholderData: (previous) => previous,
   });
-  const shown = voice.data && voice.data.voice_id === current?.voice_id ? voice.data : null;
-  const take = shown?.takes.find((item) => item.take === takeId) ?? null;
+  const shown = voice.data && voice.data.voice_id === voiceId ? voice.data : null;
+  const take = shown?.takes.find((one) => one.take === takeId) ?? null;
 
-  const target = (): CastTarget => ({
-    voice_id: current?.voice_id ?? null,
-    take: focus === "takes" ? take?.take ?? null : null,
-    job: focus === "jobs" ? jobId : null,
+  const choose = (row: Pick<CastRow, "slug">) => {
+    setTakeId(null);
+    setLast(row.slug);
+    if (book) navigate(viewHref(book.slug, "cast", row.slug), { replace: sideBySide() });
+    else setHere(row.slug);
+  };
+  const toList = () => {
+    if (book) navigate(viewHref(book.slug, "cast"));
+    else setHere(null);
+  };
+
+  const target = (over: Partial<CastTarget> = {}): CastTarget => ({
+    voice_id: voiceId, take: focus === "takes" ? take?.take ?? null : null, job: focus === "jobs" ? jobId : null, ...over,
   });
   const castFlows = data.flows.filter((flow) => flow.scope === "cast");
   const voiceFlows = (shown?.flows ?? data.flows).filter((flow) => flow.scope === "voice" || flow.scope === "take");
@@ -66,13 +94,17 @@ function CastPage({ data, onClosed }: { data: CastSnapshot; onClosed: () => void
     return () => window.clearTimeout(timer);
   });
 
-  // The highlighted take, else the accepted one (as the terminal's Enter/p).
-  const play = (item: CastTake | null) => {
-    const chosen = item ?? shown?.takes.find((row) => row.accepted) ?? null;
-    if (chosen?.audio.length) player.play(tracksOf(chosen.audio, `${shown?.label ?? ""} · ${chosen.take}`));
-    else notify(chosen ? "That take has no saved audio" : `${shown?.label ?? "This voice"} has no voice yet: press g to generate it`,
-                "warning");
+  const playTake = (one: CastTake) => {
+    if (one.audio.length) player.play(tracksOf(one.audio, `${shown?.label ?? ""} · ${takeName(one)}`));
+    else notify("That take has no saved audio", "warning");
   };
+  // The highlighted take, else the accepted one (as the terminal's Enter/p).
+  const play = (one: CastTake | null) => {
+    const wanted = one ?? shown?.takes.find((row) => row.accepted) ?? null;
+    if (wanted) playTake(wanted);
+    else notify(`${shown?.label ?? "This voice"} has no voice yet`, "warning");
+  };
+  const playRow = (row: CastRow) => player.play(tracksOf(row.audio, row.label));
 
   const close = (now: boolean) => {
     api.closeScreen(surface, now).then((answer) => {
@@ -80,35 +112,30 @@ function CastPage({ data, onClosed }: { data: CastSnapshot; onClosed: () => void
         onClosed();
         return;
       }
-      if (window.confirm(`Still running: ${answer.running.join("; ")}. Close now and stop that work?`)) close(true);
+      const lost = [answer.running.length > 0 ? `Still running: ${answer.running.join("; ")}.` : "",
+                    answer.unsaved.length > 0 ? `Not saved: ${answer.unsaved.join("; ")}.` : ""].filter(Boolean).join(" ");
+      if (window.confirm(`${lost} Close now and lose that?`)) close(true);
     }, (error: unknown) => notify(error instanceof Error ? error.message : "The cast did not close", "error"));
   };
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (modalOpen() || isTyping(event.target) || runner.running) return;
+      if (event.target instanceof HTMLElement && event.target.closest("button, a, summary")
+          && (event.key === "Enter" || event.key === " " || event.key === "Tab")) return;
       const move = event.key === "ArrowDown" || event.key === "j" ? 1 : event.key === "ArrowUp" || event.key === "k" ? -1 : 0;
       if (move !== 0) {
         event.preventDefault();
         if (focus === "takes" && shown) {
-          const index = shown.takes.findIndex((item) => item.take === take?.take) + move;
-          const next = shown.takes[Math.max(0, Math.min(shown.takes.length - 1, index))];
+          const next = stepped(shown.takes, (one) => one.take === take?.take, move);
           if (next) setTakeId(next.take);
         } else if (focus === "jobs") {
-          const index = data.jobs.findIndex((item) => item.job_id === jobId) + move;
-          const next = data.jobs[Math.max(0, Math.min(data.jobs.length - 1, index))];
+          const next = stepped(data.jobs, (job) => job.job_id === jobId, move);
           if (next) setJobId(next.job_id);
         } else {
-          const index = rows.findIndex((row) => row.voice_id === current?.voice_id) + move;
-          const next = rows[Math.max(0, Math.min(rows.length - 1, index))];
-          if (next) setVoiceId(next.voice_id);
+          const next = stepped(rows, (row) => row.voice_id === voiceId, move);
+          if (next) choose(next);
         }
-        return;
-      }
-      if (event.key === "Tab") {
-        event.preventDefault();
-        const order: Focus[] = ["voices", "takes", "jobs"];
-        setFocus(order[(order.indexOf(focus) + (event.shiftKey ? 2 : 1)) % 3] ?? "voices");
         return;
       }
       if (event.key === "/") {
@@ -134,107 +161,257 @@ function CastPage({ data, onClosed }: { data: CastSnapshot; onClosed: () => void
   });
 
   return (
-    <section className="cast">
+    <section className={chosen ? "cast with-voice" : "cast"}>
       <header className="cast-head">
-        <h2>Cast — {data.title}</h2>
-        <span className="quiet">{data.summary} · {player.speed}x</span>
+        <h1>Cast</h1>
+        <span className="quiet">{data.summary}</span>
         <span className="spacer" />
-        <button type="button" onClick={() => close(false)} title="Close the cast (q); the command ends">Close</button>
+        <FlowButtons flows={castFlows} onStart={(flow) => start(flow, target())} />
+        <button type="button" className="small" onClick={() => close(false)}
+                title="Everything is saved; it opens again when you come back">Close</button>
       </header>
       {data.busy.length > 0 && (
         <div className="banner busy-banner" role="status">
           Asking the model: {data.busy.join("; ")}. Its answer appears here when it arrives; other work goes on meanwhile.
         </div>
       )}
-      <div className="run-actions"><FlowButtons flows={castFlows} onStart={(flow) => start(flow, target())} /></div>
+      <Working jobs={data.jobs} />
+      {book && data.accents_unsaved ? (
+        <div className="banner strip" role="status">
+          <span>The accent plan has changes that are not saved: the voices still use the saved accents.</span>
+          <a className="button" href={viewHref(book.slug, "accents")}>Go to the plan</a>
+        </div>
+      ) : book && data.undecided.length > 0 && (
+        <div className="banner strip" role="status">
+          <span>{undecidedWords(data.undecided)} A voice is made with its accent, so plan the accents first.</span>
+          <a className="button" href={viewHref(book.slug, "accents")}>Plan the accents</a>
+        </div>
+      )}
       <div className="cast-main">
-        <div className={`cast-voices${focus === "voices" ? " focused" : ""}`} onClick={() => setFocus("voices")}>
+        <section className="cast-voices" aria-label="Voices" onClick={() => setFocus("voices")}>
           <div className="cast-list-tools">
-            <input id="cast-filter" type="search" value={text} placeholder="Filter by name, voice ID, description or accent"
+            <input id="cast-filter" type="search" value={text} placeholder="Find a voice" aria-label="Find a voice"
+                   title="By name, voice ID, description or accent"
                    onChange={(event) => setText(event.target.value)}
                    onKeyDown={(event) => { if (event.key === "Escape" || event.key === "Enter") event.currentTarget.blur(); }} />
-            <button type="button" className="small" onClick={() => list({ status: "next" })}
-                    title="Cycle the status filter">{data.filter.status ?? "any status"}<kbd>f</kbd></button>
+            <select aria-label="Only voices with this status" value={data.filter.status ?? ""}
+                    onChange={(event) => list({ status: event.target.value || null })}>
+              <option value="">Any status</option>
+              {data.statuses.map((one) => <option key={one.status} value={one.status}>{one.status} ({one.count})</option>)}
+              {data.filter.status && !data.statuses.some((one) => one.status === data.filter.status)
+                && <option value={data.filter.status}>{data.filter.status} (0)</option>}
+            </select>
             <label><input type="checkbox" checked={data.filter.by_status}
-                          onChange={(event) => list({ by_status: event.target.checked })} /> by status<kbd>o</kbd></label>
+                          onChange={(event) => list({ by_status: event.target.checked })} /> Sort by status</label>
             <label title="Also list this book's voices with no line in it and earlier books' characters">
               <input type="checkbox" checked={data.filter.show_all}
-                     onChange={(event) => list({ show_all: event.target.checked })} /> all voices<kbd>H</kbd></label>
+                     onChange={(event) => list({ show_all: event.target.checked })} /> Whole series</label>
           </div>
-          <table className="cast-table">
-            <thead><tr><th>Voice</th><th>Status</th><th>Note</th></tr></thead>
-            <tbody>
-              {rows.map((row) => (
-                <tr key={row.voice_id} className={row.voice_id === current?.voice_id ? "chosen" : undefined}
-                    onClick={() => { setVoiceId(row.voice_id); setTakeId(null); }}
-                    onDoubleClick={() => play(null)}>
-                  <td className={row.member ? "member" : undefined}>{row.member && "└ "}{row.label}
-                    {row.shared && <span className="quiet"> {row.mark}</span>}</td>
-                  <td className={`status-${row.status}`}>{row.status}</td>
-                  <td className="quiet">{row.note}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          <ul className="voice-list">
+            {rows.map((row) => (
+              <VoiceRow key={row.voice_id} row={row} chosen={row.voice_id === voiceId}
+                        onChoose={() => choose(row)} onPlay={() => playRow(row)} />
+            ))}
+          </ul>
           {data.empty && (
             <p role="status">{data.empty.text}{" "}
               {data.empty.filtered && <button type="button" className="small" onClick={showEvery}>Clear the filter</button>}
             </p>
           )}
-        </div>
-        <div className="cast-side">
+        </section>
+        <section className="cast-voice" aria-label="The chosen voice">
+          <button type="button" className="link back" onClick={toList}>‹ All voices</button>
           {shown ? (
-            <>
-              <h3>{shown.label}</h3>
-              <dl className="cast-details">
-                {shown.details.map((item, index) => (
-                  <div key={index}><dt>{item.title}{item.key && <kbd>{item.key}</kbd>}</dt><dd>{item.text}</dd></div>
-                ))}
-              </dl>
-              <div className="run-actions">
-                <FlowButtons flows={voiceFlows} onStart={(flow) => start(flow, target())} />
-              </div>
-              <div className={`cast-takes${focus === "takes" ? " focused" : ""}`} onClick={() => setFocus("takes")}>
-                <h4>Takes</h4>
-                <table className="takes-table">
-                  <thead><tr><th /><th>Take</th><th>Created</th><th>Designer</th><th>Clips</th><th>Verified</th></tr></thead>
-                  <tbody>
-                    {shown.takes.map((item) => (
-                      <tr key={item.take} className={item.take === take?.take ? "chosen" : undefined}
-                          onClick={() => setTakeId(item.take)} onDoubleClick={() => play(item)}>
-                        <td>{item.accepted ? "●" : ""}{item.marked ? "A" : ""}</td>
-                        <td>{item.take}</td><td>{item.created}</td><td>{item.designer}</td>
-                        <td>{item.clips}</td><td>{item.verified}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-                {shown.takes.length === 0 && <p className="quiet">No takes yet.</p>}
-              </div>
-            </>
-          ) : current && <p className="quiet">Reading {current.label}…</p>}
-        </div>
+            <VoicePage voice={shown} flows={voiceFlows} take={take?.take ?? null} comparing={data.compare?.[0] === voiceId}
+                       accents={book && shown.earlier_book === null
+                         ? viewHref(book.slug, "accents", slugOf(data, shown.voice_id)) : null}
+                       onPlay={() => play(null)} onPlayTake={(one) => { setTakeId(one.take); setFocus("takes"); playTake(one); }}
+                       onFlow={(flow, over) => start(flow, target({ take: null, job: null, ...over }))} />
+          ) : voice.isError ? <Problem error={voice.error} /> : voiceId && <p className="quiet">Reading this voice…</p>}
+        </section>
       </div>
-      <div className="cast-bottom">
-        <div className="log">
-          {data.log.map((line) => <div key={line.seq} className={`line ${line.severity}`}>{line.text}</div>)}
-        </div>
-        <div className={`cast-jobs${focus === "jobs" ? " focused" : ""}`} onClick={() => setFocus("jobs")}>
-          <h4>Jobs</h4>
-          <table>
-            <tbody>
+      <details className="cast-activity" onToggle={(event) => setFocus(event.currentTarget.open ? "jobs" : "voices")}>
+        <summary>What was done here <span className="quiet">{data.log[data.log.length - 1]?.text}</span></summary>
+        <div className="cast-bottom">
+          <div className="log">
+            {data.log.map((line) => <div key={line.seq} className={`line ${line.severity}`}>{line.text}</div>)}
+          </div>
+          <div className="cast-jobs" onClick={() => setFocus("jobs")}>
+            <ul>
               {data.jobs.map((job) => (
-                <tr key={job.job_id} className={job.job_id === jobId ? "chosen" : undefined}
-                    onClick={() => setJobId(job.job_id)} title={job.error ? `${job.error_type}: ${job.error}` : undefined}>
-                  <td>{job.job_id}</td><td className={`state-${job.state}`}>{job.state}</td><td>{job.label}</td>
-                </tr>
+                <li key={job.job_id} className={job.job_id === jobId ? "chosen" : undefined}>
+                  <button type="button" className="option" onClick={() => setJobId(job.job_id)}>
+                    <span className={`state-${job.state}`}>{job.state}</span> {job.label}
+                    {job.error && <span className="quiet"> — {job.error}</span>}
+                  </button>
+                </li>
               ))}
-            </tbody>
-          </table>
-          <FlowButtons flows={jobFlows} onStart={(flow) => start(flow, target())} />
+            </ul>
+            {data.jobs.length > 0 && <FlowButtons flows={jobFlows} onStart={(flow) => start(flow, target({ take: null, job: jobId }))} />}
+          </div>
         </div>
-      </div>
+      </details>
       {runner.element}
     </section>
+  );
+}
+
+function stepped<T>(items: readonly T[], isCurrent: (item: T) => boolean, move: number): T | undefined {
+  return items[Math.max(0, Math.min(items.length - 1, items.findIndex(isCurrent) + move))];
+}
+
+function slugOf(data: CastSnapshot, voiceId: string): string | null {
+  return Object.entries(data.slugs).find(([, id]) => id === voiceId)?.[0] ?? null;
+}
+
+function undecidedWords(names: readonly string[]): string {
+  const shown = names.length > 4 ? `${names.slice(0, 3).join(", ")} and ${names.length - 3} more` : names.join(", ");
+  return `${shown} ${names.length === 1 ? "has" : "have"} no accent yet.`;
+}
+
+function takeName(take: CastTake): string {
+  return take.created ? `take of ${take.created}` : `take ${take.take}`;
+}
+
+/** What runs now, in one line; everything done is under "What was done here". */
+function Working({ jobs }: { jobs: readonly CastJob[] }) {
+  const running = jobs.filter((job) => job.state === "running" && job.lane !== "ask" && job.lane !== "playback");
+  const queued = jobs.filter((job) => job.state === "queued" && job.lane !== "playback").length;
+  if (running.length === 0 && queued === 0) return null;
+  return (
+    <div className="banner working" role="status">
+      <span className="spinner" aria-hidden="true" />
+      <span>{running.map((job) => job.label).join("; ")}{queued > 0 && ` · ${queued} waiting`}</span>
+    </div>
+  );
+}
+
+function VoiceRow({ row, chosen, onChoose, onPlay }: { row: CastRow; chosen: boolean; onChoose: () => void; onPlay: () => void }) {
+  return (
+    <li className={`voice-row${chosen ? " chosen" : ""}${row.member ? " member" : ""}`}>
+      <button type="button" className="play" disabled={row.audio.length === 0} onClick={onPlay}
+              aria-label={`Play ${row.label}`} title={row.audio.length ? "Play this voice" : "No recording yet"}>▶</button>
+      <button type="button" className="voice-name" aria-current={chosen ? "true" : undefined} onClick={onChoose}>
+        <span className="name">{row.label}{row.shared && <span className="quiet"> {row.mark}</span>}</span>
+        <span className={`status status-${row.status.replace(/ /g, "-")}`}>{row.status}</span>
+        {row.note && <span className="note quiet">{row.note}</span>}
+      </button>
+    </li>
+  );
+}
+
+interface VoicePageProps {
+  voice: CastVoice;
+  flows: readonly FlowRow[];
+  take: string | null;
+  /** Take A is one of this voice's, so another can be compared with it. */
+  comparing: boolean;
+  /** Where the book's accent plan shows this voice. */
+  accents: string | null;
+  onPlay: () => void;
+  onPlayTake: (take: CastTake) => void;
+  onFlow: (flow: string, over?: Partial<CastTarget>) => void;
+}
+
+function VoicePage({ voice, flows, take, comparing, accents, onPlay, onPlayTake, onFlow }: VoicePageProps) {
+  const byKey = new Map(flows.filter((flow) => flow.menu && flow.available)
+    .flatMap((flow) => flow.keys.split(",").map((key): [string, FlowRow] => [key, flow])));
+  const flowOf = (detail: CastDetail) => detail.key ? byKey.get(detail.key) : undefined;
+  const main = voice.details.filter((detail) => detail.main);
+  const more = voice.details.filter((detail) => !detail.main && detail.title !== "Status");
+  const beside = new Set(voice.details.flatMap((detail) => flowOf(detail)?.id ?? []));
+  const generate = flows.find((flow) => flow.id === "generate");
+  // Every other action, with what it does: nothing here is only a key or only a pointer's hint.
+  const others = flows.filter((flow) => flow.scope === "voice" && flow.menu && flow.available
+    && flow.id !== "play" && flow.id !== "generate" && !beside.has(flow.id));
+  return (
+    <article className="voice-page">
+      <div className="voice-facts">
+        <header>
+          <h2>{voice.label} <span className={`status status-${voice.status.replace(/ /g, "-")}`}>{voice.status}</span></h2>
+          {voice.note && <p className="quiet">{voice.note}</p>}
+          <div className="voice-actions">
+            <button type="button" className={voice.ready ? "primary" : undefined} disabled={!voice.ready} onClick={onPlay}>▶ Play</button>
+            {generate && <button type="button" className={voice.ready ? undefined : "primary"} disabled={!generate.available}
+                                 title={generate.help} onClick={() => onFlow("generate")}>{generate.label}</button>}
+          </div>
+        </header>
+        {main.map((detail, index) => (
+          <Detail key={index} detail={detail} flow={flowOf(detail)} onFlow={onFlow}>
+            {detail.key === "A" && accents && <p><a href={accents}>See it in the accent plan</a></p>}
+          </Detail>
+        ))}
+      </div>
+      <section className="voice-takes" aria-label="Takes">
+        <h3>Takes</h3>
+        {voice.takes.length === 0 && <p className="quiet">No takes yet.</p>}
+        <ul>
+          {voice.takes.map((one) => (
+            <TakeCard key={one.take} take={one} chosen={one.take === take} comparing={comparing}
+                      flows={flows.filter((flow) => flow.scope === "take")} onPlay={() => onPlayTake(one)}
+                      onFlow={(flow) => onFlow(flow, { take: one.take })} />
+          ))}
+        </ul>
+      </section>
+      <div className="voice-facts">
+        {others.length > 0 && (
+          <details className="voice-more">
+            <summary>More to do with this voice</summary>
+            <ul className="action-list">
+              {others.map((flow) => (
+                <li key={flow.id}>
+                  <button type="button" onClick={() => onFlow(flow.id)}>{flow.label}<kbd>{flow.keys.split(",")[0]}</kbd></button>
+                  <span className="quiet">{flow.help}</span>
+                </li>
+              ))}
+            </ul>
+          </details>
+        )}
+        <details className="voice-more">
+          <summary>More about this voice</summary>
+          {more.map((detail, index) => <Detail key={index} detail={detail} flow={flowOf(detail)} onFlow={onFlow} small />)}
+        </details>
+      </div>
+    </article>
+  );
+}
+
+function Detail({ detail, flow, onFlow, small, children }: {
+  detail: CastDetail; flow: FlowRow | undefined; onFlow: (flow: string) => void; small?: boolean; children?: ReactNode;
+}) {
+  return (
+    <section className={small ? "voice-detail small" : "voice-detail"}>
+      <h3>{detail.title}</h3>
+      {flow && <button type="button" className="small" title={flow.help} onClick={() => onFlow(flow.id)}>
+        {flow.label}<kbd>{detail.key}</kbd></button>}
+      <p>{detail.text}</p>
+      {children}
+    </section>
+  );
+}
+
+function TakeCard({ take, chosen, comparing, flows, onPlay, onFlow }: {
+  take: CastTake; chosen: boolean; comparing: boolean; flows: readonly FlowRow[]; onPlay: () => void; onFlow: (flow: string) => void;
+}) {
+  const facts: ReactNode[] = [take.designer, take.clips > 1 ? `${take.clips} clips` : "", `verified: ${take.verified}`].filter(Boolean);
+  const offered = flows.filter((flow) => flow.menu && flow.available
+    && !(flow.id === "accept" && take.accepted) && !(flow.id === "mark" && take.marked)
+    && !(flow.id === "compare" && (!comparing || take.marked)));
+  return (
+    <li className={`take-card${chosen ? " chosen" : ""}${take.accepted ? " accepted" : ""}`}>
+      <button type="button" className="play" onClick={onPlay} disabled={take.audio.length === 0}
+              aria-label={`Play the ${takeName(take)}`}>▶</button>
+      <div className="take-facts">
+        <span className="name">{take.created || take.take}
+          {take.accepted && <span className="badge ok">in use</span>}{take.marked && <span className="badge">A</span>}</span>
+        <span className="quiet">{facts.join(" · ")}</span>
+      </div>
+      <span className="take-actions">
+        {offered.map((flow) => (
+          <button key={flow.id} type="button" className={flow.id === "accept" ? "small primary" : "small"} title={flow.help}
+                  onClick={() => onFlow(flow.id)}>{flow.label}</button>
+        ))}
+      </span>
+    </li>
   );
 }

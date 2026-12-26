@@ -133,17 +133,30 @@ class SharedServerTests(ServerCase):
 
     def test_the_token_stays_in_the_address_so_a_copied_link_works_for_anyone(self):
         token = self.server.guard.login_token
-        self.assertEqual(self.link, f"{PUBLIC}/?token={token}")
+        self.assertEqual(self.link, f"{PUBLIC}/?login={token}")
         # Without the token or a login there is nothing to open, and it says so instead of a broken page.
-        for address in ("/", "/?token=old"):
+        for address in ("/", "/?login=old", "/review-book/cast"):
             refused = self.guest.get(address)
             self.assertEqual(refused.status_code, 403)
             self.assertIn("Ask for a new link", refused.text)
-        # Someone already logged in gets the full address back; the browser keeps the #/book/… part.
+        # A link to one page opens that page.
+        opened = self.guest.get(f"/review-book/cast?login={token}")
+        self.assertEqual((opened.status_code, opened.text), (200, "<!doctype html><title>page</title>"))
+        self.assertIn("SameSite=lax", opened.headers["set-cookie"])
+        # Someone already logged in gets the full address back, on whichever page they are.
         self.guest_login()
-        self.assertEqual(self.guest.get("/").headers["location"], f"/?token={token}")
-        # The older kind of link still works.
-        self.assertEqual(self.guest.get(f"/login?token={token}").headers["location"], f"/?token={token}")
+        for page in ("/", "/review-book/cast/mara"):
+            self.assertEqual(self.guest.get(page).headers["location"], f"{page}?login={token}")
+        # Older kinds of link still work.
+        self.assertEqual(self.guest.get(f"/login?token={token}").headers["location"], f"/?login={token}")
+        self.assertEqual(self.guest.get(f"/?token={token}").headers["location"], f"/?login={token}")
+
+    def test_a_link_never_leads_to_another_site(self):
+        token = self.server.guard.login_token
+        for path in ("//evil.example/x", "/%5Cevil.example", "/%2F%2Fevil.example"):
+            for client, host in ((self.client, "http://127.0.0.1:8765"), (self.guest, PUBLIC)):
+                answer = client.get(f"{host}{path}?login={token}")
+                self.assertNotRegex(answer.headers.get("location", "/"), r"^(//|/\\|[a-z]+:)", path)
 
     def test_the_owners_own_address_works_as_before(self):
         response = self.client.get("/login", params={"token": self.server.guard.login_token})
@@ -196,7 +209,7 @@ class CommandTests(unittest.TestCase):
               mock.patch("uvicorn.run", side_effect=SystemExit(1)), redirect_stderr(said),
               self.assertRaises(SystemExit)):
             command.run(args)
-        self.assertIn(f"Link to share: {PUBLIC}/?token=", said.getvalue())
+        self.assertIn(f"Link to share: {PUBLIC}/?login=", said.getvalue())
         self.assertIn(f"Web interface: {BASE}/login?token=", said.getvalue())
         tunnel.close.assert_called_once()
 

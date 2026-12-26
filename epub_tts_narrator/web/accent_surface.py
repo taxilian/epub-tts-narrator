@@ -1,4 +1,8 @@
-"""A book's accent plan on the web: ``accents BOOK``'s review, or the cast's accent view (stdlib).
+"""A book's accent plan on the web: ``accents BOOK``'s review, or the open cast's accent view (stdlib).
+
+The Accents page shows the plan of the book's open cast (``beside``: ``Worker.accents_beside``), as the
+terminal's ``v`` does: one plan, kept while the person goes between the two pages, read again when a voice
+changed and nothing in it is unsaved; each character is shown with its voice's state and recording.
 
 Every action is a ``renderer/accent_flows`` flow, the same the terminal's ``AccentScreen`` runs, over
 the same ``AccentController``; the groups, a group's words and the accent picker's rows come from
@@ -12,9 +16,17 @@ from __future__ import annotations
 import threading
 from contextlib import contextmanager
 
+from ..ui_flows import button_names, name_actions
 from .cast_surface import job_rows, log_rows
 from .flows import ending_result
 from .surfaces import Surface
+
+
+def name_buttons():
+    """This process says the accent plan's actions by their buttons' names, not the terminal's keys."""
+    from ..renderer.accent_flows import FLOWS
+    names = button_names(FLOWS)
+    name_actions({**names, "Tab to a character and m": names["m"]}, "accents")
 
 
 def _pieces(pieces):
@@ -24,10 +36,13 @@ def _pieces(pieces):
 class AccentSurface(Surface):
     kind = "accents"
 
-    def __init__(self, surface_id, epoch, controller, *, title="", instructions=None, open_sub=None, on_saved=None):
+    def __init__(self, surface_id, epoch, controller, *, title="", instructions=None, open_sub=None, on_saved=None,
+                 beside=None):
         from ..renderer.accent_flows import FLOWS
         super().__init__(surface_id, epoch)
         self.controller = controller
+        self.beside = beside              # the open cast (``CastSurface``) this plan belongs to, or None
+        self.read_at = beside.ctl.voice_changes if beside is not None else 0
         self.title = title
         self.flows = FLOWS
         self.opener_of = open_sub
@@ -47,14 +62,17 @@ class AccentSurface(Surface):
         return (model, {"voice_id": target.get("voice_id"), "group": target.get("group")})
 
     def result(self, flow_id, ending, value):
-        from ..ui_flows import Cancelled, Done, Run
-        if flow_id == "first_plan":
+        from ..ui_flows import Cancelled, Done, Run, act
+        if flow_id == "first_plan" and not isinstance(ending, Cancelled):
             self.first = None
         if isinstance(ending, Cancelled) and flow_id in {"first_plan", "propose"}:
-            self.controller.log("No plan was asked for; press n when you want one.")
+            self.controller.log(f"No plan was asked for; {act('n', 'accents')} asks for one whenever you want.")
         saved = isinstance(ending, Run) and isinstance(value, Done) and value.value == "saved"
         if saved:
             self.on_saved()
+        elif flow_id == "discard" and self.beside is not None and isinstance(ending, Done):
+            self.controller.log("Discarded the unsaved accent plan; the saved accents stay.")
+            self.reread()
         result = ending_result(ending, None)
         result["value"] = None
         if flow_id == "leave":
@@ -74,9 +92,35 @@ class AccentSurface(Surface):
     def refreshed(self):
         self.redraw()
 
+    def reread(self):
+        """Read the plan again as it is saved now (its log carries on)."""
+        from ..renderer.accent_review import opening
+        read = self.beside.accent_controller()
+        with self.lock:
+            before, self.controller = self.controller, read
+            read.messages.extendleft(reversed(before.messages))
+            before._on_change = lambda: None
+            read._on_change = self.redraw
+            self.read_at = self.beside.ctl.voice_changes
+            self.first = "first_plan" if not read.planner.groups and read.planner.pending else None
+        before.close()
+        self.redraw()
+
+    def reread_if_stale(self, *, in_use=False):
+        """A voice changed since this plan was read: read it again, unless it holds unsaved changes, a request
+        runs, or someone answers one of its questions (``in_use``)."""
+        if self.read_at == self.beside.ctl.voice_changes:
+            return
+        if in_use or self.controller.planner.dirty or self.controller.busy():
+            return
+        self.reread()
+
     def close(self):
         """What still runs (a model request for the plan)."""
         return [job.label for job in self.controller.jobs.jobs() if job.active]
+
+    def has_unsaved(self):
+        return bool(self.controller.planner.dirty)
 
     def request_close(self, *, now=False):
         self.closed.set()
@@ -84,8 +128,9 @@ class AccentSurface(Surface):
     # What the page draws ------------------------------------------------------------------------
 
     def snapshot(self):
-        from ..renderer.accent_review import group_rows, plan_status
+        from ..renderer.accent_review import group_of, group_rows, plan_status
         controller = self.controller
+        voices = self.beside.slugs() if self.beside is not None else {}
         with self.lock:
             planner = controller.planner
             jobs = job_rows(controller)
@@ -93,6 +138,8 @@ class AccentSurface(Surface):
                     "drawn": getattr(self, "drawn", 0), "title": self.title, "status": plan_status(controller),
                     "groups": [{"key": key, "cells": [_pieces(cell) for cell in cells]}
                                for key, cells in group_rows(planner)],
+                    "beside": self.beside.surface_id if self.beside is not None else None,
+                    "places": {voices[voice_id]: key for voice_id, key in group_of(planner).items() if voice_id in voices},
                     "dirty": bool(planner.dirty), "first": self.first, "jobs": jobs, "log": log_rows(controller),
                     "busy": [job["label"] for job in jobs if job["state"] in ("queued", "running")],
                     "flows": self.flow_rows(controller)}
@@ -106,9 +153,10 @@ class AccentSurface(Surface):
                 key = None
             detail = group_detail(self.controller, key)
             return {"key": key, "lines": [_pieces(line) for line in detail["lines"]],
-                    "members": [{"voice_id": voice_id, "label": label, "about": about, "tone": tone}
+                    "members": [{"voice_id": voice_id, "label": label, "about": about, "tone": tone,
+                                 "voice": self.beside.voice_mark(voice_id) if self.beside is not None else None}
                                 for voice_id, label, about, tone in detail["members"]],
-                    "flows": self.flow_rows(self.controller, {"group": key})}
+                    "flows": self.flow_rows(self.controller, target={"scope": "group", "group": key})}
 
 
 class AccentPickerSurface(Surface):

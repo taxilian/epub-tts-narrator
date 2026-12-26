@@ -9,6 +9,15 @@ run beside it:
 - one job that may load a Drama 3 model of its own;
 - never a paid Runpod Pod (``catalog.PAID_WORDS``).
 
+A book's views (``VIEWS``: cast, accents, pronunciations, notes) are commands
+whose screen the page shows, opened by address at any time (``open_view``). An
+open view that does nothing holds no lock and no model, so it is never refused
+and never in the way: each thing it does takes its own locks, as beside another
+terminal. It counts as writing only while its work runs, and takes the one
+model place when its work is about to load a model (``_claim``), keeping it
+until it closes; a command that needs the place closes an idle view (its page
+opens it again on the next visit).
+
 A job's questions wait here for the person's answer; verify-attribution's
 findings are a surface the worker hosts (``JobSurface`` relays its flow calls).
 Records: ``state_dir/jobs/<id>/job.json`` and ``result.json`` (0600, in 0700
@@ -39,6 +48,14 @@ UPLOAD_LIMIT = 64 * 1024 * 1024
 READ_ONLY = {"analyzer:validate", "analyzer:review", "analyzer:extract", "analyzer:plan", "renderer:plan",
              "renderer:cache-report", "renderer:voices", "renderer:doctor", "renderer:history-echoes",
              "renderer:take-feedback", "renderer:runpod status", "renderer:runpod progress"}
+#: A book's views by their address: the command whose screen they are, and the field that names the book.
+VIEWS = {"cast": ("renderer:cast", "bundle"), "accents": ("renderer:cast", "bundle"),
+         "notes": ("analyzer:notes", "directory")}
+#: What a word's listening runs as; the Pronunciations page (``words_surface``) shows the one that is open.
+PRONOUNCE = ("renderer:pronounce", "renderer:pronounce-name", "renderer:pronunciations")
+_VIEW_OF = {"renderer:cast": "cast", "renderer:accents": "accents", "analyzer:notes": "notes", **{key: "pronunciations" for key in PRONOUNCE}}
+SCREENS = {"cast", "accents", "pronounce", "queue", "notes"}
+CLOSE_SECONDS = 30
 _NAME = re.compile(r"^[^./\\\-][^/\\]*$")
 _UPLOAD = re.compile(r"^upload:[A-Za-z0-9_-]{8,64}$")
 
@@ -96,6 +113,15 @@ class Uploads:
         return files[0]
 
 
+class InTheWay(forms.FormError):
+    """Another job is in the way: which one, and the view of its book that shows it (``schema.Blocker``)."""
+
+    def __init__(self, words, job):
+        super().__init__(words)
+        self.blocker = {"job_id": job.id, "title": job.title, "view": job.view_kind,
+                        "book": next((book for book, _ in job.books if book), None)}
+
+
 class Job:
     def __init__(self, job_id, spec, argv, shell, books, folder):
         self.id = job_id
@@ -106,7 +132,14 @@ class Job:
         # A book's own name, never the file a command reads inside it (validate — analysis.json).
         self.title = f"{spec.command} — {Path(books[0][1]).name}" if books else shell.title
         self.layout = shell.layout
+        self.is_view = shell.layout == "surface"
+        self.view_kind = (_VIEW_OF.get(spec.key) if self.is_view else "render" if shell.layout == "render" else None)
         self.loads_model = shell.loads_model
+        self.has_model = shell.loads_model and not self.is_view   # a view takes it when its work loads one
+        self.seen = time.monotonic()     # when a page last asked for it
+        self.stamp = None                # the book's saved state its screen was opened on
+        self.resuming = False            # a held render was allowed to run again and is starting
+        self.done = threading.Event()
         self.writes = spec.key not in READ_ONLY
         self.books = books               # [(book ID or None, path)]
         self.folder = folder
@@ -141,11 +174,18 @@ class Job:
     def running(self):
         return self.state in {"starting", "running", "stopping"}
 
+    @property
+    def held(self):
+        """A render that has ended and stays open for its repairs: it uses no model and changes nothing."""
+        return (self.layout == "render" and self.state == "running" and not self.resuming
+                and self.view.get("running") is False)
+
     def summary(self):
         return {"job_id": self.id, "key": self.key, "command": self.command, "title": self.title,
                 "state": self.state, "status": self.status, "words": self.words, "started": self.started,
                 "ended": self.ended, "books": [book for book, _ in self.books if book],
-                "questions": len(self.questions), "counter": self.counter, "next_job": self.next_job,
+                "questions": len(self.questions), "view_kind": self.view_kind, "held": self.held,
+                "counter": self.counter, "next_job": self.next_job,
                 "then": self.then[0].split(":", 1)[-1] if self.then else None,
                 "can_run_again": self.state in {"failed", "stopped", "needs you"} and self.resumable}
 
@@ -192,7 +232,9 @@ class Jobs:
         self.reserved = set()
         self._prefixes = self._path_prefixes()
         self.lock = threading.Lock()
+        self.opening = {}                 # (view, book ID) -> its lock: one open view of a kind per book
         self._catalog = None
+        self._sweeper = None
 
     # The forms ------------------------------------------------------------------------------
 
@@ -246,6 +288,11 @@ class Jobs:
             job = Job(job_id, spec, argv, shell, books, folder)
             job.fields = fields
             job.then = then
+            if job.is_view and key in _VIEW_OF and books and (opened := self._open_job(key, books[0][1])):
+                if key not in PRONOUNCE:
+                    return opened.summary()  # one screen of a kind per book, however it is asked for
+                raise InTheWay(f"{opened.title} is open: finish the word there, or quit it, first.", opened)
+            self._make_room(job)
             with self.lock:
                 self._check_beside(job)
                 self.jobs[job_id] = job
@@ -465,20 +512,151 @@ class Jobs:
         return None
 
     def _check_beside(self, job):
-        running = [other for other in self.jobs.values() if other.running]
+        """Refuse ``job`` while another holds the model it needs or changes its series (call holding the lock).
+
+        A view is never refused here: opening one loads nothing and saves nothing."""
+        if job.is_view:
+            return
+        running = [other for other in self.jobs.values() if other.running and other is not job and not other.held]
         if job.loads_model:
             for other in running:
-                if other.loads_model:
-                    raise forms.FormError(f"{other.title} is using a Drama 3 model; only one runs at a time. "
-                                          "Start this once it ends.")
+                if other.has_model:
+                    raise InTheWay(self._model_words(other) + " Start this once it ends.", other)
         if not job.writes or not job.books:
             return
         chains = {self._chain(path) for _, path in job.books[:1]}
         for other in running:
-            if other.writes and other.books and self._chain(other.books[0][1]) in chains:
-                raise forms.FormError(f"{other.title} is already changing this series; start this once it ends.")
+            if not other.is_view and other.writes and other.books and self._chain(other.books[0][1]) in chains:
+                raise InTheWay(f"{other.title} is already changing this series; start this once it ends.", other)
+
+    @staticmethod
+    def _model_words(other):
+        if other.is_view:
+            return f"{other.title} has a speech model loaded; only one command uses one at a time."
+        return f"{other.title} is using a Drama 3 model; only one runs at a time."
+
+    # A book's views ---------------------------------------------------------------------------
+
+    def open_view(self, view, book_id):
+        """The summary of the job showing ``view`` of a book: the open one, else a new one (``VIEWS``).
+
+        One whose book was saved by something else since it opened is opened again on the saved book, when
+        nothing runs in it and nothing would be lost."""
+        if view not in VIEWS:
+            raise LookupError("No such view")
+        key, field = VIEWS[view]
+        _, path = self._book(book_id)
+        with self.lock:
+            opening = self.opening.setdefault((key, book_id), threading.Lock())
+        with opening:
+            # The accent plan is the open cast's (``Worker.accents_beside``), unless ``accents BOOK`` itself runs.
+            job = (self._open_job("renderer:accents", path) if view == "accents" else None) or self._open_job(key, path)
+            if job is not None and job.state != "stopping" and job.stamp != _saved_state(path):
+                self._close_idle(job)
+            if job is not None and job.state == "stopping":
+                # Two of one screen would answer for each other: the closing one ends first.
+                job.done.wait(CLOSE_SECONDS)
+            if job is None or not job.running:
+                job = self.get(self.start(key, {field: book_id})["job_id"])
+                self._sweep_later()
+            job.seen = time.monotonic()
+            return job.summary()
+
+    def _open_job(self, key, path):
+        path, kind = Path(path).resolve(), _VIEW_OF.get(key)
+        return next((job for job in list(self.jobs.values()) if job.view_kind == kind and job.is_view and job.running
+                     and job.books and Path(job.books[0][1]).resolve() == path), None)
+
+    def _standing(self, job, operation="standing"):
+        """What an open view is doing (``Worker.standing``); one that does not answer counts as working."""
+        try:
+            return self.call(job, {"operation": operation}, seconds=10)["result"]
+        except (LookupError, ValueError):
+            return {"running": [] if not job.running else ["opening"], "unsaved": False, "open": False,
+                    "closed": not job.running}
+
+    def _close_idle(self, job):
+        """Close an open view with nothing running and nothing to lose; whether it has ended."""
+        if not self._standing(job, "close_idle")["closed"]:
+            return False
+        with job.lock:
+            if job.running:
+                job.state = "stopping"
+        return job.done.wait(CLOSE_SECONDS)
+
+    def _make_room(self, job):
+        """Before a command starts: close idle views holding the model it needs; refuse beside a view at work."""
+        if job.is_view:
+            return
+        views = [other for other in list(self.jobs.values()) if other.running and other.is_view]
+        if job.loads_model:
+            for other in views:
+                if other.has_model and not self._close_idle(other):
+                    self._refuse_for(other, self._model_words(other))
+        if job.writes and job.books:
+            chain = self._chain(job.books[0][1])
+            for other in views:
+                if other.running and other.writes and other.books and self._chain(other.books[0][1]) == chain:
+                    running = [label for label in self._standing(other)["running"] if label != "opening"]
+                    if running:
+                        raise InTheWay(f"{other.title} is still working ({running[0]}); start this once it is done.",
+                                       other)
+
+    def _refuse_for(self, other, words):
+        standing = self._standing(other)
+        if standing["running"]:
+            raise InTheWay(f"{words} It is still working ({standing['running'][0]}); start this once it is done.",
+                           other)
+        raise InTheWay(f"{words} Something there is not finished (an open dialog or unsaved changes): finish or "
+                       "close it first.", other)
+
+    def _claim(self, job, message):
+        """A view's work is about to load a speech model, or a held render to run again: the one model place (and,
+        for the render, its series), or why not."""
+        if not job.is_view:
+            words = None
+            try:
+                self._make_room(job)
+                with self.lock:
+                    self._check_beside(job)
+                    job.resuming = True
+            except forms.FormError as error:
+                words = str(error)
+            job.conn.send({"type": "claimed", "id": message.get("id"), "ok": words is None, "error": words})
+            return
+        others = [other for other in list(self.jobs.values()) if other is not job and other.running and not other.held]
+        for other in others:
+            if other.is_view and other.has_model:
+                self._close_idle(other)
+        with self.lock:
+            other = next((other for other in others if other.running and other.has_model), None)
+            if other is None:
+                job.has_model = True
+        words = None if other is None else f"{self._model_words(other)} Try again once it has ended or is closed."
+        job.conn.send({"type": "claimed", "id": message.get("id"), "ok": other is None, "error": words})
+
+    def _sweep_later(self):
+        """Views no page has shown for a while are closed when idle, so their processes do not pile up."""
+        minutes = self.settings.idle_render_minutes
+        with self.lock:
+            if not minutes or self._sweeper is not None:
+                return
+            self._sweeper = threading.Thread(target=self._sweep, args=(minutes * 60,), name="web-views", daemon=True)
+            self._sweeper.start()
+
+    def _sweep(self, idle, every=30.0):
+        while True:
+            time.sleep(every)
+            self.close_unseen(idle)
+
+    def close_unseen(self, idle):
+        for job in list(self.jobs.values()):
+            if job.is_view and job.state == "running" and time.monotonic() - job.seen > idle:
+                self._close_idle(job)
 
     def _launch(self, job, reserved):
+        if job.is_view and job.books:
+            job.stamp = _saved_state(job.books[0][1])
         start = {"type": "start", "job_id": job.id, "cli": job.cli, "argv": job.argv,
                  "config": str(self.settings.config_path), "idle_minutes": self.settings.idle_render_minutes,
                  "library_books": self._other_books(job) if job.layout == "render" else []}
@@ -507,6 +685,8 @@ class Jobs:
                     job.logs.extend(self.shown(message.get("items") or []))
                 elif kind == "view":
                     job.view = self.shown(message.get("view") or {})
+                    if job.view.get("running") is not False:
+                        job.resuming = False
                 elif kind == "question":
                     job.questions[message["id"]] = self.shown(self._question(message))
                 elif kind == "question_withdrawn":
@@ -539,7 +719,16 @@ class Jobs:
             if kind == "surface":
                 self._surface(job, message)
                 continue
+            if kind == "claim":
+                # On its own thread: making room asks other workers, and this one's messages keep coming.
+                threading.Thread(target=self._claim, args=(job, message), daemon=True).start()
+                continue
             if kind == "surface_closed":
+                was = next((item["kind"] for item in job.surfaces
+                            if item["surface_id"] == message.get("surface_id")), None)
+                if job.is_view and was in SCREENS and job.books:
+                    # The command may open its screen again, on the book as it is saved now (after a merge).
+                    job.stamp = _saved_state(job.books[0][1])
                 self._close_surface(job, message.get("surface_id"))
             self._changed(job)
         process = job.process
@@ -628,6 +817,8 @@ class Jobs:
         if job.folder.is_dir():
             _write_private(job.folder / "result.json", {"status": job.status, "words": job.words,
                                                        "closing": job.closing, "ended": job.ended})
+        job.has_model = False
+        job.done.set()
         if job.then is not None and job.status == 0:
             self._start_next(job)
         self._changed(job)
@@ -694,6 +885,7 @@ class Jobs:
         job_id = tokens.token_urlsafe(9)
         job = Job(job_id, spec, argv, shell, old.books, self.folder / job_id)
         job.fields = old.fields
+        self._make_room(job)
         with self.lock:
             self._check_beside(job)
             self.jobs[job_id] = job
@@ -749,7 +941,7 @@ class Jobs:
 
     # Calls to a worker's hosted surface -------------------------------------------------------
 
-    def call(self, job, message):
+    def call(self, job, message, seconds=CALL_SECONDS):
         if not job.running or job.conn is None:
             raise LookupError("The job has ended")
         call_id = tokens.token_urlsafe(8)
@@ -757,7 +949,7 @@ class Jobs:
         with job.lock:
             job.calls[call_id] = waiting
         job.conn.send({"type": "call", "call": call_id, **message})
-        if not waiting["event"].wait(CALL_SECONDS) or waiting["reply"] is None:
+        if not waiting["event"].wait(seconds) or waiting["reply"] is None:
             with job.lock:
                 job.calls.pop(call_id, None)
             raise LookupError("The job did not answer")
@@ -817,6 +1009,15 @@ def _check_answer(question, answer):
         letters = {choice["letter"] for choice in question.get("choices", [])}
         if answer not in letters:
             raise ValueError("Choose one of the answers")
+
+
+def _saved_state(path):
+    """The book's saved analysis as it is now (its manifest's size and time), or None."""
+    try:
+        found = (Path(path) / "manifest.json").stat()
+        return (found.st_mtime_ns, found.st_size)
+    except OSError:
+        return None
 
 
 def _code_version():

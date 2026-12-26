@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { api, type ViewOptions } from "./api";
-import type { BookView, ChapterRow, FlowRow, LiveRender, LiveTake, PassageRow, SearchMatch } from "./api.gen";
+import type { BookView, ChapterRow, FlowRow, LibraryBook, LiveRender, LiveTake, PassageRow, SearchMatch } from "./api.gen";
 import { Chapter } from "./Chapter";
 import { FlowButtons, flowForKey, modalOpen, useFlowRunner } from "./flows";
 import { HoverCard, type Hovered } from "./HoverCard";
@@ -11,29 +11,33 @@ import { useNotify } from "./notices";
 import { isTyping, usePlayer } from "./player";
 import { Problem } from "./Problem";
 import { slotColour } from "./colours";
-import { jobHref } from "./route";
+import { rememberedChapter, rememberChapter } from "./remembered";
+import { navigate, viewHref } from "./route";
 
 const ESTIMATED_CHAPTER_HEIGHT = 2400;
 
-export function Read({ book }: { book: string }) {
-  const open = useMutation({ mutationFn: () => api.openSurface("review", book) });
+/** `item` is the chapter in the address (/book/read/3): its number as the chapter list gives it. */
+export function Read({ book, item }: { book: LibraryBook; item: string | null }) {
+  const id = book.book_id;
+  const open = useMutation({ mutationFn: () => api.openSurface("review", id) });
   const { mutate } = open;
-  useEffect(() => mutate(), [mutate, book]);
+  useEffect(() => mutate(), [mutate, id]);
   if (open.isError) return <Problem error={open.error} />;
   if (!open.data) return <p className="quiet">Opening the book…</p>;
-  return <Book surface={open.data.surface_id} book={book} />;
+  return <Book surface={open.data.surface_id} book={book} item={item} />;
 }
 
 const NO_TAKES: Readonly<Record<string, LiveTake>> = {};
 
-function Book({ surface, book }: { surface: string; book: string }) {
+function Book({ surface, book, item }: { surface: string; book: LibraryBook; item: string | null }) {
   const [view, setView] = useState<ViewOptions>({ showIgnored: false, voice: null });
   const bookView = useQuery({ queryKey: ["book", surface, view], queryFn: () => api.book(surface, view) });
   // A web render of this book, while it runs or waits: its chapters' states and the takes it accepted.
-  const live = useQuery({ queryKey: ["live", book], queryFn: () => api.bookLive(book), refetchInterval: 30_000 });
+  const live = useQuery({ queryKey: ["live", book.book_id], queryFn: () => api.bookLive(book.book_id), refetchInterval: 30_000 });
   if (bookView.isError) return <Problem error={bookView.error} />;
   if (!bookView.data) return <p className="quiet">Reading the book…</p>;
-  return <BookPage surface={surface} data={bookView.data} view={view} setView={setView} live={live.data?.live ?? null} />;
+  return <BookPage surface={surface} data={bookView.data} view={view} setView={setView} live={live.data?.live ?? null}
+                   slug={book.slug} item={item} />;
 }
 
 interface BookPageProps {
@@ -42,9 +46,12 @@ interface BookPageProps {
   data: BookView;
   view: ViewOptions;
   setView: (view: ViewOptions) => void;
+  slug: string;
+  item: string | null;
 }
 
-function BookPage({ surface, data, view, setView, live }: BookPageProps) {
+function BookPage({ surface, data, view, setView, live, slug, item }: BookPageProps) {
+  const [sideOpen, setSideOpen] = useState(false);      // on a phone the side panel is a drawer
   const scroller = useRef<HTMLDivElement>(null);
   const searchBox = useRef<HTMLInputElement>(null);
   const [hovered, setHovered] = useState<Hovered | null>(null);
@@ -111,6 +118,32 @@ function BookPage({ surface, data, view, setView, live }: BookPageProps) {
     virtualizer.scrollToIndex(index, { align: "start" });
     setTarget(segment);
   }, [positions, virtualizer]);
+
+  // The chapter on the screen is in the address: choosing one goes there, scrolling follows quietly. Without one, the
+  // chapter last read here.
+  const shownChapter = useRef<number | null>(null);
+  useEffect(() => {
+    const wanted = item === null ? rememberedChapter(slug) : Number(item) - 1;
+    if (wanted === null || !Number.isInteger(wanted) || wanted === shownChapter.current) return;
+    shownChapter.current = wanted;
+    goTo(wanted, null);
+  }, [item, slug, goTo]);
+  const onScroll = useCallback(() => {
+    const top = (scroller.current?.scrollTop ?? 0) + 80;
+    const at = virtualizer.getVirtualItems().find((one) => one.end > top);
+    const chapter = at && chapters[at.index]?.chapter;
+    if (chapter === undefined || chapter === shownChapter.current) return;
+    shownChapter.current = chapter;
+    rememberChapter(slug, chapter);
+    navigate(viewHref(slug, "read", String(chapter + 1)), { replace: true });
+  }, [chapters, slug, virtualizer]);
+  const pickChapter = (chapter: number) => {
+    setSideOpen(false);
+    shownChapter.current = chapter;
+    rememberChapter(slug, chapter);
+    navigate(viewHref(slug, "read", String(chapter + 1)));
+    goTo(chapter, null);
+  };
 
   const runSearch = useCallback(async (text: string) => {
     setQuery(text);
@@ -196,7 +229,11 @@ function BookPage({ surface, data, view, setView, live }: BookPageProps) {
   const shown = pinned ?? hovered;
   return (
     <div className="read">
-      <aside className="side">
+      <button type="button" className="side-toggle" aria-expanded={sideOpen} onClick={() => setSideOpen(!sideOpen)}>
+        {sideOpen ? "Close" : "Chapters, speakers, search"}{data.pending > 0 && !sideOpen && <span className="dot waiting" />}
+      </button>
+      {sideOpen && <div className="scrim" onClick={() => setSideOpen(false)} />}
+      <aside className={sideOpen ? "side open" : "side"}>
         <h1 className="book-title">{data.title}</h1>
         <div className="quiet">{data.authors.join(", ")}</div>
         <form className="search" onSubmit={(event) => { event.preventDefault(); void runSearch(typed); }}>
@@ -212,14 +249,14 @@ function BookPage({ surface, data, view, setView, live }: BookPageProps) {
         {live && (
           <div className="banner live">
             <span>{live.words}{Object.keys(live.takes).length > 0 && ` · ${Object.keys(live.takes).length} new take(s)`}</span>
-            <a className="button" href={jobHref(live.job_id)}>Open the render</a>
+            <a className="button" href={viewHref(slug, "render")}>Open the render</a>
           </div>
         )}
-        <Unsaved surface={surface} data={data} onFlow={(flow) => start(flow, null)} />
+        <Unsaved surface={surface} slug={slug} data={data} onFlow={(flow) => start(flow, null)} />
         <Legend data={data} view={view} setView={setView} />
-        <ChapterList chapters={chapters} live={live} onPick={(chapter) => goTo(chapter, null)} />
+        <ChapterList chapters={chapters} live={live} onPick={pickChapter} />
       </aside>
-      <div className="page" ref={scroller}>
+      <div className="page" ref={scroller} onScroll={onScroll}>
         <div style={{ height: virtualizer.getTotalSize(), position: "relative" }}>
           {virtualizer.getVirtualItems().map((item) => {
             const row = chapters[item.index];
@@ -249,7 +286,9 @@ function BookPage({ surface, data, view, setView, live }: BookPageProps) {
 }
 
 /** Unsaved edits, and what the book needs said (a book changed elsewhere, edits kept from before a restart). */
-function Unsaved({ surface, data, onFlow }: { surface: string; data: BookView; onFlow: (flow: string) => void }) {
+function Unsaved({ surface, slug, data, onFlow }: {
+  surface: string; slug: string; data: BookView; onFlow: (flow: string) => void;
+}) {
   const notify = useNotify();
   const client = useQueryClient();
   const act = (id: string) => {
@@ -258,8 +297,8 @@ function Unsaved({ surface, data, onFlow }: { surface: string; data: BookView; o
       return;
     }
     if (id === "rerender") {
-      // One job renders the changed chapters again, then packages the book; its page shows it.
-      api.rerender(surface).then((job) => { window.location.hash = jobHref(job.job_id); },
+      // The changed chapters render again, then the book is packaged; the Render page shows it.
+      api.rerender(surface).then(() => navigate(viewHref(slug, "render")),
         (error: unknown) => notify(error instanceof Error ? error.message : String(error), "error"));
       return;
     }

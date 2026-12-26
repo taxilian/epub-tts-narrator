@@ -30,7 +30,7 @@ Settings in the TOML (all optional):
 [web]
 library = ["runs"]          # folders whose books are listed, relative to the TOML
 port = 8765
-idle_render_minutes = 10    # a finished render left waiting closes after this; 0 keeps it open
+idle_render_minutes = 10    # a finished render left waiting, or a page nobody has open, closes after this; 0 keeps it
 state_dir = ".web-state"    # jobs, uploads and unsaved review edits, private to you
 ```
 
@@ -50,8 +50,9 @@ there. It needs Cloudflare's `cloudflared` (`brew install cloudflared`), and no 
 
 - Whoever has the link can do everything you can: change books, start analyses and renders, and spend on the paid
   services your TOML names.
-- To send someone to one page, open that page at the shared address and copy the address bar. The login is part
-  of the address, so the link opens that book or page for them.
+- To send someone to one page, use **Copy link** on it, or open it at the shared address and copy the
+  address bar (`https://….trycloudflare.com/worm/cast?login=…`). The login is part of the address, so the link
+  opens that page for them.
 - The link works until you stop the server. The next start gives a new address and a new link.
 - You both see the same books and the same open edits, so agree on who changes what.
 - Your computer must stay awake: Cloudflare only passes the pages on. Cloudflare promises no uptime for these
@@ -74,13 +75,34 @@ token; opening the link turns it into a cookie in that browser.
 
 ## What is where
 
-**Books** lists every book under the library folders: saved or pending analysis, chapters, whether audio
-exists, and whether a program is using it. Each book has buttons for its cast, accent plan, pronunciations and
-series notes, and **Commands** for anything else. **Add a book** uploads an EPUB and analyzes it.
+You pick a book once. Everything after that is a page of that book, with its own address:
 
-**Read** (Open) is the book, colour-coded by speaker. The colours are the terminal's, ranked by how much each
-voice speaks.
-- Hover over a passage to see who reads it, its direction and its render state. Click it for every review-ui
+| Page | Address |
+|---|---|
+| **Read**: the book, colour-coded by speaker | `/worm` or `/worm/read` |
+| **Cast**: its voices | `/worm/cast`, one voice `/worm/cast/mara` |
+| **Accents**: who speaks with which accent | `/worm/accents` |
+| **Pronunciations**: how its names are said | `/worm/pronunciations` |
+| **Notes**: what later books should know | `/worm/notes` |
+| **Render**: its audio | `/worm/render` |
+| **Commands**: everything else, for this book | `/worm/commands` |
+| **Activity**: what ran for this book | `/worm/activity` |
+
+- The first part is the book's folder name. When two books share one, the address also has the folder above it.
+- The tabs at the top (at the bottom on a phone) go between the pages. A tab shows when something there is running,
+  waits for an answer or failed.
+- Reload stays on the page and Back goes back. **Copy link** gives a link to the page you are on.
+- `/` returns to the book and page you used last. The book's name at the top switches book or adds one; `/books`
+  lists them all.
+- Links from before (`#/book/…`, `#/jobs/…`) lead to the page they meant.
+
+Any page opens at any time. Going to Cast opens it, or returns to the open one with whatever you left unfinished.
+An open page that is doing nothing is in nobody's way. When something is, the page says what and takes you there:
+for example, a voice cannot be generated while a render uses the speech model. Opening a page never loads a speech
+model and never starts paid work.
+
+**Read** is the book, coloured as in the terminal: the most-heard voices get the most distinct colours.
+- Point at a passage to see who reads it, its direction and its render state. Click or tap it for every review-ui
   action: speakers, direction, spoken words, review flag, voices together, space, controls, ignore, takes.
 - The legend filters to one voice, and search covers the whole book.
 - Changes wait until you save, as in review-ui. They also survive a closed tab: you are offered them again
@@ -89,22 +111,35 @@ voice speaks.
   it. Chapters whose takes you changed collect in the **Re-render** bar, which renders them in one job and
   then assembles the book.
 
-**Jobs** are commands running in their own process, one page each.
-- An analysis shows its progress, its questions (speakers, merges, genders, narrators, joint lines, splits)
-  and its log.
-- A render shows the run shell's views: summary, chapters, nodes, log, errors and rejected takes, with
-  retry, takes, direction and the book controls.
-- The interactive commands show their own screen:
-  - **Cast**: voices, takes, jobs, every cast action and its editors. The voices are listed as soon as it opens;
-    when a filter hides them all, the page says which and offers to clear it.
-  - **Accents**: the accent plan.
-  - **Pronounce** and **Pronunciations**: the listening queue.
-  - **Notes**: series notes.
-- Everything a job plays, a command's own playback included, plays in the browser, never on the machine the
-  server runs on. If the browser refuses to start a sound by itself, the job shows a Play button.
-- **Run again** resumes a job as the terminal's R does.
+**Cast** lists every voice with its state, its recording and its accent. Open one to listen to its takes, use one,
+generate more, and change how it is described and sounds.
+- A voice without a sample script gets one from the analysis model when you generate that voice, not when the page
+  opens.
+- When a filter hides every voice, the page says which and offers to clear it.
 
-**Commands** has a form for every command of both programs. Paths are chosen from the library, never typed.
+**Accents** is the plan for the whole cast, beside the open cast. Each character there links to its voice, and each
+voice to its accent. Changes wait until you save the plan; Cast says so meanwhile, and shows the new accents at once
+after.
+
+**Pronunciations** lists the words with a chosen reading, how many uses each has, and what is left to do. **Choose how
+a word is said** asks for the word, then plays guesses until one is right.
+
+**Render** works whether or not a render runs.
+- With none running it shows every chapter as saved, changed since, failed or not rendered, the failed passages with
+  their takes, and the audiobook to play or download. **Render** starts or resumes it.
+- While one runs, the same page is the run shell: summary, chapters, nodes, log, errors and rejected takes, with
+  retry, takes, direction and the book controls.
+- A finished render with failures or unjudged takes waits there. It does not block other work, and **Run again**
+  resumes it.
+
+**Commands** has a form for every command of both programs. Opened from a book, it is already filled in with that
+book. Paths are chosen from the library, never typed. Commands for no book in particular are at `/commands`.
+
+**Activity** shows each run with its progress, questions (speakers, merges, genders, narrators, joint lines, splits)
+and log. Runs of several books or none are at `/activity`. **Run again** resumes one as the terminal's R does.
+
+Everything a page or command plays is heard in the browser, never on the machine the server runs on. If the browser
+refuses to start a sound by itself, the page shows a Play button.
 
 ## What stays in the terminal
 
@@ -120,7 +155,9 @@ voice speaks.
 - One person, on their own machine, and whoever they give a `--share` link to.
 - The login token becomes a signed, HttpOnly cookie. Every change must come from the page itself (the
   `Origin` and `Sec-Fetch-Site` checks).
-- No folder of this machine, book passage or key appears in the page's URLs or job words. Audio plays through
+- No key, book passage or folder path of this machine appears in the page's URLs or job words; a book's address is
+  its own folder's name. Audio plays through
   short-lived tokens.
 - A job's command line is built by the server from the form, and the server's own TOML is the only config.
-- At most one job loads a speech model at a time. At most one job writes to a series chain at a time.
+- At most one job loads a speech model at a time, and at most one command changes a series at a time. An open page
+  counts only while something in it runs; one left with a loaded model gives it up to a render when it is idle.

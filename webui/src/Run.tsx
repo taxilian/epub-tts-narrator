@@ -3,11 +3,11 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "./api";
-import type { Cell, FlowRow, Job as JobData, RunFailure, RunSnapshot } from "./api.gen";
+import type { Cell, FlowRow, RunFailure, RunSnapshot } from "./api.gen";
 import { FlowButtons, flowForKey, modalOpen, useFlowRunner } from "./flows";
 import { Frame } from "./FlowDialog";
 import { useNotify } from "./notices";
-import { isTyping } from "./player";
+import { isTyping, usePlayer } from "./player";
 import { Problem } from "./Problem";
 
 type Tab = "summary" | "chapters" | "nodes" | "log" | "errors" | "rejected";
@@ -22,13 +22,12 @@ const REPAIR_FLOWS: Record<string, string> = {
 
 export interface LogScope { book: string | null; chapter: number | null }
 
-export function RunView({ surface, job, log }: {
-  surface: string; job: JobData; log: (scope: LogScope | null) => ReactNode;
-}) {
+/** A render's page, by its surface: a running one's (`log` draws its messages), or the saved render. */
+export function RunView({ surface, log }: { surface: string; log: (scope: LogScope | null) => ReactNode }) {
   const run = useQuery({ queryKey: ["run", surface], queryFn: () => api.runView(surface) });
   if (run.isError) return <Problem error={run.error} />;
   if (!run.data) return <p className="quiet">Reading the render…</p>;
-  return <RunPage data={run.data} job={job} log={log} />;
+  return run.data.saved ? <SavedPage data={run.data} /> : <RunPage data={run.data} log={log} />;
 }
 
 function Cells({ cells }: { cells: readonly Cell[] }) {
@@ -39,7 +38,110 @@ function Pieces({ cells }: { cells: readonly Cell[] }) {
   return <>{cells.map((cell, index) => <span key={index} className={cell.tone ? `tone-${cell.tone}` : undefined}>{cell.text}</span>)}</>;
 }
 
-function RunPage({ data, job, log }: { data: RunSnapshot; job: JobData; log: (scope: LogScope | null) => ReactNode }) {
+/** The saved render (none runs): how the book stands, the audiobook, every chapter, and Render. */
+function SavedPage({ data }: { data: RunSnapshot }) {
+  const surface = data.surface_id;
+  const player = usePlayer();
+  const [failure, setFailure] = useState<number | null>(null);
+  const [chapter, setChapter] = useState<string | null>(null);
+  const runner = useFlowRunner(surface, data.version);
+  const { start } = runner;
+  const saved = data.saved;
+  const book = saved?.audiobook;
+  const repair = (shown: RunFailure, action: string) => {
+    const flow = REPAIR_FLOWS[action];
+    setFailure(null);
+    if (flow === "resume") start("resume", null);
+    else if (flow) start(flow, { failure: shown.id });
+    else if (action.startsWith("chapter:")) {
+      const linked = shown.chapters.find((item) => item.chapter === Number(action.slice("chapter:".length)));
+      if (linked) setFailure(linked.id);
+    }
+  };
+  const bookError = data.errors.rows.find((row) => row.kind === "book");
+  return (
+    <section className="run saved">
+      <div className={`run-health level-${data.health.level}`}>
+        <span>{data.health.text}</span>
+        {bookError && <button type="button" onClick={() => setFailure(bookError.id)}>What stopped it</button>}
+      </div>
+      {saved?.notes.map((note) => <div key={note} className="banner warn"><span>{note}</span></div>)}
+      <div className="run-actions">
+        {data.flows.filter((flow) => flow.scope === "run").map((flow) => (
+          <button key={flow.id} type="button" className="primary big" title={flow.help} disabled={!flow.available}
+                  onClick={() => start(flow.id, null)}>{flow.label}</button>
+        ))}
+      </div>
+      <Tiles data={data} />
+      {book && (
+        <div className="audiobook">
+          <h2>The audiobook</h2>
+          <p><strong>{book.name}</strong>{" "}
+            <span className="quiet">{book.megabytes} MB, made {new Date(book.made * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}</span></p>
+          <div className="buttons start">
+            {player.playing?.audio === book.audio
+              ? <button type="button" onClick={player.stop}>Stop</button>
+              : <button type="button" onClick={() => player.play([{ audio: book.audio, label: book.name }])}>Play</button>}
+            <a className="button" download href={`${book.audio}?download=true`}>Download</a>
+          </div>
+        </div>
+      )}
+      <h2>{data.chapters.title}</h2>
+      <ChapterTable data={data} onFailure={setFailure} onChapter={setChapter} />
+      {failure !== null && <FailureDialog surface={surface} failure={failure} flows={data.flows}
+                                          hidden={["log", "chapters"]} onRepair={repair} onClose={() => setFailure(null)} />}
+      {chapter !== null && <ChapterDialog surface={surface} chapterKey={chapter} onClose={() => setChapter(null)}
+                                          onFailure={(id) => { setChapter(null); setFailure(id); }} />}
+      {runner.element}
+    </section>
+  );
+}
+
+function Tiles({ data }: { data: RunSnapshot }) {
+  return (
+    <div className="tiles">
+      {data.glance.map((tile) => (
+        <div key={tile.name} className={`tile level-${tile.level}`}>
+          <div className="tile-name">{tile.name}</div>
+          <div className="tile-value">{tile.value}</div>
+          {tile.detail && <div className="quiet">{tile.detail}</div>}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function ChapterTable({ data, onFailure, onChapter }: {
+  data: RunSnapshot; onFailure: (id: number) => void; onChapter: (key: string) => void;
+}) {
+  // A column nothing is in (the only book's name, times while nothing runs) takes no room.
+  const used = data.chapters.columns.map((_, index) => data.chapters.rows.some((row) => row.cells[index]?.text)
+    && !(index === 0 && data.books.rows.length < 2));
+  return (
+    <div className="table-scroll">
+      <table className="run-table chapters">
+        <thead><tr>{data.chapters.columns.map((column, index) => used[index] && <th key={column}>{column}</th>)}</tr></thead>
+        <tbody>
+          {data.chapters.rows.map((row) => {
+            const open = () => row.summary ? void api.expandChapters(data.surface_id, true)
+              : row.failure !== null ? onFailure(row.failure) : onChapter(row.key);
+            return (
+              <tr key={row.key} className="clickable" tabIndex={0} onClick={open}
+                  onKeyDown={(event) => { if (event.key === "Enter") open(); }}>
+                {row.cells.map((cell, index) => used[index] && (
+                  <td key={index} data-column={data.chapters.columns[index]}
+                      className={cell.tone ? `tone-${cell.tone}` : undefined}>{cell.text}</td>
+                ))}
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function RunPage({ data, log }: { data: RunSnapshot; log: (scope: LogScope | null) => ReactNode }) {
   const surface = data.surface_id;
   const [tab, setTab] = useState<Tab>("summary");
   const [logScope, setLogScope] = useState<LogScope | null>(null);
@@ -103,7 +205,7 @@ function RunPage({ data, job, log }: { data: RunSnapshot; job: JobData; log: (sc
     <section className="run">
       <div className={`run-health level-${data.health.level}`}>{data.health.text}</div>
       {data.pause_banner && <div className="banner warn">{data.pause_banner}</div>}
-      <div className="run-actions"><FlowButtons flows={runFlows} onStart={(flow) => start(flow, null)} /></div>
+      <div className="run-actions"><FlowButtons flows={runFlows.filter((flow) => flow.id !== "stop")} onStart={(flow) => start(flow, null)} /></div>
       <nav className="tabs">
         {TABS.map((name, index) => (
           <button key={name} type="button" className={tab === name ? "chosen" : undefined}
@@ -114,15 +216,7 @@ function RunPage({ data, job, log }: { data: RunSnapshot; job: JobData; log: (sc
       </nav>
       {tab === "summary" && (
         <>
-          <div className="tiles">
-            {data.glance.map((tile) => (
-              <div key={tile.name} className={`tile level-${tile.level}`}>
-                <div className="tile-name">{tile.name}</div>
-                <div className="tile-value">{tile.value}</div>
-                {tile.detail && <div className="quiet">{tile.detail}</div>}
-              </div>
-            ))}
-          </div>
+          <Tiles data={data} />
           <table className="run-table">
             <thead><tr>{data.books.columns.map((column) => <th key={column}>{column}</th>)}<th /></tr></thead>
             <tbody>
@@ -151,18 +245,7 @@ function RunPage({ data, job, log }: { data: RunSnapshot; job: JobData; log: (sc
                    onChange={(event) => void api.expandChapters(surface, event.target.checked)} />
             Show every completed chapter
           </label>
-          <table className="run-table">
-            <thead><tr>{data.chapters.columns.map((column) => <th key={column}>{column}</th>)}</tr></thead>
-            <tbody>
-              {data.chapters.rows.map((row) => (
-                <tr key={row.key} className="clickable"
-                    onClick={() => row.summary ? void api.expandChapters(surface, true)
-                      : row.failure !== null ? setFailure(row.failure) : setChapter(row.key)}>
-                  <Cells cells={row.cells} />
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          <ChapterTable data={data} onFailure={setFailure} onChapter={setChapter} />
         </>
       )}
       {tab === "nodes" && <Nodes data={data} />}
@@ -208,7 +291,7 @@ function RunPage({ data, job, log }: { data: RunSnapshot; job: JobData; log: (sc
                                           onRepair={repair} onClose={() => setFailure(null)} />}
       {chapter !== null && <ChapterDialog surface={surface} chapterKey={chapter} onClose={() => setChapter(null)}
                                           onFailure={(id) => { setChapter(null); setFailure(id); }} />}
-      {job.state === "stopping" && <div className="busy" role="status">Stopping…</div>}
+      {data.stopping && data.running && <div className="busy-note" role="status">Stopping…</div>}
       {runner.element}
     </section>
   );
@@ -241,8 +324,8 @@ function Nodes({ data }: { data: RunSnapshot }) {
   );
 }
 
-function FailureDialog({ surface, failure, flows, onRepair, onClose }: {
-  surface: string; failure: number; flows: readonly FlowRow[];
+function FailureDialog({ surface, failure, flows, hidden = [], onRepair, onClose }: {
+  surface: string; failure: number; flows: readonly FlowRow[]; hidden?: readonly string[];
   onRepair: (shown: RunFailure, action: string) => void; onClose: () => void;
 }) {
   const shown = useQuery({ queryKey: ["run-failure", surface, failure], queryFn: () => api.runFailure(surface, failure) });
@@ -258,7 +341,7 @@ function FailureDialog({ surface, failure, flows, onRepair, onClose }: {
         <>
           <pre className="detail">{shown.data.text}</pre>
           <div className="repairs">
-            {shown.data.actions.map((action) => (
+            {shown.data.actions.filter((action) => !hidden.includes(action.id)).map((action) => (
               <button key={action.id} type="button" className="option" disabled={!available(action.id)}
                       onClick={() => shown.data && onRepair(shown.data, action.id)}>
                 {action.label}

@@ -166,7 +166,7 @@ export function useFlowRunner(surface: string, version: Version | null, options:
     element = <FlowDialog ask={ask} colour={colour} onAnswer={(value) => answer(running.flowId, ask.ask_id, value)}
                           onCancel={cancel} />;
   } else if (running?.busy) {
-    element = <div className="busy" role="status">{running.busy}</div>;
+    element = <div className="busy-note" role="status">{running.busy}</div>;
   }
   if (detail) {
     element = (

@@ -9,6 +9,7 @@ and takes come from the controller, as the terminal draws them. Takes play in th
 
 from __future__ import annotations
 
+import re
 import threading
 from contextlib import contextmanager
 
@@ -49,6 +50,14 @@ def log_rows(controller, limit=300):
             for index, (_, severity, text) in enumerate(list(controller.messages))][-limit:]
 
 
+# What the cast's words call what is no action's button here (``ui_flows.act``).
+BUTTONS = {"Tab to listen": "listen to them", "Tab to its takes": "go to its takes", "d (Share)": "“Use another voice”"}
+# What a voice's page shows first, by the key of its action: what it should sound like, what it reads, its accent, what
+# a person knows about it, a group's voices. The rest is under "More about this voice".
+MAIN_DETAILS = {"e", "s", "A", "n", "C"}
+MAIN_TITLES = {"Check", "Shared", "Recording from", "Derived from"}
+
+
 class CastSurface(Surface):
     kind = "cast"
 
@@ -60,6 +69,8 @@ class CastSurface(Surface):
         self.opener_of = open_sub         # open_sub(ask, sessions, web_flow) for the flows' editors
         self.closed = threading.Event()
         self.flows = _cast_flows()
+        self.files = None                 # what the book's voice files looked like when last read (``outside``)
+        self.undecided = []               # the voices whose accent nobody has decided, by name
 
     @contextmanager
     def focused(self, target):
@@ -77,6 +88,54 @@ class CastSurface(Surface):
         """The cast is read here: a ``CastController`` lists nothing until it is. Takes play in the browser from
         their own files, so no playback copies are made for this machine's player."""
         self.ctl.startup(playback_copies=False)
+        self._read_accents()
+        self.files = self._files()
+
+    # The accent plan beside the cast, and what else changes the book's voices ---------------------
+
+    def accent_controller(self):
+        """The book's accent plan as it is saved now (the terminal's ``v``)."""
+        return (self.ctl.accent_factory or self.ctl._accent_controller)()
+
+    def _read_accents(self):
+        try:
+            self.undecided = self.ctl.undecided_accents(self.ctl.rows)
+        except (ValueError, OSError):
+            self.undecided = []           # generating says what is wrong; the list is still of use
+
+    def _files(self):
+        """The book-local files that decide how its voices sound, as they are now (``voice-*.json``, the notes)."""
+        from pathlib import Path
+        from .watch import signature
+        directory = (getattr(self.ctl.session, "bundle", None) or {}).get("directory")
+        if not directory:
+            return None
+        found = sorted(Path(directory).glob("voice-*.json"))
+        return signature([*found, *(Path(directory) / name for name in ("character-notes.json", "series-notes.json"))])
+
+    def outside(self):
+        """Whether something else changed the book's voices since they were last read here: the notes page, another
+        command, a terminal. An untouched accent plan is then read again too."""
+        now = self._files()
+        if now == self.files:
+            return False
+        self.files = now
+        self.ctl.voice_changes += 1
+        return True
+
+    def accents_saved(self):
+        """The accent plan beside this cast was saved: its voices use the new accents."""
+        self.ctl.log("Saved the accent plan; voices now use its accents.")
+        self.files = self._files()        # the plan's own save is no news to it
+        self.refreshed()
+
+    def voice_mark(self, voice_id):
+        """A character's voice as the accent plan shows it: its address, state and recording; None when not cast."""
+        row = self.ctl.row(voice_id)
+        if row is None:
+            return None
+        return {"slug": self.slugs()[voice_id], "status": self.ctl.status(row)[0],
+                "audio": references(self._sample(row), self.audio_ref)}
 
     def result(self, flow_id, ending, value):
         return work_result(ending, value)
@@ -94,7 +153,12 @@ class CastSurface(Surface):
             except Exception as error:  # noqa: BLE001 - as the terminal: said in the log, the page stays
                 from ..tui_jobs import described
                 self.ctl.log(f"Could not reread the cast: {described(error)}", "error")
+            self._read_accents()
         self.redraw()
+        if self.ctl.reopen and not self.close():
+            # A merge, a rename or a group's setup was saved: the command opens the cast again on the saved
+            # book, as the terminal's screen does (``cast_tui.CastApp._tick``).
+            self.request_close()
 
     def close(self):
         """What still runs (the cast's queued and running jobs)."""
@@ -106,7 +170,7 @@ class CastSurface(Surface):
     # What the page draws ------------------------------------------------------------------------
 
     def snapshot(self):
-        from ..renderer.cast_tui_model import SHARED_MARK, label, share_note
+        from ..renderer.cast_tui_model import SHARED_MARK, label, no_voice_words, share_note
         ctl = self.ctl
         with self.lock:
             counts = ctl.counts()
@@ -115,7 +179,7 @@ class CastSurface(Surface):
                 rows.append({"voice_id": row["voice_id"], "label": label(row),
                              "shared": bool(share_note(row, ctl.rows)), "mark": SHARED_MARK.strip(),
                              "member": bool(row.get("member_of")) and not ctl.filter.by_status,
-                             "status": status, "note": note.splitlines()[0] if note else "",
+                             "status": status, "note": note.splitlines()[0].removesuffix(no_voice_words()).rstrip("; ") if note else "",
                              "earlier_book": row.get("earlier_book") or None})
             summary = [f"{ctl.ready()}/{len(ctl.rows)} ready"]
             if counts.get("missing"):
@@ -125,31 +189,60 @@ class CastSurface(Surface):
             if ctl.show_all:
                 summary.append("all voices of the series")
             jobs = job_rows(ctl)
+            slugs = self.slugs()
+            for shown, (row, _, _) in zip(rows, ctl.visible()):
+                shown["slug"] = slugs[row["voice_id"]]
+                shown["audio"] = references(self._sample(row), self.audio_ref)
             return {"surface_id": self.surface_id, "kind": self.kind, "version": self.version(),
                     "drawn": getattr(self, "drawn", 0), "title": self.title, "summary": " · ".join(summary),
                     "filter": {"status": ctl.filter.status, "text": ctl.filter.text, "by_status": ctl.filter.by_status,
                                "show_all": ctl.show_all},
-                    "rows": rows, "jobs": jobs,
+                    "rows": rows, "jobs": jobs, "slugs": {slug: voice_id for voice_id, slug in slugs.items()},
+                    "statuses": [{"status": status, "count": count} for status, count in ctl.status_counts()],
                     "empty": None if rows else {"text": ctl.empty_words(), "filtered": ctl.hidden() > 0},
                     "log": log_rows(ctl),
                     "busy": [job["label"] for job in jobs if job["lane"] == "ask" and job["state"] in ("queued", "running")],
+                    "undecided": self.undecided, "accents_unsaved": bool(ctl.accents_unsaved()),
                     "compare": list(ctl.compare) if ctl.compare else None,
                     "flows": self.flow_rows(ctl)}
+
+    def slugs(self):
+        """Every voice's name in this page's address (``/book/cast/Mara``): what it is called, told apart by number."""
+        from ..renderer.cast_tui_model import label
+        slugs, taken = {}, set()
+        for row in [*self.ctl.rows, *self.ctl.unused]:
+            name = re.sub(r"[^\w~]+", "-", label(row)).strip("-").casefold() or "voice"
+            slug, number = name, 2
+            while slug in taken:
+                slug, number = f"{name}-{number}", number + 1
+            taken.add(slug)
+            slugs[row["voice_id"]] = slug
+        return slugs
+
+    def _sample(self, row):
+        """The accepted take's recording(s), or nothing."""
+        try:
+            return self.ctl.sample(row)
+        except ValueError:
+            return None
 
     def voice(self, voice_id):
         """One voice's details and takes, as the terminal's right-hand side shows them."""
         from ..renderer.cast_tui_model import candidate_rows, label
         with self.focused({"voice_id": voice_id}) as ctl:
             row = ctl.row(voice_id)
+            status, note = ctl.status(row)
             return {"voice_id": voice_id, "label": label(row), "earlier_book": row.get("earlier_book") or None,
-                    "details": [{"title": title, "text": str(value), "key": key or ""}
+                    "status": status, "note": note, "ready": bool(self._sample(row)),
+                    "details": [{"title": title, "text": str(value), "key": key or "",
+                                 "main": key in MAIN_DETAILS or title in MAIN_TITLES}
                                 for title, value, key in ctl.details(row)],
                     "takes": [{"take": item["candidate_id"], "accepted": item["accepted"], "created": item["created"],
                                "designer": item["designer"], "clips": item["clips"], "verified": item["verified"],
                                "audio": references(item.get("audio"), self.audio_ref),
                                "marked": ctl.compare == (voice_id, item["candidate_id"])}
                               for item in candidate_rows(row)],
-                    "flows": self.flow_rows(ctl)}
+                    "flows": self.flow_rows(ctl, target={"scope": "voice", "voice_id": voice_id})}
 
     def view(self, change):
         """A list setting (not saved): status filter, text filter, sort by status, show every series voice."""

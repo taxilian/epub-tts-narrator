@@ -3,9 +3,9 @@
 The terminal draws them as dialogs; here each is served from the cast job's worker beside the cast:
 ``effects`` and ``sample_text``/``scripts`` over the same drafts (``cast_tui_model``) and the same
 rules and words (``renderer/cast_editors``), ``revision`` (the model's revised descriptions),
-``murmur_takes`` (the run shell's takes view, ``takes_surface``), ``accents`` (the book's accent
-plan, ``accent_surface``) and ``pronounce`` (the ``pronounce`` command for one word, run inside this
-worker as the terminal runs it beside the cast). The page changes an editor with ``edit(action,
+``murmur_takes`` (the run shell's takes view, ``takes_surface``) and ``pronounce`` (the ``pronounce``
+command for one word, run inside this worker as the terminal runs it beside the cast). ``accents`` has no
+editor: the page goes to the book's Accents page, the same plan (``Worker.accents_beside``). The page changes an editor with ``edit(action,
 values)`` and answers the flow's ``Open`` with ``"save"`` (or the chosen voices, take, …), which
 ``result_of_open`` turns into the flow's answer; nothing is saved until the flow's own ``Run``.
 """
@@ -266,8 +266,6 @@ def editor_surface(ask, surface_id, epoch, *, audio_ref, opener, host):
             url = staticmethod(audio_ref)
         return TakesSurface(surface_id, epoch, review=args["review"], retired=None, title=ask.title, audio=_Audio,
                             safe=host.safe, opener=opener)
-    if what == "accents":
-        return _accents(surface_id, epoch, ctl, ask, host)
     if what == "pronounce":
         from .pronounce_surface import PronounceSurface
         argv = ctl.pronounce_command(row, args["word"])[3:]  # after "python -m epub_tts_narrator.renderer"
@@ -278,19 +276,3 @@ def editor_surface(ask, surface_id, epoch, *, audio_ref, opener, host):
         run.start()
         return surface
     raise ValueError("The web page has no editor for " + what)
-
-
-def _accents(surface_id, epoch, ctl, ask, host):
-    """The book's accent plan beside the cast (``v``); its pickers are served from the worker too."""
-    from .accent_surface import AccentSurface
-    controller = (ctl.accent_factory or ctl._accent_controller)()
-
-    def saved():
-        ctl.log("Saved the accent plan; voices now use its accents.")
-        ctl.refresh()
-    surface = AccentSurface(surface_id, epoch, controller, title=ask.title,
-                            open_sub=lambda sub: host.host_surface(sub, sub.kind), on_saved=saved)
-    controller._on_change = surface.redraw
-    surface.dispose = controller.close
-    surface.result_of_open = lambda answer: None
-    return surface

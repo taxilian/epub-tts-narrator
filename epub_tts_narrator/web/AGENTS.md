@@ -5,6 +5,17 @@ Root `AGENTS.md` owns the map; this file owns the web server's details.
 
 ## Rules
 
+- **A book first** (`WEB_DESIGN.md` "A book first"). Every page is `/<book slug>/<view>`; never add one a person reaches
+  by picking a book again, or one addressed by a job. A view (`jobs.VIEWS`) is opened by `POST /api/views`
+  (`Jobs.open_view`) and is the open one when there is one.
+- **An open view is only in the way while it works.** `_check_beside`/`_make_room` decide what may start; a view's
+  or held render's work claims the one model place first (`tui_support.claim_speech_model` → `Worker.claim_model` →
+  `Jobs._claim`). A new path that loads a speech or recognition model must call `claim_speech_model`. A refusal is `InTheWay`,
+  whose `blocker` the page turns into a button (409).
+- **Opening a view starts nothing paid and loads no model.** What a screen would ask a model for on opening waits for an
+  action (`audition._leave_scripts_missing`).
+- **Sentences name buttons.** `Worker` calls `ui_flows.name_actions` with `button_names`; shared text uses
+  `ui_flows.act(key, screen)` instead of writing a key.
 - **A third front end, never a third implementation.** Rows, wording, refusals and decisions come from the
   Textual-free models (`review_tui.ReviewApp`, `review_tui_model`, …). A surface only shapes them into
   `schema.py` shapes. No domain words in TypeScript.
@@ -13,12 +24,13 @@ Root `AGENTS.md` owns the map; this file owns the web server's details.
 - **`schema.py` is the one source of the data shapes.** After changing one, run
   `python -m epub_tts_narrator.web.typescript`; `test_web.GeneratedTypesTests` fails until `webui/src/api.gen.ts`
   matches.
-- **Loopback only**, plus the one public host `--share` admits (`Guard.share`); there the token stays in the page's address (`/?token=…#/…`, put back by `app.page`), so any copied link opens that page for anyone: never drop it. `auth.Guard`: exact `Host`, a launch token exchanged at `/login` for a signed,
-  HttpOnly, SameSite=Strict cookie (secret per server process), `Origin` + `Sec-Fetch-Site` on every change.
+- **Loopback only**, plus the one public host `--share` admits (`Guard.share`); there the token stays in every page's address (`/<book>/<view>?login=…`, put back by `app.page` and `route.withLogin`), so any copied link opens that page for anyone: never drop it. At the loopback address `?login=` is exchanged and redirected away. `auth.Guard`: exact `Host`, a launch token exchanged at `?login=` (or `/login`) for a signed,
+  HttpOnly cookie (SameSite=Strict, Lax at the shared host so a link followed from elsewhere stays logged in) (secret per server process), `Origin` + `Sec-Fetch-Site` on every change.
   Never log the login URL's token or a book passage; errors go through `WebServer.safe`
   (`diagnostics.safe_error_text` with the config's and the guard's secrets).
 - **Book IDs** are `<root index>:<path within root>` (`library.book_id`/`resolve_book`): no absolute path ever
-  reaches the page; `resolve_book` refuses `..`, links and non-books.
+  reaches the page; `resolve_book` refuses `..`, links and non-books. An address uses the book's `slug`
+  (`library.add_slugs`; a new top-level page goes into `library.RESERVED`).
 - **The library scan never takes or probes a lock.** "In use" comes from lock owner records alone (`library.LOCKS`).
 - **Every view setting is per request.** `ReviewSurface._view` sets the chapter, ignored/voice filter and search
   on the one `ReviewApp` under the surface lock, and puts them back afterwards.
@@ -78,6 +90,8 @@ Root `AGENTS.md` owns the map; this file owns the web server's details.
 | `auth.py` | Login token → cookie, Host and Origin checks |
 | `share.py` | `Tunnel`: `cloudflared` Quick Tunnel for `--share` (address read from its output, `close` with the server, `on_lost`; never filter what it says: it gives up without an error marker, so failures show all of it and `state_dir/cloudflared.log` keeps it, secrets removed). Quick Tunnels hold an SSE response back until it ends, so at the shared host `/api/events` ends after its first events or `KEEPALIVE_SECONDS`, and `EventSource` reconnects with its last ID |
 | `app.py` | `WebServer` (what requests reach) + `create_app` routes, security headers, error bodies `{"error"}`, the page (`static/index.html` for every non-API path) |
+| `render_surface.py` | The Render page without a render (`RenderSurface`, kind `render`, hosted by the server): `RunSurface` over `run_saved.SavedRunModel`/`renderer/saved_render`; `resume` starts the job; the audiobook to play or download |
+| `words_surface.py` | The Pronunciations page (`WordsSurface`, kind `words`, hosted by the server) over `renderer/saved_words`; listening starts the `pronounce` job |
 | `surfaces.py` | `Surface` (lock + version) and `SurfaceRegistry` (one per kind and book, opaque IDs, LRU drop of idle ones) |
 | `review_surface.py` | `BookView` (banners, unsaved count), `ChapterPage` (passage rows, cues, render marks from `RenderIndex`), book-wide search; flows focused per target (`focused`); unsaved edits journaled (`journal`); `check_files` for the change watch; `chapter_takes` (play from here) |
 | `flows.py` | `FlowSessions`: start/answer/cancel, version check (`Refresh` → 409), minted option IDs, request-ID replay, 30-min idle expiry; `Run`/`Wait` on the surface's `Lanes` (one thread per lane), their end an event; an `Open` makes a sub-surface whose chosen value answers its opener (`_forward`/`answer_open`) |
@@ -88,13 +102,13 @@ Root `AGENTS.md` owns the map; this file owns the web server's details.
 | `watch.py` | `ChangeWatch`: 1 s poll of each surface's `check_files` (mtimes and sizes only) |
 | `schema.py` / `typescript.py` | Data shapes and their TypeScript |
 | `catalog.py` | Every offered CLI command as a `CommandSpec` of `FieldSpec`s (kind, path kind, picker, danger, exclusive group); `build_argv`, `round_trip`; `NOT_OFFERED`, `PAID`, `NEVER` |
-| `jobs.py` | `Jobs`: start (form → argv → `shell_spec`: a `route` returns the page instead), the writer and model rules, `Uploads` (0600, one file per ID; an EPUB for a new book is linked as `ROOT/epubs/<name>.epub`), questions (`_question` shapes each kind (`choice` → a flow `ChoiceAsk` as `ask`, option IDs its indexes, drawn by `Job.tsx` with `FlowDialog`), `_check_answer`), `again`, stop/stop now, `JobSurface` relaying flow calls to the worker; records `state_dir/jobs/<id>/job.json`, `result.json`, `worker.log` |
-| `worker.py` | The job process: start message, `RunHost` with `WEB_KEYS`, logs in batches (with book and chapter) and the task view twice a second, questions, hosted surfaces (`host_surface`: findings, the run view, takes) with their own `FlowSessions`, a render's hold/resume loop (`_render_ended`, `_restart`), the live book view (`live`: new takes and chapter states), notices, the result with `again` |
+| `jobs.py` | `Jobs`: start (form → argv → `shell_spec`: a `route` returns the page instead), views (`open_view`, `close_unseen`), what may run beside what (`_check_beside`, `_make_room`, `_claim`, `InTheWay`), `Uploads` (0600, one file per ID; an EPUB for a new book is linked as `ROOT/epubs/<name>.epub`), questions (`_question` shapes each kind (`choice` → a flow `ChoiceAsk` as `ask`, option IDs its indexes, drawn by `Questions.tsx` with `FlowDialog`), `_check_answer`), `again`, stop/stop now, `JobSurface` relaying flow calls to the worker; records `state_dir/jobs/<id>/job.json`, `result.json`, `worker.log` |
+| `worker.py` | The job process: start message, `RunHost` with `WEB_KEYS`, logs in batches (with book and chapter) and the task view twice a second, questions, hosted surfaces (`host_surface`: findings, the run view, takes) with their own `FlowSessions`, a render's hold/resume loop (`_render_ended`, `_restart`), the live book view (`live`: new takes and chapter states), notices, the result with `again`; the accent plan beside a cast (`accents_beside`, one kept, read again when an accent was saved elsewhere), what a view is doing (`standing`, `close_idle`), `claim_model` |
 | `run_surface.py` | A render's run view (`RunSurface`): snapshot of every run-shell view as cells, `failure(id)` and `chapter(key)` details, `RUN_FLOWS` targeted by failure/book/rejection, `takes` opening a takes view in the worker |
 | `wire.py` | `Connection`: JSON lines, a bounded send queue (views and logs dropped when full, the next message marked `gap`), shutdown on close |
 | `findings_surface.py` | verify-attribution's findings (`finding_flows`) as a surface inside the worker |
 | `cast_surface.py` | The cast screen (`CastSurface` over `CastController`, `cast_flows`): rows, why there are none (`empty`), jobs, log, list settings (`view`), one voice's details and takes (`voice`); `work_result` turns a work's `Done` into notice + `then`; `job_rows`/`log_rows` shared with the accent plan |
-| `accent_surface.py` | The accent plan (`AccentSurface` over `AccentController`, `accent_flows`): groups and a group's words as tone pieces (`accent_review` views), `first` = the flow asked on opening (`accent_review.opening`), `leave` result `ok` closes the view; `AccentPickerSurface` (the picker sub-surface) |
+| `accent_surface.py` | The accent plan (`AccentSurface` over `AccentController`, `accent_flows`): groups and a group's words as tone pieces (`accent_review` views), `first` = the flow asked on opening (`accent_review.opening`), `leave` result `ok` closes the view; beside a cast also `places` (voice slug → group), each member's voice, and `discard`; `AccentPickerSurface` (the picker sub-surface) |
 | `editor_surfaces.py` | The cast flows' `Open` editors: `EffectsEditor`, `SampleEditor` (sample words or scripts), `RevisionEditor`, murmur takes (`TakesSurface`), the accent plan, `PronounceFromCast`; `edit(action, values)` changes a draft or listens, `result_of_open` turns the page's answer into the flow's; `dispose` when dropped |
 | `pronounce_surface.py` | `pronounce` and the pronunciation queue (`PronounceSurface`): runs the tool's command on its thread with line input from the page, plays words in the browser and waits for the page to say they ended; actions and needs from `renderer/pronounce_words` |
 | `notes_surface.py` | The series notes screen (`NotesSurface` over `notes_flows.NotesModel`); a saved change's result names `check_after` as `then` when the book offers it |
@@ -102,7 +116,7 @@ Root `AGENTS.md` owns the map; this file owns the web server's details.
 
 ## Routes
 
-`GET /login?token=` · `GET /api/library` · `POST /api/surfaces {kind, book}` ·
+`GET /{any path}` (the page; `?login=`) · `GET /login?token=` · `GET /api/link` (origin and login for Copy link) · `GET /api/library` · `POST /api/surfaces {kind, book}` ·
 `GET /api/surfaces/{id}/book` · `GET /api/surfaces/{id}/chapters/{n}?q=` · `GET /api/surfaces/{id}/search?q=`
 (view options `show_ignored`, `voice` on each).
 
@@ -111,6 +125,10 @@ request_id}` · `POST /api/flows/{flow_id} {ask_id, answer, request_id}` · `DEL
 Others: `GET /api/events` (SSE) · `GET /api/audio/{token}` · `GET /api/surfaces/{id}/takes` ·
 `GET /api/surfaces/{id}/chapters/{n}/listen?start=` · `POST /api/surfaces/{id}/reload` ·
 `POST /api/surfaces/{id}/journal {action: restore|drop}`.
+
+Views: `POST /api/views {view, book}` (the open view's job, opened when there is none; 409 `{error, blocker}`) ·
+`POST /api/surfaces {kind: render|words, book}` · `POST /api/job-surfaces/{id}/accents` (the plan beside a cast) ·
+`GET /api/surfaces/{id}/words` · `GET /api/audio/{token}?download`.
 
 Jobs: `GET /api/catalog` · `POST /api/uploads?name=` (raw body) · `POST /api/jobs {key, fields, request_id}` (a job, or
 `{route}`) · `GET /api/jobs` · `GET /api/jobs/{id}` · `POST /api/jobs/{id}/stop|stop_now|again` ·

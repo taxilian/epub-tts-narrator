@@ -1,6 +1,78 @@
 # Web interface design
 
-Status: approved v7, 2026-12-20 (every decision taken as recommended). Built phase by phase; see the phases table.
+Status: approved v7, 2026-12-20 (every decision taken as recommended); reworked around the open book on 2026-12-26 ([A book first](#a-book-first-2026-12-26)). Built phase by phase; see the phases table.
+
+## A book first (2026-12-26)
+
+The page was built around commands: a list of books, and jobs with pages of their own. This turns it round. **A person
+picks a book once, and everything else is a view of that book.** Where this section and an older one differ, this one
+holds.
+
+### What the audit found
+
+Every page and flow, walked at 1280 and 375 px with throwaway books:
+
+| Found | Now |
+|---|---|
+| Every visit started at the list of books; Cast, Accents, Pronounce and Notes were buttons in each of its rows | `/` returns to the last book and view; the list is `/books`, and a switcher under the book's name |
+| Opening Cast started a job and led to `#/jobs/<id>`: a link that died with the job and said nothing | `/<book>/cast`, at any time |
+| From a job there was no way to the book or its other views | tabs on every page of a book, with what is running, waiting or failed |
+| Commands opened from a book asked for the book | the form has it |
+| An open cast blocked notes, a render and a second cast | an idle view is in nobody's way |
+| No page about rendering without a running render | `/<book>/render` shows what is saved |
+| Accents were a second program that knew nothing of the open cast | one plan beside the cast, each linked to the other |
+| The cast was a terminal table in a fixed width; sentences named keys (`press a`) | a responsive list and voice page; sentences name buttons |
+| On a phone: tables ran off the side, small targets, hover-only facts | nothing scrolls sideways at 375 px; tap for everything |
+
+### Addresses
+
+`/<book>/<view>[/<item>]`, real paths: `read` (also `/<book>`), `cast`, `accents`, `pronunciations`, `notes`, `render`,
+`commands[/<command>]`, `activity[/<job>]`. `/commands` and `/activity` are for no single book.
+- `<book>` is the folder's name (`library.add_slugs`): letters, digits and hyphens as written, made longer with the folders above only when
+  two books, or a book and a page of the app, would share it. A voice's is its name (`CastSurface.slugs`).
+- The server answers every path with the page; `webui/src/route.ts` is the only code that reads or makes one.
+- `?login=TOKEN` logs in on any page. Locally it is taken out of the address at once; at the shared address it stays, so
+  a copied link works for whoever gets it.
+- `#/…` addresses from before are translated once (`route.oldAddress`).
+
+### Views, not jobs
+
+Cast, Accents and Notes are still the real commands in worker processes, so they stay the terminal's code. The page
+never says so. `POST /api/views {view, book}` (`Jobs.open_view`) returns the open one or opens it.
+
+**An open view is not a writer.** Every action in it already takes its own locks, as it does beside a second terminal.
+So the server counts a view only for what it is doing:
+- opening one is never refused
+- a command that changes the series is refused only while something in a view *runs*, naming it
+- before a view's work loads a speech model it claims the one model place (`tui_support.claim_speech_model` →
+  `Worker.claim_model` → `Jobs._claim`), and is told what holds it
+- a render that needs the place closes a view that holds it, when that view is idle with nothing unsaved. Its page
+  opens again on the next visit
+- a render held open after its end is not in the way, and claims again before it goes on
+- a view whose book was saved elsewhere is opened again on the saved book, when nothing would be lost
+- a view no page shows for `idle_render_minutes` closes when idle
+
+No lock is weaker: the commands' own locks still decide. Every refusal carries what is in the way (`InTheWay.blocker`),
+and the page's button goes there.
+
+**Cast and accents are one.** The cast's worker hosts one accent plan beside the cast (`Worker.accents_beside`),
+kept while the person goes between the two pages. Saving it redraws the cast. While it has unsaved changes the
+cast says so, and refuses what would reopen it (merge, rename) before asking anything.
+
+**Opening costs nothing.** A cast opened as a page asks the model for no missing sample script; the first generation of
+that voice does (`CastingSession.write_missing_script`).
+
+### Render without a render
+
+`renderer/saved_render.py` reads what is saved, changing nothing. `run_saved.SavedRunModel` gives it the shapes of
+`RunModel`, so `run_views` draws the same tables and `RunSurface` the same failures and takes. The server hosts it
+(`web/render_surface.py`); when a render runs, the page shows its job's surface instead. **Pronunciations** works the
+same way (`renderer/saved_words.py`, `web/words_surface.py`).
+
+### Wording without keys
+
+Shared sentences name an action through `ui_flows.act(key, screen)`: the key on the terminal, the button's label on the
+web, from the same `FlowSpec`. What the terminal prints about keys alone is hidden on touch screens.
 
 ## Goals
 
@@ -1027,4 +1099,4 @@ Each phase is a vertical slice that is useful on its own: a commit or a few, wit
   - `test_web_parity`: the only unconverted keys left are the render's history repairs (4 keys of `HistoryTakesScreen`); the cast's Mark A became the flow `mark`, since the page could not mark a take to compare
   - a renderer command given `--plain` is a task job, not a screen (`shell_spec`), as `notes --plain` already was
   - `WEB.md` is the manual; the example TOML has a commented `[web]` table
-
+- Book-first rework (2026-12-26), on the person's words: one choice of book, every view under it by address, the render view without a render, cast and accents together and made for the web, phones. Design and audit in "A book first". It replaces the per-book job rules of §7 for views and the Library's per-book buttons.

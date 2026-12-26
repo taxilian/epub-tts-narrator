@@ -71,7 +71,12 @@ export const Chapter = memo(function Chapter(props: ChapterProps) {
         <span className="number">{row.chapter + 1}</span> {row.title}
         {page.data && page.data.state !== "rendered" && !liveState && <span className="badge">{page.data.state}</span>}
         {liveState && <span className={`badge live-${liveState}`}>{liveState}</span>}
-        {page.data && <FlowButtons flows={page.data.flows} onStart={(flow) => onFlow(flow, row.chapter)} />}
+        {page.data && (
+          <details className="chapter-menu">
+            <summary aria-label="What can be done with this chapter" title="This chapter">⋯</summary>
+            <FlowButtons flows={page.data.flows} onStart={(flow) => onFlow(flow, row.chapter)} />
+          </details>
+        )}
       </h2>
       {page.isError && <Problem error={page.error} />}
       {!page.data && !page.isError && <p className="quiet">Reading…</p>}

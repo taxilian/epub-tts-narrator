@@ -35,6 +35,15 @@ export function isTyping(target: EventTarget | null): boolean {
   return target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement;
 }
 
+/** Audio this long (a chapter, the audiobook) is moved about in; a take is only played again. */
+const LONG_SECONDS = 45;
+
+function clock(seconds: number): string {
+  const whole = Math.floor(seconds);
+  const parts = [Math.floor(whole / 60) % 60, whole % 60].map((part) => String(part).padStart(2, "0"));
+  return whole >= 3600 ? `${Math.floor(whole / 3600)}:${parts.join(":")}` : parts.join(":").replace(/^0/, "");
+}
+
 export function PlayerProvider({ children }: { children: ReactNode }) {
   const audio = useRef<HTMLAudioElement | null>(null);
   const queue = useRef<Track[]>([]);
@@ -42,6 +51,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   const [playing, setPlaying] = useState<Track | null>(null);
   const [speed, setSpeed] = useState<1 | 2>(1);
   const [problem, setProblem] = useState("");
+  const [at, setAt] = useState({ now: 0, length: 0 });
 
   const end = useCallback((how: Ended) => {
     const callback = finish.current;
@@ -59,6 +69,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     element.playbackRate = speedRef.current;
     setPlaying(track);
     setProblem("");
+    setAt({ now: 0, length: 0 });
     element.play().catch(() => {
       setProblem(`Could not play ${track.label}`);
       end("interrupted");
@@ -117,16 +128,31 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   return (
     <PlayerContext.Provider value={value}>
       {children}
-      <audio ref={audio} onEnded={onEnded} onError={() => {
+      <audio ref={audio} onEnded={onEnded} onTimeUpdate={(event) => {
+        const { currentTime, duration } = event.currentTarget;
+        if (Number.isFinite(duration) && duration >= LONG_SECONDS) setAt({ now: currentTime, length: duration });
+      }} onError={() => {
         if (playing) {
           setProblem(`Could not play ${playing.label}`);
           end("interrupted");
         }
       }} />
-      <div className="player" aria-live="polite">
-        {playing ? <>Playing {playing.label} <button type="button" className="link" onClick={stop}>Stop (Space)</button></> : problem}
-        <button type="button" className="link speed" onClick={toggleSpeed} title="Listening speed ( > )">{speed}x</button>
-      </div>
+      {(playing !== null || problem) && (
+        <div className="player" aria-live="polite">
+          <span className="now">{playing ? `Playing ${playing.label}` : problem}</span>
+          {playing && at.length > 0 && (
+            <span className="seek">
+              <input type="range" min={0} max={at.length} step={1} value={at.now} aria-label="Position"
+                     aria-valuetext={`${clock(at.now)} of ${clock(at.length)}`}
+                     onChange={(event) => { if (audio.current) audio.current.currentTime = Number(event.target.value); }} />
+              <span className="quiet">{clock(at.now)} / {clock(at.length)}</span>
+            </span>
+          )}
+          {playing ? <button type="button" onClick={stop}>Stop<kbd>Space</kbd></button>
+            : <button type="button" onClick={() => setProblem("")}>Close</button>}
+          <button type="button" onClick={toggleSpeed} aria-label={`Listening speed: ${speed}x`}>{speed}x<kbd>&gt;</kbd></button>
+        </div>
+      )}
     </PlayerContext.Provider>
   );
 }

@@ -148,6 +148,7 @@ class RenderSummary(TypedDict):
 
 class LibraryBook(TypedDict):
     book_id: str
+    slug: str
     name: str
     root: str
     title: str
@@ -173,8 +174,24 @@ class Library(TypedDict):
     books: list[LibraryBook]
 
 
+class Blocker(TypedDict):
+    """The job that is in the way of what was asked, and the book's view that shows it."""
+    job_id: str
+    title: str
+    book: str | None
+    view: Literal["read", "cast", "accents", "pronunciations", "notes", "render"] | None
+
+
+class ShareLink(TypedDict):
+    """What the page puts in a link that also lets its reader in (``/book/cast?login=…``)."""
+    origin: str
+    login: str
+    shared: bool
+
+
 class ErrorBody(TypedDict):
     error: str
+    blocker: Blocker | None
 
 
 # Flows: one protocol for every action (``web/flows.py``) ------------------------------------------
@@ -496,6 +513,8 @@ class JobSummary(TypedDict):
     ended: float | None
     books: list[str]
     questions: int
+    view_kind: Literal["read", "cast", "accents", "pronunciations", "notes", "render"] | None
+    held: bool                         # a render that ended and waits for its repairs (it uses no model)
     counter: int
     can_run_again: bool
     next_job: str | None
@@ -604,6 +623,8 @@ class Job(TypedDict):
     ended: float | None
     books: list[str]
     questions: list[JobQuestion]
+    view_kind: Literal["read", "cast", "accents", "pronunciations", "notes", "render"] | None
+    held: bool
     counter: int
     can_run_again: bool
     next_job: str | None
@@ -703,6 +724,23 @@ class RunHealth(TypedDict):
     text: str
 
 
+class Audiobook(TypedDict):
+    """The published audiobook, to play or download."""
+    name: str
+    audio: str
+    made: float
+    megabytes: float
+    older: bool                        # made before the newest rendered chapter
+
+
+class SavedRender(TypedDict):
+    """A book's render while none runs (``web/render_surface.RenderSurface``)."""
+    audiobook: Audiobook | None
+    notes: list[str]
+    to_render: int
+    elsewhere: bool                    # another program renders the book now
+
+
 class RunSnapshot(TypedDict):
     """A render job's run view (``web/run_surface.RunSurface``): the run shell's views and actions."""
     surface_id: str
@@ -726,6 +764,7 @@ class RunSnapshot(TypedDict):
     changes_books: bool
     stopping: bool
     flows: list[FlowRow]
+    saved: SavedRender | None          # no render runs: what is saved instead
 
 
 class RepairAction(TypedDict):
@@ -839,6 +878,13 @@ class CastRow(TypedDict):
     status: str
     note: str
     earlier_book: str | None
+    slug: str                 # its name in the page's address
+    audio: list[str]          # its accepted recording(s), to hear it from the list
+
+
+class CastStatusCount(TypedDict):
+    status: str
+    count: int
 
 
 class CastJob(TypedDict):
@@ -873,6 +919,8 @@ class CastEmpty(TypedDict):
 
 class CastSnapshot(TypedDict):
     """A book's cast on the web (``web/cast_surface.CastSurface``): the list, its jobs and log, its actions."""
+    undecided: list[str]      # the voices whose accent nobody has decided, by name
+    accents_unsaved: bool     # the accent plan beside this cast has unsaved changes
     surface_id: str
     kind: str
     version: Version
@@ -881,6 +929,8 @@ class CastSnapshot(TypedDict):
     summary: str
     filter: CastFilterState
     rows: list[CastRow]
+    slugs: dict[str, str]     # every voice's address name → its ID, also of voices the filter hides
+    statuses: list[CastStatusCount]
     empty: CastEmpty | None
     jobs: list[CastJob]
     log: list[CastLog]
@@ -893,6 +943,7 @@ class CastDetail(TypedDict):
     title: str
     text: str
     key: str
+    main: bool                # shown first; the others under "More about this voice"
 
 
 class CastTake(TypedDict):
@@ -911,6 +962,9 @@ class CastVoice(TypedDict):
     voice_id: str
     label: str
     earlier_book: str | None
+    status: str
+    note: str
+    ready: bool               # it has an accepted recording
     details: list[CastDetail]
     takes: list[CastTake]
     flows: list[FlowRow]
@@ -1017,6 +1071,29 @@ class QueueDetail(TypedDict):
     lines: list[ToneLine]
 
 
+class WordRow(TypedDict):
+    """A chosen pronunciation in effect (``renderer/saved_words.rows``)."""
+    word: str
+    reading: str
+    parts: str                         # the parts of speech that get it
+    origin: str | None                 # the earlier book it was chosen in
+    uses: int
+    status: str
+    ready: bool
+    flows: list[FlowRow]
+
+
+class WordsSnapshot(TypedDict):
+    """A book's Pronunciations page (``web/words_surface.WordsSurface``)."""
+    surface_id: str
+    kind: str
+    version: Version
+    words: list[WordRow]
+    empty: str
+    older: int                         # entries an earlier version of the program found
+    flows: list[FlowRow]
+
+
 class NoteRow(TypedDict):
     note_id: str
     cells: list[str]                   # From, Scope, Topics, Note (``series_notes.row``)
@@ -1057,6 +1134,8 @@ class AccentsSnapshot(TypedDict):
     title: str
     status: str
     groups: list[AccentGroupRow]
+    places: dict[str, str]             # a character's address name (as the cast's) → its group's key
+    beside: str | None                 # the open cast this plan belongs to; null: ``accents BOOK`` by itself
     dirty: bool
     first: str | None                  # the flow the page starts on opening (a first plan), or null
     jobs: list[CastJob]
@@ -1065,11 +1144,24 @@ class AccentsSnapshot(TypedDict):
     flows: list[FlowRow]
 
 
+class AccentVoice(TypedDict):
+    """A character's voice beside the plan: its address in the cast, its state and its recording."""
+    slug: str
+    status: str
+    audio: list[str]
+
+
 class AccentMember(TypedDict):
     voice_id: str
     label: str
     about: str
     tone: str
+    voice: AccentVoice | None
+
+
+class AccentsBeside(TypedDict):
+    """The accent plan beside an open cast."""
+    surface_id: str
 
 
 class AccentGroup(TypedDict):
@@ -1182,7 +1274,7 @@ FlowAsk = ChoiceAsk | MultiAsk | TextAsk | ConfirmAsk | SpeakerAsk | NewCharacte
 
 # The shapes the TypeScript types are generated for, in the order they are written; then the unions.
 EXPORTED = (Version, RenderMark, Cue, PassageRow, FlowRow, FlowList, ChapterPage, ChapterRow, LegendRole, BannerAction, Banner, BookView,
-            SearchMatch, SearchResult, RenderSummary, LibraryBook, LibraryRoot, Library, ErrorBody, FlowOption,
+            SearchMatch, SearchResult, RenderSummary, LibraryBook, LibraryRoot, Library, Blocker, ErrorBody, ShareLink, FlowOption,
             ChoiceAsk, MultiAsk, TextAsk, ConfirmAsk, SpeakerRun, SpeakerParagraph, SpeakerSuggestion, SpeakerRole,
             SpeakerGroup, SpeakerView, SpeakerMenuRow, SpeakerWords, SpeakerAsk, NewCharacterAsk, PlayAsk, OpenAsk, TakeChoice, FlowResult, FlowResponse, FlowEvent,
             SurfaceChanged, TakeRow, TakeAction, TakesView, ListenItem, ListenList, Notice,
@@ -1190,11 +1282,11 @@ EXPORTED = (Version, RenderMark, Cue, PassageRow, FlowRow, FlowList, ChapterPage
             JobView, LogLine, QuestionBlock, LetterChoice, PromptView, JobQuestion, JobSurfaceRef, Job, FindingRow,
             FindingsSnapshot, NewCharacterDecision, FindingDetail, Finding, JobNotice, Cell, RunRow, RunBookRow,
             RunChapterRow, RunErrorRow, RunRejectedRow, RunTable, RunChapters, RunNodes, RunErrors, RunRejected,
-            RunHealth, RunSnapshot, RepairAction, FailureChapter, RunFailure, RunChapterDetail, LiveTake, LiveRender,
-            BookLive, CastRow, CastJob, CastLog, CastFilterState, CastEmpty, CastSnapshot, CastDetail, CastTake, CastVoice,
+            RunHealth, Audiobook, SavedRender, RunSnapshot, RepairAction, FailureChapter, RunFailure, RunChapterDetail, LiveTake, LiveRender,
+            BookLive, CastRow, CastStatusCount, CastJob, CastLog, CastFilterState, CastEmpty, CastSnapshot, CastDetail, CastTake, CastVoice,
             PronounceAction, PronounceLine, PronouncePlaying, SentencePiece, ReadingForm, PronounceDefine,
             PronounceTag, QueueEntry, PronounceSnapshot, PartOption, PronounceNeeds, ToneLine, QueueDetail,
-            NoteRow, NotesSnapshot, NoteDetail, AccentGroupRow, AccentsSnapshot, AccentMember, AccentGroup,
+            WordRow, WordsSnapshot, NoteRow, NotesSnapshot, NoteDetail, AccentGroupRow, AccentsSnapshot, AccentVoice, AccentMember, AccentsBeside, AccentGroup,
             AccentPickerRow, AccentPickerSnapshot, EffectsField, EffectsSnapshot, SampleClip, SampleSnapshot,
             RevisionVoice, RevisionSnapshot, EditorResult)
 UNIONS = {"FlowAsk": FlowAsk}
