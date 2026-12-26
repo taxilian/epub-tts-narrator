@@ -5,10 +5,13 @@ from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 import io
 import json
+from pathlib import Path
 from types import SimpleNamespace
 from threading import Event, Lock, get_ident
 import unittest
+from unittest.mock import patch
 
+from epub_tts_narrator.renderer import casting_batch
 from epub_tts_narrator.renderer.casting import CastingSession
 from epub_tts_narrator.renderer.gemini_voice_design import GeminiVoiceDesigner, GeminiVoiceError
 from epub_tts_narrator.renderer.workflow import SpeechVerificationFailed
@@ -210,6 +213,82 @@ class CastingConcurrencyTests(unittest.TestCase):
         self.assertEqual(remote.maximum_active_interactions, 2)
         # The lease is released: an ordinary locked action works again.
         session.update_prompt(extra, "An extra voice, edited afterwards.")
+
+    def test_a_siblings_creation_finishing_while_its_pending_record_is_checked_blocks_no_voice(self):
+        # Each voice first looks through the casting folder for unfinished creations of its own. A voice
+        # generated beside it removes its pending record the moment Gemini answers, which may be exactly
+        # between listing that record and reading it. Held here: the first creation answers only once the
+        # second voice has listed its record.
+        remote = GeminiOverlapTransport(self, blocked=())
+        listed, finished = Event(), Event()
+
+        def answer_once_listed(creation):
+            if creation == 1:
+                self.assertTrue(listed.wait(WAIT_SECONDS), "the second voice never looked for unfinished creations")
+
+        remote.before_create = answer_once_listed
+        real_glob, real_unlink = Path.glob, Path.unlink
+        pending_name = "gemini-voice-pending.json"
+
+        def glob(path, pattern, **options):
+            found = list(real_glob(path, pattern, **options))
+            if pattern == "*/" + pending_name and found and not listed.is_set():
+                listed.set()
+                self.assertTrue(finished.wait(WAIT_SECONDS), "the first creation never finished")
+            return iter(found)
+
+        def unlink(path, *args, **options):
+            real_unlink(path, *args, **options)
+            if path.name == pending_name:
+                finished.set()
+
+        session = self.session(remote)
+        real_invoke = casting_batch._invoke
+        admitted = []
+
+        def second_after_first_is_pending(worker, voice_id, regenerate, fatal):
+            admitted.append(voice_id)
+            if len(admitted) == 2:
+                for _ in range(WAIT_SECONDS * 100):
+                    if list(real_glob(self.root, "**/" + pending_name)):
+                        break
+                    listed.wait(0.01)
+            return real_invoke(worker, voice_id, regenerate, fatal)
+
+        with (patch.object(Path, "glob", glob), patch.object(Path, "unlink", unlink),
+              patch.object(casting_batch, "_invoke", second_after_first_is_pending)):
+            results = session.ensure_ready_many(["voice_mara", "voice_lena"])
+
+        self.assertTrue(listed.is_set() and finished.is_set())
+        self.assertEqual([row["error"] for row in results], [None, None])
+        self.assertTrue(all(row["selected"] is not None for row in results))
+
+    def test_opening_another_designers_pool_leaves_gemini_voices_being_made_alone(self):
+        # G11 pressed while GG still generates: opening the ElevenLabs pool finishes earlier runs' hosted
+        # voices, never the one a Gemini worker is reading its sample from.
+        from epub_tts_narrator.renderer.casting_batch import GenerationPool
+        self.config["elevenlabs"]["api_key"] = "fixture-credential-never-sent"
+        remote = GeminiOverlapTransport(self, blocked=(1,), release_on_overlap=False)
+        session = self.session(remote, bundle=self.narration_bundle())
+        gemini, elevenlabs = GenerationPool(session, 2), GenerationPool(session, 1, designer="elevenlabs")
+        gemini.open()
+        try:
+            with ThreadPoolExecutor(max_workers=1) as callers:
+                generating = callers.submit(gemini.regenerate, "voice_mara")
+                try:
+                    self.assertTrue(remote.first_interaction.wait(WAIT_SECONDS))
+                    elevenlabs.open()
+                    deleted_while_generating = list(remote.deleted_voice_ids)
+                finally:
+                    remote.release.set()
+                selected = generating.result(2 * WAIT_SECONDS)
+        finally:
+            elevenlabs.close()
+            gemini.close()
+        self.assertEqual(deleted_while_generating, [])
+        self.assertIsNotNone(selected)
+        self.assertEqual(remote.deleted_voice_ids, remote.created_voice_ids)  # removed once, by its own worker
+        self.assertFalse([notice for notice in self.notices if notice.startswith("Warning")])
 
     def test_a_refused_account_is_asked_once_and_stops_the_pool_with_the_providers_own_reason(self):
         import json
