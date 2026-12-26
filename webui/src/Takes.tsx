@@ -99,7 +99,7 @@ export function Takes({ surface, title, onClose }: TakesProps) {
                 </div>
               </div>
             )}
-            <div className="quiet dialog-help">{view.data.help}</div>
+            <div className="quiet dialog-help keys-help">{view.data.help}</div>
           </>
         )}
         <div className="buttons"><button type="button" onClick={onClose}>Close</button></div>

@@ -10,7 +10,7 @@ change something must come from this page: ``Origin`` exactly this server, and
 ``Sec-Fetch-Site`` (when the browser sends it) ``same-origin`` or ``none``.
 
 ``web --share`` adds one public address (``share``): the same login, whoever opens the link. There the token
-stays in the page's address on purpose (``/?token=…#/book/…``), so a link copied from any page opens that page
+stays in the page's address on purpose (``/BOOK/cast?login=…``), so a link copied from any page opens that page
 for whoever gets it.
 """
 
@@ -52,9 +52,9 @@ class Guard:
         self.origins |= {url}
         return url + self.shared_page()
 
-    def shared_page(self) -> str:
-        """The page's path at the shared address, which logs in whoever opens it."""
-        return f"/?token={self._login_token}"
+    def shared_page(self, path: str = "/") -> str:
+        """A page's path at the shared address, which logs in whoever opens it."""
+        return f"{path}?login={self._login_token}"
 
     def is_shared(self, host) -> bool:
         return self.shared_host is not None and host == self.shared_host

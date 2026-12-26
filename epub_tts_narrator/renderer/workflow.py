@@ -1519,8 +1519,10 @@ def derive_voice_take(engine, verifier, config, base, profile, text, directory, 
     return wav, accepted, request, metadata
 
 
-def voice_owner(bundle, voice_id):
-    """Who a voice is for, for log lines: "Mara (voice_id)", or the bare ID when the cast does not say."""
+def voice_owner(bundle, voice_id, *, with_id=True):
+    """Who a voice is for, for log lines: "Mara (voice_id)", or the bare ID when the cast does not say.
+
+    ``with_id`` False leaves the ID out where a person reads the name on its own."""
     cast = bundle.get("cast") if isinstance(bundle, dict) else None
     if not isinstance(cast, dict):
         return voice_id
@@ -1535,7 +1537,7 @@ def voice_owner(bundle, voice_id):
     if not names and any(isinstance(role, dict) and role.get("voice_id") == voice_id and role.get("kind") == "narration"
                          for role in cast.get("roles", [])):
         names = ["Narrator"]
-    return f"{', '.join(names)} ({voice_id})" if names else voice_id
+    return (f"{', '.join(names)} ({voice_id})" if with_id else ", ".join(names)) if names else voice_id
 
 
 def ensure_voice(store, voice_id, profile, engine, verifier, config, work, *, notify=print,
@@ -2084,7 +2086,8 @@ def make_render_plan(bundle, config, *, capabilities=None, ending=True, read_onl
                          sounds)
 
 
-def _preflight(bundle, config, *, chapters_only=False, capabilities=None, voice_store_override=None, ending=True):
+def _preflight(bundle, config, *, chapters_only=False, capabilities=None, voice_store_override=None, ending=True,
+               read_only=False):
     from .book_context import resolve_book_config, voice_store
     _check_analysis_update(bundle)
     try:
@@ -2135,7 +2138,7 @@ def _preflight(bundle, config, *, chapters_only=False, capabilities=None, voice_
     # Only the path is carried, so copies of this config stay plain data.
     config["_heard_variants_directory"] = (
         str(bundle["directory"]) if config.get("verification", {}).get("heard_variants", "learn") == "learn" else None)
-    plan = make_render_plan(bundle, config, capabilities=capabilities, ending=ending)
+    plan = make_render_plan(bundle, config, capabilities=capabilities, ending=ending, read_only=read_only)
     if plan["errors"]:
         raise RenderBlocked("\n".join(plan["errors"]))
     output = Path(config["render"]["output_dir"])

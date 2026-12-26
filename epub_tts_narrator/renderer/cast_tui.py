@@ -266,7 +266,7 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
         if width != self._fitted_width:
             # The screen was resized: fit the voice table's columns to its new width.
             self.render_all()
-        if self.controller.reopen and self.controller.jobs.running() is None:
+        if self.controller.ready_to_reopen():
             self.exit()
             return
         if self.controller.jobs.running() is not None:
@@ -337,7 +337,7 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
         detail = self.query_one("#detail", Static)
         takes = self.query_one("#takes", DataTable)
         if row is None:
-            detail.update("No voice matches the filter." if self.controller.rows else "This book has no voices.")
+            detail.update(Text(self.controller.empty_words()))
             sync_table(takes, [])
             return
         text = Text()
@@ -605,6 +605,7 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
                 return
             screen = CastAccentScreen(accents, title=self.book_title, on_saved=self._accents_saved)
             self._accents = {"controller": accents, "screen": screen, "changes": self.controller.voice_changes}
+            self.controller.accents_unsaved = lambda: accents.planner.dirty
             self.install_screen(screen, name="accents")  # kept while the cast is shown
             self.push_screen(screen)
         try:
@@ -622,6 +623,7 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
         if isinstance(view, dict):
             if self.is_screen_installed(view["screen"]) and view["screen"] not in self.screen_stack:
                 self.uninstall_screen(view["screen"])
+            self.controller.accents_unsaved = lambda: False
             view["controller"].close()
 
     def action_quit_cast(self):

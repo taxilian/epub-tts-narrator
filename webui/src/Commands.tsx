@@ -1,45 +1,63 @@
-// Every CLI command as a form, made from its own options (web/catalog.py): run it as a job, or open its page.
+// Every CLI command as a form, made from its own options (web/catalog.py). In a book it is about that book: the
+// form never asks which one, and a command that is one of the book's views leads there.
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ApiError, api, type FormFields, type FormValue } from "./api";
-import type { CommandSpec, FieldSpec, LibraryBook, LibraryRoot } from "./api.gen";
+import { api, type FormFields, type FormValue } from "./api";
+import type { CommandSpec, FieldSpec, Library, LibraryBook, LibraryRoot } from "./api.gen";
 import { matches } from "./FlowDialog";
+import { InTheWay } from "./InTheWay";
 import { useNotify } from "./notices";
 import { Problem } from "./Problem";
-import { bookHref, commandHref, jobHref } from "./route";
+import { commandHref, jobHref, navigate, viewHref, type View } from "./route";
 
 const GROUPS: Record<CommandSpec["cli"], string> = { analyzer: "Analysis (epub-tts-narrator)", renderer: "Audio (audiobook-render)" };
-// Pages of the web interface a command opens instead of running as a job.
-const PAGES: Record<string, (book: string | null) => string | null> = {
-  read: (book) => (book ? bookHref(book) : null),
+/** The commands that are a view of a book. */
+const VIEW_OF: Readonly<Record<string, View>> = {
+  "analyzer:review-ui": "read", "renderer:cast": "cast", "renderer:accents": "accents",
+  "renderer:pronunciations": "pronunciations", "analyzer:notes": "notes",
 };
 
-export function Commands({ command, book }: { command: string | null; book: string | null }) {
+/** The field that says which book a command is about: its first book, of those given without an option's name. */
+function bookField(spec: CommandSpec): FieldSpec | undefined {
+  return spec.fields.find((field) => field.positional
+    && (field.path === "book" || field.path === "book_analysis" || field.path === "book_or_epub"));
+}
+
+/** Every command, about any book or none. */
+export function Commands({ command, library, book }: { command: string | null; library: Library; book: LibraryBook | null }) {
   const catalog = useQuery({ queryKey: ["catalog"], queryFn: api.catalog, staleTime: Infinity });
-  const library = useQuery({ queryKey: ["library"], queryFn: api.library });
   if (catalog.isError) return <Problem error={catalog.error} />;
-  if (library.isError) return <Problem error={library.error} />;
-  if (!catalog.data || !library.data) return <p className="quiet">Reading the commands…</p>;
-  const spec = catalog.data.commands.find((item) => item.key === command);
+  if (!catalog.data) return <p className="quiet pad">Reading the commands…</p>;
+  const offered = catalog.data.commands.filter((item) => !item.paid && (book === null || bookField(item)));
+  const spec = offered.find((item) => item.key === command);
   return (
-    <main className="commands">
-      <CommandList commands={catalog.data.commands} chosen={command} book={book} />
+    <main className={spec ? "commands with-form" : "commands"}>
+      <CommandList commands={offered} chosen={command} book={book} />
       <section className="command-form">
-        {spec ? <CommandForm key={spec.key} spec={spec} books={library.data.books} roots={library.data.roots}
-                             book={book} />
-          : <p className="quiet">Choose a command. Each runs exactly as on the terminal, with this server's settings.</p>}
+        {spec ? <CommandForm key={spec.key} spec={spec} library={library} book={book} />
+          : <p className="quiet">Choose a command. Each runs exactly as on the terminal, with this studio's settings.</p>}
       </section>
     </main>
   );
 }
 
+export function BookCommands({ command, book }: { command: string | null; book: LibraryBook }) {
+  const library = useQuery({ queryKey: ["library"], queryFn: api.library });
+  if (!library.data) return <p className="quiet pad">Reading the commands…</p>;
+  return <Commands command={command} library={library.data} book={book} />;
+}
+
 function CommandList({ commands, chosen, book }: { commands: readonly CommandSpec[]; chosen: string | null;
-                                                   book: string | null }) {
+                                                   book: LibraryBook | null }) {
   const [typed, setTyped] = useState("");
   const shown = commands.filter((spec) => matches(`${spec.command} ${spec.help}`, typed));
+  const href = (spec: CommandSpec) => {
+    const view = VIEW_OF[spec.key];
+    return book && view ? viewHref(book.slug, view) : commandHref(spec.key, book?.slug);
+  };
   return (
-    <nav className="command-list">
-      <input className="filter" placeholder="Type to narrow the list" value={typed} autoFocus
+    <nav className="command-list" aria-label="Commands">
+      <input className="filter" placeholder="Type to narrow the list" aria-label="Narrow the list of commands" value={typed}
              onChange={(event) => setTyped(event.target.value)} />
       {(["analyzer", "renderer"] as const).map((cli) => (
         <div key={cli}>
@@ -47,9 +65,8 @@ function CommandList({ commands, chosen, book }: { commands: readonly CommandSpe
           <ul>
             {shown.filter((spec) => spec.cli === cli).map((spec) => (
               <li key={spec.key}>
-                <a className={spec.key === chosen ? "chosen" : undefined} href={commandHref(spec.key, book)}
-                   title={spec.help}>
-                  {spec.command}{spec.paid && <span className="badge warn">paid</span>}
+                <a className={spec.key === chosen ? "chosen" : undefined} href={href(spec)}>
+                  {spec.command}<span className="quiet command-help">{spec.help}</span>
                 </a>
               </li>
             ))}
@@ -65,28 +82,24 @@ function fieldName(field: FieldSpec): string {
   return field.flags.find((flag) => flag.startsWith("--")) ?? field.flags[0] ?? field.dest;
 }
 
-function initialValue(field: FieldSpec, book: string | null): FormValue {
-  if (book && (field.path === "book" || field.path === "book_analysis" || field.path === "book_or_epub")) {
-    return field.multiple ? [book] : book;
-  }
-  if (field.kind === "flag") return false;
-  return null;
-}
-
-/** A file waiting to be sent before the job starts. */
+/** A file waiting to be sent before the command starts. */
 type Pending = Record<string, File>;
 
-function CommandForm({ spec, books, roots, book }: { spec: CommandSpec; books: readonly LibraryBook[];
-                                                     roots: readonly LibraryRoot[]; book: string | null }) {
-  const [values, setValues] = useState<FormFields>(() =>
-    Object.fromEntries(spec.fields.map((field) => [field.dest, initialValue(field, book)])));
+function CommandForm({ spec, library, book }: { spec: CommandSpec; library: Library; book: LibraryBook | null }) {
+  const { books, roots } = library;
+  // In a book, its field is filled in and not asked for; any other book (one to copy voices from) is still a choice.
+  const about = book ? bookField(spec) : undefined;
+  const [values, setValues] = useState<FormFields>(() => Object.fromEntries(spec.fields.map((field): [string, FormValue] =>
+    [field.dest, field === about && book ? (field.multiple ? [book.book_id] : book.book_id)
+      : field.kind === "flag" ? false : null])));
   const [files, setFiles] = useState<Pending>({});
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<unknown>(null);
   const [sending, setSending] = useState(false);
   const notify = useNotify();
   const set = (dest: string, value: FormValue) => setValues((current) => ({ ...current, [dest]: value }));
-  const required = spec.fields.filter((field) => field.required || field.positional);
-  const optional = spec.fields.filter((field) => !(field.required || field.positional));
+  const asked = spec.fields.filter((field) => field !== about);
+  const required = asked.filter((field) => field.required || field.positional);
+  const optional = asked.filter((field) => !(field.required || field.positional));
   const groups = useMemo(() => {
     const taken = new Map<number, string>();
     for (const field of spec.fields) {
@@ -105,29 +118,19 @@ function CommandForm({ spec, books, roots, book }: { spec: CommandSpec; books: r
       for (const [dest, file] of Object.entries(files)) fields[dest] = (await api.upload(file)).upload_id;
       const started = await api.startJob(spec.key, fields);
       if ("route" in started) {
-        const href = PAGES[started.route.page]?.(started.route.book);
-        if (href) window.location.hash = href;
-        else notify(`${spec.command} is done on its own page in the web interface, which is not built yet; run it `
-                    + "from the terminal for now.", "warning");
+        const slug = books.find((item) => item.book_id === started.route.book)?.slug;
+        if (slug && started.route.page === "read") navigate(viewHref(slug, "read"));
+        else notify(`${spec.command} has no page here yet; run it from the terminal for now.`, "warning");
         return;
       }
-      window.location.hash = jobHref(started.job_id);
+      navigate(jobHref(started, books));
     } catch (problem) {
-      setError(problem instanceof ApiError || problem instanceof Error ? problem.message : "The job did not start");
+      setError(problem);
     } finally {
       setSending(false);
     }
   };
 
-  if (spec.paid) {
-    return (
-      <>
-        <h1>{spec.command}</h1>
-        <p>{spec.help}</p>
-        <p className="problem">Runpod Pods are a paid resource; start this from the terminal.</p>
-      </>
-    );
-  }
   const row = (field: FieldSpec) => (
     <FieldRow key={field.dest} field={field} value={values[field.dest] ?? null} books={books} roots={roots}
               file={files[field.dest] ?? null} blockedBy={field.group !== null && groups.get(field.group) !== undefined
@@ -140,11 +143,12 @@ function CommandForm({ spec, books, roots, book }: { spec: CommandSpec; books: r
   );
   return (
     <form onSubmit={(event) => { event.preventDefault(); void submit(); }}>
+      <a className="back" href={commandHref(null, book?.slug)}>All commands</a>
       <h1>{spec.command}</h1>
       <p>{spec.help}</p>
       {required.length > 0 && <fieldset><legend>Needed</legend>{required.map(row)}</fieldset>}
       {optional.length > 0 && <fieldset><legend>Options</legend>{optional.map(row)}</fieldset>}
-      {error && <div className="dialog-error" role="alert">{error}</div>}
+      {error !== null && <InTheWay error={error} />}
       <div className="buttons">
         <button type="submit" className="primary" disabled={sending}>{sending ? "Starting…" : "Run"}</button>
       </div>

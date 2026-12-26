@@ -211,7 +211,7 @@ class RunSurface(Surface):
                                       for item in model.visible_rejections()[:2000]]},
                 "idle": model.idle(), "holds": bool(model.holds), "can_add": callable(model.add_book),
                 "changes_books": model.changes_books, "stopping": model.stopping,
-                "flows": self.flow_rows(ctl),
+                "flows": self.flow_rows(ctl), "saved": None,
             }
 
     def _chapter_failure_id(self, chapter):

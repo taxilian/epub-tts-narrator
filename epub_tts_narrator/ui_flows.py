@@ -20,6 +20,27 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
+# Naming actions ----------------------------------------------------------------------------
+
+_ACTION_NAMES = {}
+
+
+def act(key, screen="cast"):
+    """What a sentence calls an action of a ``screen``: its key, or its button's name where the front end has buttons."""
+    return _ACTION_NAMES.get(screen, {}).get(key, key)
+
+
+def name_actions(names, screen="cast"):
+    """For the rest of this process, call a screen's keys by these names (a web worker's ``button_names``)."""
+    _ACTION_NAMES[screen] = dict(names)
+
+
+def button_names(flows, more=None):
+    """``{key: “label”}`` of a registry's flows, and ``more`` of a front end's own."""
+    names = {key: f"“{flow.button or flow.label}”" for flow in flows.values() for key in flow.keys.split(",") if key}
+    return {**names, **(more or {})}
+
+
 # Questions ---------------------------------------------------------------------------------
 
 
@@ -312,6 +333,7 @@ class FlowSpec:
     menu: bool = True                  # offered in a passage's or chapter's menu
     label_for: Callable | None = None  # the label as it reads now (``label_for(model)``), e.g. "Restore this line"
     available: Callable | None = None  # whether a menu offers it now (``available(model)``)
+    button: str = ""                   # its name where there is room and no key to know it by (a web page)
 
 
 def registry(*specs: FlowSpec) -> dict[str, FlowSpec]:

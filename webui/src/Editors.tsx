@@ -1,13 +1,12 @@
 // The editors a cast flow opens (web/editor_surfaces.py; the terminal's dialogs): a voice's effects (E), its
-// sample's words (T), the next generation's scripts (s), the model's revised descriptions (i), the book's
-// accent plan (v) and a name's pronunciation (w). Every word is the server's (renderer/cast_editors.py); the
+// sample's words (T), the next generation's scripts (s), the model's revised descriptions (i) and a
+// name's pronunciation (w). The accent plan (v) is the book's Accents page. Every word is the server's (renderer/cast_editors.py); the
 // flow saves once the editor answers it.
 import { useEffect, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "./api";
 import type { EffectsSnapshot, RevisionSnapshot, SampleSnapshot } from "./api.gen";
-import { AccentsView } from "./Accents";
-import { Frame } from "./FlowDialog";
+import { Frame, touch } from "./FlowDialog";
 import type { OpenProps, Openers } from "./flows";
 import { useNotify } from "./notices";
 import { Pieces } from "./pieces";
@@ -20,7 +19,6 @@ export const EDITORS: Openers = {
   sample_text: (props) => <SampleEditor {...props} />,
   scripts: (props) => <SampleEditor {...props} />,
   revision: (props) => <RevisionEditor {...props} />,
-  accents: (props) => <AccentsView surface={props.surface} onClosed={props.onClose} nested />,
   pronounce: (props) => (
     <div className="sheet" role="dialog" aria-label={props.title}>
       <PronounceView surface={props.surface} onClosed={props.onClose} />
@@ -144,7 +142,7 @@ function EffectsEditor(props: OpenProps) {
   });
 
   return (
-    <Frame title={props.title} help={data?.keys ?? ""} error={error} wide onCancel={ending.cancel}>
+    <Frame title={props.title} help={touch() ? "" : data?.keys ?? ""} error={error} wide onCancel={ending.cancel}>
       {view.isError && <Problem error={view.error} />}
       <div className="editor-fields">
         {data?.fields.map((item, index) => (
@@ -219,7 +217,7 @@ function SampleEditor(props: OpenProps) {
   });
 
   return (
-    <Frame title={props.title} help={typing !== null ? data?.edit_help ?? "" : data?.keys ?? ""} error={error} wide
+    <Frame title={props.title} help={typing !== null ? data?.edit_help ?? "" : touch() ? "" : data?.keys ?? ""} error={error} wide
            onCancel={typing !== null ? () => { setTyping(null); setError(null); } : ending.cancel}>
       {view.isError && <Problem error={view.error} />}
       <ul className="editor-clips">

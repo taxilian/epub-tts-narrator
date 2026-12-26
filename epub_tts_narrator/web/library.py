@@ -10,10 +10,13 @@ never takes or probes a lock, and never reads a book's text.
 from __future__ import annotations
 
 import json
+import re
 import stat
 from pathlib import Path, PurePosixPath
 
 MAX_DEPTH = 3
+# The page's own first address parts (webui/src/route.ts), and the server's.
+RESERVED = frozenset({"api", "assets", "login", "books", "commands", "activity", "index.html"})
 PENDING = ".analysis-pending"
 # Locks whose owner record says another process is using the book right now.
 LOCKS = {".analysis-update.lock": "saving", ".audio-render.lock": "rendering",
@@ -137,12 +140,39 @@ def describe(roots, root_index: int, path: Path) -> dict:
     }
 
 
+def add_slugs(books):
+    """Each book's name in this interface's addresses (``/<slug>/cast``): its folder's name.
+
+    Folders sharing a name (any case), or named like one of the page's own addresses, take the folders above
+    them too (``series-book``), so an address never means another book.
+    """
+    def spelled(name):
+        return "-".join(re.sub(r"[^\w.~-]+", "-", name).strip("-.").split()) or "book"
+
+    def clashing(slugs):
+        folded = [slug.casefold() for slug in slugs]
+        return [folded.count(slug) > 1 or slug in RESERVED for slug in folded]
+    slugs = [spelled(book["name"]) for book in books]
+    longer = [spelled(book["book_id"].partition(":")[2].replace("/", "-")) for book in books]
+    slugs = [long if clash else slug for slug, long, clash in zip(slugs, longer, clashing(slugs))]
+    slugs = [f"{spelled(book['root'])}-{slug}" if clash else slug
+             for book, slug, clash in zip(books, slugs, clashing(slugs))]
+    taken = set(RESERVED)
+    for book, slug in zip(books, slugs):
+        name, number = slug, 2
+        while name.casefold() in taken:
+            name, number = f"{slug}-{number}", number + 1
+        taken.add(name.casefold())
+        book["slug"] = name
+
+
 def scan(roots) -> dict:
     """The library: every root and the books under it, each series chain named by its first book."""
     books = []
     for index, root in enumerate(roots):
         for path in _walk(Path(root)):
             books.append(describe(roots, index, path))
+    add_slugs(books)
     by_id = {book["book_id"]: book for book in books}
     for book in books:
         seen, first = set(), book

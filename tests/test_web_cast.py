@@ -1,12 +1,17 @@
 """The cast on the web (``web/cast_surface.py``): the terminal's cast screen served from a job's worker."""
 
+import tempfile
+import threading
 import unittest
+import wave
+from pathlib import Path
 
 from epub_tts_narrator.renderer.cast_tui_model import CastController
 from epub_tts_narrator.web.cast_surface import CastSurface
 from epub_tts_narrator.web.editor_surfaces import editor_surface
 from epub_tts_narrator.web.flows import FlowSessions, Lanes
 from cast_tui_fixtures import FakePlayer, FakeSession
+from tests.test_web_jobs import wait_for
 
 
 class _Hub:
@@ -38,6 +43,49 @@ class CastSurfaceTests(unittest.TestCase):
         self.surface.lanes = Lanes()
         self.addCleanup(self.surface.lanes.shutdown)
         self.sessions = FlowSessions(_Hub(), _Audio(), _Surfaces())
+
+    def test_opening_reads_the_cast_so_its_voices_are_listed_at_once(self):
+        session = FakeSession()
+        controller = CastController(session, FakePlayer(), config_path="config.toml", describe_error=str)
+        self.addCleanup(controller.close)
+        surface = CastSurface("cast-2", "job-1", controller, title="The Book")
+        surface.opening()
+        snapshot = surface.snapshot()
+        self.assertEqual({row["voice_id"] for row in snapshot["rows"]}, {row["voice_id"] for row in session.rows()})
+        self.assertIsNone(snapshot["empty"])
+        self.assertEqual(snapshot["filter"], {"status": None, "text": "", "by_status": False, "show_all": False})
+        controller.jobs.wait_idle(5)
+        self.assertEqual([job["label"] for job in surface.snapshot()["jobs"]], ["Save default voice drafts"],
+                         "no copies are made for a player on this machine")
+
+    def test_a_changed_cast_reopens_once_its_jobs_are_done(self):
+        release = threading.Event()
+        self.addCleanup(release.set)
+        self.controller.jobs.submit("Generate a voice", lambda: release.wait(10))
+        self.surface.refreshed()
+        self.assertFalse(self.surface.closed.is_set())
+        self.controller.reopen = True  # as a saved merge or rename leaves it
+        self.surface.refreshed()
+        self.assertFalse(self.surface.closed.is_set(), "its queued work still needs this cast")
+        release.set()
+        self.controller.jobs.wait_idle(5)
+        self.surface.refreshed()
+        self.assertTrue(self.surface.closed.is_set())
+
+    def test_an_empty_list_says_why(self):
+        self.surface.view({"status": "missing", "text": "zzz"})
+        snapshot = self.surface.snapshot()
+        every = len(self.controller.rows)
+        self.assertEqual(snapshot["rows"], [])
+        self.assertEqual(snapshot["empty"], {"text": f"No voice matches the filter (status missing, “zzz”). It hides {every} voices.",
+                                             "filtered": True})
+        self.surface.view({"status": None, "text": ""})
+        self.assertEqual(len(self.surface.snapshot()["rows"]), every)
+        controller = CastController(FakeSession([]), FakePlayer(), config_path="config.toml", describe_error=str)
+        self.addCleanup(controller.close)
+        surface = CastSurface("cast-3", "job-1", controller)
+        surface.opening()
+        self.assertEqual(surface.snapshot()["empty"], {"text": "This book has no voices.", "filtered": False})
 
     def test_the_snapshot_lists_the_voices_as_the_terminal_does(self):
         snapshot = self.surface.snapshot()
@@ -284,6 +332,172 @@ class AccentSurfaceTests(unittest.TestCase):
         ended = self.sessions.answer(leave["flow_id"], leave["ask"]["ask_id"], discard)
         self.assertTrue(ended["result"]["ok"], "the page closes the view")
         self.assertIsNone(ended["result"]["value"])
+
+
+class _Playback:
+    """A playback on another front end that ends as ``how`` after ``polls`` looks."""
+
+    def __init__(self, how, polls=2):
+        self.how, self.polls, self.stopped = how, polls, False
+
+    def poll(self):
+        self.polls -= 1
+        return None if self.polls >= 0 else self.how
+
+    def stop(self):
+        self.stopped = True
+
+
+class PlaybackHostTests(unittest.TestCase):
+    """Under a web job every ``AudioPlayer`` plays on the page and starts no player here."""
+
+    def play(self, how):
+        from unittest import mock
+        from epub_tts_narrator.renderer.audition import AudioPlayer
+        from epub_tts_narrator.renderer.terminal import play_sample
+        from epub_tts_narrator.tui_support import playback_host
+        played = []
+        with mock.patch("epub_tts_narrator.renderer.audition.subprocess.Popen",
+                        side_effect=AssertionError("audio played on the server")):
+            with playback_host(lambda path: played.append(path) or _Playback(how)):
+                heard = play_sample(AudioPlayer(["/usr/bin/afplay"]), "/books/take.flac", stream=object())
+        self.assertEqual(played, ["/books/take.flac"])
+        return heard
+
+    def test_only_audio_heard_to_its_end_counts_as_heard(self):
+        self.assertTrue(self.play("finished"))
+        self.assertFalse(self.play("stopped"))
+        with self.assertRaisesRegex(ValueError, "could not be played"):
+            self.play("failed")
+
+    def test_stopping_the_player_ends_the_pages_playback(self):
+        from epub_tts_narrator.renderer.audition import AudioPlayer
+        from epub_tts_narrator.tui_support import playback_host
+        playback = _Playback("finished", polls=100)
+        player = AudioPlayer(["/usr/bin/afplay"])
+        with playback_host(lambda path: playback):
+            player.start("/books/take.flac")
+            self.assertTrue(player.poll())
+            player.stop()
+        self.assertTrue(playback.stopped)
+        self.assertFalse(player.poll())
+
+
+class RealCastWorkerTests(unittest.TestCase):
+    """``cast BOOK`` in its own worker process, on a book with recorded voices; no model is loaded."""
+
+    def setUp(self):
+        from epub_tts_narrator.web.audio import AudioTokens
+        from epub_tts_narrator.web.jobs import Jobs
+        from tests.test_web import settings_for
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        # A player that would leave a trace of any audio played on this machine.
+        self.trace = root / "played-on-the-server.txt"
+        player = root / "server-player.sh"
+        player.write_text(f'#!/bin/sh\necho "$@" >> "{self.trace}"\n', encoding="utf-8")
+        player.chmod(0o755)
+        config = root / "epub-tts-narrator.toml"
+        config.write_text(f'''[web]
+library = ["runs"]
+[casting]
+player = ["{player}"]
+[verification]
+model = "{root / 'no-verifier'}"
+[engine]
+checkpoint = "{root / 'no-engine'}"
+''', encoding="utf-8")
+        self.voices = self.publish(root / "runs" / "cast-book", config)
+        self.jobs = Jobs(hub=_Hub(), settings=settings_for(root), audio=AudioTokens())
+        self.addCleanup(self.jobs.shutdown)
+
+    @staticmethod
+    def publish(directory, config_path):
+        """A book whose first voice is one recording and whose second is three clips; their voice IDs."""
+        from audition_fixtures import prepare_document
+        from epub_tts_narrator.analysis_directory import fresh_registry, publish_directory
+        from epub_tts_narrator.cli import export_bundle
+        from epub_tts_narrator.renderer.book_context import resolve_book_config, voice_store
+        from epub_tts_narrator.renderer.bundle import load_bundle
+        from epub_tts_narrator.renderer.config import load_config
+        from epub_tts_narrator.series import link_analysis
+        from tests.test_review_tui import review_document
+        registry = fresh_registry(directory)
+        publish_directory(prepare_document(link_analysis(review_document(), registry)), registry, directory, export_bundle)
+        bundle = load_bundle(directory)
+        config = resolve_book_config(bundle, load_config(config_path, require_verifier=False, require_engine=False))
+        store = voice_store(bundle, config)
+        voices = [voice["id"] for voice in bundle["cast"]["voices"]]
+        with tempfile.TemporaryDirectory() as folder:
+            clips = []
+            for number in range(1, 5):
+                path = Path(folder) / f"cast-fixture-clip-{number}.wav"
+                with wave.open(str(path), "wb") as audio:
+                    audio.setparams((1, 2, 44100, 0, "NONE", "not compressed"))
+                    audio.writeframes(bytes([number, 0]) * 22050)
+                clips.append({"audio": path, "text": f"Clip {number} words."})
+            store.publish(voices[0], {"description": "A clear voice."}, clips[0]["audio"], clips[0]["text"],
+                          {"engine": "fixture"}, {"passed": True}, {})
+            store.publish(voices[1], {"description": "A low voice."}, clips[1:], None,
+                          {"engine": "fixture"}, {"passed": True}, {})
+        return voices
+
+    def start(self, **fields):
+        return self.jobs.get(self.jobs.start("renderer:cast", {"bundle": "0:cast-book", **fields})["job_id"])
+
+    def test_the_cast_opens_with_its_voices_and_plays_them_only_in_the_browser(self):
+        job = self.start()
+        self.assertTrue(wait_for(lambda: job.surfaces or not job.running, 60), job.snapshot())
+        self.assertTrue(job.running, job.snapshot())
+        surface = self.jobs.surfaces[job.surfaces[0]["surface_id"]]
+        # The first thing the page draws, before anything on it is clicked.
+        self.assertEqual({row["voice_id"] for row in surface.latest["rows"]}, set(self.voices))
+        self.assertTrue(surface.latest["summary"].startswith("2/2 ready"))
+        for voice_id, clips in zip(self.voices, (1, 3)):
+            asked = surface.call("start", flow="play", version=None,
+                                 target={"voice_id": voice_id, "take": None, "job": None})["ask"]
+            self.assertEqual((asked["kind"], len(asked["audio"])), ("play", clips))
+            self.assertTrue(all(url.startswith("/api/audio/") for url in asked["audio"]))
+        self.assertFalse(self.trace.exists())
+
+    def test_a_rename_opens_the_changed_cast_again_by_itself(self):
+        job = self.start()
+        self.assertTrue(wait_for(lambda: job.surfaces or not job.running, 60), job.snapshot())
+        first = job.surfaces[0]["surface_id"]
+        surface = self.jobs.surfaces[first]
+        voice_id = next(row["voice_id"] for row in surface.latest["rows"] if row["label"] == "Mara")
+        target = {"voice_id": voice_id, "take": None, "job": None}
+        # An editor left open in another tab closes with the cast it is about.
+        surface.call("start", flow="effects", version=None, target=target)
+        self.assertTrue(wait_for(lambda: len(job.surfaces) == 2, 10), job.surfaces)
+        step = surface.call("start", flow="rename", version=None, target=target)
+        for answer in ("Marnie", True):
+            step = surface.call("answer", flow_id=step["flow_id"], ask_id=step["ask"]["ask_id"], answer=answer)
+        self.assertEqual(step["result"]["kind"], "run", step)
+        self.assertTrue(wait_for(lambda: job.surfaces and all(item["surface_id"] != first for item in job.surfaces), 20),
+                        surface.latest["log"])
+        self.assertEqual([item["kind"] for item in job.surfaces], ["cast"])
+        self.assertTrue(job.running, job.snapshot())
+        reopened = self.jobs.surfaces[job.surfaces[0]["surface_id"]].latest
+        self.assertIn((voice_id, "Marnie"), [(row["voice_id"], row["label"]) for row in reopened["rows"]])
+
+    def test_the_play_command_plays_on_the_page_and_a_stop_ends_it(self):
+        job = self.start(action="play", voice_id=self.voices[1])
+        heard = []
+        for answer in ("finished", "stopped"):
+            self.assertTrue(wait_for(lambda: job.questions or not job.running, 60), job.snapshot())
+            question = next(iter(job.questions.values()))
+            self.assertEqual(question["kind"], "listen")
+            heard.append(question["audio"])
+            with self.assertRaisesRegex(ValueError, "how the audio ended"):
+                self.jobs.answer(job.id, question["id"], "yes")
+            self.jobs.answer(job.id, question["id"], answer)
+        self.assertTrue(wait_for(lambda: not job.running, 30), job.snapshot())
+        self.assertEqual(job.snapshot()["status"], 0, job.snapshot())
+        self.assertEqual(len(set(heard)), 2, "the third clip is not played once the person stops")
+        self.assertTrue(all(url.startswith("/api/audio/") for url in heard))
+        self.assertFalse(self.trace.exists())
 
 
 if __name__ == "__main__":

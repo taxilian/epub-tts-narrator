@@ -46,17 +46,27 @@ class Surface:
         for listener in list(self.listeners):
             listener(self)
 
+    def opening(self):
+        """What the terminal's screen does as it opens, before the page draws this one."""
+
     def has_unsaved(self) -> bool:
         return False
 
-    def flow_rows(self, model, scope=None) -> list[dict]:
-        """Its actions (``schema.FlowRow``) for ``model``, with labels as they read now; ``scope`` narrows them."""
+    def flow_rows(self, model, scope=None, target=None) -> list[dict]:
+        """Its actions (``schema.FlowRow``) for ``model``, with labels as they read now; ``scope`` narrows them.
+
+        ``target`` is what they would act on, asked of the flows of its own ``scope`` (``target["scope"]``)."""
         rows = []
         for spec in self.flows.values():
             if scope is not None and spec.scope != scope:
                 continue
-            available = spec.available(model) if spec.available else True
-            rows.append({"id": spec.id, "label": spec.label_for(model) if spec.label_for else spec.label,
+            if spec.available is None:
+                available = True
+            elif target is not None and spec.scope == target["scope"]:
+                available = spec.available(model, target)
+            else:
+                available = spec.available(model)
+            rows.append({"id": spec.id, "label": spec.label_for(model) if spec.label_for else spec.button or spec.label,
                          "keys": spec.keys, "help": spec.help, "available": bool(available), "menu": spec.menu,
                          "scope": spec.scope})
         return rows

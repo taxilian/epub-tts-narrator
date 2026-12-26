@@ -24,6 +24,7 @@ import threading
 import time
 
 from ..question_channel import HostGone
+from ..ui_flows import button_names, name_actions
 from .wire import Connection
 
 VIEW_SECONDS = 0.5
@@ -60,6 +61,23 @@ class _AudioRefs:
         return AUDIO + str(path)
 
 
+class _PagePlayback:
+    """One file the command plays (``audition.AudioPlayer``), played by the job's page: a ``listen`` question the
+    page answers with how it ended. No audio ever plays on the machine this worker runs on."""
+
+    def __init__(self, worker, path):
+        self.worker = worker
+        self.question_id, self.waiting = worker.pose("listen", {"audio": _AudioRefs.url(path)})
+
+    def poll(self):
+        if not self.waiting["event"].is_set():
+            return None
+        return self.worker.answered(self.question_id, self.waiting)
+
+    def stop(self):
+        self.worker.withdraw(self.question_id)
+
+
 class Worker:
     def __init__(self, conn, start):
         self.conn = conn
@@ -77,6 +95,8 @@ class Worker:
         self.logs = []
         self.log_seq = 0
         self.screens = []                 # interactive commands' screens open here (cast, accents)
+        self.accents = None               # the accent plan beside the open cast (``accents_beside``), once shown
+        self.accents_lock = threading.Lock()
         self.ctl = None                   # a render's RunController (the run surface's decisions)
         self.run_surface = None
         self.wake = threading.Event()     # a held render: resume asked, stop asked, or the server gone
@@ -84,6 +104,8 @@ class Worker:
         self.end_hold = False
         self.last_used = time.monotonic()
         self.take_seq = 0                 # live takes already sent
+        self.has_model = False            # the server let this screen's command load a speech model
+        self.claims = {}                  # id -> {"event", "reply"}: asked, not answered yet
 
     # Text leaving the process -----------------------------------------------------------------
 
@@ -120,19 +142,53 @@ class Worker:
         """The person's answer to one of the command's questions (``question_channel`` host)."""
         if question.kind == "findings":
             return self._findings(question)
+        question_id, waiting = self.pose(question.kind, question.view)
+        waiting["event"].wait()
+        return self.answered(question_id, waiting)
+
+    def pose(self, kind, view):
+        """Send a question to the page; ``(its ID, what waits for the answer)``."""
         question_id = tokens.token_urlsafe(8)
         waiting = {"event": threading.Event(), "answer": None}
         with self.lock:
             if self.gone:
                 raise HostGone("the web server has gone")
             self.questions[question_id] = waiting
-        self.send({"type": "question", "id": question_id, "kind": question.kind, "view": question.view})
-        waiting["event"].wait()
+        self.send({"type": "question", "id": question_id, "kind": kind, "view": view})
+        return question_id, waiting
+
+    def answered(self, question_id, waiting):
         with self.lock:
             self.questions.pop(question_id, None)
         if waiting.get("gone"):
             raise HostGone("the web server has gone")
         return waiting["answer"]
+
+    def withdraw(self, question_id):
+        """A question the command no longer asks (playback it stopped itself)."""
+        with self.lock:
+            asked = self.questions.pop(question_id, None)
+        if asked is not None:
+            self.send({"type": "question_withdrawn", "id": question_id})
+
+    def claim_model(self):
+        """Before a hosted screen's work loads a speech model (``tui_support.model_host``), or a held render runs
+        again: the server answers whether another job uses one (or changes the series). Refused, the work fails with that reason before anything is spent."""
+        with self.lock:
+            if self.has_model:
+                return
+            if self.gone:
+                raise HostGone("the web server has gone")
+            claim_id = tokens.token_urlsafe(8)
+            waiting = self.claims[claim_id] = {"event": threading.Event(), "reply": None}
+        self.send({"type": "claim", "id": claim_id})
+        waiting["event"].wait()
+        reply = waiting["reply"]
+        if reply is None:
+            raise HostGone("the web server has gone")
+        if not reply.get("ok"):
+            raise ValueError(reply.get("error") or "Another command is using the speech models")
+        self.has_model = True
 
     def _findings(self, question):
         """verify-attribution's findings, hosted here until the person saves or leaves."""
@@ -161,9 +217,11 @@ class Worker:
             self.flow_sessions = FlowSessions(_Hub(self), _AudioRefs(), _Surfaces(self))
         return self.flow_sessions
 
-    def host_surface(self, surface, kind):
-        """Serve ``surface`` from this worker: its snapshots go to the server as it changes."""
+    def host_surface(self, surface, kind, *, parent=None):
+        """Serve ``surface`` from this worker: its snapshots go to the server as it changes. One opened from
+        another (``parent``) is dropped with it."""
         from .flows import Lanes
+        surface.parent = parent
         surface.lanes = surface.lanes or Lanes()
         surface.safe = self.safe
         surface.listeners.append(lambda changed: self.send({"type": "surface", "surface_id": changed.surface_id,
@@ -196,17 +254,25 @@ class Worker:
             # Every log line and job step reports a change: the page is drawn again at most every 0.2 s.
             previous = getattr(controller, "_on_change", None)
             controller._on_change = dirty.set
+            surface.opening()
         self._sessions()
         self.host_surface(surface, kind)
         if tool is not None:
             tool.start()
+        outside = getattr(surface, "outside", None)
+        looked = time.monotonic()
         try:
             while not surface.closed.wait(0.2):
                 if self.gone:
                     break
+                if outside is not None and time.monotonic() - looked > 1:
+                    looked = time.monotonic()
+                    if outside():
+                        dirty.set()
                 if dirty.is_set():
                     dirty.clear()
                     surface.refreshed()
+                    self._accents_stale()
         finally:
             if tool is not None:
                 surface.end_input()
@@ -214,6 +280,7 @@ class Worker:
             else:
                 controller._on_change = previous
             self.screens.remove(surface)
+            self._drop_accents(surface)
             self._drop_surface(surface.surface_id)
             surface.lanes.shutdown()
         if tool is not None:
@@ -222,10 +289,61 @@ class Worker:
             return surface.result
         return None
 
+    # The accent plan beside the open cast ------------------------------------------------------
+
+    def accents_beside(self, surface_id):
+        """The accent plan of the cast screen ``surface_id``: opened on the first visit, then the same one, read
+        again when a voice changed and nothing in it is unsaved."""
+        from .accent_surface import AccentSurface, name_buttons
+        cast = next((item for item in self.screens if item.surface_id == surface_id and item.kind == "cast"), None)
+        if cast is None:
+            raise LookupError("The cast is not open")
+        with self.accents_lock:
+            if self.accents is None or self.accents.beside is not cast:
+                name_buttons()
+                controller = cast.accent_controller()
+                surface = AccentSurface(f"job-{self.job_id}-accents-{tokens.token_hex(4)}", f"job-{self.job_id}",
+                                        controller, title=cast.title, beside=cast, on_saved=cast.accents_saved,
+                                        open_sub=lambda sub: self.host_surface(sub, sub.kind, parent=self.accents.surface_id))
+                controller._on_change = surface.redraw
+                cast.ctl.accents_unsaved = surface.has_unsaved
+                # The cast page says when the plan has unsaved changes, and stops saying it.
+                unsaved = [False]
+
+                def changed(_surface):
+                    if unsaved[0] != surface.has_unsaved():
+                        unsaved[0] = surface.has_unsaved()
+                        cast.redraw()
+                surface.listeners.append(changed)
+                self.accents = self.host_surface(surface, "accents")
+        self._accents_stale()
+        return {"surface_id": self.accents.surface_id}
+
+    def _accents_stale(self):
+        surface = self.accents
+        if surface is None:
+            return
+        in_use = any(flow.surface is surface for flow in self.flow_sessions.open_flows())
+        with self.accents_lock:
+            try:
+                surface.reread_if_stale(in_use=in_use)
+            except (ValueError, OSError) as error:
+                surface.controller.log(f"Could not read the accent plan again: {self.safe(str(error))}", "error")
+
+    def _drop_accents(self, cast):
+        with self.accents_lock:
+            surface, self.accents = self.accents, None
+        if surface is not None and surface.beside is cast:
+            self._drop_surface(surface.surface_id)
+            surface.controller.close()
+            surface.lanes.shutdown()
+
     def _screen_surface(self, kind, controller, *, title="", **options):
         surface_id = f"job-{self.job_id}-{kind}-{tokens.token_hex(4)}"
         if kind == "cast":
-            from .cast_surface import CastSurface
+            from ..renderer.cast_flows import FLOWS
+            from .cast_surface import BUTTONS, CastSurface
+            name_actions(button_names(FLOWS, BUTTONS))
             return CastSurface(surface_id, f"job-{self.job_id}", controller, title=title, audio_ref=_AudioRefs.url,
                                open_sub=self._open_editor)
         if kind in {"pronounce", "queue"}:
@@ -233,13 +351,16 @@ class Worker:
             return PronounceSurface(surface_id, f"job-{self.job_id}", controller, title=title,
                                     queue_mode=kind == "queue", audio_ref=_AudioRefs.url)
         if kind == "notes":
+            from ..notes_flows import FLOWS
             from .notes_surface import NotesSurface
+            name_actions(button_names(FLOWS), "notes")
             return NotesSurface(surface_id, f"job-{self.job_id}", controller, title=title)
         if kind == "accents":
-            from .accent_surface import AccentSurface
+            from .accent_surface import AccentSurface, name_buttons
+            name_buttons()
             return AccentSurface(surface_id, f"job-{self.job_id}", controller, title=title,
                                  instructions=options.get("instructions"),
-                                 open_sub=lambda sub: self.host_surface(sub, sub.kind))
+                                 open_sub=lambda sub: self.host_surface(sub, sub.kind, parent=surface_id))
         raise ValueError(f"No web screen for {kind}")
 
     def _open_editor(self, ask, sessions, web_flow):
@@ -248,9 +369,11 @@ class Worker:
         surface_id = f"job-{self.job_id}-{ask.what}-{tokens.token_hex(4)}"
         surface = editor_surface(ask, surface_id, f"job-{self.job_id}", audio_ref=_AudioRefs.url,
                                  opener=(sessions, web_flow), host=self)
-        return self.host_surface(surface, surface.kind)
+        return self.host_surface(surface, surface.kind, parent=web_flow.surface.surface_id)
 
     def _drop_surface(self, surface_id):
+        for opened in [item for item in list(self.surfaces.values()) if item.parent == surface_id]:
+            self._drop_surface(opened.surface_id)
         surface = self.surfaces.pop(surface_id, None)
         if surface is not None:
             dispose = getattr(surface, "dispose", None)
@@ -269,11 +392,33 @@ class Worker:
             surface = self.surfaces.get(surface_id)
         if surface is None or not hasattr(surface, "request_close"):
             raise LookupError("That screen is not open")
-        running = surface.close()
-        if running and not now:
-            return {"closed": False, "running": running}
+        shown = [surface, *([self.accents] if self.accents is not None and self.accents.beside is surface else [])]
+        running = [label for item in shown for label in item.close()]
+        # The accent plan closes with its cast: its unsaved changes are asked about first.
+        unsaved = ["the accent plan's changes"] if len(shown) > 1 and shown[1].has_unsaved() else []
+        if (running or unsaved) and not now:
+            return {"closed": False, "running": running, "unsaved": unsaved}
         surface.request_close(now=now)
-        return {"closed": True, "running": running}
+        return {"closed": True, "running": running, "unsaved": unsaved}
+
+    def standing(self):
+        """What the open screens are doing: running work, and what closing them would lose."""
+        shown = [*self.screens, *([self.accents] if self.accents is not None else [])]
+        running = [label for surface in shown for label in surface.close()]
+        unsaved = [surface.title or surface.kind for surface in shown if surface.has_unsaved()]
+        # A dialog or an editor someone has open (a description being typed) would be lost too.
+        editing = [surface for surface in list(self.surfaces.values()) if surface not in shown]
+        flows = self.flow_sessions.open_flows() if self.flow_sessions is not None else []
+        return {"running": running, "unsaved": bool(unsaved or editing or flows), "open": bool(self.screens)}
+
+    def close_idle(self):
+        """Close the command's screens when nothing runs and nothing would be lost; else say what is there."""
+        standing = self.standing()
+        closed = not standing["running"] and not standing["unsaved"] and standing["open"]
+        if closed:
+            for surface in list(self.screens):
+                surface.request_close(now=True)
+        return {**standing, "closed": closed}
 
     def _call(self, message):
         """A flow call on a hosted surface, answered with the flow protocol's response."""
@@ -304,6 +449,8 @@ class Worker:
                 result = self.surfaces[message["surface_id"]].view(dict(message.get("change") or {}))
             elif operation == "note":
                 result = self.surfaces[message["surface_id"]].note(message.get("note_id"))
+            elif operation == "accents":
+                result = self.accents_beside(message["surface_id"])
             elif operation == "group":
                 group = message.get("group")
                 result = self.surfaces[message["surface_id"]].group(None if group is None else str(group))
@@ -329,6 +476,10 @@ class Worker:
                     raise ValueError("No such pronounce action")
             elif operation == "close_screen":
                 result = self.close_screen(message["surface_id"], now=bool(message.get("now")))
+            elif operation == "standing":
+                result = self.standing()
+            elif operation == "close_idle":
+                result = self.close_idle()
             elif operation == "expand":
                 result = self.surfaces[message["surface_id"]].expand(bool(message.get("expanded")))
             else:
@@ -357,6 +508,12 @@ class Worker:
                 if waiting is not None and not waiting["event"].is_set():
                     waiting["answer"] = message.get("answer")
                     waiting["event"].set()
+            elif kind == "claimed":
+                with self.lock:
+                    waiting = self.claims.pop(message.get("id"), None)
+                if waiting is not None:
+                    waiting["reply"] = message
+                    waiting["event"].set()
             elif kind == "stop":
                 self.stop()
             elif kind == "stop_now":
@@ -368,7 +525,7 @@ class Worker:
         """The server has gone: questions end as interrupts, and the command stops at safe boundaries."""
         with self.lock:
             self.gone = True
-            waiting = list(self.questions.values())
+            waiting = [*self.questions.values(), *self.claims.values()]
         if self.host is not None:
             self.host.channel.end()
         for item in waiting:
@@ -446,8 +603,11 @@ class Worker:
         self.send({"type": "hello", "pid": os.getpid(), "title": spec.title, "layout": spec.layout,
                    "run_surface": getattr(self.run_surface, "surface_id", None)})
         command = (lambda: module.main(argv, in_shell=True))
-        from ..tui_support import surface_host
-        with host.active(ask=self.ask, stdin=True, capture=True), surface_host(self._show_screen):
+        from ..tui_support import model_host, playback_host, surface_host
+        # A command that is not a screen was allowed its model when it started (``Jobs._check_beside``).
+        claim = self.claim_model if spec.layout == "surface" else None
+        with (host.active(ask=self.ask, stdin=True, capture=True), surface_host(self._show_screen), model_host(claim),
+              playback_host(lambda path: _PagePlayback(self, path))):
             while True:
                 result, raised = host.run(command, interrupt_scope=scope, started=self._started)
                 if self.ctl is None:
@@ -492,7 +652,16 @@ class Worker:
         self.resume_books, self.end_hold = None, False
         self.last_used = time.monotonic()
         idle = (self.ctl.policy.idle_finish_minutes or 0) * 60
-        while not (self.gone or self.end_hold or self.resume_books is not None):
+        while not (self.gone or self.end_hold):
+            if self.resume_books is not None:
+                self.has_model = False
+                try:
+                    # Held, it kept neither the model nor the series from others: ask for both again.
+                    self.claim_model()
+                    break
+                except ValueError as error:
+                    self.resume_books = None
+                    self.notice(str(error), "warning")
             self.wake.wait(1.0)
             self.wake.clear()
             if idle and time.monotonic() - self.last_used > idle:

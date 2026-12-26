@@ -431,8 +431,12 @@ def _for_current_cast(record, cast):
 
 
 def ensure_bundle_scripts(bundle, config_path=None, *, canonical_id=lambda value: value,
-                          voice_ids=None, progress=print, refresh=False, extra_clips=0):
-    """Prepare or explicitly refresh auditions without editing signed analysis."""
+                          voice_ids=None, progress=print, refresh=False, extra_clips=0, may_ask_model=None):
+    """Prepare or explicitly refresh auditions without editing signed analysis.
+
+    ``may_ask_model()`` is asked before scripts still missing are requested from
+    the analysis model; when it says no, the bundle comes back without them.
+    """
     from .config import load_config
     from .provider import OpenAICompatibleClient
     directory = Path(bundle["directory"])
@@ -475,15 +479,19 @@ def ensure_bundle_scripts(bundle, config_path=None, *, canonical_id=lambda value
     # Fast path: no configuration or network is needed for prepared books.
     # Explicit refresh always persists its overrides, including source-only runs.
     # Scripts recovered from an earlier cast are saved again, bound to this one.
-    if not refresh and not stale:
+    if not refresh and (not stale or may_ask_model is not None):
         try:
             prepared = prepare_samples(working, None, canonical_id=canonical_id, voice_ids=voice_ids,
                                        extra_clips=extra_clips)
         except ValueError as error:
             if str(error) != "Character-specific audition scripts need the configured analysis model":
                 raise
+            # Asked before the lock is taken, so a question nobody answers holds nothing.
+            if may_ask_model is not None and not may_ask_model():
+                return working
         else:
-            return prepared_bundle(working, prepared)
+            if not stale:
+                return prepared_bundle(working, prepared)
     lock = directory / ".audition-scripts.lock"
     try:
         lock.mkdir()

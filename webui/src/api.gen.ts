@@ -137,6 +137,7 @@ export interface RenderSummary {
 
 export interface LibraryBook {
   book_id: string;
+  slug: string;
   name: string;
   root: string;
   title: string;
@@ -162,8 +163,22 @@ export interface Library {
   books: LibraryBook[];
 }
 
+export interface Blocker {
+  job_id: string;
+  title: string;
+  book: string | null;
+  view: "read" | "cast" | "accents" | "pronunciations" | "notes" | "render" | null;
+}
+
 export interface ErrorBody {
   error: string;
+  blocker: Blocker | null;
+}
+
+export interface ShareLink {
+  origin: string;
+  login: string;
+  shared: boolean;
 }
 
 export interface FlowOption {
@@ -474,6 +489,8 @@ export interface JobSummary {
   ended: number | null;
   books: string[];
   questions: number;
+  view_kind: "read" | "cast" | "accents" | "pronunciations" | "notes" | "render" | null;
+  held: boolean;
   counter: number;
   can_run_again: boolean;
   next_job: string | null;
@@ -533,7 +550,7 @@ export interface PromptView {
 
 export interface JobQuestion {
   id: string;
-  kind: "speaker" | "merge" | "gender" | "narrator" | "joint" | "split" | "choice" | "prompt";
+  kind: "speaker" | "merge" | "gender" | "narrator" | "joint" | "split" | "choice" | "prompt" | "listen";
   asked: number;
   title: string | null;
   blocks: QuestionBlock[] | null;
@@ -548,6 +565,7 @@ export interface JobQuestion {
   together: string[] | null;
   colours: Record<string, string> | null;
   ask: ChoiceAsk | null;
+  audio: string | null;
 }
 
 export interface JobSurfaceRef {
@@ -567,6 +585,8 @@ export interface Job {
   ended: number | null;
   books: string[];
   questions: JobQuestion[];
+  view_kind: "read" | "cast" | "accents" | "pronunciations" | "notes" | "render" | null;
+  held: boolean;
   counter: number;
   can_run_again: boolean;
   next_job: string | null;
@@ -721,6 +741,21 @@ export interface RunHealth {
   text: string;
 }
 
+export interface Audiobook {
+  name: string;
+  audio: string;
+  made: number;
+  megabytes: number;
+  older: boolean;
+}
+
+export interface SavedRender {
+  audiobook: Audiobook | null;
+  notes: string[];
+  to_render: number;
+  elsewhere: boolean;
+}
+
 export interface RunSnapshot {
   surface_id: string;
   kind: string;
@@ -743,6 +778,7 @@ export interface RunSnapshot {
   changes_books: boolean;
   stopping: boolean;
   flows: FlowRow[];
+  saved: SavedRender | null;
 }
 
 export interface RepairAction {
@@ -801,6 +837,13 @@ export interface CastRow {
   status: string;
   note: string;
   earlier_book: string | null;
+  slug: string;
+  audio: string[];
+}
+
+export interface CastStatusCount {
+  status: string;
+  count: number;
 }
 
 export interface CastJob {
@@ -826,7 +869,14 @@ export interface CastFilterState {
   show_all: boolean;
 }
 
+export interface CastEmpty {
+  text: string;
+  filtered: boolean;
+}
+
 export interface CastSnapshot {
+  undecided: string[];
+  accents_unsaved: boolean;
   surface_id: string;
   kind: string;
   version: Version;
@@ -835,6 +885,9 @@ export interface CastSnapshot {
   summary: string;
   filter: CastFilterState;
   rows: CastRow[];
+  slugs: Record<string, string>;
+  statuses: CastStatusCount[];
+  empty: CastEmpty | null;
   jobs: CastJob[];
   log: CastLog[];
   busy: string[];
@@ -846,6 +899,7 @@ export interface CastDetail {
   title: string;
   text: string;
   key: string;
+  main: boolean;
 }
 
 export interface CastTake {
@@ -863,6 +917,9 @@ export interface CastVoice {
   voice_id: string;
   label: string;
   earlier_book: string | null;
+  status: string;
+  note: string;
+  ready: boolean;
   details: CastDetail[];
   takes: CastTake[];
   flows: FlowRow[];
@@ -965,6 +1022,27 @@ export interface QueueDetail {
   lines: ToneLine[];
 }
 
+export interface WordRow {
+  word: string;
+  reading: string;
+  parts: string;
+  origin: string | null;
+  uses: number;
+  status: string;
+  ready: boolean;
+  flows: FlowRow[];
+}
+
+export interface WordsSnapshot {
+  surface_id: string;
+  kind: string;
+  version: Version;
+  words: WordRow[];
+  empty: string;
+  older: number;
+  flows: FlowRow[];
+}
+
 export interface NoteRow {
   note_id: string;
   cells: string[];
@@ -1002,6 +1080,8 @@ export interface AccentsSnapshot {
   title: string;
   status: string;
   groups: AccentGroupRow[];
+  places: Record<string, string>;
+  beside: string | null;
   dirty: boolean;
   first: string | null;
   jobs: CastJob[];
@@ -1010,11 +1090,22 @@ export interface AccentsSnapshot {
   flows: FlowRow[];
 }
 
+export interface AccentVoice {
+  slug: string;
+  status: string;
+  audio: string[];
+}
+
 export interface AccentMember {
   voice_id: string;
   label: string;
   about: string;
   tone: string;
+  voice: AccentVoice | null;
+}
+
+export interface AccentsBeside {
+  surface_id: string;
 }
 
 export interface AccentGroup {

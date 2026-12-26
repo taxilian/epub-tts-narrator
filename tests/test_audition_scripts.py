@@ -313,6 +313,18 @@ class AuditionScriptTests(unittest.TestCase):
             self.assertFalse((Path(directory) / ".audition-scripts.lock").exists())
             self.assertEqual(json.loads((Path(directory) / FILENAME).read_text()), record)
 
+    def test_a_cast_only_opened_asks_no_model_for_missing_scripts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            data = bundle()
+            data["directory"] = directory
+            asked = []
+            missing = ValueError("Character-specific audition scripts need the configured analysis model")
+            with patch("epub_tts_narrator.audition_scripts.prepare_samples", side_effect=missing), \
+                    patch("epub_tts_narrator.config.load_config", side_effect=AssertionError("No model asked")):
+                result = ensure_bundle_scripts(data, may_ask_model=lambda: asked.append(1))
+            self.assertEqual((asked, result["cast"]), ([1], data["cast"]))
+            self.assertEqual(list(Path(directory).iterdir()), [], "nothing saved and no lock held")
+
     def test_scripts_saved_for_an_earlier_cast_are_kept_for_voices_still_in_it(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

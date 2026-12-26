@@ -22,7 +22,7 @@ Screens a flow opens (``Open(what, args)``):
 
 from __future__ import annotations
 
-from epub_tts_narrator.ui_flows import (Cancelled, Choice, Confirm, Done, FlowSpec, Open, Refused, Run, Text,
+from epub_tts_narrator.ui_flows import (Cancelled, Choice, Confirm, Done, FlowSpec, Open, Refused, Run, Text, act,
                                         registry, unsaved_choice)
 
 from . import accent_catalog as catalog
@@ -208,7 +208,8 @@ def guidance(controller, target=None):
     def run():
         edit()
         if planner.dirty:
-            controller.log("Guidance changed: s saves it with the plan; the next i or n request uses it.")
+            controller.log(f"Guidance changed: {act('s', 'accents')} saves it with the plan; the next "
+                           f"{act('i', 'accents')} or {act('n', 'accents')} request uses it.")
     return Run(run)
 
 
@@ -251,6 +252,13 @@ def leave(controller, target=None, *, leave="quit", quiet=False):
     return Run(_save(controller))
 
 
+def discard(controller, target=None):
+    """Drop the unsaved changes and stay; the view then reads the saved plan again."""
+    yield Confirm(unsaved_summary(controller.planner) + " Discard the changes? The saved accents stay.",
+                  title="Discard the changes", yes="Discard", danger=True)
+    return Done(value="discard")
+
+
 def _idle(controller, target=None):
     return not controller.busy()
 
@@ -261,25 +269,28 @@ def _a_group(controller, target=None):
 
 
 FLOWS = registry(
-    FlowSpec("instruct", "Instruct", instruct, scope="plan", keys="i",
+    FlowSpec("instruct", "Instruct", instruct, button="Say what to change", scope="plan", keys="i",
              help="Type what to change; the model revises the whole plan", available=_idle),
-    FlowSpec("accent", "Accent", accent, scope="group", keys="a", help="Change the highlighted group's accent",
+    FlowSpec("accent", "Accent", accent, button="Change the accent", scope="group", keys="a", help="Change the highlighted group's accent",
              available=_a_group),
-    FlowSpec("origin", "Origin", origin, scope="group", keys="o", help="Rename the highlighted group's origin",
+    FlowSpec("origin", "Origin", origin, button="Rename the origin", scope="group", keys="o", help="Rename the highlighted group's origin",
              available=_a_group),
-    FlowSpec("why", "Why", why, scope="group", keys="w", help="Edit the reason for the highlighted group's accent",
+    FlowSpec("why", "Why", why, button="Edit the reason", scope="group", keys="w", help="Edit the reason for the highlighted group's accent",
              available=_a_group),
     FlowSpec("move", "Move", move, scope="voice", keys="m", help="Move a character to another group or a new one",
              available=_idle),
-    FlowSpec("propose", "New plan", propose, scope="plan", keys="n", show=False,
+    FlowSpec("propose", "New plan", propose, button="Ask for a new plan", scope="plan", keys="n", show=False,
              help="Ask the model for a fresh plan", available=_idle),
-    FlowSpec("first_plan", "First plan", first_plan, scope="plan", show=False, menu=False,
+    FlowSpec("first_plan", "First plan", first_plan, button="Plan the accents", scope="plan", show=False, menu=False,
              help="Ask the model for a first plan, with optional instructions", available=_idle),
     FlowSpec("guidance", "Guidance", guidance, scope="plan", keys="e", show=False,
              help="Edit the accent guidance saved with the plan (later books in the series inherit it)",
              available=_idle),
     FlowSpec("save", "Save", save, scope="plan", keys="s", help="Save the accents, groups and reasons",
              available=lambda controller, target=None: not controller.busy() and bool(controller.planner.groups)),
+    FlowSpec("discard", "Discard", discard, button="Discard the changes", scope="plan", show=False, menu=False,
+             help="Drop the unsaved changes and show the saved plan again",
+             available=lambda controller, target=None: not controller.busy() and controller.planner.dirty),
     FlowSpec("leave", "Leave", leave, scope="plan", show=False, menu=False,
              help="Leave the plan: save, discard or stay when it has unsaved changes"),
 )

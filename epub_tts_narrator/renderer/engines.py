@@ -971,6 +971,8 @@ def engine_entry_points(name: str) -> list[importlib.metadata.EntryPoint]:
 
 def create_engine(config: Mapping[str, Any]) -> TTSEngine:
     """Resolve an explicitly configured provider without a silent fallback."""
+    from epub_tts_narrator.tui_support import claim_speech_model
+    claim_speech_model()
     name = config.get("type", config.get("name", "drama3_mlx"))
     if name == "fish_speech_cuda":
         # The Runpod inference service: Fish's library on CUDA, run by serve.

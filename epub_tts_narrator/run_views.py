@@ -7,6 +7,7 @@ is ``(text, tone)``: the words, and a tone the front end colours (the terminal t
 
 from __future__ import annotations
 
+from .run_shell_model import CHAPTER_STATES
 
 
 def format_seconds(seconds):
@@ -18,8 +19,8 @@ def format_seconds(seconds):
 
 # A chapter's and a book's state, as tones.
 CHAPTER_TONES = {"rendering": "running", "assembling": "busy", "retrying": "warn", "queued": "",
-                 "not started": "dim", "saved": "ok", "done": "ok", "failed": "bad", "blocked": "odd",
-                 "stopped": "caution"}
+                 "not started": "dim", "not rendered": "dim", "saved": "ok", "changed": "caution",
+                 "done": "ok", "failed": "bad", "blocked": "odd", "stopped": "caution"}
 BOOK_TONES = {"rendering": "running", "assembling": "busy", "preparing": "busy", "queued": "dim", "done": "ok",
               "failed": "bad", "stopped": "caution", "cancelling": "caution", "refreshing": "caution",
               "cancelled": "dim-caution"}
@@ -49,6 +50,8 @@ def state_label(chapter, *, short=False):
                 else "done (put together again; no passage sounds different)")
     if chapter["state"] == "saved":
         return "saved earlier" if short else "saved earlier (its checkpoint is checked when it is reached)"
+    if chapter["state"] == "changed":
+        return "changed since" if short else "changed since it was rendered"
     return chapter["state"]
 
 
@@ -82,6 +85,14 @@ def active_text(snapshot):
         f"{format_seconds(task.get('elapsed', 0))}" for task in snapshot.get("active", [])) or "idle"
 
 
+def _brief(words, limit=160):
+    """``words`` for one table cell: whole sentences while they fit, never cut inside a path or a word."""
+    if len(words) <= limit:
+        return words
+    end = words.rfind(". ", 0, limit)
+    return words[:end + 1] if end > 0 else words[:limit].rsplit(" ", 1)[0] + "…"
+
+
 def chapter_cells(chapter, *, expand_words="Enter expands"):
     """One Chapters row: book, chapter, title, state, blocks, rejected takes, timing and what it is doing."""
     numbers = chapter.get("completed")
@@ -99,7 +110,9 @@ def chapter_cells(chapter, *, expand_words="Enter expands"):
     if snapshot:
         now = (active_text(snapshot), "")
     elif chapter["error"]:
-        now = (chapter["error"].splitlines()[0][:160], "error")
+        now = (_brief(chapter["error"].splitlines()[0]), "error")
+    elif chapter["state"] == "changed" and chapter.get("why"):
+        now = (chapter["why"], "caution")
     else:
         now = (chapter["text"] or "", "")
     # The spoken opening leads its book without a number: its own (after the ending's) is no place in the book.
@@ -183,11 +196,10 @@ def breakdown_lines(tally, shown, flt, collapsed=0, *, expand_key="E", clear_key
     """
     def line(name, total, counts, reused):
         pieces = [(f"{name}: ", "bold"), (f"{total} chapter{'s' if total != 1 else ''}", "")]
-        for state in ("rendering", "assembling", "retrying", "queued", "not started", "saved", "done", "failed",
-                      "blocked", "stopped"):
+        for state in CHAPTER_STATES:
             if counts.get(state):
                 pieces.append((" · ", ""))
-                label = "saved earlier" if state == "saved" else state
+                label = {"saved": "saved earlier", "changed": "changed since they were rendered"}.get(state, state)
                 pieces.append((f"{counts[state]} {label}", CHAPTER_TONES.get(state, "")))
                 if state == "done" and reused:
                     pieces.append((f" ({reused} from an earlier run)", "dim"))
@@ -215,6 +227,9 @@ def breakdown_lines(tally, shown, flt, collapsed=0, *, expand_key="E", clear_key
 def chapters_title(tally):
     total = sum(item[1] for item in tally)
     done = sum(item[2].get("done", 0) for item in tally)
+    saved = sum(item[2].get("saved", 0) for item in tally)
+    if saved + sum(item[2].get(state, 0) for item in tally for state in ("changed", "not rendered")) and not done:
+        return f"Chapters ({saved}/{total} rendered)"  # no render runs (``run_saved``)
     return f"Chapters ({done}/{total} done)" if total else "Chapters"
 
 

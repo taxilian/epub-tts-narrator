@@ -36,8 +36,10 @@ _STOPPING_BOOK = {"cancel": "cancelling", "refresh": "refreshing"}
 # A chapter's state in the Chapters view, in breakdown order. "not started" is a
 # chapter of a book that is not rendering yet; "queued" waits inside a rendering
 # book; "saved" has a checkpoint from an earlier run, checked when it is reached.
-CHAPTER_STATES = ("rendering", "assembling", "retrying", "queued", "not started", "saved", "done", "failed",
-                  "blocked", "stopped")
+# "changed" (rendered, and changed since) and "not rendered" are a book's while no
+# render runs (``run_saved``).
+CHAPTER_STATES = ("rendering", "assembling", "retrying", "queued", "not started", "not rendered", "saved", "changed",
+                  "done", "failed", "blocked", "stopped")
 _UNFINISHED_CHAPTER = ("rendering", "assembling", "retrying")
 
 
@@ -480,8 +482,10 @@ class RunModel:
                 hidden.add(number)
                 continue
             plan[number] = {"number": number, "title": str(item.get("title") or ""), "blocks": blocks,
-                            "state": "saved" if item.get("saved") else "queued", "done": 0, "reused": False,
-                            "error": None, "error_type": None, "first": item.get("first") is True}
+                            "state": (item["state"] if item.get("state") in CHAPTER_STATES
+                                      else "saved" if item.get("saved") else "queued"), "done": 0, "reused": False,
+                            "error": None, "error_type": None, "first": item.get("first") is True,
+                            "why": item.get("why")}
         self.chapter_plans[book] = _in_play_order(plan)
         self._hidden[book] = hidden
         if outline:

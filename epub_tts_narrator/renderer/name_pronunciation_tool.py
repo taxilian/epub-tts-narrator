@@ -577,19 +577,12 @@ class NameTool:
         return ready
 
     def show(self):
-        definitions = effective_definitions(self.directory)
-        drafts = load_local(self.directory)["drafts"]
-        if not definitions and not drafts:
+        from .saved_words import line, rows
+        found = rows(self.directory, self.source)
+        if not found and not load_local(self.directory)["drafts"]:
             self.say("No pronunciations are defined for this book or its series ancestors.")
-        for key in sorted({*definitions, *drafts}):
-            definition = definitions.get(key)
-            if definition is not None:
-                state = tagging_state(self.directory, self.source, definition["name"], definition["parts_of_speech"])
-                origin = f"inherited from {definition['origin_directory']}" if definition["inherited"] else "this book"
-                status = "tagged" if state["ready"] else f"{len(state['pending'])} untagged, {len(state['unsure'])} unsure"
-                tagged = sum(bool(item["use"]) for item in state["decided"])
-                self.say(f"{definition['name']}: {describe_reading(reading_of(definition))} for {describe_parts(definition['parts_of_speech'])} "
-                         f"({origin}); {tagged} tagged uses; {status}")
+        for row in found:
+            self.say(line(row))
 
     def close(self):
         if self.player is not None:

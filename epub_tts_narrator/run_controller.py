@@ -276,7 +276,7 @@ class RunController:
         if chapter["title"]:
             lines.insert(0, chapter["title"])
         if chapter.get("why") and not chapter["reused"]:
-            lines.append(f"Needed new audio: {chapter['why']}.")
+            lines.append(f"{'Needs' if chapter['state'] == 'changed' else 'Needed'} new audio: {chapter['why']}.")
         if snapshot:
             lines.append(f"{snapshot['done']} of {snapshot['blocks']} blocks accepted, "
                          f"{format_seconds(snapshot['elapsed'])} so far"

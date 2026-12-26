@@ -12,16 +12,21 @@ A flow's ``target`` is ``{"note": ID}``: the note the list has highlighted, or n
 from __future__ import annotations
 
 from . import series_notes
-from .ui_flows import Choice, Confirm, Done, FlowSpec, Multi, Refused, Run, Text, registry
+from .ui_flows import Choice, Confirm, Done, FlowSpec, Multi, Refused, Run, Text, act, registry
 
 TOPIC_OPTIONS = [(topic, f"{topic}: {about}") for topic, about in series_notes.TOPICS.items()]
 SCOPE_OPTIONS = [("series", "This book and later books"), ("book", "This book only")]
 TEXT_HELP = "Plain words; at most 1,000 characters, never cut. Ctrl+S keeps it · Escape cancels"
-EMPTY = ("No series notes are in effect for this book.\n\nPress a to write one: knowledge about the series the text "
+EMPTY = ("No series notes are in effect for this book.\n\n{a} writes one: knowledge about the series the text "
          "alone does not settle, such as who reads system messages or how a group sounds.")
-MOVING = "Sorting the notes saved before series notes (m)"
-QUIT_NOW = ("Quit now ends at once: notes not yet sorted stay where they were (m sorts them later); every note already "
+MOVING = "Sorting the notes saved before series notes"
+QUIT_NOW = ("Quit now ends at once: notes not yet sorted stay where they were ({m} sorts them later); every note already "
             "saved stays.")
+
+
+def worded(text):
+    """``EMPTY`` or ``QUIT_NOW`` with its actions named as this front end names them."""
+    return text.format(a=act("a", "notes"), m=act("m", "notes"))
 
 
 class Failed(str):
@@ -55,7 +60,7 @@ class NotesModel:
 
     def detail(self, note_id):
         note = self.note(note_id)
-        return series_notes.detail(note, self.notes) if note else EMPTY
+        return series_notes.detail(note, self.notes) if note else worded(EMPTY)
 
     def opening_notices(self):
         """What the screen says on opening: old notes waiting to be sorted, review notes in the configuration."""
@@ -140,7 +145,7 @@ def _current(model, target, *, active=True):
     """The highlighted note, or the refusal that says why there is none to change."""
     note = model.note((target or {}).get("note"))
     if note is None:
-        return None, Refused("No note is highlighted; a adds one")
+        return None, Refused(f"No note is highlighted; {act('a', 'notes')} adds one")
     if active and "retired" in note:
         return None, Refused("This note is retired here; r restores it first")
     return note, None
@@ -270,7 +275,7 @@ def check_again(model, target=None, *, after_change=False):
         model.declined = True  # a no (which cancels) is remembered for the rest of the session; c still asks
     yield Confirm("Checks made under other notes: " + series_notes.describe_impact(found) + ".\n\nCheck them again "
                   "under the notes now in effect, on each book's next analyze? Without it, only paragraphs not yet "
-                  "checked use them (c asks again later).", title="Check again", yes="Check again")
+                  f"checked use them ({act('c', 'notes')} asks again later).", title="Check again", yes="Check again")
     if after_change:
         model.declined = False
 
@@ -298,7 +303,7 @@ def move_old(model, target=None):
 
 
 FLOWS = registry(
-    FlowSpec("add", "Add", add, scope="book", keys="a", help="Write a new note"),
+    FlowSpec("add", "Add", add, button="Write a note", scope="book", keys="a", help="Write a new note"),
     FlowSpec("edit", "Edit", edit, scope="note", keys="e", help="Change the highlighted note's words"),
     FlowSpec("topics", "Topics", topics, scope="note", keys="t", help="Change which steps the note concerns"),
     FlowSpec("scope", "Scope", scope, scope="note", keys="s", help="This book and later books, or this book only"),

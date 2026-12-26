@@ -138,10 +138,9 @@ function PronouncePage({ data, onClosed }: { data: PronounceSnapshot; onClosed: 
 
   return (
     <section className="pronounce">
-      <header className="cast-head">
-        <h2>{data.heading}</h2>
+      <header className="page-head">
+        <h1>{data.heading}</h1>
         <span className="spacer" />
-        <span className="quiet">{player.speed}x</span>
         {!data.ended && <button type="button" onClick={() => close(false)}>Quit</button>}
       </header>
       <div className="pron-body">
@@ -200,7 +199,7 @@ function PronouncePage({ data, onClosed }: { data: PronounceSnapshot; onClosed: 
       <div className="log">
         {data.lines.map((line) => <div key={line.seq} className="line">{line.text}</div>)}
       </div>
-      <p className="quiet">{data.help}{data.help && " · "}Space stops audio · {data.speed_key} speed ({player.speed}x)</p>
+      <p className="quiet keys-help">{data.help}{data.help && " · "}Space stops audio · {data.speed_key} speed ({player.speed}x)</p>
       {asking && (
         <FlowDialog ask={asking.ask} onCancel={() => setAsking(null)}
                     onAnswer={(value) => {

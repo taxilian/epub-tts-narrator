@@ -41,7 +41,7 @@ import inspect
 
 from epub_tts_narrator.tui_jobs import described
 from epub_tts_narrator.ui_flows import (Cancelled, Choice, Confirm, Done, FlowSpec, Multi, Open, Option, Play, Refused, Run,
-                                        Text, Wait, registry)
+                                        Text, Wait, act, registry)
 
 from .cast_tui_model import DESIGNERS, FIELDS, display, label, murmur_choices, murmur_text
 from .reference_parts import clip_count, clips as clips_of_voice, recording_sha256, scripts
@@ -330,7 +330,7 @@ def notes(ctl, target):
     if row.get("member_of"):
         lead = ctl.row(row["member_of"])
         return Refused(f"Notes are about a character: add them to {label(lead) if lead else 'the group'}. "
-                       "To change how this one voice sounds, edit its description (e)")
+                       f"To change how this one voice sounds, edit its description ({act('e')})")
     current = ctl.notes_text(row)
     help_text = ("What you know about this changed voice of a character. names: other names the book calls "
                  "it by, comma-separated (a later book's read gives lines by these names to this voice) · "
@@ -434,8 +434,8 @@ def share(ctl, target):
         _not_blocked(ctl, "take-in")
     taken = (f" {label(other)} joins this book's cast first (with no lines of its own)." if other["earlier"] else "")
     yield Confirm(f"{label(row)} will use {label(other)}'s recorded voice and, unless you chose "
-                  f"{label(row)}'s accent yourself, its accent cue too (A changes it for {label(row)} "
-                  f"alone). No new sample is generated; D undoes the sharing.{taken}")
+                  f"{label(row)}'s accent yourself, its accent cue too ({act('A')} changes it for {label(row)} "
+                  f"alone). No new sample is generated; {act('D')} undoes the sharing.{taken}")
     return Run(lambda: ctl.share(row, other))
 
 
@@ -882,8 +882,8 @@ def bulk(ctl, target=None):
     undecided = ctl.undecided_accents(rows)
     if undecided:
         ctl.log(f"Not generated: {', '.join(undecided[:8])} {'has' if len(undecided) == 1 else 'have'} "
-                "no accent yet. Press v to review the accent plan, then generate.", "warning")
-        return Refused(f"Decide accents first ({len(undecided)} without one): press v")
+                f"no accent yet. Press {act('v')} to review the accent plan, then generate.", "warning")
+        return Refused(f"Decide accents first ({len(undecided)} without one): press {act('v')}")
     if scope == "untaken":
         yield Confirm(f"Prepare {len(rows)} voice(s) without an accepted take? Saved verified takes are used "
                       "first; the rest are generated with the default designer.", title="Generate many voices?")
@@ -997,7 +997,7 @@ FLOWS = registry(
     FlowSpec("pitch", "Pitch", pitch, scope="voice", keys="P", show=False,
              help="A changed voice's pitch shift in semitones (e.g. -5 lower), applied to the base recording "
                   "before cloning", available=_with(derived_from=True)),
-    FlowSpec("traits", "Traits", traits, scope="voice", keys="t", help="Edit speech traits", available=_in_book),
+    FlowSpec("traits", "Traits", traits, button="Speech traits", scope="voice", keys="t", help="Edit speech traits", available=_in_book),
     FlowSpec("effects", "Effects", effects, scope="voice", keys="E",
              help="This voice's pitch and sound: an effect (robot, ghostly, radio…) with a strength, and a "
                   "space (room, hall); listen to one of its takes with them before saving", available=_in_book),
@@ -1008,28 +1008,28 @@ FLOWS = registry(
                   "accent and voice description", available=_with(member_of=False)),
     FlowSpec("follow_notes", "Revise to follow the notes", follow_notes, scope="voice", show=False, menu=False,
              help="Ask the model to make the description agree with your notes", available=_with(derived_from=False)),
-    FlowSpec("accents", "Accents", accents, scope="cast", keys="v",
-             help="Switch to the book's accent plan (as accents BOOK shows it); v there switches back"),
-    FlowSpec("share", "Share", share, scope="voice", keys="d", help="Use another voice's recording for this voice",
+    FlowSpec("accents", "Accents", accents, button="Accent plan", scope="cast", keys="v",
+             help="Switch to the book's accent plan (as accents BOOK shows it), and back"),
+    FlowSpec("share", "Share", share, button="Use another voice", scope="voice", keys="d", help="Use another voice's recording for this voice",
              available=_in_book),
-    FlowSpec("stop_sharing", "Unshare", stop_sharing, scope="voice", keys="D", show=False,
+    FlowSpec("stop_sharing", "Unshare", stop_sharing, button="Give it its own voice", scope="voice", keys="D", show=False,
              help="Give this voice its own recording", available=_in_book),
-    FlowSpec("from_book", "From book", from_book, scope="voice", keys="F", show=False,
+    FlowSpec("from_book", "From book", from_book, button="From another book", scope="voice", keys="F", show=False,
              help="This entry is a character another book of the series has (e.g. a disguised "
                   "character a later book names): one character, in that book's voice, which moves here",
              available=_in_book),
     FlowSpec("publish", "Publish", publish, scope="voice", keys="S", show=False,
              help="Copy this voice (its clips, the words they read, its accent and a description) to the shared "
                   "voices, where any book can use it", available=_in_book),
-    FlowSpec("import_voice", "Import", import_voice, scope="voice", keys="I", show=False,
+    FlowSpec("import_voice", "Import", import_voice, button="Import a shared voice", scope="voice", keys="I", show=False,
              help="Give this character one of the shared voices: listen to its clips, then copy it into this book",
              available=_in_book),
     FlowSpec("shared_library", "Shared voices", shared_library, scope="cast", keys="V", show=False,
              help="The voices published for any book to use: listen, change a name or description, or remove one"),
-    FlowSpec("clone", "Derive from", clone, scope="voice", keys="K", show=False,
+    FlowSpec("clone", "Derive from", clone, button="Derive from a voice", scope="voice", keys="K", show=False,
              help="Derive this voice from another: clone that voice's recording with your direction "
-                  "(e.g. older and rougher); K again changes or stops it", available=_in_book),
-    FlowSpec("merge", "Same as", merge, scope="voice", keys="J", show=False,
+                  "(e.g. older and rougher); choose it again to change or stop it", available=_in_book),
+    FlowSpec("merge", "Same as", merge, button="Same as another", scope="voice", keys="J", show=False,
              help="This character is the same character as another: merge the two cast entries into one",
              available=_in_book),
     FlowSpec("rename", "Rename", rename, scope="voice", keys="N", show=False,
@@ -1037,16 +1037,16 @@ FLOWS = registry(
                   "nothing is rendered again)", available=_in_book),
     FlowSpec("lines", "Lines", lines, scope="voice", keys="L", show=False,
              help="List the voice's lines in the book and how each is heard (a group's mode per line)"),
-    FlowSpec("clips", "Clips", clips, scope="voice", keys="c", help="Reference clip count for the next generation",
+    FlowSpec("clips", "Clips", clips, button="Clip count", scope="voice", keys="c", help="Reference clip count for the next generation",
              available=_in_book),
     FlowSpec("ensemble", "Several voices", ensemble, scope="voice", keys="C", show=False,
              help="Hear a group (chorus, twins, crowd) as several voices, or keep it as one",
              available=_with(member_of=False)),
-    FlowSpec("instruct", "Instruct", instruct, scope="cast", keys="i",
+    FlowSpec("instruct", "Instruct", instruct, button="Revise descriptions", scope="cast", keys="i",
              help="Type how descriptions should change; the model revises them for you to review"),
     FlowSpec("refresh_prompt", "Rewrite", refresh_prompt, scope="voice", keys="r", show=False,
              help="Rewrite the description and script with the analysis model", available=_with(derived_from=False)),
-    FlowSpec("bulk", "Bulk", bulk, scope="cast", keys="B,M",
+    FlowSpec("bulk", "Bulk", bulk, button="Generate many", scope="cast", keys="B,M",
              help="Generate many voices: every one without a voice, every one without an accepted take, "
                   "or the ones you choose (accents must be decided first)"),
     FlowSpec("pronounce", "Pronounce", pronounce, scope="voice", keys="w",

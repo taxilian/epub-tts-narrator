@@ -155,7 +155,7 @@ class NotesApp(VimKeysMixin, App):
     def action_quit_notes(self):
         """Quit; while m sorts old notes, wait for it in a dialog that offers Quit now."""
         from .tui_support import quit_when_idle
-        quit_when_idle(self, self._busy, consequence=notes_flows.QUIT_NOW)
+        quit_when_idle(self, self._busy, consequence=notes_flows.worded(notes_flows.QUIT_NOW))
 
     def action_keys(self):
         self.push_screen(KeysScreen(self.BINDINGS, title="Series notes keys"))

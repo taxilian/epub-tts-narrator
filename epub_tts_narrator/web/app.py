@@ -7,7 +7,9 @@ route is a sync function on FastAPI's thread pool; a surface serializes its own 
 
 # No ``from __future__ import annotations``: FastAPI reads the routes' annotations (``Request``, imported
 # inside ``create_app``) at runtime.
+import time
 from pathlib import Path
+from urllib.parse import quote
 
 from . import library
 from .audio import AudioTokens
@@ -30,7 +32,7 @@ SECURITY_HEADERS = {
     "Referrer-Policy": "no-referrer",
     "X-Frame-Options": "DENY",
 }
-SURFACE_KINDS = ("review",)
+SURFACE_KINDS = ("review", "render", "words")
 
 
 class WebServer:
@@ -90,7 +92,32 @@ class WebServer:
                 surface_id, epoch, book_id=book_id, directory=directory, render_config=self.config,
                 review_opener=self._review_opener, state_dir=self.settings.state_dir, audio=self.audio,
                 surfaces=self.surfaces))
-        raise ValueError("Unknown view")
+        if not (directory / "manifest.json").is_file():
+            raise ValueError("This book's analysis has not finished; it can be "
+                             + ("rendered" if kind == "render" else "given pronunciations") + " once it is saved")
+        if kind == "words":
+            from .words_surface import WordsSurface
+
+            def pronounce(word, sound):
+                fields = {name: value for name, value in (("name", word), ("sound", sound)) if value}
+                return self.jobs.start("renderer:pronounce", {"bundle": book_id, **fields})
+            return self.surfaces.open(kind, book_id, lambda surface_id, epoch: WordsSurface(
+                surface_id, epoch, directory=directory, start=pronounce,
+                older=lambda: self.jobs.start("renderer:pronunciations", {"bundle": book_id})))
+        from .render_surface import RenderSurface
+        return self.surfaces.open(kind, book_id, lambda surface_id, epoch: RenderSurface(
+            surface_id, epoch, book_id=book_id, directory=directory, config=self.config, audio=self.audio,
+            surfaces=self.surfaces, shown=self.jobs.shown,
+            start=lambda: self.jobs.start("renderer:render", {"bundle": [book_id]})))
+
+    def run_surface(self, surface_id):
+        """A render's run view: its job's, or the saved render the server itself shows."""
+        if surface_id in self.jobs.surfaces:
+            return None
+        surface = self.surfaces.get(surface_id)
+        if surface.kind != "render":
+            raise LookupError("No such render view")
+        return surface
 
 
 def create_app(server: WebServer):
@@ -100,8 +127,9 @@ def create_app(server: WebServer):
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     guard = server.guard
 
-    def error(status, message):
-        return JSONResponse({"error": message}, status_code=status, headers={"Cache-Control": "no-store"})
+    def error(status, message, blocker=None):
+        return JSONResponse({"error": message, "blocker": blocker}, status_code=status,
+                            headers={"Cache-Control": "no-store"})
 
     @app.middleware("http")
     async def checks(request: Request, call_next):
@@ -128,7 +156,9 @@ def create_app(server: WebServer):
 
     @app.exception_handler(ValueError)
     async def refused(_request, exc):
-        return error(400, server.safe(exc))
+        # Another job in the way: 409 with the one, so the page can lead there.
+        blocker = getattr(exc, "blocker", None)
+        return error(409 if blocker else 400, server.safe(exc), blocker)
 
     @app.exception_handler(Exception)
     async def failed(_request, exc):
@@ -142,14 +172,25 @@ def create_app(server: WebServer):
                             samesite="lax" if shared else "strict", secure=shared)
         return response
 
-    @app.get("/login")
-    def login(request: Request, token: str = ""):
+    def let_in(request, token, path):
+        """The login token exchanged for the cookie, then ``path``: one of this server's, never another address."""
         cookie = guard.exchange(token)
         if cookie is None:
             return error(403, "This login link is not valid; use the one the server printed")
         shared = guard.is_shared(request.headers.get("host"))
-        return with_session(RedirectResponse(guard.shared_page() if shared else "/", status_code=303), cookie,
+        return with_session(RedirectResponse(guard.shared_page(path) if shared else path, status_code=303), cookie,
                             shared=shared)
+
+    @app.get("/login")
+    def login(request: Request, token: str = ""):
+        return let_in(request, token, "/")
+
+    @app.get("/api/link")
+    def link(request: Request):
+        """What a link needs to let someone else in: this address and the login token, for the page to put in it."""
+        origin = (f"https://{guard.shared_host}" if guard.shared_host
+                  else f"http://{request.headers.get('host')}")
+        return {"origin": origin, "login": guard.login_token, "shared": guard.shared_host is not None}
 
     @app.get("/api/library")
     def get_library():
@@ -195,6 +236,13 @@ def create_app(server: WebServer):
         surface = server.surfaces.get(surface_id)
         if surface.kind != "takes":
             raise LookupError("No such takes view")
+        return surface.snapshot()
+
+    @app.get("/api/surfaces/{surface_id}/words")
+    def words_view(surface_id: str):
+        surface = server.surfaces.get(surface_id)
+        if surface.kind != "words":
+            raise LookupError("No such pronunciations view")
         return surface.snapshot()
 
     @app.get("/api/surfaces/{surface_id}/chapters/{chapter}/listen")
@@ -327,9 +375,20 @@ def create_app(server: WebServer):
     def list_jobs():
         return {"jobs": server.jobs.list()}
 
+    @app.post("/api/views")
+    async def open_view(request: Request):
+        """A book's cast, accents or notes: the open one, else it opens now (its job's summary)."""
+        body = await _json_object(request)
+        view, book = body.get("view"), body.get("book")
+        if not isinstance(view, str) or not isinstance(book, str):
+            raise ValueError("Give view and book")
+        return await _in_thread(server.jobs.open_view, view, book)
+
     @app.get("/api/jobs/{job_id}")
     def get_job(job_id: str, after: int = 0):
-        return server.jobs.get(job_id).snapshot(after)
+        job = server.jobs.get(job_id)
+        job.seen = time.monotonic()
+        return job.snapshot(after)
 
     @app.post("/api/jobs/{job_id}/again")
     async def run_again(job_id: str, request: Request):
@@ -356,19 +415,30 @@ def create_app(server: WebServer):
 
     @app.get("/api/job-surfaces/{surface_id}")
     def job_surface(surface_id: str):
-        return server.jobs.surface(surface_id).snapshot()
+        own = server.run_surface(surface_id)
+        return own.snapshot() if own else server.jobs.surface(surface_id).snapshot()
 
     @app.get("/api/job-surfaces/{surface_id}/failures/{failure_id}")
     def job_failure(surface_id: str, failure_id: int):
+        own = server.run_surface(surface_id)
+        if own:
+            return own.failure(failure_id)
         return server.jobs.surface(surface_id).call("failure", id=failure_id)
 
     @app.get("/api/job-surfaces/{surface_id}/chapter")
     def job_chapter(surface_id: str, key: str):
+        own = server.run_surface(surface_id)
+        if own:
+            return own.chapter(key)
         return server.jobs.surface(surface_id).call("chapter", key=key)
 
     @app.post("/api/job-surfaces/{surface_id}/expand")
     async def job_expand(surface_id: str, request: Request):
         body = await _json_object(request)
+        own = server.run_surface(surface_id)
+        if own:
+            await _in_thread(own.expand, bool(body.get("expanded")))
+            return {}
         await _in_thread(lambda: server.jobs.surface(surface_id).call("expand", expanded=bool(body.get("expanded"))))
         return {}
 
@@ -383,6 +453,11 @@ def create_app(server: WebServer):
         body = await _json_object(request)
         await _in_thread(lambda: server.jobs.surface(surface_id).call("view", change=body))
         return {}
+
+    @app.post("/api/job-surfaces/{surface_id}/accents")
+    async def job_accents(surface_id: str):
+        """The accent plan beside an open cast (``Worker.accents_beside``): opened, or the one already open."""
+        return await _in_thread(lambda: server.jobs.surface(surface_id).call("accents"))
 
     @app.get("/api/job-surfaces/{surface_id}/group")
     async def job_group(surface_id: str, group: str = ""):
@@ -432,10 +507,12 @@ def create_app(server: WebServer):
         return server.jobs.surface(surface_id).call("finding", index=index)
 
     @app.get("/api/audio/{token}")
-    def audio(token: str):
+    def audio(token: str, download: bool = False):
         path, media_type = server.audio.get(token)
         # A take's name, never its folder: the file name is descriptive, the path is not shown.
-        return FileResponse(path, media_type=media_type, headers={"Cache-Control": "private, max-age=3600"})
+        # ``?download`` keeps it (the audiobook) under its own name.
+        return FileResponse(path, media_type=media_type, filename=path.name if download else None,
+                            headers={"Cache-Control": "private, max-age=3600"})
 
     @app.get("/api/events")
     async def events(request: Request):
@@ -489,7 +566,9 @@ def create_app(server: WebServer):
     index = server.static / "index.html"
 
     @app.get("/{path:path}")
-    def page(request: Request, path: str, token: str = ""):
+    def page(request: Request, path: str, login: str = "", token: str = ""):
+        shared = guard.is_shared(request.headers.get("host"))
+        here = "/" + quote(path.lstrip("/\\"), safe="/:~")  # a path of this server, whatever was typed
         target = (server.static / path).resolve() if path else index
         static_root = server.static.resolve()
         if path and target.is_file() and target.is_relative_to(static_root) and not path.startswith("."):
@@ -499,18 +578,19 @@ def create_app(server: WebServer):
         if index.is_file():
             # Every page of the app is the one page; its own routes pick what to show.
             shown = FileResponse(index, headers={"Cache-Control": "no-store"})
-            if guard.is_shared(request.headers.get("host")):
-                # The token stays in the address there, so a link copied from any page works for anyone. (A
-                # browser keeps the ``#/…`` part through a redirect.)
-                cookie = guard.exchange(token)
-                if cookie is not None:
-                    return with_session(shown, cookie, shared=True)
-                if guard.session_ok(request.cookies.get(COOKIE)):
-                    return RedirectResponse(guard.shared_page(), status_code=303)
-                return Response("This link has ended or is incomplete: the web interface was started again since, or "
-                                "the end of the link is missing. Ask for a new link.", status_code=403,
-                                media_type="text/plain")
-            return shown
+            if not shared:
+                # A link to one page that also lets its reader in (``/book/cast?login=TOKEN``): the same exchange
+                # as /login, then that page's own address without the token.
+                return let_in(request, login, here) if login else shown
+            # The token stays in the address there, so a link copied from any page works for anyone.
+            cookie = guard.exchange(login)
+            if cookie is not None:
+                return with_session(shown, cookie, shared=True)
+            if guard.exchange(token) is not None or guard.session_ok(request.cookies.get(COOKIE)):
+                return RedirectResponse(guard.shared_page(here), status_code=303)
+            return Response("This link has ended or is incomplete: the web interface was started again since, or "
+                            "the end of the link is missing. Ask for a new link.", status_code=403,
+                            media_type="text/plain")
         return Response("The web page is not built.", status_code=503, media_type="text/plain")
 
     return app

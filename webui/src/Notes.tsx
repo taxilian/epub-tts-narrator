@@ -45,8 +45,8 @@ function NotesPage({ data, onClosed }: { data: NotesSnapshot; onClosed: () => vo
         onClosed();
         return;
       }
-      if (window.confirm(`${answer.running.join("; ")}. Quit now? Notes not yet sorted stay where they were (m sorts `
-                         + "them later); every note already saved stays.")) close(true);
+      if (window.confirm(`${answer.running.join("; ")}. Quit now? Notes not yet sorted stay where they were `
+                         + "and can be sorted later; every note already saved stays.")) close(true);
     }, (error: unknown) => notify(error instanceof Error ? error.message : "Not closed", "error"));
   };
 
@@ -74,32 +74,36 @@ function NotesPage({ data, onClosed }: { data: NotesSnapshot; onClosed: () => vo
 
   return (
     <section className="notes">
-      <header className="cast-head">
-        <h2>Series notes — {data.title}</h2>
+      <header className="page-head">
+        <h1>Notes</h1>
         <span className="spacer" />
-        <button type="button" onClick={() => close(false)} title="Quit; every change is already saved">Close</button>
+        <FlowButtons flows={flows.filter((flow) => flow.scope === "book")} onStart={(flow) => start(flow, target)} />
+        <button type="button" onClick={() => close(false)} title="Every change is already saved">Close</button>
       </header>
       {data.busy.length > 0 && <div className="banner busy-banner" role="status">{data.busy.join("; ")}</div>}
-      <div className="run-actions"><FlowButtons flows={flows} onStart={(flow) => start(flow, target)} /></div>
-      <div className="cast-main">
-        <div className="cast-voices">
-          <table className="cast-table">
-            <thead><tr><th>From</th><th>Scope</th><th>Topics</th><th>Note</th></tr></thead>
-            <tbody>
-              {data.notes.map((note) => (
-                <tr key={note.note_id} className={[note.note_id === current?.note_id ? "chosen" : "",
-                                                   note.retired ? "quiet" : ""].join(" ").trim() || undefined}
-                    onClick={() => setChosen(note.note_id)}>
-                  {note.cells.map((cell, index) => <td key={index}>{cell}</td>)}
-                </tr>
-              ))}
-            </tbody>
-          </table>
+      {current === null ? <p className="lead quiet">{data.empty}</p> : (
+        <div className="notes-main">
+          <ul className="note-list">
+            {data.notes.map((note) => {
+              const [from, scope, topics, words] = note.cells;
+              return (
+                <li key={note.note_id}>
+                  <button type="button" aria-pressed={note.note_id === current.note_id}
+                          className={[note.note_id === current.note_id ? "chosen" : "", note.retired ? "quiet" : ""].join(" ").trim() || undefined}
+                          onClick={() => setChosen(note.note_id)}>
+                    <span>{words}</span>
+                    <span className="quiet">{[from, scope, topics].filter(Boolean).join(" · ")}</span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+          <div className="note-detail">
+            <FlowButtons flows={flows.filter((flow) => flow.scope === "note")} onStart={(flow) => start(flow, target)} />
+            <pre className="detail">{detail.data?.text ?? ""}</pre>
+          </div>
         </div>
-        <div className="cast-side">
-          <pre className="detail">{current ? detail.data?.text ?? "" : data.empty}</pre>
-        </div>
-      </div>
+      )}
       {runner.element}
     </section>
   );

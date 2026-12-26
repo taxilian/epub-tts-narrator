@@ -65,7 +65,7 @@ class NotesSurface(Surface):
             for spec in FLOWS.values():
                 if not spec.menu:
                     continue
-                rows.append({"id": spec.id, "label": spec.label_for(self.model, target) if spec.label_for else spec.label,
+                rows.append({"id": spec.id, "label": spec.label_for(self.model, target) if spec.label_for else spec.button or spec.label,
                              "keys": spec.keys, "help": spec.help, "available": True, "menu": True,
                              "scope": spec.scope})
             return {"note_id": note_id, "text": self.model.detail(note_id), "flows": rows}

@@ -11,6 +11,7 @@ from contextlib import contextmanager
 from copy import deepcopy
 from datetime import datetime, timezone
 from pathlib import Path
+import os
 import re
 import sys
 import threading
@@ -284,8 +285,12 @@ class CastingSession:
         self._designer = None
         self._samples = {}
         self._cleanup_attempted = set()
+        # Casting folders (request hashes) whose hosted Gemini voice is being made now, by this session or
+        # its pool workers, which share this set: a cleanup sweep leaves them to their own generation.
+        self._creations_in_progress = set()
         self._batch_lease = batch_lease
         self._lock_guard = threading.Lock()
+        self._script_guard = threading.Lock()  # one request for missing sample scripts at a time
         self._lock_holders = 0
         self._held_lock = None
         # Temporary local/G11 choices must retain the session's verifier owner.
@@ -562,7 +567,7 @@ class CastingSession:
 
     def prepare_samples(self):
         """Save excerpt defaults without loading a model or replacing a voice."""
-        from .samples import shared_candidates
+        from .samples import MissingSampleScript, shared_candidates
         prepared, seen = [], set()
         with self._locked(), shared_candidates():
             self._retry_gemini_cleanup()
@@ -571,10 +576,39 @@ class CastingSession:
                 if canonical in seen:
                     continue
                 seen.add(canonical)
-                draft = self._draft(voice_id, self.store.load(voice_id))
+                try:
+                    draft = self._draft(voice_id, self.store.load(voice_id))
+                except MissingSampleScript:
+                    continue  # the cast was opened without it; written when asked for (write_missing_script)
                 changed = self._save_draft(voice_id, draft)
                 prepared.append({"voice_id": canonical, "updated": changed, **deepcopy(draft)})
         return prepared
+
+    def write_missing_script(self, voice_id, *, config_path=None):
+        """Have the analysis model write this voice's sample script when it has none, and keep it as its draft.
+
+        A cast opened as a page makes no such request
+        (``audition._leave_scripts_missing``); generating the voice asks for
+        its script. Returns whether one was written.
+        """
+        from epub_tts_narrator.audition_scripts import ensure_bundle_scripts
+        from .samples import MissingSampleScript
+        from .voice_clip_counts import extra_clip_plan
+        with self._script_guard:
+            try:
+                self._draft(voice_id, self.store.load(voice_id))
+                return False
+            except MissingSampleScript as missing:
+                wanted = list(dict.fromkeys([voice_id, missing.voice_id]))
+            prepared = ensure_bundle_scripts(
+                self.bundle, config_path, canonical_id=self.store.canonical_id, voice_ids=wanted, progress=self.notify,
+                extra_clips=extra_clip_plan(self.bundle, self.config, canonical_id=self.store.canonical_id))
+            with self._locked():
+                self.bundle = deepcopy(prepared)
+                self._samples.clear()
+                # Saved as a draft, so a pool's own sessions read it too.
+                self._save_draft(voice_id, self._draft(voice_id, self.store.load(voice_id)))
+        return True
 
     def refresh_prompts(self, *, voice_ids=None, config_path=None):
         """Explicitly replace local draft directions and scripts, never recordings."""
@@ -1636,6 +1670,8 @@ class CastingSession:
 
     def prepare_models(self, *, generation=False):
         """CLI-only setup happens before changing selections or calling a designer."""
+        from epub_tts_narrator.tui_support import claim_speech_model
+        claim_speech_model()
         if self._model_setup is not None:
             self._model_setup.ensure("engine")
             self._model_setup.ensure("verification")
@@ -1974,7 +2010,7 @@ class CastingSession:
                                if not (path.parent / "gemini-voice-cleanup.json").exists())
         for directory in sorted(directories):
             marker_path = directory / "gemini-cleanup-pending.json"
-            if str(marker_path) in self._cleanup_attempted:
+            if str(marker_path) in self._cleanup_attempted or directory.name in self._creations_in_progress:
                 continue
             try:
                 if (root.is_symlink() or directory.is_symlink()
@@ -2075,6 +2111,10 @@ class CastingSession:
                         or not isinstance(previous.get("series_id"), str)):
                     raise ValueError
             except (OSError, ValueError, TypeError, KeyError, IndexError, StopIteration):
+                if not os.path.lexists(pending_path):
+                    # A voice generated beside this one: its creation finished, and its worker removed
+                    # the record, after the listing above. Nothing is pending there any more.
+                    continue
                 raise RenderBlocked(
                     f"Cannot identify the pending Gemini creation at {pending_path}. "
                     "Inspect its casting request before generating another remote voice."
@@ -2147,6 +2187,8 @@ class CastingSession:
             directory = directory.parent / digest(request)
         if directory.exists() or directory.is_symlink():
             raise RenderBlocked("Casting candidate directory already exists")
+        # Before the folder exists, so no cleanup sweep ever finds it unmarked; _generate_locked unmarks it.
+        self._creations_in_progress.add(directory.name)
         directory.mkdir(parents=True)
         write_json(directory / "casting-request.json", request)
         if not recoveries:
@@ -2422,6 +2464,7 @@ class CastingSession:
             if pending is not None:
                 directory, request, resume_attempt = pending
                 nonce = request["nonce"]
+                self._creations_in_progress.add(directory.name)
                 self.notify("Retrying verification of the saved voice sample; no new voice is being generated.")
             else:
                 resume_attempt = None
@@ -2513,6 +2556,7 @@ class CastingSession:
             if self.config.get("voice_design", {}).get("type") == "gemini":
                 self._release_gemini_voice(designer, directory, request,
                                            preserve_error=sys.exception() is not None)
+            self._creations_in_progress.discard(directory.name)
 
     @_about_voice
     def ensure_ready(self, voice_id):
@@ -2572,13 +2616,15 @@ class CastingSession:
         if designer is not None:
             from .config import select_voice_designer
             config = select_voice_designer(self.config, designer)
-        return CastingSession(
+        worker = CastingSession(
             self.bundle, config,
             engine_factory=lambda _: resources.engine,
             verifier_factory=lambda *_args, **_kwargs: resources.verifier,
             designer_factory=self._designer_factory,
             notify=self.notify, batch_lease=lease,
         )
+        worker._creations_in_progress = self._creations_in_progress
+        return worker
 
     def _batch_representatives(self, voice_ids):
         representatives = []

@@ -1,5 +1,5 @@
 // Requests to the server. Every word a person reads comes from the server; this file only moves data.
-import type { AccentGroup, AccentPickerSnapshot, AccentsSnapshot, EditorResult, EffectsSnapshot, RevisionSnapshot,
+import type { Blocker, WordsSnapshot, ShareLink, AccentGroup, AccentPickerSnapshot, AccentsBeside, AccentsSnapshot, EditorResult, EffectsSnapshot, RevisionSnapshot,
   SampleSnapshot,
   BookLive, BookView, CastSnapshot, CastVoice, Catalog, ChapterPage, NoteDetail, NotesSnapshot, PronounceNeeds, PronounceSnapshot, QueueDetail, ErrorBody, Finding, FindingsSnapshot, FlowList, FlowResponse, Job, JobList,
   JobSummary, Library, ListenList, Notice, RouteResponse, RunChapterDetail, RunFailure, RunSnapshot, SearchResult,
@@ -8,9 +8,12 @@ import type { AccentGroup, AccentPickerSnapshot, AccentsSnapshot, EditorResult, 
 
 export class ApiError extends Error {
   readonly status: number;
-  constructor(status: number, message: string) {
+  /** The job in the way (409), so the page can lead to it. */
+  readonly blocker: Blocker | null;
+  constructor(status: number, message: string, blocker: Blocker | null = null) {
     super(message);
     this.status = status;
+    this.blocker = blocker;
   }
 }
 
@@ -33,7 +36,8 @@ async function request<T>(method: "GET" | "POST" | "DELETE", path: string, body?
     value = null;
   }
   if (!response.ok) {
-    throw new ApiError(response.status, isErrorBody(value) ? value.error : `The server answered ${response.status}`);
+    throw new ApiError(response.status, isErrorBody(value) ? value.error : `The server answered ${response.status}`,
+                       isErrorBody(value) ? value.blocker ?? null : null);
   }
   return value as T;
 }
@@ -63,7 +67,7 @@ export interface ViewOptions {
  * (null) the book or the run. */
 export type FlowTarget = { segment_id: string } | { chapter: number } | { attempt: number; verdict?: string | null }
   | { index: number } | { failure: number } | { book: string } | { rejection: string } | CastTarget
-  | { note: string | null } | AccentTarget | null;
+  | { note: string | null } | { word: string } | AccentTarget | null;
 /** The accent plan's highlighted group (a key of its groups) and character. */
 export interface AccentTarget { group: string | null; voice_id: string | null }
 
@@ -111,6 +115,9 @@ export const api = {
   startJob: (key: string, fields: FormFields) =>
     request<JobSummary | RouteResponse>("POST", "/api/jobs", { key, fields, request_id: requestId() }),
   jobs: () => request<JobList>("GET", "/api/jobs"),
+  /** A book's cast, accents or notes: the open one, else it opens now. */
+  openView: (view: string, book: string) => request<JobSummary>("POST", "/api/views", { view, book }),
+  link: () => request<ShareLink>("GET", "/api/link"),
   job: (job: string) => request<Job>("GET", `/api/jobs/${encodeURIComponent(job)}`),
   runAgain: (job: string) =>
     request<JobSummary>("POST", `/api/jobs/${encodeURIComponent(job)}/again`, { request_id: requestId() }),
@@ -149,6 +156,8 @@ export const api = {
   pronounceInterrupt: (surface: string) =>
     request<Record<string, never>>("POST", `/api/job-surfaces/${surface}/pronounce`, { action: "interrupt", values: {} }),
   accentsView: (surface: string) => request<AccentsSnapshot>("GET", `/api/job-surfaces/${surface}`),
+  /** The accent plan beside the open cast: opened, or the one already open. */
+  accentsBeside: (cast: string) => request<AccentsBeside>("POST", `/api/job-surfaces/${cast}/accents`, {}),
   accentGroup: (surface: string, group: string | null) =>
     request<AccentGroup>("GET", `/api/job-surfaces/${surface}/group${query({ group: group ?? "" })}`),
   accentPicker: (surface: string) => request<AccentPickerSnapshot>("GET", `/api/job-surfaces/${surface}`),
@@ -162,9 +171,11 @@ export const api = {
   note: (surface: string, note: string | null) =>
     request<NoteDetail>("GET", `/api/job-surfaces/${surface}/note${query({ note: note ?? "" })}`),
   closeScreen: (surface: string, now: boolean) =>
-    request<{ closed: boolean; running: string[] }>("POST", `/api/job-surfaces/${surface}/close`, { now }),
+    request<{ closed: boolean; running: string[]; unsaved: string[] }>("POST", `/api/job-surfaces/${surface}/close`, { now }),
   bookLive: (book: string) => request<BookLive>("GET", `/api/live${query({ book })}`),
   library: () => request<Library>("GET", "/api/library"),
+  /** A book's chosen pronunciations. */
+  words: (surface: string) => request<WordsSnapshot>("GET", `/api/surfaces/${surface}/words`),
   openSurface: (kind: string, book: string) => request<OpenedSurface>("POST", "/api/surfaces", { kind, book }),
   book: (surface: string, view: ViewOptions) =>
     request<BookView>("GET", `/api/surfaces/${surface}/book${query({ show_ignored: view.showIgnored, voice: view.voice })}`),

@@ -1,4 +1,5 @@
 // One question of a flow as a dialog: a choice, several, text, a yes, or who speaks. Every word is the server's.
+import { withoutKeys } from "./keyless";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { FlowAnswer, SpeakerAnswer } from "./api";
 import type {
@@ -19,6 +20,22 @@ export function matches(text: string, typed: string): boolean {
   return words.every((word) => haystack.includes(word));
 }
 
+/** Whether a finger points here: a field focused by itself would bring up the keyboard over what it asks. */
+export const touch = () => window.matchMedia("(pointer: coarse), (max-width: 820px)").matches;
+
+/** A list this short is read, not searched. */
+const SHORT_LIST = 7;
+
+/** Up and Down between a list's buttons, where no filter box takes them. */
+function moveFocus(event: React.KeyboardEvent<HTMLElement>): void {
+  if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+  const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")];
+  const at = buttons.findIndex((button) => button === document.activeElement);
+  if (at < 0) return;
+  event.preventDefault();
+  buttons[Math.max(0, Math.min(buttons.length - 1, at + (event.key === "ArrowDown" ? 1 : -1)))]?.focus();
+}
+
 export function Frame({ title, help, error, wide, onCancel, children }: {
   title: string; help: string; error: string | null; wide?: boolean; onCancel: () => void; children: React.ReactNode;
 }) {
@@ -33,6 +50,7 @@ export function Frame({ title, help, error, wide, onCancel, children }: {
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
   }, [onCancel]);
+  const said = touch() ? withoutKeys(help) : help;
   return (
     <div className="modal" role="dialog" aria-modal="true" aria-label={title}
          onMouseDown={(event) => { if (event.target === event.currentTarget) onCancel(); }}>
@@ -40,7 +58,7 @@ export function Frame({ title, help, error, wide, onCancel, children }: {
         <h2>{title}</h2>
         {children}
         {error && <div className="dialog-error" role="alert">{error}</div>}
-        {help && <div className="quiet dialog-help">{help}</div>}
+        {said && <div className="quiet dialog-help">{said}</div>}
       </div>
     </div>
   );
@@ -63,12 +81,13 @@ function ChoiceDialog({ ask, onAnswer, onCancel }: DialogProps & { ask: ChoiceAs
   const [typed, setTyped] = useState(ask.filterable ? ask.filter : "");
   const shown = useMemo(() => ask.options.filter((option) => matches(option.label, typed)), [ask.options, typed]);
   const [highlight, setHighlight] = useState(0);
+  const filtered = ask.filterable && (ask.options.length > SHORT_LIST || ask.filter !== "");
   const enabled = shown.filter((option) => !option.disabled);
   const chosen = enabled[Math.min(highlight, enabled.length - 1)];
   return (
     <Frame title={ask.title} help={ask.help} error={ask.error} onCancel={onCancel}>
-      {ask.filterable && (
-        <input className="filter" autoFocus placeholder="Type to narrow the list" value={typed}
+      {filtered && (
+        <input className="filter" autoFocus={!touch()} placeholder="Type to narrow the list" value={typed}
                onChange={(event) => { setTyped(event.target.value); setHighlight(0); }}
                onKeyDown={(event) => {
                  if (event.key === "ArrowDown") { event.preventDefault(); setHighlight((row) => Math.min(row + 1, enabled.length - 1)); }
@@ -76,11 +95,11 @@ function ChoiceDialog({ ask, onAnswer, onCancel }: DialogProps & { ask: ChoiceAs
                  if (event.key === "Enter" && chosen) { event.preventDefault(); onAnswer(chosen.id); }
                }} />
       )}
-      <ul className="options" role="listbox">
+      <ul className="options" role="listbox" onKeyDown={moveFocus}>
         {shown.map((option, index) => (
           <li key={option.id}>
-            <button type="button" className={option === chosen ? "option chosen" : "option"} disabled={option.disabled}
-                    autoFocus={!ask.filterable && index === 0} onClick={() => onAnswer(option.id)}>
+            <button type="button" className={filtered && option === chosen ? "option chosen" : "option"} disabled={option.disabled}
+                    autoFocus={!filtered && index === 0} onClick={() => onAnswer(option.id)}>
               {option.label}{option.detail && <span className="quiet"> — {option.detail}</span>}
             </button>
           </li>
@@ -106,8 +125,10 @@ function MultiDialog({ ask, onAnswer, onCancel }: DialogProps & { ask: MultiAsk 
   const tooFew = ask.minimum !== null && marked.length < ask.minimum && !marked.some((id) => ask.none.includes(id));
   return (
     <Frame title={ask.title} help={ask.help} error={ask.error} onCancel={onCancel}>
-      <input className="filter" autoFocus placeholder="Type to narrow the list" value={typed}
-             onChange={(event) => setTyped(event.target.value)} />
+      {ask.options.length > SHORT_LIST && (
+        <input className="filter" autoFocus={!touch()} placeholder="Type to narrow the list" value={typed}
+               onChange={(event) => setTyped(event.target.value)} />
+      )}
       <ul className="options">
         {shown.map((option) => (
           <li key={option.id}>
@@ -263,7 +284,7 @@ export function SpeakerPanel({ shape: ask, colour: given, onAnswer, onCancel }: 
           {ask.note && <div className="quiet">{ask.note}</div>}
           {mode === "menu" && (
             <>
-              <input className="filter" autoFocus placeholder="Type to filter voices" value={typed}
+              <input className="filter" autoFocus={!touch()} placeholder="Type to filter voices" value={typed}
                      onChange={(event) => setTyped(event.target.value)} />
               <ul className="options scroll">
                 {rows.map((row, index) => row.kind === "heading" ? <li key={index}><h3>{row.text}</h3></li> : (

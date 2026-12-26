@@ -135,6 +135,10 @@ class PronounceSurface(Surface):
             return "key"
         return None
 
+    def has_unsaved(self):
+        """A reading being listened to and not accepted yet: closing the tool would discard it."""
+        return not self.queue_mode and not self.closed.is_set() and (self.state or {}).get("kind") == "define"
+
     # The page's side ----------------------------------------------------------------------------
 
     def snapshot(self):
