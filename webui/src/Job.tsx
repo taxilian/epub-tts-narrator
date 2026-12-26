@@ -7,6 +7,7 @@ import type { Job as JobData, JobQuestion, JobSummary, PromptView, QuestionBlock
 import { Findings } from "./Findings";
 import { FlowDialog, Frame, SpeakerPanel, type SpeakerShape } from "./FlowDialog";
 import { useNotify } from "./notices";
+import { usePlayer } from "./player";
 import { Problem } from "./Problem";
 import { jobHref } from "./route";
 import { AccentsView } from "./Accents";
@@ -217,6 +218,7 @@ function QuestionDialog({ question, onAnswer, onClose }: {
     return <FlowDialog ask={question.ask} onAnswer={(answer) => { if (typeof answer === "string") onAnswer(answer); }}
                        onCancel={onClose} />;
   }
+  if (question.kind === "listen") return <Listening audio={question.audio} onAnswer={onAnswer} />;
   if (question.kind === "prompt" && question.view && "question" in question.view) {
     return <PromptDialog view={question.view} onAnswer={onAnswer} onClose={onClose} />;
   }
@@ -224,6 +226,38 @@ function QuestionDialog({ question, onAnswer, onClose }: {
     return <LetterDialog question={question} onAnswer={onAnswer} onClose={onClose} />;
   }
   return null;
+}
+
+/** Audio the command plays: it plays here, never on the server, and the command goes on once it ended. */
+function Listening({ audio, onAnswer }: { audio: string | null; onAnswer: (answer: JobAnswer) => void }) {
+  const player = usePlayer();
+  const notify = useNotify();
+  const started = useRef(false);
+  const [blocked, setBlocked] = useState(false);
+  const play = () => {
+    if (!audio) return;
+    setBlocked(false);
+    // Playback the browser refused (a page nobody has clicked yet) can be started here by hand.
+    player.play([{ audio, label: "the command's audio" }],
+                (how) => { if (how === "interrupted") setBlocked(true); else onAnswer(how === "ended" ? "finished" : "stopped"); });
+  };
+  useEffect(() => {
+    if (started.current) return;
+    started.current = true;
+    if (audio) play();
+    else {
+      notify("This audio is outside the library, so it cannot play here", "warning");
+      onAnswer("failed");
+    }
+  });
+  if (!blocked) return null;
+  return (
+    <div className="banner">
+      <span>The command has audio to play.</span>
+      <button type="button" className="primary" onClick={play}>Play</button>
+      <button type="button" onClick={() => onAnswer("stopped")}>Skip</button>
+    </div>
+  );
 }
 
 function Blocks({ blocks, details }: { blocks: readonly QuestionBlock[]; details: boolean }) {

@@ -77,6 +77,8 @@ voice speaks.
   - **Accents**: the accent plan.
   - **Pronounce** and **Pronunciations**: the listening queue.
   - **Notes**: series notes.
+- Everything a job plays, a command's own playback included, plays in the browser, never on the machine the
+  server runs on. If the browser refuses to start a sound by itself, the job shows a Play button.
 - **Run again** resumes a job as the terminal's R does.
 
 **Commands** has a form for every command of both programs. Paths are chosen from the library, never typed.

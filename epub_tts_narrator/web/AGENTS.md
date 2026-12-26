@@ -25,6 +25,9 @@ Root `AGENTS.md` owns the map; this file owns the web server's details.
 - **No audio plays on the server.** `ReviewSurface` gives `ReviewApp` a `BrowserPlayback` that refuses. The browser
   plays files by token (`audio.AudioTokens`), never by path. What a flow, a cast take or an editor plays is a list
   (`audio.references`): one recording, or a voice's clips one after another; one clip outside the library → `[]`.
+  A command that plays a file itself (`cast --action play`, `pronunciations --action play`, `play_sample`) plays it
+  in the page too: `Worker.run` sets `tui_support.playback_host`, `AudioPlayer` starts no player under one, and
+  `worker._PagePlayback` asks a `listen` question the page answers `finished`/`stopped`/`failed`.
 - **Every action is a flow** (`ui_flows`; the review's in `review_flows`, a take's in `take_flows`). The web drives
   them through `flows.FlowSessions`; a surface lists them (`flow_list`) and gives their arguments
   (`flow_arguments`). Never write an action as a route of its own.

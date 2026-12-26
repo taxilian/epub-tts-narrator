@@ -60,6 +60,23 @@ class _AudioRefs:
         return AUDIO + str(path)
 
 
+class _PagePlayback:
+    """One file the command plays (``audition.AudioPlayer``), played by the job's page: a ``listen`` question the
+    page answers with how it ended. No audio ever plays on the machine this worker runs on."""
+
+    def __init__(self, worker, path):
+        self.worker = worker
+        self.question_id, self.waiting = worker.pose("listen", {"audio": _AudioRefs.url(path)})
+
+    def poll(self):
+        if not self.waiting["event"].is_set():
+            return None
+        return self.worker.answered(self.question_id, self.waiting)
+
+    def stop(self):
+        self.worker.withdraw(self.question_id)
+
+
 class Worker:
     def __init__(self, conn, start):
         self.conn = conn
@@ -120,19 +137,34 @@ class Worker:
         """The person's answer to one of the command's questions (``question_channel`` host)."""
         if question.kind == "findings":
             return self._findings(question)
+        question_id, waiting = self.pose(question.kind, question.view)
+        waiting["event"].wait()
+        return self.answered(question_id, waiting)
+
+    def pose(self, kind, view):
+        """Send a question to the page; ``(its ID, what waits for the answer)``."""
         question_id = tokens.token_urlsafe(8)
         waiting = {"event": threading.Event(), "answer": None}
         with self.lock:
             if self.gone:
                 raise HostGone("the web server has gone")
             self.questions[question_id] = waiting
-        self.send({"type": "question", "id": question_id, "kind": question.kind, "view": question.view})
-        waiting["event"].wait()
+        self.send({"type": "question", "id": question_id, "kind": kind, "view": view})
+        return question_id, waiting
+
+    def answered(self, question_id, waiting):
         with self.lock:
             self.questions.pop(question_id, None)
         if waiting.get("gone"):
             raise HostGone("the web server has gone")
         return waiting["answer"]
+
+    def withdraw(self, question_id):
+        """A question the command no longer asks (playback it stopped itself)."""
+        with self.lock:
+            asked = self.questions.pop(question_id, None)
+        if asked is not None:
+            self.send({"type": "question_withdrawn", "id": question_id})
 
     def _findings(self, question):
         """verify-attribution's findings, hosted here until the person saves or leaves."""
@@ -447,8 +479,9 @@ class Worker:
         self.send({"type": "hello", "pid": os.getpid(), "title": spec.title, "layout": spec.layout,
                    "run_surface": getattr(self.run_surface, "surface_id", None)})
         command = (lambda: module.main(argv, in_shell=True))
-        from ..tui_support import surface_host
-        with host.active(ask=self.ask, stdin=True, capture=True), surface_host(self._show_screen):
+        from ..tui_support import playback_host, surface_host
+        with (host.active(ask=self.ask, stdin=True, capture=True), surface_host(self._show_screen),
+              playback_host(lambda path: _PagePlayback(self, path))):
             while True:
                 result, raised = host.run(command, interrupt_scope=scope, started=self._started)
                 if self.ctl is None:

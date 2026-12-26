@@ -533,7 +533,7 @@ export interface PromptView {
 
 export interface JobQuestion {
   id: string;
-  kind: "speaker" | "merge" | "gender" | "narrator" | "joint" | "split" | "choice" | "prompt";
+  kind: "speaker" | "merge" | "gender" | "narrator" | "joint" | "split" | "choice" | "prompt" | "listen";
   asked: number;
   title: string | null;
   blocks: QuestionBlock[] | null;
@@ -548,6 +548,7 @@ export interface JobQuestion {
   together: string[] | null;
   colours: Record<string, string> | null;
   ask: ChoiceAsk | null;
+  audio: string | null;
 }
 
 export interface JobSurfaceRef {

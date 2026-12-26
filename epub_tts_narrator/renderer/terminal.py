@@ -85,7 +85,7 @@ def play_sample(player, path, *, stream=None):
         player.start(path)
         if descriptor is None:
             player.wait()
-            return True
+            return not getattr(player, "interrupted", False)
         while player.poll():
             ready, _, _ = select.select([descriptor], [], [], 0.05)
             if ready:
@@ -96,7 +96,7 @@ def play_sample(player, path, *, stream=None):
                     _discard_key_tail(descriptor)
                     termios.tcflush(descriptor, termios.TCIFLUSH)
                 return False
-        return True
+        return not getattr(player, "interrupted", False)
     finally:
         try:
             player.stop()

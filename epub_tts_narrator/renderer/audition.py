@@ -32,6 +32,10 @@ class AudioPlayer:
     the one on PATH) with a descriptive name, removed when playback ends.
     Calls are serialized, so ``restart`` from a UI thread never lets a worker
     thread's ``poll`` see a gap between the old and the new process.
+
+    Under another front end (``tui_support.playback_host``: a web job) no player
+    process ever starts: the file plays there, at that front end's own speed.
+    ``interrupted`` says the person stopped the last playback before its end.
     """
 
     def __init__(self, command, *, normalizer=None, speed=None, ffmpeg=None):
@@ -45,6 +49,8 @@ class AudioPlayer:
         self.process = None
         self.errors = None
         self.source = None
+        self.interrupted = False
+        self._hosted = None  # the playback on another front end (``tui_support.playback_host``)
         self._tempo_dir = None
         self._lock = threading.RLock()
 
@@ -84,6 +90,12 @@ class AudioPlayer:
     def start(self, path):
         with self._lock:
             self.stop()
+            self.interrupted = False
+            from epub_tts_narrator.tui_support import active_playback_host
+            host = active_playback_host()
+            if host is not None:
+                self._hosted = host(path)
+                return
             source = path
             path = self.prepare(path)
             if not path.is_file():
@@ -123,8 +135,20 @@ class AudioPlayer:
         if status and not stopped:
             raise ValueError(f"Audio playback failed ({status}): {display(error)}")
 
+    def _poll_hosted(self):
+        how = self._hosted.poll()
+        if how is None:
+            return True
+        self._hosted = None
+        if how not in {"finished", "stopped"}:
+            raise ValueError("The audio could not be played")
+        self.interrupted = how == "stopped"
+        return False
+
     def poll(self):
         with self._lock:
+            if self._hosted is not None:
+                return self._poll_hosted()
             if self.process is None:
                 return False
             status = self.process.poll()
@@ -148,6 +172,9 @@ class AudioPlayer:
 
     def stop(self):
         with self._lock:
+            if self._hosted is not None:
+                hosted, self._hosted = self._hosted, None
+                hosted.stop()
             if self.process is not None:
                 if self.process.poll() is None:
                     self.process.terminate()
@@ -946,6 +973,8 @@ def casting_command(args, bundle, config):
             for clip in voice_clips(candidate):  # its clips one after another
                 player.start(clip["reference_audio"])
                 player.wait()
+                if player.interrupted:
+                    break
         return 0
     finally:
         player.stop()

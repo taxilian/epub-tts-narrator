@@ -163,6 +163,30 @@ def active_surface_host():
     return getattr(_THREAD, "host", None) or _SURFACE_HOST
 
 
+_PLAYBACK_HOST = None
+
+
+@contextmanager
+def playback_host(play):
+    """While a front end other than the terminal runs a command (a web job), audio plays there, never on
+    this machine: ``audition.AudioPlayer`` starts no player process and hands each file to ``play(path)``.
+
+    ``play`` returns the playback: ``poll()`` is ``None`` while it plays, then ``"finished"``, ``"stopped"``
+    (by the person) or ``"failed"``; ``stop()`` ends it.
+    """
+    global _PLAYBACK_HOST
+    previous, _PLAYBACK_HOST = _PLAYBACK_HOST, play
+    try:
+        yield
+    finally:
+        _PLAYBACK_HOST = previous
+
+
+def active_playback_host():
+    """The running front end's ``play(path)``, or ``None`` (this machine's audio player)."""
+    return _PLAYBACK_HOST
+
+
 def wants_screen(args=None, **options):
     """Whether this invocation opens its own screen: the running front end's (a web job, unless ``--plain``),
     else the full-screen terminal UI (``wants_tui``)."""

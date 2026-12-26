@@ -509,6 +509,8 @@ class Jobs:
                     job.view = self.shown(message.get("view") or {})
                 elif kind == "question":
                     job.questions[message["id"]] = self.shown(self._question(message))
+                elif kind == "question_withdrawn":
+                    job.questions.pop(message.get("id"), None)
                 elif kind == "result":
                     result = message
                 elif kind == "reply":
@@ -565,6 +567,8 @@ class Jobs:
             question.update(speaker_shape(view, ("more", "together", "new", "skip", "stop")))
         elif kind == "prompt":
             question.update(view=view)
+        elif kind == "listen":
+            question.update(audio=self.audio_urls(view["audio"]))
         elif kind == "choice":
             # Drawn as a flow's choice list (FlowDialog); an option's ID is its index.
             question.update(ask={"kind": "choice", "ask_id": message["id"], "title": view["title"],
@@ -793,6 +797,9 @@ def _check_answer(question, answer):
     if kind == "prompt":
         if answer is not None and (not isinstance(answer, str) or len(answer) > 10000):
             raise ValueError("Type an answer")
+    elif kind == "listen":
+        if answer not in {"finished", "stopped", "failed"}:
+            raise ValueError("Say how the audio ended")
     elif kind == "choice":
         if answer not in {option["id"] for option in question["ask"]["options"] if not option["disabled"]}:
             raise ValueError("Choose one of the options")

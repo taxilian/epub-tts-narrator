@@ -565,9 +565,11 @@ class PromptView(TypedDict):
 class JobQuestion(TypedDict):
     """A question a job's command asks: ``speaker`` (the speaker dialog's shape), a rerun kind (merge, gender,
     narrator, joint, split: ``blocks`` and lettered ``choices``), ``choice`` (``ask``: a list to choose from, drawn
-    as a flow's choice) or ``prompt`` (a typed line)."""
+    as a flow's choice), ``prompt`` (a typed line) or ``listen`` (``audio`` the command plays, answered with how it
+    ended: finished, stopped or failed; null when it is outside the library)."""
     id: str
-    kind: Literal["speaker", "merge", "gender", "narrator", "joint", "split", "choice", "prompt"]
+    kind: Literal["speaker", "merge", "gender", "narrator", "joint", "split", "choice", "prompt",
+                  "listen"]
     asked: float
     title: str | None
     blocks: list[QuestionBlock] | None
@@ -582,6 +584,7 @@ class JobQuestion(TypedDict):
     together: list[str] | None
     colours: dict[str, str] | None
     ask: ChoiceAsk | None
+    audio: str | None
 
 
 class JobSurfaceRef(TypedDict):
