@@ -13,7 +13,7 @@ Root `AGENTS.md` owns the map; this file owns the web server's details.
 - **`schema.py` is the one source of the data shapes.** After changing one, run
   `python -m epub_tts_narrator.web.typescript`; `test_web.GeneratedTypesTests` fails until `webui/src/api.gen.ts`
   matches.
-- **Loopback only.** `auth.Guard`: exact `Host`, a one-time launch token exchanged at `/login` for a signed,
+- **Loopback only**, plus the one public host `--share` admits (`Guard.share`). `auth.Guard`: exact `Host`, a launch token exchanged at `/login` for a signed,
   HttpOnly, SameSite=Strict cookie (secret per server process), `Origin` + `Sec-Fetch-Site` on every change.
   Never log the login URL's token or a book passage; errors go through `WebServer.safe`
   (`diagnostics.safe_error_text` with the config's and the guard's secrets).
@@ -72,10 +72,11 @@ Root `AGENTS.md` owns the map; this file owns the web server's details.
 
 | Module | Role |
 |---|---|
-| `command.py` | `audiobook-render web [--config] [--port] [--dev] [--no-browser]`: settings, build check, private state folder, uvicorn on 127.0.0.1 |
+| `command.py` | `audiobook-render web [--config] [--port] [--dev] [--no-browser] [--share]`: settings, build check, private state folder, uvicorn on 127.0.0.1 |
 | `settings.py` | `[web]` (`library`, `port`, `state_dir`, `idle_render_minutes`) resolved against the config file's folder |
 | `library.py` | Books under the roots (saved or pending), series chains by `continuation`, render status, in-use marks |
 | `auth.py` | Login token → cookie, Host and Origin checks |
+| `share.py` | `Tunnel`: `cloudflared` Quick Tunnel for `--share` (address read from its output, `close` with the server, `on_lost`; never filter what it says: it gives up without an error marker, so failures show all of it and `state_dir/cloudflared.log` keeps it, secrets removed). Quick Tunnels hold an SSE response back until it ends, so at the shared host `/api/events` ends after its first events or `KEEPALIVE_SECONDS`, and `EventSource` reconnects with its last ID |
 | `app.py` | `WebServer` (what requests reach) + `create_app` routes, security headers, error bodies `{"error"}`, the page (`static/index.html` for every non-API path) |
 | `surfaces.py` | `Surface` (lock + version) and `SurfaceRegistry` (one per kind and book, opaque IDs, LRU drop of idle ones) |
 | `review_surface.py` | `BookView` (banners, unsaved count), `ChapterPage` (passage rows, cues, render marks from `RenderIndex`), book-wide search; flows focused per target (`focused`); unsaved edits journaled (`journal`); `check_files` for the change watch; `chapter_takes` (play from here) |

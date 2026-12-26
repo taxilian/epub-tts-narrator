@@ -14,13 +14,14 @@ just web
 ```
 
 `just web` builds the page first when its source changed (this needs Node once), then runs
-`audiobook-render web`. It prints a one-time login link and opens it in your browser. Options:
+`audiobook-render web`. It prints a login link and opens it in your browser. Options:
 
 | Option | Meaning |
 |---|---|
 | `--config FILE` | The global TOML (default `./epub-tts-narrator.toml`) |
 | `--port N` | Port on 127.0.0.1 (default `web.port`, normally 8765) |
 | `--no-browser` | Print the login link without opening a browser |
+| `--share` | Also give it a temporary public web address, to send to someone ([below](#share-it-with-someone---share)) |
 | `--dev` | Serve only the API, for `npm run dev` in `webui/` while working on the page |
 
 Settings in the TOML (all optional):
@@ -37,9 +38,29 @@ Stop the server with Ctrl+C. Jobs running in it stop at their next safe point an
 again: analysis resumes from its request cache, a render from its checkpoints, speaker answers from their
 journal.
 
+## Share it with someone: `--share`
+
+```bash
+just web --share
+```
+
+This asks Cloudflare for a temporary public address, a random `https://….trycloudflare.com`, and prints a
+**Link to share** beside your own link. Send that link: it opens the interface in their browser, and takes play
+there. It needs Cloudflare's `cloudflared` (`brew install cloudflared`), and no Cloudflare account.
+
+- Whoever has the link can do everything you can: change books, start analyses and renders, and spend on the paid
+  services your TOML names.
+- The link works until you stop the server. The next start gives a new address and a new link.
+- You both see the same books and the same open edits, so agree on who changes what.
+- Your computer must stay awake: Cloudflare only passes the pages on. Cloudflare promises no uptime for these
+  addresses. If the tunnel ends by itself, the terminal says so.
+- When no address comes, everything `cloudflared` printed is shown and it is tried once more. All of its output is
+  kept in `cloudflared.log` in the state folder (`.web-state`).
+
 ## From another machine: an SSH tunnel
 
-The server listens on 127.0.0.1 only and checks the `Host` header, so it is never reachable over the network.
+Without `--share`, the server listens on 127.0.0.1 only and checks the `Host` header, so it is never reachable
+over the network.
 To use it from a laptop, forward the port over SSH and open the login link with `localhost` kept as it is:
 
 ```bash
@@ -47,7 +68,7 @@ ssh -N -L 8765:127.0.0.1:8765 you@book-machine
 ```
 
 Then open the printed `http://127.0.0.1:8765/login?token=…` link on the laptop. Each server start prints a new
-token, and the link works once: it becomes a cookie in that browser.
+token; opening the link turns it into a cookie in that browser.
 
 ## What is where
 
@@ -94,7 +115,7 @@ voice speaks.
 
 ## Safety
 
-- One person, on their own machine.
+- One person, on their own machine, and whoever they give a `--share` link to.
 - The login token becomes a signed, HttpOnly cookie. Every change must come from the page itself (the
   `Origin` and `Sec-Fetch-Site` checks).
 - No folder of this machine, book passage or key appears in the page's URLs or job words. Audio plays through
