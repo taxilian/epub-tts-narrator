@@ -1137,6 +1137,7 @@ class SampleSnapshot(TypedDict):
     keys: str
     summary: list[str]
     changed: bool
+    savable: bool                      # Save does something: changed, or words to confirm as they are
     save_question: str
     save_title: str
     unsaved: str

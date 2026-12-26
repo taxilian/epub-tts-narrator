@@ -350,11 +350,11 @@ def original_scripts(bundle, config, binding, *, name):
     Never the recognizer's transcript: a sample with no record of its script is refused.
     """
     from .reference_parts import clips
-    from .sample_scripts import _joined, _work_dirs, clip_scripts
-    scripts, restored = clip_scripts(binding, _work_dirs(bundle, config))
+    from .sample_scripts import _joined, saved_scripts
+    scripts, restored = saved_scripts(bundle, config, binding)
     if not scripts or None in scripts:
         raise ValueError(f"{name}'s recording has no record of the words it read, and a shared voice needs them: "
-                         "make the voice again first")
+                         "add them first")
     parts = clips(binding)
     if len(parts) == 1:  # one file, also when an older version joined several clips into it
         scripts = [_joined(scripts) if restored else parts[0]["reference_text"]]

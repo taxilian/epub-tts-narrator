@@ -94,10 +94,10 @@ def _write(folder, voice_id, label, samples, rate, bounds, texts):
     return recording
 
 
-def _creation(binding, scripts, keep, *, exact, bounds):
+def _creation(binding, scripts, keep, *, exact, bounds, basis=None):
     """The record of the clips in ``keep`` (0-based) cut at ``bounds``, each with its script."""
     from .sample_scripts import _with_scripts
-    creation = _with_scripts(binding.get("creation") or {}, binding, scripts)
+    creation = _with_scripts(binding.get("creation") or {}, binding, scripts, basis=basis)
     creation["reference_clips"] = [creation["reference_clips"][index] for index in keep]
     if len(keep) == 1:
         creation["reference_text"] = scripts[keep[0]]  # its one recording (where it came from stays listed)
@@ -130,12 +130,42 @@ def _audit(store, voice_id, candidate, previous):
         "created_at": datetime.now(timezone.utc).isoformat(), "report": candidate["verification"]})
 
 
-def split_voice(store, voice_id, binding, scripts):
+def separable(binding):
+    """Whether this joined recording shows its clips (its silence is exact, so not once pitch-shifted)."""
+    count = joined_count(binding)
+    if not count or isinstance((binding.get("creation") or {}).get("pitch_shift"), dict):
+        return False
+    try:
+        _bounds(binding, count)
+    except (OSError, EOFError, ValueError, wave.Error):
+        return False
+    return True
+
+
+def clip_preview(binding, position, directory, voice_id):
+    """One clip (0-based) of a joined recording as its own file, for listening before it is kept apart."""
+    from .audio_naming import descriptive_audio_filename
+    from .stored_audio import audio_present, store
+    count = joined_count(binding)
+    target = Path(directory) / descriptive_audio_filename(
+        f"sample-clip-{position + 1}-of-{count}-preview", voice_id, binding["asset_hash"][:12], suffix=".wav")
+    if not audio_present(target):
+        samples, rate, bounds = _bounds(binding, count)
+        Path(directory).mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=".clip-preview-", dir=directory) as temporary:
+            (part,) = _write(temporary, voice_id, "preview", samples, rate, [bounds[position]], [""])
+            Path(part["audio"]).replace(target)
+        store(target)  # kept as its exact FLAC
+    return str(target)
+
+
+def split_voice(store, voice_id, binding, scripts, *, basis=None):
     """Save ``binding`` (the chosen joined voice of ``store``) again as its clips and choose it.
 
     ``scripts``: the script each clip read, ``None`` for a lost one (that clip
-    is left out). Returns ``(candidate, None)``, or ``(None, reason)`` when its
-    clips cannot be told apart. The caller holds ``store``'s lock.
+    is left out); ``basis="user"``: a person gave them. Returns
+    ``(candidate, None)``, or ``(None, reason)`` when its clips cannot be told
+    apart. The caller holds ``store``'s lock.
     """
     count = joined_count(binding)
     if not count:
@@ -151,9 +181,9 @@ def split_voice(store, voice_id, binding, scripts):
                 recording = _write(temporary, voice_id, "reference", samples, rate, [bounds[i] for i in keep],
                                    [scripts[i] for i in keep])
                 candidate = _publish(store, voice_id, binding, recording,
-                                     _creation(binding, scripts, keep, exact=True, bounds=bounds), keep)
+                                     _creation(binding, scripts, keep, exact=True, bounds=bounds, basis=basis), keep)
             else:
-                candidate = _split_shifted(store, voice_id, binding, scripts, keep, shift, temporary)
+                candidate = _split_shifted(store, voice_id, binding, scripts, keep, shift, temporary, basis=basis)
     except (OSError, EOFError, ValueError, wave.Error) as exc:
         return None, str(exc)
     _audit(store, voice_id, candidate, binding)
@@ -161,7 +191,7 @@ def split_voice(store, voice_id, binding, scripts):
     return candidate, None
 
 
-def _split_shifted(store, voice_id, binding, scripts, keep, shift, temporary):
+def _split_shifted(store, voice_id, binding, scripts, keep, shift, temporary, *, basis=None):
     """A pitch-shifted joined voice: its unshifted recording cut at its pauses, then the shifted one where it was."""
     from .reference_parts import recording_sha256
     source_ref = shift.get("source") or {}
@@ -188,8 +218,8 @@ def _split_shifted(store, voice_id, binding, scripts, keep, shift, temporary):
     split_source = _publish(store, voice_id, source,
                             _write(folder / "unshifted", voice_id, "reference", unshifted, rate, kept_bounds,
                                    kept_scripts),
-                            _creation(source, scripts, keep, exact=True, bounds=bounds), keep)
-    creation = _creation(binding, scripts, keep, exact=False, bounds=bounds)
+                            _creation(source, scripts, keep, exact=True, bounds=bounds, basis=basis), keep)
+    creation = _creation(binding, scripts, keep, exact=False, bounds=bounds, basis=basis)
     creation["pitch_shift"] = dict(deepcopy(shift), source={
         "candidate_id": split_source["candidate_id"], "inherited": False,
         "asset_hash": split_source["asset_hash"], "reference_sha256": recording_sha256(split_source)})
@@ -261,8 +291,8 @@ def review_book(bundle, config, *, store=None, notify=print):
                 if candidate is None:
                     done["left"].append(voice_id)
                     notify(f"Voice clips: {name}'s {count} clips were saved joined as one recording and could "
-                           f"not be told apart ({problem}); it is used as one recording, one clip. Make it again "
-                           "in cast to have its clips.")
+                           f"not be told apart ({problem}); it is used as one recording, one clip. In cast, add "
+                           "its words with T, or make it again.")
                     continue
                 done["split"].append(voice_id)
                 kept = reference_clip_count(candidate)
@@ -275,7 +305,8 @@ def review_book(bundle, config, *, store=None, notify=print):
                        "than the scripts they read")
                 notify(f"Voice clips: {name}'s recording, saved as {count} clips joined, is now kept as "
                        + (f"{kept} separate clip files" if kept > 1 else "one clip")
-                       + (f" ({count - kept} left out: the words it read are not recorded)" if kept < count else "")
+                       + (f" ({count - kept} left out: there is no record of the words read there. To use all {count}, "
+                          "accept its older take in cast, then add the words with T)" if kept < count else "")
                        + why + ".")
         finally:
             lock.rmdir()

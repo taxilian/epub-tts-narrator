@@ -538,6 +538,25 @@ class CastAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn(("correct_sample_text", ("v-ava", ["Lord Thedeim gave us the keys.", ""]),
                            {"expected_candidate_id": "accepted-take"}), self.session.calls)
 
+    async def test_T_saves_words_that_were_never_recorded_without_a_change(self):
+        from epub_tts_narrator.renderer.sample_text_tui import SampleTextScreen
+        view = self.session.sample_clips("v-ava")
+        self.session.sample_clips = lambda voice_id: dict(
+            view, clips=[dict(clip, recorded=False) for clip in view["clips"]])
+        async with self.app.run_test(size=(160, 45)) as pilot:
+            await self.select(pilot, "v-ava")
+            await pilot.press("T")
+            self.assertIsInstance(self.app.screen, SampleTextScreen)
+            self.assertIn("no record of its words", str(self.app.screen.query_one("#clip-text").render()))
+            await pilot.press("escape")
+            self.assertNotIsInstance(self.app.screen, SampleTextScreen, "nothing typed, nothing to ask")
+            await pilot.press("T", "ctrl+s")
+            self.assertIsInstance(self.app.screen, ConfirmScreen)
+            await pilot.press("y")
+            await self.settle(pilot)
+            self.assertIn(("correct_sample_text", ("v-ava", [clip["text"] for clip in view["clips"]]),
+                           {"expected_candidate_id": "accepted-take"}), self.session.calls)
+
     async def test_s_edits_every_clips_script_when_the_voice_is_made_from_several(self):
         from epub_tts_narrator.renderer.sample_text_tui import ScriptsScreen
         from epub_tts_narrator.tui_widgets import TextEditScreen

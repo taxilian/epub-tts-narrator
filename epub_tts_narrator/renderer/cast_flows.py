@@ -539,7 +539,13 @@ def _free_name(voices, besides=None):
 def publish(ctl, target):
     from .shared_voices import check_description, check_name, clips_words
     row = _row(ctl, target)
-    found = ctl.shareable(row)
+    words = ctl.words_to_confirm(row)
+    if words is not None:
+        words = yield Open("sample_text", {"voice_id": row["voice_id"], "draft": words},
+                           title=f"Sample text — {label(row)}")
+        if words is None:
+            return Cancelled()
+    found = ctl.shareable(row, words)
     voices = yield from _shared(ctl, check_audio=False)
     replaced = None
     same = next((voice for voice in voices if not voice["problem"]
@@ -572,7 +578,8 @@ def publish(ctl, target):
     description = check_description((yield Text(
         f"Describe “{display(name)}”", same["description"] if replaced and replaced is same else found["description"],
         validate=check_description, help=DESCRIBE_HELP + " Ctrl+S publishes · Escape cancels")))
-    return Run(lambda: ctl.publish_shared(row, found, name, description, replaced["id"] if replaced else None))
+    return Run(lambda: ctl.publish_shared(row, found, name, description, replaced["id"] if replaced else None,
+                                          words))
 
 
 @_refusing

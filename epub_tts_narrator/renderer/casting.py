@@ -1192,12 +1192,13 @@ class CastingSession:
         from .shared_voices import library_for
         return library_for(self.config, self.bundle)
 
-    def shareable_voice(self, voice_id):
+    def shareable_voice(self, voice_id, *, words=None):
         """What publishing ``voice_id`` copies, and the words its questions start from; changes nothing.
 
         ``{"voice_id", "name", "description", "accent", "speech_traits", "recording", "recording_sha256",
         "created_with", "verification", "creation", "source"}``. A voice using another's recording
-        shares that recording, with the accent this voice speaks with.
+        shares that recording, with the accent this voice speaks with. ``words``: the clips' words a
+        person just gave (``sample_clips``), not saved yet; ``recording`` is then only the words kept.
         """
         from .book_voice_copy import _title
         from .shared_voices import original_scripts
@@ -1212,18 +1213,24 @@ class CastingSession:
         return {"voice_id": voice_id, "name": name, "description": description,
                 "accent": accent_cues(self.bundle, self.config, store=self.store).get(voice_id) or "",
                 "speech_traits": effective_speech_traits(self.bundle, self.config, self._profiles.values())[voice_id] or "",
-                "recording": original_scripts(self.bundle, self.config, binding, name=name),
+                "recording": (original_scripts(self.bundle, self.config, binding, name=name) if words is None
+                              else [{"text": text} for text in words if text]),
                 "recording_sha256": recording_sha256(binding), "created_with": binding["created_with"],
                 "verification": binding["verification"], "creation": binding.get("creation") or {},
                 "source": {"kind": "book", "book": _title(self.bundle, self.bundle["directory"]), "character": name}}
 
     @_about_voice
-    def publish_shared_voice(self, voice_id, *, name, description, replace=None, expected_recording=None):
+    def publish_shared_voice(self, voice_id, *, name, description, replace=None, expected_recording=None,
+                             words=None, expected_candidate_id=None):
         """Copy ``voice_id``'s accepted recording to the shared voices; this book is only read.
 
         ``replace``: the shared voice it takes the place of. ``expected_recording``: the recording
-        the person was asked about; another one accepted since is refused.
+        the person was asked about; another one accepted since is refused. ``words``: the clips'
+        words the person gave for a recording with no record of them, saved in this book first
+        (``correct_sample_text`` with ``expected_candidate_id``).
         """
+        if words is not None:
+            self.correct_sample_text(voice_id, words, expected_candidate_id=expected_candidate_id)
         found = self.shareable_voice(voice_id)
         if expected_recording is not None and found["recording_sha256"] != expected_recording:
             raise ValueError(f"{found['name']} has another accepted take now; publish it again")
@@ -1438,11 +1445,13 @@ class CastingSession:
     def sample_clips(self, voice_id):
         """What ``voice_id``'s accepted sample is sent to Drama 3 with, clip by clip (cast ``T``).
 
-        ``{"voice_id", "candidate_id", "clips": [{"index", "text", "heard", "source"}], "editable", "reason"}``:
+        ``{"voice_id", "candidate_id", "clips": [{"index", "text", "heard", "source", "recorded"}], "editable", "reason"}``:
         ``voice_id`` is the voice owning the recording (a shared voice's own),
-        ``editable`` false with ``reason`` when the text is corrected elsewhere.
+        ``editable`` false with ``reason`` when the text is corrected elsewhere,
+        ``recorded`` false for a clip with no record of the words it read: its text
+        is what the recognizer heard, until a person confirms it.
         """
-        from .sample_scripts import clips_of
+        from .sample_scripts import clips_of, saved_scripts
         canonical = self.store.canonical_id(voice_id)
         selected = self.store.load(canonical)
         if selected is None:
@@ -1450,17 +1459,19 @@ class CastingSession:
         reason = None
         if selected.get("inherited"):
             reason = "Its recording is an earlier book's: correct its words in that book's cast"
-        return {"voice_id": canonical, "candidate_id": selected.get("candidate_id"), "clips": clips_of(selected),
+        return {"voice_id": canonical, "candidate_id": selected.get("candidate_id"),
+                "clips": clips_of(selected, saved_scripts(self.bundle, self.config, selected)[0]),
                 "editable": reason is None, "reason": reason}
 
     def sample_clip_audio(self, voice_id, position):
         """One clip's own file (0-based) of the accepted sample; its one recording when it has one clip."""
-        from .sample_scripts import clip_audio
+        from .sample_scripts import clip_audio, saved_scripts
         canonical = self.store.canonical_id(voice_id)
         selected = self.store.load(canonical)
         if selected is None:
             raise ValueError(f"{self.voice_label(voice_id)} has no accepted take yet")
-        return clip_audio(selected, position, self.store.directory / "sample-clip-previews", canonical)
+        return clip_audio(selected, position, self.store.directory / "sample-clip-previews", canonical,
+                          saved_scripts(self.bundle, self.config, selected)[0])
 
     def correct_sample_text(self, voice_id, texts, *, expected_candidate_id=None):
         """A person's correction of the words the accepted sample says (cast ``T``); returns the new candidate ID.
@@ -1468,10 +1479,11 @@ class CastingSession:
         ``texts``: one per clip, ``""`` leaves that clip out. The same recording
         becomes the accepted take with these words (``sample_scripts.corrected``);
         the old take stays among the takes. Every line of the voice is rendered
-        again, since a sample's words are part of each take.
+        again when its words changed, since a sample's words are part of each take.
+        For a recording with no record of its words this also confirms the ones left as they are.
         """
         from .samples import ruled_words
-        from .sample_scripts import corrected
+        from .sample_scripts import clips_of, corrected, saved_scripts
         self._validate_paths()
         canonical = self.store.canonical_id(voice_id)
         with self._locked():
@@ -1486,9 +1498,12 @@ class CastingSession:
             shift = (selected.get("creation") or {}).get("pitch_shift")
             if isinstance(shift, dict) and not (shift.get("source") or {}).get("inherited"):
                 source = self._unshifted(canonical, selected)
+            scripts, _ = saved_scripts(self.bundle, self.config, selected)
+            confirmed = [clip["text"] for clip in clips_of(selected, scripts)] == list(texts)
             candidate_id = corrected(self.store, canonical, selected, list(texts),
-                                     ruled=ruled_words(self.bundle), source=source)
-        self.notify(f"{self.voice_label(voice_id)}'s sample now says the words you gave; its lines are "
+                                     ruled=ruled_words(self.bundle), source=source, scripts=scripts)
+        self.notify(f"The words {self.voice_label(voice_id)}'s sample says are recorded" if confirmed else
+                    f"{self.voice_label(voice_id)}'s sample now says the words you gave; its lines are "
                     "rendered again with it")
         return candidate_id
 

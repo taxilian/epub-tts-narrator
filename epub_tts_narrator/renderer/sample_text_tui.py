@@ -67,6 +67,8 @@ class SampleTextScreen(Dialog):
             rows.append(("› " if chosen else "  ") + clip["name"], style="bold" if chosen else "")
             if clip["changed"]:
                 rows.append(f"  ({words.CHANGED})", style="yellow")
+            elif clip["source"]:
+                rows.append(f"  ({clip['source']})", style="yellow")
             rows.append("\n")
             if clip["left_out"]:
                 rows.append(f"    {words.LEFT_OUT}\n", style="dim italic")
@@ -131,15 +133,15 @@ class SampleTextScreen(Dialog):
         self.redraw()
 
     def action_save(self):
-        if not self.draft.changed:
+        if not self.draft.savable:
             self.dismiss(None)
             return
 
         def answered(yes):
             if yes:
                 self.dismiss(self.draft)
-        self.app.push_screen(ConfirmScreen(words.sample_save_question(self.draft), title=words.SAMPLE_SAVE_TITLE,
-                                           yes="Save", no="Back"), answered)
+        self.app.push_screen(ConfirmScreen(words.sample_save_question(self.draft), title=words.sample_save_title(self.draft),
+                                           yes="Go on" if self.draft.publishing else "Save", no="Back"), answered)
 
     def action_cancel(self):
         if not self.draft.changed:

@@ -54,6 +54,7 @@ SCRIPT_SOURCES = {"user": "yours", "book_excerpt": "from the book", "book_excerp
 
 CHANGED = "changed"
 LEFT_OUT = "left out of the sample"
+UNRECORDED = "no record of its words: this is what the recognizer heard"
 HEARD = "the recognizer heard:"
 
 
@@ -66,11 +67,17 @@ def sample_note(draft, row):
     view = draft.view
     if not view["editable"]:
         return view["reason"] + "."
-    note = ("These are the words sent to Drama 3 beside this recording, with every line of the voice: they "
-            "must be what the recording says. Correcting them makes the same recording its accepted take "
-            "with your words, and every line of the voice is rendered again.")
+    if draft.unrecorded:
+        note = ("There is no record of the words this recording was asked to read, so they start as what the "
+                "recognizer heard, which can be wrong, names above all. Listen to each clip, correct its words to "
+                "exactly what it says, then save: saving also confirms the words you leave as they are. They are "
+                "sent to Drama 3 beside the recording, with every line of the voice.")
+    else:
+        note = ("These are the words sent to Drama 3 beside this recording, with every line of the voice: they "
+                "must be what the recording says. Correcting them makes the same recording its accepted take "
+                "with your words, and every line of the voice is rendered again.")
     if view["voice_id"] != row["voice_id"]:
-        note += " The recording is shared: the correction changes every voice that uses it."
+        note += " The recording is shared: the words you save are used for every voice that uses it."
     return note
 
 
@@ -85,10 +92,15 @@ SCRIPT_EDIT_HELP = ("The words the designer says for this clip: 25–60 spoken w
 
 
 def sample_clips(draft):
-    """The sample editor's clips: ``[{"position", "name", "text", "changed", "left_out", "heard"}]``."""
+    """The sample editor's clips: ``[{"position", "name", "text", "changed", "left_out", "heard", "source"}]``.
+
+    ``source`` says that a clip's words are not recorded, until they are changed."""
     return [{"position": position, "name": clip_name(draft, position), "text": draft.texts[position],
              "changed": draft.texts[position] != draft.original[position], "left_out": not draft.texts[position],
-             "heard": clip.get("heard") or ""} for position, clip in enumerate(draft.clips)]
+             "heard": clip.get("heard") or "",
+             "source": UNRECORDED if (not clip.get("recorded", True)
+                                      and draft.texts[position] == draft.original[position]) else ""}
+            for position, clip in enumerate(draft.clips)]
 
 
 def script_clips(draft):
@@ -151,11 +163,15 @@ def leave_out(draft, position):
 
 
 def sample_save_question(draft):
-    return ("\n".join(draft.summary()) + "\n\nThe same recording becomes the accepted take with these words, "
-            "and every line of the voice is rendered again. Save?")
+    again = ("and only lines made with exactly these clips and words keep their takes"
+             if draft.unrecorded and not draft.changed else "and every line of the voice is rendered again")
+    return ("\n".join(draft.summary()) + f"\n\nThe same recording becomes the accepted take with these words, {again}. "
+            + ("They are saved in this book when the voice is published, after its name and description. Go on?"
+               if draft.publishing else "Save?"))
 
 
-SAMPLE_SAVE_TITLE = "Correct the sample's words"
+def sample_save_title(draft):
+    return "Record the sample's words" if draft.unrecorded else "Correct the sample's words"
 
 
 def sample_unsaved(draft):

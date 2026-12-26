@@ -119,6 +119,15 @@ def clip_scripts(binding, folders):
     return scripts, None in scripts or _joined(scripts) != binding["reference_text"]
 
 
+def saved_scripts(bundle, config, binding):
+    """``clip_scripts`` of one sample, looking in the series' other books only when this one's folder lacks a script."""
+    own = [(Path(config["render"]["work_dir"]) / "casting-candidates").resolve()]
+    scripts, restored = clip_scripts(binding, own)
+    if scripts is None or None in scripts:
+        scripts, restored = clip_scripts(binding, _work_dirs(bundle, config))
+    return scripts, restored
+
+
 def _state(binding, folders, ruled):
     """What one saved sample needs: ``("ok",)``, ``("unknown",)``, ``("remake", word)`` or ``("fix", scripts, keep)``.
 
@@ -225,8 +234,25 @@ def _trimmed(owner, voice_id, binding, scripts, keep, *, basis=None):
 # A person's review (cast T) -------------------------------------------------------------------------
 
 
-def clips_of(binding):
-    """What a saved sample is sent to Drama 3 with, clip by clip: ``[{"index", "text", "heard", "source"}]``.
+_AS_SAVED = object()
+
+
+def _joined_unrecorded(binding, scripts):
+    """Whether this is several clips joined in one recording with a script lost: its words are given clip by clip.
+
+    One whose clips cannot be told apart is given as the one recording it is.
+    """
+    from .clip_split import separable
+    return scripts is not _AS_SAVED and (scripts is None or None in scripts) and separable(binding)
+
+
+def clips_of(binding, scripts=_AS_SAVED):
+    """What a saved sample is sent to Drama 3 with, clip by clip: ``[{"index", "text", "heard", "source", "recorded"}]``.
+
+    ``scripts`` (``saved_scripts``): each clip's known script. A clip with none has
+    ``recorded`` false and starts from what the recognizer heard, for a person to
+    correct and confirm; an older recording that joined several clips is then
+    given clip by clip, since saving keeps them apart (``clip_split``).
 
     One entry per clip file (``reference_parts``): a voice of one recording is
     one clip, even an older one joined from several. ``heard`` is what the
@@ -235,26 +261,36 @@ def clips_of(binding):
     """
     creation = binding.get("creation") or {}
     recorded = creation.get("reference_clips") or []
+    if _joined_unrecorded(binding, scripts):
+        known = scripts or [None] * len(recorded)
+        return [{"index": number, "text": " ".join((script or clip.get("reference_text") or "").split()), "heard": None,
+                 "source": clip.get("sample_source"), "recorded": script is not None}
+                for number, (clip, script) in enumerate(zip(recorded, known), 1)]
+    if scripts is not _AS_SAVED and (scripts is None or None in scripts):
+        return [dict(clip, recorded=False) for clip in clips_of(binding)]
     heard = (creation.get("sample_script") or {}).get("heard_text")
     if not binding.get("clips"):
         text = binding["reference_text"]
         return [{"index": 1, "text": text, "heard": heard if heard and heard != text else None,
-                 "source": creation.get("sample_source")}]
+                 "source": creation.get("sample_source"), "recorded": True}]
     result = []
     for number, text in enumerate(voice_scripts(binding)):
         clip = recorded[number] if number < len(recorded) else {}
         result.append({"index": number + 1, "text": text,
                        "heard": clip.get("heard_text") if clip.get("heard_text") not in (None, text) else None,
-                       "source": clip.get("sample_source")})
+                       "source": clip.get("sample_source"), "recorded": True})
     return result
 
 
-def clip_audio(binding, position, directory=None, voice_id=None):
-    """One clip's own file (0-based ``position``) of a saved sample, for listening."""
+def clip_audio(binding, position, directory=None, voice_id=None, scripts=_AS_SAVED):
+    """One clip's own file (0-based ``position``) of a saved sample, for listening (a joined one's is cut out)."""
+    if _joined_unrecorded(binding, scripts):
+        from .clip_split import clip_preview
+        return clip_preview(binding, position, directory, voice_id)
     return voice_clips(binding)[position]["reference_audio"]
 
 
-def corrected(owner, voice_id, binding, texts, *, ruled=(), source=None):
+def corrected(owner, voice_id, binding, texts, *, ruled=(), source=None, scripts=_AS_SAVED):
     """Save a person's correction of the words a saved sample says; returns the new candidate ID.
 
     ``texts``: one per clip, ``""`` leaves that clip out (the rest joined
@@ -263,9 +299,12 @@ def corrected(owner, voice_id, binding, texts, *, ruled=(), source=None):
     refused: the clip would teach the voice another way to say it.
     ``source``: the unshifted recording a pitch-shifted sample was made from
     (a candidate of ``owner``), corrected too, so shifting it again keeps the words.
+    ``scripts`` (``saved_scripts``): where a clip has none, saving also confirms words
+    left as the recognizer heard them, and joined clips are kept apart from then on.
     """
     from .samples import ruled_word_in
-    clips = clips_of(binding)
+    clips = clips_of(binding, scripts)
+    unrecorded = not all(clip["recorded"] for clip in clips)
     if len(texts) != len(clips):
         raise ValueError("Give one text per clip")
     texts = [" ".join(text.split()) for text in texts]
@@ -278,8 +317,14 @@ def corrected(owner, voice_id, binding, texts, *, ruled=(), source=None):
                              "whose reading you chose: the voice would learn its own way of saying it. "
                              + ("Leave that clip out (empty text), or make the voice again (g)" if len(clips) > 1
                                 else "Make the voice again (g)"))
-    if texts == [clip["text"] for clip in clips]:
+    if texts == [clip["text"] for clip in clips] and not unrecorded:
         raise ValueError("Nothing changed")
+    if _joined_unrecorded(binding, scripts):
+        from .clip_split import split_voice
+        candidate, problem = split_voice(owner, voice_id, binding, [text or None for text in texts], basis="user")
+        if candidate is None:
+            raise ValueError(f"Its clips could not be kept with these words: {problem}")
+        return candidate["candidate_id"]
     shift = (binding.get("creation") or {}).get("pitch_shift")
     keep = [index for index, text in enumerate(texts) if text]
     trimmed = len(keep) < len(texts)
@@ -312,7 +357,7 @@ def problems(bundle, config, store, voice_ids):
             continue
         state = _state(binding, folders, ruled)
         if state[0] == "unknown":
-            found[voice_id] = "its sample has no record of the words it read"
+            found[voice_id] = "its sample has no record of the words it read (T in cast adds them)"
         elif state[0] == "remake":
             found[voice_id] = f"every clip of its sample says {state[1]!r}, a word with a chosen reading"
         elif state[0] == "fix":
@@ -368,8 +413,9 @@ def review_book(bundle, config, *, store=None, notify=print):
                 name = voice_owner(bundle, voice_id)
                 if state[0] == "unknown":
                     done["unknown"].append(voice_id)
-                    notify(f"Voice samples: {name}'s sample has no record of the words it read; make it "
-                           "again in cast before its lines are rendered.")
+                    notify(f"Voice samples: {name}'s sample has no record of the words it read, which its lines "
+                           "need before they are rendered: in cast, add them with T (it starts from what the "
+                           "recognizer heard) or make the voice again.")
                     continue
                 if state[0] == "remake":
                     owner.invalidate(voice_id)

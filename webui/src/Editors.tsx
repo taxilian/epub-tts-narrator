@@ -80,6 +80,8 @@ function useEdit(surface: string) {
 
 interface Ending {
   changed: boolean;
+  /** Save does something without a change too (words to confirm as they are). */
+  savable?: boolean;
   question: string;
   unsaved: string;
 }
@@ -89,8 +91,8 @@ function useEnding(props: OpenProps, ending: Ending | undefined) {
   const [asking, setAsking] = useState(false);
   const [leaving, setLeaving] = useState(false);
   const save = () => {
-    if (!ending?.changed) props.onClose();
-    else if (ending.question && !asking) setAsking(true);
+    if (!(ending?.savable ?? ending?.changed)) props.onClose();
+    else if (ending?.question && !asking) setAsking(true);
     else props.onAnswer("save");
   };
   const cancel = () => {
@@ -178,7 +180,8 @@ function SampleEditor(props: OpenProps) {
   const { edit, error, setError, player } = useEdit(props.surface);
   const [chosen, setChosen] = useState(0);
   const [typing, setTyping] = useState<string | null>(null);
-  const ending = useEnding(props, data && { changed: data.changed, question: data.save_question, unsaved: data.unsaved });
+  const ending = useEnding(props, data && { changed: data.changed, savable: data.savable, question: data.save_question,
+                                            unsaved: data.unsaved });
   const clip = data?.clips[chosen];
   const playClip = () => { if (clip && data?.playable) void edit("listen", { position: clip.position }, clip.name); };
   const playAll = () => { if (data?.playable) void edit("listen", { position: null }, "the sample"); };

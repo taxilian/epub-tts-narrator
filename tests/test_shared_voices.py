@@ -357,6 +357,78 @@ class SharedFlowTests(SharedVoiceFixture):
         self.assertEqual(ask.initial, "Dry contralto")
         self.assertEqual(flow.answer("Dry contralto").initial, "The better take.")
 
+    def lose_words(self):
+        """Mara's accepted recording becomes an older one: three clips joined in one file, their scripts gone."""
+        heard = ["The harbour lay quite under the morning fog.", *SCRIPTS[1:]]
+        with contextlib.closing(self.session(self.first)) as session:
+            path = self.root / "three-joined-clips-of-mara.wav"
+            level = (3000).to_bytes(2, "little", signed=True) * 44100
+            with wave.open(str(path), "wb") as audio:
+                audio.setparams((1, 2, 44100, 0, "NONE", "not compressed"))
+                audio.writeframes((level + bytes(2 * 22050)) * 2 + level)
+            made = session.store.load(self.voice)
+            key = validation_key(" ".join(heard), self.verifier, self.config["quality"], purpose="reference")
+            creation = {**{name: value for name, value in made["creation"].items() if name != "pitch_shift"},
+                        "validation_key": key, "requested_reference_text": "A script no clip here read.",
+                        "reference_clips": [{"index": number, "reference_text": text, "audio_sha256": "a" * 64,
+                                             "request_hash": "f" * 64} for number, text in enumerate(heard, 2)]}
+            taken = session.store.publish_candidate(
+                self.voice, made["profile"], path, " ".join(heard), made["created_with"],
+                {"passed": True, "reasons": [], "basis": "joined_verified_clips"}, creation, candidate_id="d" * 32)
+            session.accept(self.voice, taken["candidate_id"])
+        return heard
+
+    def test_a_recording_without_its_words_is_published_once_the_person_confirms_them(self):
+        heard = self.lose_words()
+        controller = self.controller(self.first)
+        with self.assertRaisesRegex(ValueError, "no record of the words"):
+            controller.session.publish_shared_voice(self.voice, name="Unconfirmed", description="Low.")
+        flow, ask = self.begin(controller, "publish", self.voice)
+        self.assertEqual((ask.what, ask.args["draft"].texts), ("sample_text", heard))
+        draft = ask.args["draft"]
+        draft.set_text(0, SCRIPTS[0])
+        ask = self.through(flow, flow.answer(draft))
+        self.assertIn("3 clips", ask.title)
+        flow.answer("Dry contralto")
+        before = controller.session.store.load(self.voice)["candidate_id"]
+        ending = flow.answer("Low and dry.")
+        self.assertEqual(controller.session.store.load(self.voice)["candidate_id"], before, "nothing saved until then")
+        self.finish(controller, ending)
+        (shared,) = self.library.voices()
+        self.assertEqual((scripts(shared), shared["problem"]), (SCRIPTS, None))
+        self.assertEqual(scripts(controller.session.store.load(self.voice)), SCRIPTS, "the book keeps them too")
+        controller.refresh()
+        self.assertIsInstance(self.begin(controller, "publish", self.voice)[1], ui_flows.Choice, "asked only once")
+
+    def test_words_of_an_earlier_books_recording_are_added_in_that_book(self):
+        self.lose_words()
+        later = self.controller(self.publish(3, self.first))
+        later.toggle_all()
+        ending = self.begin(later, "publish", self.voice)[1]
+        self.assertIsInstance(ending, ui_flows.Refused)
+        self.assertIn("in that book's cast", ending.reason)
+
+    def test_the_web_editor_saves_words_left_as_they_were_heard(self):
+        from epub_tts_narrator.web.editor_surfaces import SampleEditor
+        heard = self.lose_words()
+        controller = self.controller(self.first)
+        row = controller.row(self.voice)
+        editor = SampleEditor("editor-1", "job-1", controller, row, controller.sample_text(row), title="Sample text",
+                              audio_ref=str)
+        view = editor.snapshot()
+        self.assertEqual((view["changed"], view["savable"], [clip["text"] for clip in view["clips"]]), (False, True, heard))
+        self.assertTrue(all("no record of its words" in clip["source"] for clip in view["clips"]))
+        self.assertIn("confirmed as the recognizer heard them", view["save_question"])
+        draft = editor.result_of_open("save")
+        controller.save_sample_text(row, draft)
+        self.assertTrue(controller.jobs.wait_idle(20))
+        self.assertEqual([job.error for job in controller.jobs.failures()], [])
+        controller.refresh()
+        row = controller.row(self.voice)
+        view = SampleEditor("editor-2", "job-1", controller, row, controller.sample_text(row), title="",
+                            audio_ref=str).snapshot()
+        self.assertEqual((view["savable"], [clip["source"] for clip in view["clips"]]), (False, ["", "", ""]))
+
     def test_importing_listens_to_each_clip_before_anything_changes(self):
         voice = self.publish_mara()
         broken = self.publish_mara(name="Broken")

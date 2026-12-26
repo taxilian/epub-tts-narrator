@@ -1090,6 +1090,7 @@ export interface SampleSnapshot {
   keys: string;
   summary: string[];
   changed: boolean;
+  savable: boolean;
   save_question: string;
   save_title: string;
   unsaved: string;

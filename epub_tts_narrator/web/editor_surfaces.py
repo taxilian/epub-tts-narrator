@@ -137,7 +137,8 @@ class SampleEditor(_Editor):
                                       words.sample_edit_start(draft, clip["position"]))
             return {"surface_id": self.surface_id, "kind": self.kind, "version": self.version(), "title": self.title,
                     "clips": clips, "note": note, "keys": keys, "summary": draft.summary(), "changed": draft.changed,
-                    "save_question": question, "save_title": words.SAMPLE_SAVE_TITLE, "unsaved": unsaved,
+                    "save_question": question, "save_title": words.sample_save_title(draft), "unsaved": unsaved,
+                    "savable": draft.changed if self.scripts else draft.savable,
                     "locked": reason or "", "playable": not self.scripts,
                     "edit_help": words.SCRIPT_EDIT_HELP if self.scripts else words.SAMPLE_EDIT_HELP}
 
@@ -177,7 +178,7 @@ class SampleEditor(_Editor):
     def result_of_open(self, answer):
         if answer != "save":
             raise ValueError("Save or close the editor")
-        return self.draft if self.draft.changed else None
+        return self.draft if (self.draft.changed if self.scripts else self.draft.savable) else None
 
 
 class RevisionEditor(_Editor):

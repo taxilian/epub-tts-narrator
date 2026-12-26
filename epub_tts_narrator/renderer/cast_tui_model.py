@@ -532,11 +532,21 @@ class SampleTextDraft:
         self.clips = view["clips"]
         self.original = [clip["text"] for clip in self.clips]
         self.texts = list(self.original)
+        self.publishing = False  # opened by Publish: the words are saved with it, not by the editor
         self._kept = {}
 
     @property
     def changed(self):
         return self.texts != self.original
+
+    @property
+    def unrecorded(self):
+        """Whether a clip's words are only what the recognizer heard: saving confirms them, changed or not."""
+        return not all(clip.get("recorded", True) for clip in self.clips)
+
+    @property
+    def savable(self):
+        return self.changed or (self.unrecorded and bool(self.view.get("editable", True)))
 
     def left_out(self, position):
         return not self.texts[position]
@@ -560,6 +570,8 @@ class SampleTextDraft:
                 lines.append(f"{name} is left out.")
             elif new != old:
                 lines.append(f"{name}'s words are changed.")
+            elif not self.clips[position].get("recorded", True):
+                lines.append(f"{name}'s words are confirmed as the recognizer heard them.")
         return lines or ["Nothing changed."]
 
 
@@ -1376,13 +1388,36 @@ class CastController(LoggedJobs):
         except (ValueError, RuntimeError, OSError) as error:
             return [], described(error)
 
-    def shareable(self, row):
-        """What publishing ``row``'s voice copies (``CastingSession.shareable_voice``)."""
-        return self.session.shareable_voice(row["voice_id"])
+    def shareable(self, row, words=None):
+        """What publishing ``row``'s voice copies (``CastingSession.shareable_voice``); ``words``: a confirmed draft."""
+        return self.session.shareable_voice(row["voice_id"], words=None if words is None else words.texts)
 
-    def publish_shared(self, row, found, name, description, replace=None):
-        """Copy the voice to the shared voices; the book is only read, so this waits for no other work."""
+    def words_to_confirm(self, row):
+        """The sample text draft of a voice whose recording has no record of its words, else None."""
+        if row.get("selected") is None:
+            return None  # ``shareable`` says so
+        draft = self.sample_text(row)
+        if not draft.unrecorded:
+            return None
+        if not draft.view["editable"]:
+            raise ValueError(f"{label(row)}'s recording has no record of the words it read, and a shared voice needs "
+                             f"them. {draft.view['reason']}")
+        draft.publishing = True
+        return draft
+
+    def publish_shared(self, row, found, name, description, replace=None, words=None):
+        """Copy the voice to the shared voices; the book is only read, so this waits for no other work.
+
+        ``words``: the confirmed draft of ``words_to_confirm``, saved in this book in the same job
+        (which then follows this voice's other work, as saving a sample's words does).
+        """
         voice_id = row["voice_id"]
+        if words is not None:
+            texts, expected = list(words.texts), words.view["candidate_id"]
+            return self._submit(
+                f"Record {label(row)}'s words and publish it to the shared voices as {display(name)}",
+                lambda: self.session.publish_shared_voice(voice_id, name=name, description=description, replace=replace,
+                                                          words=texts, expected_candidate_id=expected), row)
         return self.jobs.submit(
             f"Publish {label(row)} to the shared voices as {display(name)}",
             lambda: self.session.publish_shared_voice(voice_id, name=name, description=description, replace=replace,
