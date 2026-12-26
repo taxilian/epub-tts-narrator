@@ -739,7 +739,7 @@ def review_narrators(directory, config, client_factory, progress, *, instruction
 
     def ruled(tellers, tellers_views, when):
         """The tellers with the narration rules' rule 1 applied (third person is the book's narrator's)."""
-        tellers, tellers_views, moved = by_the_rules(blocks, tellers, tellers_views, skip)
+        tellers, tellers_views, moved = by_the_rules(blocks, tellers, tellers_views, skip, document["segments"])
         for block_id, character_id in moved:
             index = next(position for position, block in enumerate(blocks) if block["id"] == block_id)
             print(f"Narrator check: {_where(blocks[index], document)}: {when} {names.get(character_id, character_id)} "
@@ -942,7 +942,7 @@ def span_readers(document, directory=None):
     if directory is not None:
         skip |= _ignored_blocks(directory, document)
     owners, views, _ = by_the_rules(blocks, owners_from_spans(blocks, saved["spans"]),
-                                    views_from_spans(blocks, saved["spans"]), skip)
+                                    views_from_spans(blocks, saved["spans"]), skip, document["segments"])
     roles = {role["id"]: role for role in document["cast"]["roles"]}
     if MAIN not in roles or main_teller(blocks, owners, skip) != roles[MAIN].get("character_id"):
         return {}

@@ -105,7 +105,25 @@ def names_as_another(pattern, text):
 _PERSONAL = re.compile(r"\b(?:I|(?i:me|my|mine|myself|we|us|our|ours|ourselves|you|your|yours|yourself|yourselves))\b")
 
 
-def by_the_rules(blocks, owners, views, skip=()):
+def _told_text(block, narration):
+    """The text of ``block`` that tells the story: its narration segments' text when ``narration`` has them, else
+    its text outside quoted speech; quoted phrases left out either way."""
+    pieces = narration.get(block["id"]) if narration else None
+    text = " ".join(block["text"][start:end] for start, end in pieces) if pieces is not None else block["text"]
+    return _narration(text)
+
+
+def narration_pieces(segments):
+    """``{block_id: [(start, end)]}``: where each paragraph's narration segments are (``by_the_rules``)."""
+    found = {}
+    for segment in segments or ():
+        found.setdefault(segment["block_id"], [])
+        if segment.get("kind") == "narration":
+            found[segment["block_id"]].append((segment["start"], segment["end"]))
+    return found
+
+
+def by_the_rules(blocks, owners, views, skip=(), segments=None):
     """``(owners, views, moved)`` with rule 1 of ``voice_rules.NARRATION_RULES`` applied to every teller.
 
     Only an "I", a "we" or a "you" makes a character the narration's teller; third person is always
@@ -116,15 +134,20 @@ def by_the_rules(blocks, owners, views, skip=()):
     author's note) are left to their reader. Every answer about tellers (the fresh read's, a rerun's,
     saved spans) passes through this, so no reader of narration can break the rule. ``moved``: the
     block IDs where each moved stretch starts, with its character.
+
+    With the book's ``segments`` only narration segments count: a character's first-person thoughts
+    (rule 3: heard in their own voice), speech, letters and system text are not the narration, so an
+    "I" in an italic thought never makes its thinker the teller of the third-person narration around it.
     """
     owners, views, moved = dict(owners), dict(views), []
+    narration = narration_pieces(segments) if segments is not None else None
     stretch = []
 
     def settle():
         if not stretch:
             return
         teller, view = owners.get(stretch[0]["id"]), views.get(stretch[0]["id"])
-        texts = [_narration(block["text"]) for block in stretch
+        texts = [_told_text(block, narration) for block in stretch
                  if block["id"] not in skip and re.search(r"\w", block["text"])]
         if teller is None or view == OUTSIDE or not texts or any(_PERSONAL.search(text) for text in texts):
             return

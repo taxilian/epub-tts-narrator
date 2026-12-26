@@ -280,6 +280,48 @@ class NarratorReviewTests(AttributionCLIHarness):
         self.assertFalse(any(role.get("character_id") == cast["Tom"] for role in analysis["cast"]["roles"]
                              if role["kind"] == "narration"))
 
+    def test_a_first_person_thought_never_makes_its_thinker_the_teller_of_third_person(self):
+        # Third person with the characters' thoughts in the first person ("*I should watch the door.*"):
+        # the read calls Tom the teller from the thought's "I"; the thought is Tom's (rule 3), the
+        # narration around it the book's narrator's (rule 1), also on saved spans that say otherwise.
+        def thought(document):
+            two_scenes(document)
+            cast = {row["name"]: row["id"] for row in document["cast"]["characters"]}
+            tom_role = next(role for role in document["cast"]["roles"]
+                            if role.get("character_id") == cast["Tom"] and role["kind"] == "dialogue")
+            text = "I should watch the door. Tom waited."
+            block = next(block for block in document["source"]["blocks"] if block["id"] == "b4")
+            block["text"] = text
+            block["inline_spans"] = [{"start": 0, "end": 24, "style": "emphasis"}]
+            segments = document["segments"]
+            index = next(position for position, segment in enumerate(segments) if segment["block_id"] == "b4")
+            narration = segments[index]
+            segments[index:index + 1] = [
+                {**deepcopy(narration), "id": "b4:0:24", "kind": "thought", "role_id": tom_role["id"],
+                 "voice_id": tom_role["voice_id"], "start": 0, "end": 24, "text": text[:24]},
+                {**deepcopy(narration), "id": "b4:24:36", "start": 24, "end": 36, "text": text[24:]}]
+        self.make_book(risk=False, prepare=thought)
+        changed, output = self.review(PointOfViewClient())
+        analysis = self.analysis()
+        cast = {row["name"]: row["id"] for row in analysis["cast"]["characters"]}
+        tom_span = next(span for span in analysis["provenance"]["narrator_review"]["spans"] if span["start"] == "b4")
+        self.assertEqual((tom_span["narrator"], tom_span.get("view")), (None, cast["Tom"]), output)
+        readers = self.readers()
+        self.assertEqual(readers["b4:24:36"], "narrator_main")
+        self.assertNotEqual(readers["b4:0:24"], "narrator_main")   # the thought stays Tom's own
+        # A book saved with the wrong teller is put right on the next check, without asking.
+        wrong = deepcopy(analysis)
+        for span in wrong["provenance"]["narrator_review"]["spans"]:
+            if span["start"] == "b4":
+                span.update(narrator=cast["Tom"])
+                span.pop("view", None)
+        from epub_tts_narrator.narration_spans import by_the_rules, owners_from_spans, views_from_spans
+        blocks = wrong["source"]["blocks"]
+        owners = owners_from_spans(blocks, wrong["provenance"]["narrator_review"]["spans"])
+        views = views_from_spans(blocks, wrong["provenance"]["narrator_review"]["spans"])
+        self.assertEqual(by_the_rules(blocks, owners, views)[0]["b4"], cast["Tom"])   # the text alone has an "I"
+        self.assertIsNone(by_the_rules(blocks, owners, views, segments=wrong["segments"])[0]["b4"])
+
     def test_a_later_rerun_uses_the_saved_notes_and_asks_nothing(self):
         self.make_book(risk=False, prepare=two_scenes)
         self.review(PointOfViewClient())

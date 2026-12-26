@@ -2524,7 +2524,7 @@ def narrated_analyze(source, client, cache_dir, *, series_registry=None, policy=
         # Rule 1 of the narration rules, checked on the read's answer: only an "I", "we" or "you" makes a teller.
         from .narration_spans import by_the_rules, spans_from_owners, text_hash
         owners, views, _ = by_the_rules(source["blocks"], owners, views, {
-            block["id"] for block in source["blocks"] if block["source"].get("tag") in HEADING_TAGS})
+            block["id"] for block in source["blocks"] if block["source"].get("tag") in HEADING_TAGS}, segments)
         # Saved whether or not a character tells any of it: the read applied the narration rules to every paragraph.
         from .narrator_review import KIND, SPANS_FORMAT
         provenance["narrator_review"] = {
