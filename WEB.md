@@ -73,7 +73,8 @@ voice speaks.
   retry, takes, direction and the book controls.
 - The interactive commands show their own screen:
   - **Cast**: voices, takes, jobs, every cast action and its editors. The voices are listed as soon as it opens;
-    when a filter hides them all, the page says which and offers to clear it.
+    when a filter hides them all, the page says which and offers to clear it. After a merge, a rename or another
+    change to the cast itself, the page opens the changed cast by itself.
   - **Accents**: the accent plan.
   - **Pronounce** and **Pronunciations**: the listening queue.
   - **Notes**: series notes.

@@ -289,7 +289,7 @@ def _accents(surface_id, epoch, ctl, ask, host):
         ctl.log("Saved the accent plan; voices now use its accents.")
         ctl.refresh()
     surface = AccentSurface(surface_id, epoch, controller, title=ask.title,
-                            open_sub=lambda sub: host.host_surface(sub, sub.kind), on_saved=saved)
+                            open_sub=lambda sub: host.host_surface(sub, sub.kind, parent=surface_id), on_saved=saved)
     controller._on_change = surface.redraw
     surface.dispose = controller.close
     surface.result_of_open = lambda answer: None

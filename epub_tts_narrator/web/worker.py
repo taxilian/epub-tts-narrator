@@ -193,9 +193,11 @@ class Worker:
             self.flow_sessions = FlowSessions(_Hub(self), _AudioRefs(), _Surfaces(self))
         return self.flow_sessions
 
-    def host_surface(self, surface, kind):
-        """Serve ``surface`` from this worker: its snapshots go to the server as it changes."""
+    def host_surface(self, surface, kind, *, parent=None):
+        """Serve ``surface`` from this worker: its snapshots go to the server as it changes. One opened from
+        another (``parent``) is dropped with it."""
         from .flows import Lanes
+        surface.parent = parent
         surface.lanes = surface.lanes or Lanes()
         surface.safe = self.safe
         surface.listeners.append(lambda changed: self.send({"type": "surface", "surface_id": changed.surface_id,
@@ -272,7 +274,7 @@ class Worker:
             from .accent_surface import AccentSurface
             return AccentSurface(surface_id, f"job-{self.job_id}", controller, title=title,
                                  instructions=options.get("instructions"),
-                                 open_sub=lambda sub: self.host_surface(sub, sub.kind))
+                                 open_sub=lambda sub: self.host_surface(sub, sub.kind, parent=surface_id))
         raise ValueError(f"No web screen for {kind}")
 
     def _open_editor(self, ask, sessions, web_flow):
@@ -281,9 +283,11 @@ class Worker:
         surface_id = f"job-{self.job_id}-{ask.what}-{tokens.token_hex(4)}"
         surface = editor_surface(ask, surface_id, f"job-{self.job_id}", audio_ref=_AudioRefs.url,
                                  opener=(sessions, web_flow), host=self)
-        return self.host_surface(surface, surface.kind)
+        return self.host_surface(surface, surface.kind, parent=web_flow.surface.surface_id)
 
     def _drop_surface(self, surface_id):
+        for opened in [item for item in list(self.surfaces.values()) if item.parent == surface_id]:
+            self._drop_surface(opened.surface_id)
         surface = self.surfaces.pop(surface_id, None)
         if surface is not None:
             dispose = getattr(surface, "dispose", None)

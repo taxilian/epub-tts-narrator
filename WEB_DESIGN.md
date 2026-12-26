@@ -765,7 +765,7 @@ Where a take action runs (§7):
 - ensemble and murmur, revise descriptions, refresh prompt, bulk
 - pronounce a word, retry and cancel jobs
 
-The jobs table and busy banner come from `LoggedJobs`. After a merge or rename, the surface reopens in place through `open_cast`.
+The jobs table and busy banner come from `LoggedJobs`. After a merge or rename, the page opens the saved cast again by itself (built: the cast's surface closes and `casting_command` opens a new one).
 
 **Accents**: the `AccentScreen` plan (propose, revise with instructions, hand edits, guidance, save) shares the cast's worker. While accents are undecided, Cast opens on it, as the terminal does.
 

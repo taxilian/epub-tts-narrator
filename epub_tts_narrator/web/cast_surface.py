@@ -87,7 +87,12 @@ class CastSurface(Surface):
         return self.opener_of(ask, sessions, web_flow)
 
     def refreshed(self):
-        """The controller reported a change (a job moved on, a line logged): read the cast again, then draw."""
+        """The controller reported a change (a job moved on, a line logged): read the cast again, then draw. A
+        merge or rename that is saved closes this surface instead, as the terminal's screen exits: the command
+        (``audition.casting_command``) opens the changed cast as a new one."""
+        if self.ctl.ready_to_reopen():
+            self.closed.set()
+            return
         with self.lock:
             try:
                 self.ctl.refresh()

@@ -894,8 +894,9 @@ def casting_command(args, bundle, config):
                 from .cast_tui import run_cast_tui
                 run_cast_tui(controller, title=title)
             if controller.reopen:
-                # Two characters were merged: open the cast again on the saved book.
+                # Two characters were merged, say: open the cast again on the saved book.
                 player.stop()
+                controller.close()
                 session.close()
                 from .bundle import load_bundle
                 return casting_command(args, load_bundle(bundle["directory"]), config)

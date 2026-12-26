@@ -1897,6 +1897,10 @@ class CastController(LoggedJobs):
     def failures(self):
         return self.jobs.failures()
 
+    def ready_to_reopen(self):
+        """A saved change altered the cast itself (``reopen``) and no job still needs this session."""
+        return self.reopen and not any(job.active for job in self.jobs.jobs())
+
     def close(self):
         self._warming_stopped.set()
         self.jobs.close()

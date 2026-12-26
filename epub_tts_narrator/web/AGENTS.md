@@ -53,7 +53,10 @@ Root `AGENTS.md` owns the map; this file owns the web server's details.
   `NotesModel`, the pronounce/queue command) to `Worker._show_screen` instead of opening Textual
   (`tui_support.wants_screen` decides; `--plain` keeps the line interface), and everything after (saving,
   reopening after a merge) runs as on the terminal. A screen that reads its data on opening does it in
-  `Surface.opening` (the cast's `CastController.startup`; without it the list stays empty). The screen's actions are the terminal's flows (`cast_flows`,
+  `Surface.opening` (the cast's `CastController.startup`; without it the list stays empty). A saved merge or
+  rename closes the cast's surface (`CastController.ready_to_reopen`, the terminal's rule too) and the command opens
+  the changed cast as a new surface; `Job.tsx` keeps the chosen voice between them. Surfaces opened from another
+  (`host_surface(parent=)`) are dropped with it. The screen's actions are the terminal's flows (`cast_flows`,
   `accent_flows`, `notes_flows`); the editors those flows open (`Open`) are sub-surfaces
   (`editor_surfaces`: effects, sample words, scripts, revisions, murmur takes, the accent plan and its picker,
   and pronounce, which runs inside the cast's worker on its own thread with a thread-local `surface_host`).

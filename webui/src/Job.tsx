@@ -63,6 +63,8 @@ const SCREENS: readonly string[] = ["cast", "accents", "pronounce", "queue", "no
 function JobPage({ job }: { job: JobData }) {
   const [tab, setTab] = useState<"log" | "errors">("log");
   const [dismissed, setDismissed] = useState<string | null>(null);
+  // The cast opens again as a new surface after a merge or rename: the chosen voice is kept here meanwhile.
+  const [castVoice, setCastVoice] = useState<string | null>(null);
   const notify = useNotify();
   const client = useQueryClient();
   const view = job.view;
@@ -151,7 +153,10 @@ function JobPage({ job }: { job: JobData }) {
           </a>
         ))}</p>
       )}
-      {screen?.kind === "cast" && <CastView surface={screen.surface_id} onClosed={closed} />}
+      {screen?.kind === "cast" && (
+        <CastView key={screen.surface_id} surface={screen.surface_id} voiceId={castVoice} onVoice={setCastVoice}
+                  onClosed={closed} />
+      )}
       {screen?.kind === "accents" && <AccentsView surface={screen.surface_id} onClosed={closed} />}
       {screen?.kind === "notes" && <NotesView surface={screen.surface_id} onClosed={closed} />}
       {(screen?.kind === "pronounce" || screen?.kind === "queue") && (

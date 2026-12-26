@@ -11,22 +11,28 @@ import { useNotify } from "./notices";
 import { isTyping, tracksOf, usePlayer } from "./player";
 import { Problem } from "./Problem";
 
-export function CastView({ surface, onClosed }: { surface: string; onClosed: () => void }) {
+interface CastProps {
+  /** The chosen voice, kept by the job page so it outlives a surface; the first row when it is not listed. */
+  voiceId: string | null;
+  onVoice: (voiceId: string) => void;
+  onClosed: () => void;
+}
+
+export function CastView({ surface, ...props }: CastProps & { surface: string }) {
   const cast = useQuery({ queryKey: ["cast", surface], queryFn: () => api.castView(surface) });
   if (cast.isError) return <Problem error={cast.error} />;
   if (!cast.data) return <p className="quiet">Reading the cast…</p>;
-  return <CastPage data={cast.data} onClosed={onClosed} />;
+  return <CastPage data={cast.data} {...props} />;
 }
 
 type Focus = "voices" | "takes" | "jobs";
 
-function CastPage({ data, onClosed }: { data: CastSnapshot; onClosed: () => void }) {
+function CastPage({ data, voiceId, onVoice, onClosed }: CastProps & { data: CastSnapshot }) {
   const surface = data.surface_id;
   const notify = useNotify();
   const player = usePlayer();
   const runner = useFlowRunner(surface, data.version, { opens: EDITORS });
   const { start } = runner;
-  const [voiceId, setVoiceId] = useState<string | null>(null);
   const [takeId, setTakeId] = useState<string | null>(null);
   const [jobId, setJobId] = useState<string | null>(null);
   const [focus, setFocus] = useState<Focus>("voices");
@@ -101,7 +107,7 @@ function CastPage({ data, onClosed }: { data: CastSnapshot; onClosed: () => void
         } else {
           const index = rows.findIndex((row) => row.voice_id === current?.voice_id) + move;
           const next = rows[Math.max(0, Math.min(rows.length - 1, index))];
-          if (next) setVoiceId(next.voice_id);
+          if (next) onVoice(next.voice_id);
         }
         return;
       }
@@ -166,7 +172,7 @@ function CastPage({ data, onClosed }: { data: CastSnapshot; onClosed: () => void
             <tbody>
               {rows.map((row) => (
                 <tr key={row.voice_id} className={row.voice_id === current?.voice_id ? "chosen" : undefined}
-                    onClick={() => { setVoiceId(row.voice_id); setTakeId(null); }}
+                    onClick={() => { onVoice(row.voice_id); setTakeId(null); }}
                     onDoubleClick={() => play(null)}>
                   <td className={row.member ? "member" : undefined}>{row.member && "└ "}{row.label}
                     {row.shared && <span className="quiet"> {row.mark}</span>}</td>
