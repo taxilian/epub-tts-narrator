@@ -115,7 +115,7 @@ class SharedServerTests(ServerCase):
 
     def guest_login(self):
         response = self.guest.get(self.link)
-        self.assertEqual(response.status_code, 303)
+        self.assertEqual((response.status_code, response.text), (200, "<!doctype html><title>page</title>"))
         self.assertIn("; Secure", response.headers["set-cookie"])
         self.guest.cookies.set(COOKIE, response.cookies[COOKIE])
 
@@ -130,6 +130,20 @@ class SharedServerTests(ServerCase):
         self.assertEqual(self.guest.post("/api/surfaces", json=body,
                                          headers={"Origin": "https://other.trycloudflare.com"}).status_code, 403)
         self.assertEqual(self.guest.get("/api/library", headers={"Host": "other.trycloudflare.com"}).status_code, 421)
+
+    def test_the_token_stays_in_the_address_so_a_copied_link_works_for_anyone(self):
+        token = self.server.guard.login_token
+        self.assertEqual(self.link, f"{PUBLIC}/?token={token}")
+        # Without the token or a login there is nothing to open, and it says so instead of a broken page.
+        for address in ("/", "/?token=old"):
+            refused = self.guest.get(address)
+            self.assertEqual(refused.status_code, 403)
+            self.assertIn("Ask for a new link", refused.text)
+        # Someone already logged in gets the full address back; the browser keeps the #/book/… part.
+        self.guest_login()
+        self.assertEqual(self.guest.get("/").headers["location"], f"/?token={token}")
+        # The older kind of link still works.
+        self.assertEqual(self.guest.get(f"/login?token={token}").headers["location"], f"/?token={token}")
 
     def test_the_owners_own_address_works_as_before(self):
         response = self.client.get("/login", params={"token": self.server.guard.login_token})
@@ -182,7 +196,7 @@ class CommandTests(unittest.TestCase):
               mock.patch("uvicorn.run", side_effect=SystemExit(1)), redirect_stderr(said),
               self.assertRaises(SystemExit)):
             command.run(args)
-        self.assertIn(f"Link to share: {PUBLIC}/login?token=", said.getvalue())
+        self.assertIn(f"Link to share: {PUBLIC}/?token=", said.getvalue())
         self.assertIn(f"Web interface: {BASE}/login?token=", said.getvalue())
         tunnel.close.assert_called_once()
 

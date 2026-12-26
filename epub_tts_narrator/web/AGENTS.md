@@ -13,7 +13,7 @@ Root `AGENTS.md` owns the map; this file owns the web server's details.
 - **`schema.py` is the one source of the data shapes.** After changing one, run
   `python -m epub_tts_narrator.web.typescript`; `test_web.GeneratedTypesTests` fails until `webui/src/api.gen.ts`
   matches.
-- **Loopback only**, plus the one public host `--share` admits (`Guard.share`). `auth.Guard`: exact `Host`, a launch token exchanged at `/login` for a signed,
+- **Loopback only**, plus the one public host `--share` admits (`Guard.share`); there the token stays in the page's address (`/?token=…#/…`, put back by `app.page`), so any copied link opens that page for anyone: never drop it. `auth.Guard`: exact `Host`, a launch token exchanged at `/login` for a signed,
   HttpOnly, SameSite=Strict cookie (secret per server process), `Origin` + `Sec-Fetch-Site` on every change.
   Never log the login URL's token or a book passage; errors go through `WebServer.safe`
   (`diagnostics.safe_error_text` with the config's and the guard's secrets).
