@@ -40,10 +40,11 @@ import functools
 import inspect
 
 from epub_tts_narrator.tui_jobs import described
-from epub_tts_narrator.ui_flows import (Cancelled, Choice, Confirm, Done, FlowSpec, Multi, Open, Play, Refused, Run,
+from epub_tts_narrator.ui_flows import (Cancelled, Choice, Confirm, Done, FlowSpec, Multi, Open, Option, Play, Refused, Run,
                                         Text, Wait, registry)
 
-from .cast_tui_model import DESIGNERS, FIELDS, label, murmur_choices, murmur_text
+from .cast_tui_model import DESIGNERS, FIELDS, display, label, murmur_choices, murmur_text
+from .reference_parts import clip_count, clips as clips_of_voice, recording_sha256, scripts
 
 # How a clone's change is sent (``workflow.derived_direction``), for the dialogs that edit one.
 CLONE_HELP = ("Each comma-separated part becomes its own tag after the voice's accent cue, e.g. \"older, rougher, "
@@ -466,6 +467,181 @@ def from_book(ctl, target):
     return Run(lambda: ctl.join(row, plan))
 
 
+# Shared voices: kept outside every book, for any book to use (``shared_voices``) ------------------
+
+
+SHARED_NONE = "There are no shared voices yet. Publish, on a voice of any book, copies it there."
+DESCRIBE_HELP = "Shown to whoever chooses a voice for another book: say how it sounds and what it suits."
+
+
+def _shared(ctl, *, check_audio=True):
+    """Every shared voice (a ``Wait``: checking each clip's audio takes a moment)."""
+    voices, problem = yield Wait(lambda: ctl.shared_voices(check_audio=check_audio), title="Reading the shared voices",
+                                 lane="ask")
+    if problem:
+        raise _Refusal(problem)
+    return voices
+
+
+def _shared_label(voice):
+    """One shared voice on a line: name, accent, clip count and how it sounds, or why it cannot be used."""
+    from .shared_voices import clips_words
+    if voice["problem"]:
+        return f"{display(voice['name'])} — cannot be used: {voice['problem']}"
+    description = " ".join(display(voice["description"]).split())
+    short = description if len(description) <= 110 else description[:110].rsplit(" ", 1)[0] + "…"
+    return (f"{display(voice['name'])} — {display(voice['accent']) or 'no accent'}, "
+            f"{clips_words(clip_count(voice))} — {short}")
+
+
+def _shared_help(voice):
+    """A shared voice in full, under its menu."""
+    from .shared_voices import clips_words, source_words
+    if voice["problem"]:
+        return f"This voice cannot be used: {voice['problem']}."
+    return (f"{display(voice['description'])}\n\nAccent: {display(voice['accent']) or 'none'} · "
+            f"{clips_words(clip_count(voice))} · from {display(source_words(voice))}"
+            " · Space stops a playing clip")
+
+
+def _listening(voice):
+    """The menu entries that play a shared voice: every clip in order, or one of them with its words."""
+    texts = scripts(voice)
+    if len(texts) == 1:
+        return [("clip-0", f"Listen: “{display(texts[0])}”")]
+    return [("clips", f"Listen to all {len(texts)} clips")] + [
+        (f"clip-{index}", f"Listen to clip {index + 1}: “{display(text)}”") for index, text in enumerate(texts)]
+
+
+def _listen(voice, choice):
+    """Play what a ``_listening`` entry names."""
+    name = display(voice["name"])
+    paths = [clip["reference_audio"] for clip in clips_of_voice(voice)]
+    if choice == "clips":
+        yield Play(paths, name)
+    else:
+        index = int(choice.removeprefix("clip-"))
+        yield Play(paths[index], f"{name}, clip {index + 1}" if len(paths) > 1 else name)
+
+
+def _free_name(voices, besides=None):
+    """Checks a typed name: valid, and no other shared voice's."""
+    from .shared_voices import check_name
+
+    def check(value):
+        name = check_name(value)
+        if any(voice["id"] != besides and voice["name"].casefold() == name.casefold() for voice in voices):
+            raise ValueError(f"There is already a shared voice named “{name}”; choose another name")
+    return check
+
+
+@_refusing
+def publish(ctl, target):
+    from .shared_voices import check_description, check_name, clips_words
+    row = _row(ctl, target)
+    found = ctl.shareable(row)
+    voices = yield from _shared(ctl, check_audio=False)
+    replaced = None
+    same = next((voice for voice in voices if not voice["problem"]
+                 and recording_sha256(voice) == found["recording_sha256"]), None)
+    if same is not None:
+        again = yield Choice(
+            f"This recording is already a shared voice, “{display(same['name'])}”",
+            [("update", f"Publish it again in place of “{display(same['name'])}”"),
+             ("new", "Publish it as another shared voice too")], filterable=False)
+        replaced = same if again == "update" else None
+    name = replaced["name"] if replaced else found["name"]
+    accent = f"its accent ({display(found['accent'])})" if found["accent"] else "no accent cue (it has none)"
+    while True:
+        name = check_name((yield Text(
+            f"Name for this shared voice — {label(row)}, {clips_words(len(found['recording']))}", name, single_line=True,
+            validate=_free_name(voices, besides=replaced["id"]) if replaced else check_name,
+            help="What people look for when they choose a voice for another book, whatever character it was here. "
+                 f"Copied with it: the words each clip reads and {accent}. Ctrl+S goes on · Escape cancels")))
+        taken = None if replaced else next((voice for voice in voices
+                                            if voice["name"].casefold() == name.casefold()), None)
+        if taken is None:
+            break
+        choice = yield Choice(f"There is already a shared voice named “{display(taken['name'])}”",
+                              [("rename", "Choose another name"), ("replace", f"Replace it: {_shared_label(taken)}")],
+                              filterable=False, help="A replaced voice is deleted from the shared voices; books that "
+                                                     "use it keep their own copy")
+        if choice == "replace":
+            replaced = taken
+            break
+    description = check_description((yield Text(
+        f"Describe “{display(name)}”", same["description"] if replaced and replaced is same else found["description"],
+        validate=check_description, help=DESCRIBE_HELP + " Ctrl+S publishes · Escape cancels")))
+    return Run(lambda: ctl.publish_shared(row, found, name, description, replaced["id"] if replaced else None))
+
+
+@_refusing
+def import_voice(ctl, target):
+    row = _row(ctl, target)
+    reason = ctl.import_refused(row)
+    if reason:
+        return Refused(reason)
+    voices = yield from _shared(ctl)
+    if not voices:
+        return Refused(SHARED_NONE)
+    while True:
+        chosen = yield Choice(f"Which shared voice should {label(row)} use?",
+                              [Option(voice["id"], _shared_label(voice), disabled=bool(voice["problem"]))
+                               for voice in voices],
+                              help="Choosing one lets you listen before it is used · type to filter · Escape cancels")
+        voice = next(voice for voice in voices if voice["id"] == chosen)
+        while True:
+            choice = yield Choice(display(voice["name"]),
+                                  [*_listening(voice), ("use", f"Use this voice for {label(row)}"),
+                                   ("back", "Back to the shared voices")],
+                                  filterable=False, help=_shared_help(voice))
+            if choice in {"use", "back"}:
+                break
+            yield from _listen(voice, choice)
+        if choice == "use":
+            break
+    yield Confirm(ctl.import_text(row, voice), title=f"Use “{display(voice['name'])}” for {label(row)}?")
+    return Run(lambda: ctl.import_shared(row, voice))
+
+
+@_refusing
+def shared_library(ctl, target):
+    from .shared_voices import check_description, check_name
+    voices = yield from _shared(ctl)
+    if not voices:
+        return Refused(SHARED_NONE)
+    while True:
+        chosen = yield Choice("Shared voices", [(voice["id"], _shared_label(voice)) for voice in voices],
+                              help="Voices any book can use: Import, on a voice of a book, gives it one · type to filter · "
+                                   "Enter opens · Escape closes")
+        voice = next(voice for voice in voices if voice["id"] == chosen)
+        name = display(voice["name"])
+        while True:
+            entries = [] if voice["problem"] else [*_listening(voice), ("name", "Change its name"),
+                                                   ("description", "Change its description")]
+            choice = yield Choice(name, [*entries, ("remove", "Remove it from the shared voices"),
+                                         ("back", "Back to the shared voices")],
+                                  filterable=False, help=_shared_help(voice))
+            if not choice.startswith("clip"):
+                break
+            yield from _listen(voice, choice)
+        if choice != "back":
+            break
+    if choice == "name":
+        new = check_name((yield Text(f"New name for “{name}”", voice["name"], single_line=True,
+                                     validate=_free_name(voices, besides=voice["id"]),
+                                     help="Books that use this voice are not changed. Ctrl+S saves · Escape cancels")))
+        return Cancelled() if new == voice["name"] else Run(lambda: ctl.edit_shared(voice, name=new))
+    if choice == "description":
+        text = check_description((yield Text(f"Describe “{name}”", voice["description"], validate=check_description,
+                                             help=DESCRIBE_HELP + " Ctrl+S saves · Escape cancels")))
+        return Cancelled() if text == voice["description"] else Run(lambda: ctl.edit_shared(voice, description=text))
+    yield Confirm(f"Remove “{name}” from the shared voices? Its clips there are deleted and cannot be brought back. "
+                  "Books that already use it keep their own copy.", title="Remove this shared voice?", yes="Remove",
+                  no="Keep it", danger=True)
+    return Run(lambda: ctl.remove_shared(voice))
+
+
 @_refusing
 def clone(ctl, target):
     row = _row(ctl, target)
@@ -835,6 +1011,14 @@ FLOWS = registry(
              help="This entry is a character another book of the series has (e.g. a disguised "
                   "character a later book names): one character, in that book's voice, which moves here",
              available=_in_book),
+    FlowSpec("publish", "Publish", publish, scope="voice", keys="S", show=False,
+             help="Copy this voice (its clips, the words they read, its accent and a description) to the shared "
+                  "voices, where any book can use it", available=_in_book),
+    FlowSpec("import_voice", "Import", import_voice, scope="voice", keys="I", show=False,
+             help="Give this character one of the shared voices: listen to its clips, then copy it into this book",
+             available=_in_book),
+    FlowSpec("shared_library", "Shared voices", shared_library, scope="cast", keys="V", show=False,
+             help="The voices published for any book to use: listen, change a name or description, or remove one"),
     FlowSpec("clone", "Derive from", clone, scope="voice", keys="K", show=False,
              help="Derive this voice from another: clone that voice's recording with your direction "
                   "(e.g. older and rougher); K again changes or stops it", available=_in_book),

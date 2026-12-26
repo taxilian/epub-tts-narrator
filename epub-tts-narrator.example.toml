@@ -142,6 +142,11 @@ bracketed_text = "Give this bracketed text a slight, audible change in delivery 
 # gemini_concurrency = 4      # 1-8; 1 disables parallel Gemini casting
 # elevenlabs_concurrency = 4  # 1-8; at most your ElevenLabs plan's concurrent requests
 
+# Voices published from one book for any other to use (cast `S`, `I`, `V`; RENDERER.md
+# "Shared voices"): one folder outside every book, relative to this file.
+# [voices]
+# shared_directory = "shared-voices"
+
 # The web interface (`audiobook-render web`, `just web`; WEB.md): served on
 # 127.0.0.1 only, opened with a one-time login link it prints. `library` lists
 # the folders whose books it shows (relative to this file).

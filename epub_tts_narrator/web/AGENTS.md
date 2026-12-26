@@ -25,6 +25,7 @@ Root `AGENTS.md` owns the map; this file owns the web server's details.
 - **No audio plays on the server.** `ReviewSurface` gives `ReviewApp` a `BrowserPlayback` that refuses. The browser
   plays files by token (`audio.AudioTokens`), never by path. What a flow, a cast take or an editor plays is a list
   (`audio.references`): one recording, or a voice's clips one after another; one clip outside the library → `[]`.
+  Audio is served from `Jobs.audio_roots`: the library roots and `WebSettings.shared_voices` (the shared voices' folder).
 - **Every action is a flow** (`ui_flows`; the review's in `review_flows`, a take's in `take_flows`). The web drives
   them through `flows.FlowSessions`; a surface lists them (`flow_list`) and gives their arguments
   (`flow_arguments`). Never write an action as a route of its own.
@@ -69,7 +70,7 @@ Root `AGENTS.md` owns the map; this file owns the web server's details.
 | Module | Role |
 |---|---|
 | `command.py` | `audiobook-render web [--config] [--port] [--dev] [--no-browser] [--share]`: settings, build check, private state folder, uvicorn on 127.0.0.1 |
-| `settings.py` | `[web]` (`library`, `port`, `state_dir`, `idle_render_minutes`) resolved against the config file's folder |
+| `settings.py` | `[web]` (`library`, `port`, `state_dir`, `idle_render_minutes`) and `[voices] shared_directory`, resolved against the config file's folder |
 | `library.py` | Books under the roots (saved or pending), series chains by `continuation`, render status, in-use marks |
 | `auth.py` | Login token → cookie, Host and Origin checks |
 | `share.py` | `Tunnel`: `cloudflared` Quick Tunnel for `--share` (address read from its output, `close` with the server, `on_lost`; never filter what it says: it gives up without an error marker, so failures show all of it and `state_dir/cloudflared.log` keeps it, secrets removed). Quick Tunnels hold an SSE response back until it ends, so at the shared host `/api/events` ends after its first events or `KEEPALIVE_SECONDS`, and `EventSource` reconnects with its last ID |

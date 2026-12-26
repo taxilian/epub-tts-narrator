@@ -53,6 +53,7 @@ models
 .audition-scripts.lock/
 audition-scripts.json
 voices/
+/shared-voices/
 render-work/
 /chapter-server-data/
 audiobook/

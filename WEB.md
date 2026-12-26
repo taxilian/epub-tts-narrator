@@ -95,7 +95,10 @@ voice speaks.
 - A render shows the run shell's views: summary, chapters, nodes, log, errors and rejected takes, with
   retry, takes, direction and the book controls.
 - The interactive commands show their own screen:
-  - **Cast**: voices, takes, jobs, every cast action and its editors.
+  - **Cast**: voices, takes, jobs, every cast action and its editors. **Publish** copies a voice to the shared
+    voices, where any book can use it; **Import** gives a character one of them, after you have listened to its
+    clips in your browser; **Shared voices** lists them to listen to, rename, describe or remove
+    ([RENDERER.md](RENDERER.md#shared-voices)). Everyone using this server sees the same shared voices.
   - **Accents**: the accent plan.
   - **Pronounce** and **Pronunciations**: the listening queue.
   - **Notes**: series notes.

@@ -13,6 +13,7 @@ class WebSettings:
     state_dir: Path
     port: int
     idle_render_minutes: float
+    shared_voices: Path | None = None  # ``[voices] shared_directory``: its clips play here too
 
 
 def web_settings(config: dict, config_path) -> WebSettings:
@@ -34,5 +35,7 @@ def web_settings(config: dict, config_path) -> WebSettings:
     if not isinstance(state_dir, str) or not state_dir.strip():
         raise ValueError("web.state_dir must be a folder path")
     roots = tuple(dict.fromkeys((base / root).resolve() for root in library))
+    shared = (config.get("voices") or {}).get("shared_directory")
     return WebSettings(config_path=config_path, roots=roots, state_dir=(base / state_dir).resolve(),
-                       port=port, idle_render_minutes=float(idle))
+                       port=port, idle_render_minutes=float(idle),
+                       shared_voices=(base / shared).resolve() if shared else None)

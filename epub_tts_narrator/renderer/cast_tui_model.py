@@ -17,7 +17,7 @@ import threading
 import time
 
 from epub_tts_narrator.ensembles import MODE_WORDS  # noqa: F401 - shown in the cast and review-ui alike
-from epub_tts_narrator.tui_jobs import RUNNING, LoggedJobs, error_headline
+from epub_tts_narrator.tui_jobs import RUNNING, LoggedJobs, described, error_headline
 
 from .audition import _label, display
 
@@ -1366,6 +1366,81 @@ class CastController(LoggedJobs):
                 self.log(f"{label(row)} is now {plan.option['label']} from {plan.option['book']}; reopening the cast")
         return self.jobs.submit(f"Make {label(row)} {plan.option['label']} from {plan.option['book']}", run,
                                 scope={"voice": [row["voice_id"], plan.option["voice_id"]]})
+
+    # Shared voices (``shared_voices``): kept outside every book -------------------
+
+    def shared_voices(self, *, check_audio=True):
+        """Every shared voice, for a flow's ``Wait``: ``(voices, None)``, or ``([], why)`` when they cannot be read."""
+        try:
+            return self.session.shared_voices().voices(check_audio=check_audio), None
+        except (ValueError, RuntimeError, OSError) as error:
+            return [], described(error)
+
+    def shareable(self, row):
+        """What publishing ``row``'s voice copies (``CastingSession.shareable_voice``)."""
+        return self.session.shareable_voice(row["voice_id"])
+
+    def publish_shared(self, row, found, name, description, replace=None):
+        """Copy the voice to the shared voices; the book is only read, so this waits for no other work."""
+        voice_id = row["voice_id"]
+        return self.jobs.submit(
+            f"Publish {label(row)} to the shared voices as {display(name)}",
+            lambda: self.session.publish_shared_voice(voice_id, name=name, description=description, replace=replace,
+                                                      expected_recording=found["recording_sha256"]),
+            scope={"shared": True, "voice_id": voice_id}, lane=SAVE_LANE)
+
+    def import_refused(self, row):
+        """Why ``row`` cannot be given a shared voice now, else None."""
+        return self.session.import_refused(row["voice_id"])
+
+    def import_text(self, row, voice):
+        """What giving ``row`` the shared ``voice`` does, asked before it is done; ``ValueError`` when it cannot."""
+        from .reference_parts import clip_count, recording_sha256
+        from .shared_voices import clips_words
+        name = display(voice["name"])
+        if row.get("selected") and recording_sha256(row["selected"]) == recording_sha256(voice):
+            raise ValueError(f"{label(row)} already uses the shared voice “{name}”")
+        positions, left_out = self.session.usable_shared_clips(voice)
+        if not positions:
+            raise ValueError(f"Every clip of “{name}” says a word whose reading you chose in this book, "
+                             "so this book cannot use it")
+        accent = (f"its accent ({display(voice['accent'])})" if voice["accent"]
+                  else "no accent cue, as it was published")
+        copied = f"its {clips_words(len(positions))} {'is' if len(positions) == 1 else 'are'}"
+        lines = [f"{label(row)} will use the shared voice “{name}”: {copied} copied into this book, each with the "
+                 f"words it reads, with {accent} and its description. {label(row)} keeps its "
+                 "name and its lines, which are rendered again in this voice (also in later books that use it)."]
+        if left_out:
+            words = "; ".join(f"clip {number} says “{display(word)}”" for number, word in left_out)
+            lines.append(f"{len(left_out)} of its {clip_count(voice)} clips {'is' if len(left_out) == 1 else 'are'} "
+                         f"left out, because you chose how a word is read in this book: {words}.")
+        warning = self.regenerate_warning(row)
+        if warning:
+            lines.append(warning)
+        lines.append("The shared voice stays as it is, and later changes to it do not change this book.")
+        return "\n\n".join(lines)
+
+    def import_shared(self, row, voice):
+        """Give ``row`` the shared ``voice``, as a job; a render of this book refuses it."""
+        reason = self.import_refused(row)
+        if reason:
+            raise ValueError(reason)
+        voice_id = row["voice_id"]
+        return self._submit(f"Give {label(row)} the shared voice {display(voice['name'])}",
+                            lambda: self.session.import_shared_voice(voice_id, voice["id"], expected=voice["sha256"]),
+                            row)
+
+    def edit_shared(self, voice, *, name=None, description=None):
+        return self.jobs.submit(
+            f"Change the shared voice {display(voice['name'])}",
+            lambda: self.session.shared_voices().edit(voice["id"], name=name, description=description,
+                                                      expected=voice["sha256"]),
+            scope={"shared": True}, lane=SAVE_LANE)
+
+    def remove_shared(self, voice):
+        return self.jobs.submit(f"Remove the shared voice {display(voice['name'])}",
+                                lambda: self.session.shared_voices().remove(voice["id"]),
+                                scope={"shared": True}, lane=SAVE_LANE)
 
     # Merging two characters ---------------------------------------------------
 
