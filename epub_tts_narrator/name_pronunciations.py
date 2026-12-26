@@ -750,6 +750,14 @@ def pending_tagging(directory, source, *, skip=None):
     return result
 
 
+class UntaggedNames(ValueError):
+    """Chosen words (``words``) whose uses in the book are not all labelled yet."""
+
+    def __init__(self, message, words):
+        super().__init__(message)
+        self.words = words
+
+
 def render_snapshot(directory, source, *, skip=None):
     """Tagged spans per block for rendering, or None when nothing is defined.
 
@@ -777,9 +785,10 @@ def render_snapshot(directory, source, *, skip=None):
                 {"start": item["start"], "end": item["end"], "word": item["word"], field: pronunciation["value"],
                  "name": key})
     if blocked:
-        raise ValueError("Name pronunciations need this book's name uses tagged before rendering ("
-                         + "; ".join(blocked) + "). Run: audiobook-render pronounce BOOK "
-                         "(or just pronounce BOOK) to tag them; nothing was rendered")
+        raise UntaggedNames("Name pronunciations need this book's name uses tagged before rendering ("
+                            + "; ".join(blocked) + "). Run: audiobook-render pronounce BOOK "
+                            "(or just pronounce BOOK) to tag them; nothing was rendered",
+                            [item.split(" (inherited)")[0].split(": ")[0] for item in blocked])
     for block_id, items in spans.items():
         items.sort(key=lambda item: item["start"])
         if any(a["end"] > b["start"] for a, b in zip(items, items[1:])):
