@@ -135,15 +135,21 @@ def create_app(server: WebServer):
         from ..renderer.diagnostics import format_fatal
         return error(500, format_fatal(exc, server.secrets()))
 
+    def with_session(response, cookie, *, shared):
+        # At the shared address a page is reached by links from anywhere; a link without the token gets it back
+        # (``page``) only when the browser sends the cookie with it. Changes are checked by Origin either way.
+        response.set_cookie(COOKIE, cookie, max_age=SESSION_SECONDS, httponly=True, path="/",
+                            samesite="lax" if shared else "strict", secure=shared)
+        return response
+
     @app.get("/login")
     def login(request: Request, token: str = ""):
         cookie = guard.exchange(token)
         if cookie is None:
             return error(403, "This login link is not valid; use the one the server printed")
-        response = RedirectResponse("/", status_code=303)
-        response.set_cookie(COOKIE, cookie, max_age=SESSION_SECONDS, httponly=True, samesite="strict", path="/",
-                            secure=guard.is_shared(request.headers.get("host")))
-        return response
+        shared = guard.is_shared(request.headers.get("host"))
+        return with_session(RedirectResponse(guard.shared_page() if shared else "/", status_code=303), cookie,
+                            shared=shared)
 
     @app.get("/api/library")
     def get_library():
@@ -483,7 +489,7 @@ def create_app(server: WebServer):
     index = server.static / "index.html"
 
     @app.get("/{path:path}")
-    def page(path: str):
+    def page(request: Request, path: str, token: str = ""):
         target = (server.static / path).resolve() if path else index
         static_root = server.static.resolve()
         if path and target.is_file() and target.is_relative_to(static_root) and not path.startswith("."):
@@ -492,7 +498,19 @@ def create_app(server: WebServer):
             return error(404, "No such request")
         if index.is_file():
             # Every page of the app is the one page; its own routes pick what to show.
-            return FileResponse(index, headers={"Cache-Control": "no-store"})
+            shown = FileResponse(index, headers={"Cache-Control": "no-store"})
+            if guard.is_shared(request.headers.get("host")):
+                # The token stays in the address there, so a link copied from any page works for anyone. (A
+                # browser keeps the ``#/…`` part through a redirect.)
+                cookie = guard.exchange(token)
+                if cookie is not None:
+                    return with_session(shown, cookie, shared=True)
+                if guard.session_ok(request.cookies.get(COOKIE)):
+                    return RedirectResponse(guard.shared_page(), status_code=303)
+                return Response("This link has ended or is incomplete: the web interface was started again since, or "
+                                "the end of the link is missing. Ask for a new link.", status_code=403,
+                                media_type="text/plain")
+            return shown
         return Response("The web page is not built.", status_code=503, media_type="text/plain")
 
     return app

@@ -9,7 +9,9 @@ Every request must name this server exactly in ``Host`` (DNS rebinding). Every r
 change something must come from this page: ``Origin`` exactly this server, and
 ``Sec-Fetch-Site`` (when the browser sends it) ``same-origin`` or ``none``.
 
-``web --share`` adds one public address (``share``): the same login, whoever opens the link.
+``web --share`` adds one public address (``share``): the same login, whoever opens the link. There the token
+stays in the page's address on purpose (``/?token=…#/book/…``), so a link copied from any page opens that page
+for whoever gets it.
 """
 
 from __future__ import annotations
@@ -48,7 +50,11 @@ class Guard:
         """Answer at this public ``https://`` address too (``web --share``); returns its login link."""
         self.shared_host = url.removeprefix("https://")
         self.origins |= {url}
-        return self.login_url(url)
+        return url + self.shared_page()
+
+    def shared_page(self) -> str:
+        """The page's path at the shared address, which logs in whoever opens it."""
+        return f"/?token={self._login_token}"
 
     def is_shared(self, host) -> bool:
         return self.shared_host is not None and host == self.shared_host

@@ -50,6 +50,8 @@ there. It needs Cloudflare's `cloudflared` (`brew install cloudflared`), and no 
 
 - Whoever has the link can do everything you can: change books, start analyses and renders, and spend on the paid
   services your TOML names.
+- To send someone to one page, open that page at the shared address and copy the address bar. The login is part
+  of the address, so the link opens that book or page for them.
 - The link works until you stop the server. The next start gives a new address and a new link.
 - You both see the same books and the same open edits, so agree on who changes what.
 - Your computer must stay awake: Cloudflare only passes the pages on. Cloudflare promises no uptime for these
