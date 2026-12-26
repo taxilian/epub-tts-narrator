@@ -286,6 +286,7 @@ class CastingSession:
         self._cleanup_attempted = set()
         self._batch_lease = batch_lease
         self._lock_guard = threading.Lock()
+        self._script_guard = threading.Lock()  # one request for missing sample scripts at a time
         self._lock_holders = 0
         self._held_lock = None
         # Temporary local/G11 choices must retain the session's verifier owner.
@@ -562,7 +563,7 @@ class CastingSession:
 
     def prepare_samples(self):
         """Save excerpt defaults without loading a model or replacing a voice."""
-        from .samples import shared_candidates
+        from .samples import MissingSampleScript, shared_candidates
         prepared, seen = [], set()
         with self._locked(), shared_candidates():
             self._retry_gemini_cleanup()
@@ -571,10 +572,39 @@ class CastingSession:
                 if canonical in seen:
                     continue
                 seen.add(canonical)
-                draft = self._draft(voice_id, self.store.load(voice_id))
+                try:
+                    draft = self._draft(voice_id, self.store.load(voice_id))
+                except MissingSampleScript:
+                    continue  # the cast was opened without it; written when asked for (write_missing_script)
                 changed = self._save_draft(voice_id, draft)
                 prepared.append({"voice_id": canonical, "updated": changed, **deepcopy(draft)})
         return prepared
+
+    def write_missing_script(self, voice_id, *, config_path=None):
+        """Have the analysis model write this voice's sample script when it has none, and keep it as its draft.
+
+        A cast opened as a page makes no such request
+        (``audition._leave_scripts_missing``); generating the voice asks for
+        its script. Returns whether one was written.
+        """
+        from epub_tts_narrator.audition_scripts import ensure_bundle_scripts
+        from .samples import MissingSampleScript
+        from .voice_clip_counts import extra_clip_plan
+        with self._script_guard:
+            try:
+                self._draft(voice_id, self.store.load(voice_id))
+                return False
+            except MissingSampleScript as missing:
+                wanted = list(dict.fromkeys([voice_id, missing.voice_id]))
+            prepared = ensure_bundle_scripts(
+                self.bundle, config_path, canonical_id=self.store.canonical_id, voice_ids=wanted, progress=self.notify,
+                extra_clips=extra_clip_plan(self.bundle, self.config, canonical_id=self.store.canonical_id))
+            with self._locked():
+                self.bundle = deepcopy(prepared)
+                self._samples.clear()
+                # Saved as a draft, so a pool's own sessions read it too.
+                self._save_draft(voice_id, self._draft(voice_id, self.store.load(voice_id)))
+        return True
 
     def refresh_prompts(self, *, voice_ids=None, config_path=None):
         """Explicitly replace local draft directions and scripts, never recordings."""
@@ -1519,6 +1549,8 @@ class CastingSession:
 
     def prepare_models(self, *, generation=False):
         """CLI-only setup happens before changing selections or calling a designer."""
+        from epub_tts_narrator.tui_support import claim_speech_model
+        claim_speech_model()
         if self._model_setup is not None:
             self._model_setup.ensure("engine")
             self._model_setup.ensure("verification")

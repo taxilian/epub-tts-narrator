@@ -163,6 +163,29 @@ def active_surface_host():
     return getattr(_THREAD, "host", None) or _SURFACE_HOST
 
 
+_MODEL_HOST = None
+
+
+@contextmanager
+def model_host(claim):
+    """While a front end other than the terminal shows an interactive command's screen, ``claim()`` runs before
+    the command loads a speech or recognition model (or starts the shared local server), and raises
+    ``ValueError`` when another command there is using one. A screen only opened loads none, so it may stay
+    open beside a render."""
+    global _MODEL_HOST
+    previous, _MODEL_HOST = _MODEL_HOST, claim
+    try:
+        yield
+    finally:
+        _MODEL_HOST = previous
+
+
+def claim_speech_model():
+    """Called before a speech or recognition model loads; does nothing on the terminal."""
+    if _MODEL_HOST is not None:
+        _MODEL_HOST()
+
+
 _PLAYBACK_HOST = None
 
 

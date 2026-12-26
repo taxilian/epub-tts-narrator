@@ -18,6 +18,7 @@ import time
 
 from epub_tts_narrator.ensembles import MODE_WORDS  # noqa: F401 - shown in the cast and review-ui alike
 from epub_tts_narrator.tui_jobs import RUNNING, LoggedJobs, error_headline
+from epub_tts_narrator.ui_flows import act
 
 from .audition import _label, display
 
@@ -93,6 +94,11 @@ def canonical(row):
     return row.get("canonical_voice_id", row["voice_id"])
 
 
+def no_voice_words():
+    """What a voice nobody has generated says; a list where most say it may leave it to the status."""
+    return f"no voice yet; {act('g')} generates one"
+
+
 def voice_status(row, active=None, errors=None):
     """``(status, note)`` for one casting row; ``active`` maps canonical IDs to job states, ``errors`` to why the
     voice's last generation on this screen failed (``CastController.generation_errors``)."""
@@ -126,21 +132,22 @@ def _voice_status(row, active):
             return "pending", f"{len(row['candidates'])} take(s), none accepted"
         if row.get("rejected"):
             count = len(row["rejected"])
-            return "missing", (f"{count} take(s) failed verification; Tab to listen, a accepts one that sounds right")
-        return "missing", "no voice yet; g generates one"
+            return "missing", (f"{count} take(s) failed verification; {act('Tab to listen')}, {act('a')} accepts one that "
+                               "sounds right")
+        return "missing", no_voice_words()
     if row.get("derived_from"):
         base = row["derived_from"].get("voice_id")
         if row.get("clone_pending"):
-            return "derived", f"to be cloned from {row.get('derived_label') or base}; g clones it (its own recording is used until then)"
+            return "derived", f"to be cloned from {row.get('derived_label') or base}; {act('g')} clones it (its own recording is used until then)"
         stale = "; its main voice changed since cloning" if row.get("clone_stale") else ""
         if row.get("pitch_stale"):
             stale += (f"; cloned at another pitch or with an older pitch transform than the one set now "
-                      f"({pitch_words(row.get('pitch') or 0)}): g clones it again")
+                      f"({pitch_words(row.get('pitch') or 0)}): {act('g')} clones it again")
         return "derived", f"cloned from {row.get('derived_label') or base}{stale}"
     if canonical(row) != row["voice_id"]:
         return "shared", f"uses {row.get('canonical_label') or canonical(row)}'s voice"
     if row.get("earlier_book"):
-        return "inherited", (f"from {row['earlier_book']}, not in this book; d, K or C on a voice here can use it")
+        return "inherited", (f"from {row['earlier_book']}, not in this book; {act('d')}, {act('K')} or {act('C')} on a voice here can use it")
     if selected.get("inherited"):
         return "inherited", f"from {row.get('accent_book') or 'an earlier book'}"
     return "accepted", ""
@@ -268,11 +275,11 @@ def detail_sections(row, rows, status, note):
     if canonical(row) != row["voice_id"]:
         target = by_id.get(canonical(row))
         sharing = ("Uses the voice of " + (label(target) if target else display(row.get("canonical_label") or canonical(row)))
-                   + ": its takes are that voice's (D gives it its own)")
+                   + f": its takes are that voice's ({act('D')} gives it its own)")
     elif users:
         sharing = "Also the voice of " + "; ".join(users) + ": a new accepted take changes theirs too"
     elif row.get("own_choice"):
-        sharing = "Its own recording: your choice, though the book ties it to another voice (d shares one again)"
+        sharing = f"Its own recording: your choice, though the book ties it to another voice ({act('d')} shares one again)"
     else:
         sharing = "Not shared"
     shared = sharing != "Not shared"
@@ -297,9 +304,9 @@ def detail_sections(row, rows, status, note):
         clip_text += "; the current designer records one clip"
     from .character_notes import description_conflict, summary
     notes = row.get("notes") or {}
-    notes_text = summary(notes) or ("(none: n adds what you know about this changed voice, e.g. other names "
+    notes_text = summary(notes) or (f"(none: {act('n')} adds what you know about this changed voice, e.g. other names "
                                     "the book calls it by)" if derived and not chosen_clone else
-                                    "(none: n adds what you know, e.g. a later name, gender or origin)")
+                                    f"(none: {act('n')} adds what you know, e.g. a later name, gender or origin)")
     if notes:
         notes_text += {"earlier book": " (from an earlier book)", "main voice": " (the main voice's)"}.get(
             row.get("notes_source"), "")
@@ -312,21 +319,21 @@ def detail_sections(row, rows, status, note):
         *([("Recording from", row["accent_book"] + (": the character is not in this book" if row.get("earlier_book")
                                                     else ""), "")] if row.get("accent_book") else []),
         ("Characters", ", ".join(row.get("characters", [])) or "—", ""),
-        *([("Passages", str(row["passages"]) + " (L lists its lines and how each is heard)", "L")]
+        *([("Passages", str(row["passages"]) + f" ({act('L')} lists its lines and how each is heard)", "L")]
           if "passages" in row else []),
         # The passage that made the voice, to find it in the book (voice_origins.describe).
         *([("Created from", row["origin"], "")] if row.get("origin") else []),
         ("Your notes", "(the group's notes: add them to the group)" if row.get("member_of") else notes_text,
          "" if row.get("member_of") else "n"),
         ("Pronunciations", "; ".join(f"{word}: {reading}" for word, reading in (row.get("pronunciations") or {}).items())
-         or "(no names to pronounce: w types a word)", "w"),
+         or f"(no names to pronounce: {act('w')} types a word)", "w"),
         *([("Check", conflict, "")] if conflict else []),
         ("Clone direction" if derived else FIELDS["prompt"], row.get("prompt", ""), "e"),
         # Drama 3 takes pitch from the recording, so a changed voice is cloned from a shifted one (pitch_shift).
-        *([(FIELDS["pitch"], "not decided: g asks first, and an analyze BOOK rerun decides it" if row.get("pitch") is None
-            else pitch_words(row["pitch"]) + " (the base recording is shifted before cloning; P changes it, g clones "
-                                             "again)", "P")] if derived else []),
-        *([("Recording pitch", pitch_words(row["recording_pitch"]) + " (its recording was shifted; E changes it)",
+        *([(FIELDS["pitch"], f"not decided: {act('g')} asks first, and an analyze BOOK rerun decides it" if row.get("pitch") is None
+            else pitch_words(row["pitch"]) + f" (the base recording is shifted before cloning; {act('P')} changes it, "
+                                             f"{act('g')} clones again)", "P")] if derived else []),
+        *([("Recording pitch", pitch_words(row["recording_pitch"]) + f" (its recording was shifted; {act('E')} changes it)",
             "E")] if row.get("recording_pitch") else []),
         ("Effects", _sound_text(row), "E"),
         ("Analysis description", row.get("description", ""), ""),
@@ -342,7 +349,7 @@ def detail_sections(row, rows, status, note):
             if row.get("accent_notes_changed") else "")
          + (f"; suggested: {row['accent_suggestion']}" if row.get("accent_suggestion")
             and row.get("accent_suggestion") != row.get("accent") else "")
-         + (f"; this voice is from {row['accent_book']}, so A changes it there" if row.get("accent_book") else ""),
+         + (f"; this voice is from {row['accent_book']}, so {act('A')} changes it there" if row.get("accent_book") else ""),
          "A"),
         *([] if shared else [("Sharing", sharing, "d")]),
         ("Reference clips", clip_text, "c"),
@@ -352,14 +359,14 @@ def detail_sections(row, rows, status, note):
     if derived:
         base_id = row["derived_from"].get("voice_id")
         base = (label(by_id[base_id]) if base_id in by_id else display(row.get("derived_label") or str(base_id))) + f" ({base_id})"
-        sections.insert(3, ("Derived from", base + ("; your choice (K changes or stops it)" if chosen_clone else ""),
+        sections.insert(3, ("Derived from", base + (f"; your choice ({act('K')} changes or stops it)" if chosen_clone else ""),
                             "K" if chosen_clone else ""))
     return sections
 
 
 MURMUR_STATUS = {
     "ok": "made",
-    "missing": "not made yet: C makes it (render leaves it out until then)",
+    "missing": "not made yet: {C} makes it (render leaves it out until then)",
     "failed": "could not be made",
     "refused": "still understood after the harder filter, so it is left out",
     "needs_voices": "waits for the group's voices",
@@ -393,11 +400,11 @@ def murmur_text(murmurs):
     for bed in murmurs:
         what = ("repeating a book line" if bed.get("line") else "general talk") + f", {bed['voices']} voices"
         uses = f"{bed['passages']} murmur{'s' if bed['passages'] != 1 else ''}"
-        text = f"{what} ({uses}): {MURMUR_STATUS.get(bed['status'], bed['status'])}"
+        text = f"{what} ({uses}): {MURMUR_STATUS.get(bed['status'], bed['status']).replace('{C}', act('C'))}"
         if bed.get("error") and bed["status"] in {"failed", "refused", "needs_voices"}:
             text += f" — {bed['error']}"
         if bed["status"] in {"failed", "refused"}:
-            text += " (C: listen to its line takes, choose one, or remake it with new takes)"
+            text += f" ({act('C')}: listen to its line takes, choose one, or remake it with new takes)"
         parts.append(text)
     return "; ".join(parts)
 
@@ -407,10 +414,10 @@ def _sound_text(row):
     from .voice_sound import words
     if not row.get("sound"):
         return ("none (an earlier book's effect is cleared here)" if row.get("sound_source") == "this book"
-                else "none: E adds an effect or a space")
+                else f"none: {act('E')} adds an effect or a space")
     return (words(row["sound"]) + (" (from an earlier book)" if row.get("sound_source") == "earlier book" else "")
             + "; added when chapters are put together, so its takes, recording and clones stay without it "
-            "(p plays them so, E listens with it)")
+            f"({act('p')} plays them so, {act('E')} listens with it)")
 
 
 def _count(row, chosen):
@@ -431,7 +438,7 @@ def group_note(row, rows_by_id):
         return f"group of {_count(row, chosen)} voices, {chosen.get('mode')}"
     if group:
         count = group.get("proposed_voices")
-        return f"proposed group{f' of {count}' if count else ''}: C sets up its voices"
+        return f"proposed group{f' of {count}' if count else ''}: {act('C')} sets up its voices"
     return ""
 
 
@@ -441,13 +448,13 @@ def ensemble_text(row, rows_by_id):
     if row.get("member_of"):
         lead = rows_by_id.get(row["member_of"])
         return (f"One of the voices of {label(lead) if lead else row['member_of']}. A member the book later "
-                "names can keep this voice: choose that character and press d (Share)")
+                f"names can keep this voice: choose that character and press {act('d (Share)')}")
     if chosen:
         if chosen["mode"] == "single":
-            return "Kept as one voice (you chose; C changes it)"
+            return f"Kept as one voice (you chose; {act('C')} changes it)"
         names = [label(rows_by_id[member]) if member in rows_by_id else member for member in chosen["members"]]
         mix = f", mixed {chosen['mix']}" if chosen.get("mix") else ""
-        by = " (set up by the analysis; C changes it or keeps it as one voice)" if chosen.get("basis") == "analysis" else ""
+        by = f" (set up by the analysis; {act('C')} changes it or keeps it as one voice)" if chosen.get("basis") == "analysis" else ""
         own = "" if chosen.get("lead") is False else "this voice, "
         return (f"{_count(row, chosen)} voices, {MODE_WORDS[chosen['mode']]}{mix}: {own}"
                 + ", ".join(names) + by)
@@ -456,7 +463,7 @@ def ensemble_text(row, rows_by_id):
         count = group.get("proposed_voices")
         return (f"Proposed as a group{f' of {count} voices' if count else ''}"
                 + (f" ({MODE_WORDS.get(group.get('proposed_mode'), '')})" if group.get("proposed_mode") else "")
-                + (f" from “{quote}”" if quote else "") + "; speaks in one voice until you press C")
+                + (f" from “{quote}”" if quote else "") + f"; speaks in one voice until you press {act('C')}")
     return ""
 
 
@@ -748,6 +755,7 @@ class CastController(LoggedJobs):
         self._unused = []
         self.compare = None  # (voice_id, candidate_id) marked for A/B
         self.reopen = False  # a character merge changed the cast: the screen reopens on the saved book
+        self.accents_unsaved = lambda: False  # whether the accent plan shown beside this cast has unsaved changes
         self.voice_changes = 0  # finished jobs that changed a voice: an unedited accent plan is read again
         session.notify = lambda message: self.log(str(message))
 
@@ -762,6 +770,11 @@ class CastController(LoggedJobs):
     @property
     def rows(self):
         return self._rows
+
+    @property
+    def unused(self):
+        """The voices only the show-all view lists."""
+        return self._unused
 
     def toggle_all(self):
         """Show or hide the voices this book has no line for, and earlier books' characters; True when shown."""
@@ -847,6 +860,11 @@ class CastController(LoggedJobs):
             counts[status] = counts.get(status, 0) + 1
         return counts
 
+    def status_counts(self):
+        """``[(status, voices)]`` a status filter can choose from, in the filter's order."""
+        listed = [self.status(row)[0] for row in [*self._rows, *self._unused]]
+        return [(status, listed.count(status)) for status in STATUS_FILTERS if status is not None and status in listed]
+
     def ready(self):
         return sum(row.get("selected") is not None for row in self._rows)
 
@@ -865,8 +883,8 @@ class CastController(LoggedJobs):
             return item["audio"]
         if row.get("selected") is None:
             if not row.get("candidates") and not row.get("rejected"):
-                raise ValueError(f"{label(row)} has no voice yet: press g to generate it")
-            raise ValueError(f"{label(row)} has no accepted take yet: Tab to its takes to play or accept one")
+                raise ValueError(f"{label(row)} has no voice yet: press {act('g')} to generate it")
+            raise ValueError(f"{label(row)} has no accepted take yet: {act('Tab to its takes')} to play or accept one")
         return clip_paths(row["selected"])
 
     def take_key(self, row, audio):
@@ -879,7 +897,7 @@ class CastController(LoggedJobs):
 
     def mark_compare(self, row, candidate_id):
         self.compare = (row["voice_id"], candidate_id)
-        self.log(f"Marked take {candidate_id} of {label(row)} for comparison; press x on another take")
+        self.log(f"Marked take {candidate_id} of {label(row)} for comparison; press {act('x')} on another take")
 
     def compare_partner(self, row, candidate_id):
         """The other take to play when comparing, or None when nothing is marked for this voice."""
@@ -956,6 +974,7 @@ class CastController(LoggedJobs):
 
         def generate():
             try:
+                self._write_missing_script(row["voice_id"])
                 result = run()
             except Exception as error:
                 self._generation_failed(voice, error)
@@ -963,6 +982,11 @@ class CastController(LoggedJobs):
             self.generation_errors.pop(voice, None)
             return result
         return generate
+
+    def _write_missing_script(self, voice_id):
+        write = getattr(self.session, "write_missing_script", None)
+        if callable(write):
+            write(voice_id, config_path=self.config_path)
 
     def _generation_failed(self, voice, error):
         self.generation_errors[voice] = error_headline(self._describe_error(error)) or type(error).__name__
@@ -1295,14 +1319,14 @@ class CastController(LoggedJobs):
     def unshare_question(self, row):
         """What ``D`` asks before giving ``row`` its own recording; ``ValueError`` when it has one."""
         if canonical(row) == row["voice_id"]:
-            raise ValueError(f"{label(row)} already has its own recording; d makes it share another voice's")
+            raise ValueError(f"{label(row)} already has its own recording; {act('d')} makes it share another voice's")
         target = next((other for other in self._rows if other["voice_id"] == canonical(row)), None)
         other = label(target) if target else display(row.get("canonical_label") or canonical(row))
         why = ("You chose this link" if row.get("own_link")
                else "The book ties it to that voice (a character's narration uses the character's own voice)"
                if row.get("cast_link") else "An earlier book of the series linked it")
         return (f"{label(row)} uses {other}'s voice. {why}.\n\nGive {label(row)} its own recording? It keeps its "
-                f"accent cue, then needs a voice of its own (g); {other}'s voice is unchanged, and d shares it again.")
+                f"accent cue, then needs a voice of its own ({act('g')}); {other}'s voice is unchanged, and {act('d')} shares it again.")
 
     def stop_sharing(self, row):
         voice_id = row["voice_id"]
@@ -1521,13 +1545,15 @@ class CastController(LoggedJobs):
     def blocked(self, action, directories=None):
         """Why saving ``action`` ("merge", "rename", "ensemble", "revise") would be refused now, else None.
 
-        Running or queued jobs, a render of a book the change rewrites (``directories``: default this
-        book), or no text model to revise with. The save checks again."""
+        Running or queued jobs, an accent plan with unsaved changes (the cast opens again after these, and the
+        plan with it), a render of a book the change rewrites (``directories``: default this book), or no text model to revise with. The save checks again."""
         if action == "revise":
             return self._no_model()
         scope, words = self._BLOCKING[action]
         if any(job.active and job.lane != PLAYBACK_LANE for job in self.jobs.jobs()):
             return f"Wait for the running and queued jobs to finish before {words}"
+        if self.accents_unsaved():
+            return f"The accent plan has changes that are not saved: save or discard them ({act('v')}) before {words}"
         from ..analysis_revision import save_blocked
         directory = (getattr(self.session, "bundle", None) or {}).get("directory")
         directories = directories if directories is not None else ([directory] if directory else [])
@@ -1755,7 +1781,7 @@ class CastController(LoggedJobs):
         return undecided_accents(self.session, rows)
 
     def _require_accents(self, rows):
-        require_accents(self.session, rows, how="Press v to review the accent plan.")
+        require_accents(self.session, rows, how=f"Press {act('v')} to review the accent plan.")
 
     def bulk_generate(self, scope, voice_ids=(), designer="local"):
         """Generate the scope's voices: one queued job per voice (``untaken`` reuses saved takes first)."""
@@ -1788,6 +1814,8 @@ class CastController(LoggedJobs):
         ids = [row["voice_id"] for row in pending]
 
         def run():
+            for voice_id in ids:
+                self._write_missing_script(voice_id)
             results = self.session.ensure_ready_many(ids)
             by_id = {row["voice_id"]: row for row in pending}
             failed = [(result["voice_id"], result["error"]) for result in results if result["error"] is not None]
@@ -1797,7 +1825,7 @@ class CastController(LoggedJobs):
                          f"{self.generation_errors[canonical(by_id[voice_id])]}", "error")
             if failed:
                 raise ValueError(f"{len(failed)} of {len(results)} voice(s) could not be prepared; "
-                                 "select one and press g to retry it")
+                                 f"select one and press {act('g')} to retry it")
             return results
         return self._submit(f"Prepare {len(pending)} voice(s) without an accepted take", run, voices=voices)
 
@@ -1824,7 +1852,7 @@ class CastController(LoggedJobs):
         missing = sum(row.get("selected") is None for row in self._rows)
         if missing:
             self.log(f"{missing} voice(s) have no accepted take. Nothing is generated until you ask: review accents "
-                     "first (v), then g generates one voice and B generates many.")
+                     f"first ({act('v')}), then {act('g')} generates one voice and {act('B')} generates many.")
         if playback_copies:
             self.prepare_playback()
 

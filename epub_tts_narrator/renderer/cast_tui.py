@@ -604,6 +604,7 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
                 return
             screen = CastAccentScreen(accents, title=self.book_title, on_saved=self._accents_saved)
             self._accents = {"controller": accents, "screen": screen, "changes": self.controller.voice_changes}
+            self.controller.accents_unsaved = lambda: accents.planner.dirty
             self.install_screen(screen, name="accents")  # kept while the cast is shown
             self.push_screen(screen)
         try:
@@ -621,6 +622,7 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
         if isinstance(view, dict):
             if self.is_screen_installed(view["screen"]) and view["screen"] not in self.screen_stack:
                 self.uninstall_screen(view["screen"])
+            self.controller.accents_unsaved = lambda: False
             view["controller"].close()
 
     def action_quit_cast(self):

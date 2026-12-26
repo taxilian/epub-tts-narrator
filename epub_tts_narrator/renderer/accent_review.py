@@ -25,6 +25,7 @@ import time
 import uuid
 
 from epub_tts_narrator.tui_jobs import LoggedJobs
+from epub_tts_narrator.ui_flows import act
 
 from . import accent_assignment as assignment
 from . import accent_catalog as catalog
@@ -498,7 +499,8 @@ def opening(controller, instructions=None):
     if instructions:
         controller.revise(instructions)
     else:
-        controller.log("This is the saved plan; nothing is asked of the model until you press i or n.")
+        controller.log("This is the saved plan; nothing is asked of the model until you choose "
+                       f"{act('i', 'accents')} or {act('n', 'accents')}.")
     return None
 
 
@@ -564,6 +566,16 @@ def group_rows(planner):
     return rows
 
 
+def group_of(planner):
+    """``{voice_id: its row's key in group_rows}`` for every character the plan shows."""
+    found = {voice_id: str(index) for index, group in enumerate(planner.groups)
+             for voice_id in [*group["voice_ids"], *planner.carried(index)]}
+    found.update(dict.fromkeys(planner.unassigned(), UNASSIGNED))
+    found.update({voice_id: f"{KEPT}{index}" for index, group in enumerate(planner.kept_groups())
+                  for voice_id in group["voice_ids"]})
+    return found
+
+
 def _likeness(planner, key, group):
     """Which other groups sound the same or close, and the accents near this one to tell them apart."""
     neighbours = planner.neighbours(key)
@@ -576,11 +588,11 @@ def _likeness(planner, key, group):
         pieces += [("\nClose to: ", "bold"), (", ".join(near), "")]
     name = catalog.listed(group["accent"])
     if name is not None:
-        pieces.append(("\nSimilar accents (a chooses): ", "bold"))
+        pieces.append((f"\nSimilar accents ({act('a', 'accents')} chooses): ", "bold"))
         used = {k: [o for o in v if o != group["origin"]] for k, v in planner.used_by().items()}
         pieces += close_accents(name, used)
     else:
-        pieces.append(("\nNot on the accent list (a chooses one)", "dim"))
+        pieces.append((f"\nNot on the accent list ({act('a', 'accents')} chooses one)", "dim"))
     return pieces
 
 
@@ -602,16 +614,17 @@ def group_detail(controller, key):
     ``{"lines": [[(text, tone), ...], ...], "members": [(voice_id, label, about, tone)]}``."""
     planner = controller.planner
     if key is None:
-        pieces = [("Waiting for the model's plan…" if controller.busy() else "No plan yet; press n.", "")]
+        pieces = [("Waiting for the model's plan…" if controller.busy() else f"No plan yet; {act('n', 'accents')} asks for one.", "")]
         members = []
     elif key == UNASSIGNED:
         pieces = [("Left out of the plan\n", "bold"),
-                  ("These characters get no assigned accent. Press m to place one, or i to ask the model.", "")]
+                  (f"These characters get no assigned accent. {act('m', 'accents')} places one, or {act('i', 'accents')} asks "
+                   "the model.", "")]
         members = planner.unassigned()
     elif key.startswith(KEPT):
         group = planner.kept_groups()[int(key[len(KEPT):])]
         pieces = [(shown(group["accent"]) or "no accent", "bold"), (f" — {group['origin']}\n", ""),
-                  ("Decided elsewhere, so the model keeps it. Tab to a character and press m to give them "
+                  (f"Decided elsewhere, so the model keeps it. {act('Tab to a character and m', 'accents')} gives them "
                    "another accent in this book (or none); saving makes it this book's choice.", "dim")]
         if group["accent"]:
             pieces += _likeness(planner, key, group)
@@ -625,7 +638,7 @@ def group_detail(controller, key):
         if carried:
             pieces.append((f"{len(carried)} character(s) from earlier books keep this accent from there "
                            "(marked below).\n", "dim"))
-        pieces += [("Why (w): ", "bold"), (group.get("why") or "(no reason given)", "")]
+        pieces += [("Why (w): " if act("w", "accents") == "w" else "Why: ", "bold"), (group.get("why") or "(no reason given)", "")]
         pieces += _likeness(planner, key, group)
         members = group["voice_ids"] + carried
     fixed = {voice_id for voice_id, kept in planner.locked.items() if kept["source"] == "inherited"}

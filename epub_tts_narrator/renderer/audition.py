@@ -776,6 +776,12 @@ def run_casting(session, player, *, input_fn=None, output=print, playback_fn=Non
         player.stop()
 
 
+def _leave_scripts_missing():
+    """A cast opened as a page asks the model for nothing: following a link is no request for paid work."""
+    print("Some voices have no sample script yet; each is written when you generate that voice.")
+    return False
+
+
 def casting_command(args, bundle, config):
     from .casting import CastingSession
     import json
@@ -841,8 +847,10 @@ def casting_command(args, bundle, config):
                                   or {}).get("inherited", False)]
         if voice_ids is None or voice_ids:
             from .voice_clip_counts import extra_clip_plan
+            from epub_tts_narrator.tui_support import active_surface_host
+            ask = _leave_scripts_missing if action == "interactive" and active_surface_host() is not None else None
             bundle = ensure_bundle_scripts(bundle, getattr(args, "config", None), canonical_id=store.canonical_id,
-                                           voice_ids=voice_ids, extra_clips=extra_clip_plan(bundle, config, canonical_id=store.canonical_id))
+                                           voice_ids=voice_ids, may_ask_model=ask, extra_clips=extra_clip_plan(bundle, config, canonical_id=store.canonical_id))
     normalizer = None
     if enabled and action in {"interactive", "play", "normalize-samples"}:
         from .loudness import SampleNormalizer

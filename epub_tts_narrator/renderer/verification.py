@@ -158,6 +158,8 @@ def assemble_verifier(primary, settings, jev_settings, provider_settings, refere
 
 
 def create_verifier(settings, jev_settings=None, provider_settings=None):
+    from epub_tts_narrator.tui_support import claim_speech_model
+    claim_speech_model()
     from .phonetic_match import require_phonetic_matcher
     require_phonetic_matcher()
     kind = settings.get("type", "mlx_whisper")

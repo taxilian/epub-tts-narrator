@@ -375,6 +375,8 @@ def resolve_small_job_engine(config, notify=None):
     if (config.get("engine") or {}).get("type", "drama3_mlx") != "drama3_mlx":
         raise AutoServeError("server.auto_start reuses the local Drama 3 serve worker, so it requires "
                              "engine.type = drama3_mlx")
+    from epub_tts_narrator.tui_support import claim_speech_model
+    claim_speech_model()
     port, api_key = _port_and_key(config)
     health = _probe(port, api_key=api_key)
     if isinstance(health, dict) and not older_code(health):

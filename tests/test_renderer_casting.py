@@ -330,6 +330,35 @@ class CastingTests(unittest.TestCase):
         self.assertEqual(selected, before)
         self.assertEqual(self.engine_factories, [])
 
+    def test_a_script_left_missing_is_written_once_when_its_voice_is_generated(self):
+        from epub_tts_narrator.renderer.samples import MissingSampleScript
+        draft, missing = self.session._draft, {self.voice_id}
+
+        def drafted(voice_id, selected):
+            if voice_id in missing:
+                raise MissingSampleScript(voice_id)
+            return draft(voice_id, selected)
+
+        def written(bundle, _config, *, voice_ids, **_options):
+            missing.difference_update(voice_ids)
+            return bundle
+        with patch.object(self.session, "_draft", side_effect=drafted), \
+                patch("epub_tts_narrator.audition_scripts.ensure_bundle_scripts", side_effect=written) as ask:
+            self.assertNotIn(self.voice_id, [row["voice_id"] for row in self.session.prepare_samples()])
+            ask.assert_not_called()
+            self.assertTrue(self.session.write_missing_script(self.voice_id))
+            self.assertFalse(self.session.write_missing_script(self.voice_id))
+            self.assertEqual([call.kwargs["voice_ids"] for call in ask.call_args_list], [[self.voice_id]])
+
+    def test_another_commands_model_stops_a_generation_before_anything_is_spent(self):
+        from epub_tts_narrator.tui_support import model_host
+
+        def refuse():
+            raise ValueError("render — book is using a Drama 3 model")
+        with model_host(refuse), self.assertRaisesRegex(ValueError, "is using a Drama 3 model"):
+            self.session.prepare_models(generation=True)
+        self.assertEqual((self.engine_factories, self.engine.calls), ([], []))
+
     def test_overlong_default_stops_before_loading_engine_or_creating_draft(self):
         self.bundle["cast"]["voices"][0]["description"] = "A rounded resonant voice. " * 500
         session = self.new_session()

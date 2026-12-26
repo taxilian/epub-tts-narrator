@@ -20,6 +20,17 @@ def answers(*typed):
     return input_fn
 
 
+class WordsForActionsTests(unittest.TestCase):
+    def test_a_front_end_with_buttons_names_them_and_the_terminal_its_keys(self):
+        flows = ui_flows.registry(ui_flows.FlowSpec("go", "Go on with it", lambda: None, keys="g,G", button="Go"),
+                                  ui_flows.FlowSpec("stay", "Stay", lambda: None, keys="s"))
+        self.assertEqual(ui_flows.act("g", "a screen"), "g")
+        self.addCleanup(ui_flows.name_actions, {}, "a screen")
+        ui_flows.name_actions(ui_flows.button_names(flows, {"q": "“Close”"}), "a screen")
+        self.assertEqual([ui_flows.act(key, "a screen") for key in "gGsqx"], ["“Go”", "“Go”", "“Stay”", "“Close”", "x"])
+        self.assertEqual(ui_flows.act("g", "another screen"), "g")
+
+
 class QuestionTests(unittest.TestCase):
     def test_a_choice_takes_only_one_of_its_own_enabled_options(self):
         ask = Choice("Pick", [("a", "A"), ui_flows.Option("b", "B", disabled=True)])
