@@ -102,6 +102,7 @@ class FakeChapterService:
         self.completed = completed
         self.requests = []
         self.constructed = []
+        self.on_read = lambda: None  # called at each request, before it answers
 
     def client_factory(self):
         server = self
@@ -113,6 +114,7 @@ class FakeChapterService:
 
             def request(self, method, path, payload=None, *, timeout=None):
                 server.requests.append((method, path))
+                server.on_read()
                 if server.unreachable:
                     raise ChapterClientError("fixture service unreachable")
                 if path.startswith("v1/capabilities"):
@@ -259,14 +261,27 @@ class RemoteQueueTests(QueueFixtureTests):
                          "book 2 must wait out the dip: two open polls before and after it")
 
     def test_a_finished_book_admits_the_next_without_waiting_for_the_gate(self):
+        # The gate can never open, so only book 1's end can admit book 2. How often the gate is read
+        # while book 1 still works depends on the computer's speed; the reads after it ended do not.
         server = FakeChapterService(unreachable=True)
-        polls_at_admission = []
+        first_book, reads_after_it_ended, first_alive_at_admission = [], [], []
+        read_while_working = threading.Event()
 
         def behavior(index, bundle, config, notify):
-            if index == 1:
-                polls_at_admission.append(len(server.jobs_requests()))
+            if index == 0:
+                first_book.append(threading.current_thread())
+                self.assertTrue(read_while_working.wait(timeout=5), "the gate was not read while book 1 worked")
+            else:
+                first_alive_at_admission.append(first_book[0].is_alive())
             return {"chapters": []}
 
+        def on_read():
+            if first_book and first_book[0].is_alive():
+                read_while_working.set()
+            elif first_book:
+                reads_after_it_ended.append(True)
+
+        server.on_read = on_read
         fake, calls = self.fake_remote(behavior)
         with fake, server.serve():
             worker, result, _ = self.run_queue_async(self.render_args(1, 2))
@@ -274,9 +289,8 @@ class RemoteQueueTests(QueueFixtureTests):
         self.assertNotIn("error", result, str(result.get("error")))
         self.assertEqual(result.get("code"), 0)
         self.assertEqual(len(calls), 2)
-        # Admission must come from the finished-predecessor fallback (the gate
-        # can never open); the exact read count races book 1's bundle prep.
-        self.assertLessEqual(polls_at_admission, [3],
+        self.assertEqual(first_alive_at_admission, [False], "book 2 waits while book 1 works")
+        self.assertLessEqual(len(reads_after_it_ended), 1,
                              "a finished predecessor must admit the next book without sustained polling")
 
     def test_no_capacity_data_admits_after_the_first_completed_chapter(self):
