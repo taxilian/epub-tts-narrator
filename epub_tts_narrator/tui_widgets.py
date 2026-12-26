@@ -1317,17 +1317,18 @@ class MessageLog(RichLog):
 
     def __init__(self, **kwargs):
         super().__init__(wrap=True, markup=False, highlight=False, **kwargs)
-        self._written = 0
+        self._last = None  # the last record written
         self._started = time.monotonic()
 
     def sync(self, messages, *, started=None):
+        # Continue after the last record written, found by identity: a bounded log drops its oldest records as new
+        # ones come, so a count of written records would stop matching (and the log stop) once it is full.
         messages = list(messages)
-        if self._written > len(messages):
-            self._written = 0
+        start = next((index + 1 for index in range(len(messages) - 1, -1, -1) if messages[index] is self._last), 0)
         origin = self._started if started is None else started
-        for stamp, severity, text in messages[self._written:]:
+        for stamp, severity, text in messages[start:]:
             self.write(log_line(stamp - origin, severity, text))
-        self._written = len(messages)
+        self._last = messages[-1] if messages else None
 
     def write_line(self, text, severity=None):
         """Write ``text`` stamped now; its severity read from its own markers (``run_events.classify``) when not given."""
@@ -1336,17 +1337,18 @@ class MessageLog(RichLog):
 
 
 class JobsTable(DataTable):
-    """Background jobs: state, elapsed time, label, and a short error."""
+    """Background jobs: state, elapsed time, label, and why a failed one failed (``tui_jobs.error_headline``)."""
 
     def on_mount(self):
         self.cursor_type = "row"
         self.add_columns("State", "Time", "Job", "Error")
 
     def show(self, jobs, now=None):
+        from .tui_jobs import error_headline
         now = time.monotonic() if now is None else now
         rows = []
         for job in jobs:
             state = Text(job.state, style=JOB_STYLES.get(job.state, ""))
             rows.append((str(job.job_id), (state, format_seconds(job.elapsed(now)), job.label,
-                                           (job.error or "").splitlines()[0][:120] if job.error else "")))
+                                           error_headline(job.error, 200))))
         return sync_table(self, rows)

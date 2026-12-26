@@ -47,6 +47,42 @@ class CastAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("A calm voice for Ava.", detail)
             self.assertEqual(self.app.query_one("#takes", DataTable).row_count, 2)
 
+    async def test_the_log_keeps_going_once_its_kept_messages_are_full(self):
+        from epub_tts_narrator.tui_widgets import MessageLog
+        async with self.app.run_test(size=(160, 45)) as pilot:
+            log = self.app.query_one("#log", MessageLog)
+            for number in range(self.controller.messages.maxlen + 20):
+                self.controller.messages.append((0.0, "info", f"message {number}"))
+            self.app.render_all()
+            await pilot.pause()
+            self.controller.log("Failed: the newest message", "error")
+            self.app.render_all()
+            await pilot.pause()
+            self.app.render_all()
+            await pilot.pause()
+            written = [line.text for line in log.lines]
+            self.assertEqual(sum("the newest message" in line for line in written), 1)
+            self.assertIn("the newest message", written[-1])
+
+    async def test_a_failed_generation_says_why_in_the_list_the_details_the_jobs_and_the_log(self):
+        from epub_tts_narrator.tui_widgets import MessageLog
+        reason = "HTTP 402: Your prepayment credits are depleted."
+        self.session.fail["regenerate"] = RuntimeError(
+            "Speech verification failed after 3 attempts. Inspect /work/abc\nLast error: " + reason)
+        async with self.app.run_test(size=(200, 45)) as pilot:
+            self.controller.regenerate(self.controller.row("v-ben"), "local")
+            await self.settle(pilot)
+            self.app.render_all()
+            await self.select(pilot, "v-ben")
+            row = [str(cell) for cell in self.app.query_one("#voices", DataTable).get_row("v-ben")]
+            self.assertIn("failed", row)
+            self.assertTrue(any(reason in cell for cell in row), row)
+            self.assertIn("Status: failed — " + reason, str(self.app.query_one("#detail").render()))
+            jobs = self.app.query_one("#jobs", DataTable)
+            self.assertEqual(str(jobs.get_row_at(jobs.row_count - 1)[3]), reason)
+            text = " ".join(line.text for line in self.app.query_one("#log", MessageLog).lines)
+            self.assertIn(reason, " ".join(text.split()))
+
     async def test_l_lists_the_voices_lines_and_how_each_is_heard(self):
         from epub_tts_narrator.tui_widgets import DetailScreen
         self.session.bundle = {

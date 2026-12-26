@@ -17,7 +17,7 @@ import threading
 import time
 
 from epub_tts_narrator.ensembles import MODE_WORDS  # noqa: F401 - shown in the cast and review-ui alike
-from epub_tts_narrator.tui_jobs import RUNNING, LoggedJobs
+from epub_tts_narrator.tui_jobs import RUNNING, LoggedJobs, error_headline
 
 from .audition import _label, display
 
@@ -93,8 +93,19 @@ def canonical(row):
     return row.get("canonical_voice_id", row["voice_id"])
 
 
-def voice_status(row, active=None):
-    """``(status, note)`` for one casting row; ``active`` maps canonical IDs to job states."""
+def voice_status(row, active=None, errors=None):
+    """``(status, note)`` for one casting row; ``active`` maps canonical IDs to job states, ``errors`` to why the
+    voice's last generation on this screen failed (``CastController.generation_errors``)."""
+    status, note = _voice_status(row, active)
+    error = (errors or {}).get(canonical(row))
+    if not error or status in ("generating", "queued", "failed"):
+        return status, note
+    if status == "missing" and not row.get("rejected"):
+        return "failed", error
+    return status, "; ".join(part for part in (note, "its last generation failed: " + error) if part)
+
+
+def _voice_status(row, active):
     state = (active or {}).get(canonical(row))
     if state == RUNNING:
         return "generating", ""
@@ -104,7 +115,7 @@ def voice_status(row, active=None):
     if regeneration:
         note = " (inherited)" if regeneration.get("inherited") else ""
         if regeneration.get("state") == "failed":
-            return "failed", (regeneration.get("error") or "") + note
+            return "failed", error_headline(regeneration.get("error")) + note
         return "needs regeneration", note.strip()
     selected = row.get("selected")
     if selected is None and unheard_group(row):
@@ -708,6 +719,7 @@ class CastController(LoggedJobs):
             from .diagnostics import configured_secrets, safe_error_text
             secrets = configured_secrets(getattr(session, "config", {}) or {})
             describe_error = lambda error: display(safe_error_text(error, secrets=secrets))  # noqa: E731
+        self._describe_error = describe_error
         self._start_log(jobs=jobs, on_change=on_change, clock=clock, describe_error=describe_error)
         # Saving a field never waits for another voice's generation.
         self.jobs.add_independent_lane(SAVE_LANE)
@@ -720,6 +732,7 @@ class CastController(LoggedJobs):
         # Each hosted designer's generations run up to its own limit (at most GENERATIONS) at once,
         # beside the other designer's, all sharing one store lease and verifier thread.
         self._pools = {}
+        self.generation_errors = {}  # canonical voice ID -> why its last generation here failed, until one succeeds
         config = getattr(session, "config", {}) or {}
         self.generation_limits = {designer: generation_limit(config, designer) for designer in GENERATE_LANES}
         for designer, limit in self.generation_limits.items():
@@ -779,7 +792,7 @@ class CastController(LoggedJobs):
         return describe(bundle, row["voice_id"], names)
 
     def status(self, row):
-        return voice_status(row, self.jobs.active_scopes("voice"))
+        return voice_status(row, self.jobs.active_scopes("voice"), self.generation_errors)
 
     def visible(self):
         """``[(row, status, note)]`` as the list shows them: a group's voices right after the group."""
@@ -788,7 +801,7 @@ class CastController(LoggedJobs):
         by_id = {row["voice_id"]: row for row in listed}
         result = []
         for row in listed:
-            status, note = voice_status(row, active)
+            status, note = voice_status(row, active, self.generation_errors)
             shared = share_note(row, self._rows)
             if status == "shared":
                 note = ""   # the share note says whose voice, by name
@@ -817,7 +830,7 @@ class CastController(LoggedJobs):
         active = self.jobs.active_scopes("voice")
         counts = {}
         for row in self._rows:
-            status = voice_status(row, active)[0]
+            status = voice_status(row, active, self.generation_errors)[0]
             counts[status] = counts.get(status, 0) + 1
         return counts
 
@@ -877,8 +890,10 @@ class CastController(LoggedJobs):
 
     # Actions (background jobs) -----------------------------------------------
 
-    def _submit(self, title, run, row=None, voices=None):
+    def _submit(self, title, run, row=None, voices=None, designer=None):
         scope = {"voice": voices if voices is not None else ([canonical(row)] if row else [])}
+        if designer is not None:
+            scope["designer"] = designer
         if row is not None:
             scope["voice_id"] = row["voice_id"]
         return self.jobs.submit(title, run, scope=scope)
@@ -903,6 +918,8 @@ class CastController(LoggedJobs):
             raise ValueError(reason)
         voice_id = row["voice_id"]
         title = f"Generate {label(row)} {DESIGNERS[designer]}"
+        # A changed voice is cloned locally, whichever designer was chosen.
+        hosted = designer if not row.get("derived_from") else None
         if pitch is not None:
             self.validate_field(row, "pitch", pitch)
             semitones = parse_pitch(pitch)
@@ -910,13 +927,44 @@ class CastController(LoggedJobs):
             def pitched():
                 self.session.update_prompt(voice_id, pitch=semitones)
                 return self.session.regenerate(voice_id, voice_designer=designer)
-            return self._submit(f"{title} ({pitch_words(semitones)})", pitched, row)
+            return self._submit(f"{title} ({pitch_words(semitones)})", self._generating(row, pitched), row,
+                                designer=hosted)
         if self.generation_limits.get(designer, 1) > 1 and not row.get("derived_from"):
             # A changed voice is cloned from its main voice by the local model, so it stays serial.
-            return self.jobs.submit(title, lambda: self._pools[designer].regenerate(voice_id),
-                                    scope={"voice": [canonical(row)], "voice_id": voice_id},
+            return self.jobs.submit(title, self._generating(row, lambda: self._pools[designer].regenerate(voice_id)),
+                                    scope={"voice": [canonical(row)], "voice_id": voice_id, "designer": hosted},
                                     lane=GENERATE_LANES[designer])
-        return self._submit(title, lambda: self.session.regenerate(voice_id, voice_designer=designer), row)
+        return self._submit(title, self._generating(
+            row, lambda: self.session.regenerate(voice_id, voice_designer=designer)), row, designer=hosted)
+
+    def _generating(self, row, run):
+        """``run`` keeping why it failed with the voice (the list and details say it) until a generation succeeds."""
+        voice = canonical(row)
+
+        def generate():
+            try:
+                result = run()
+            except Exception as error:
+                self._generation_failed(voice, error)
+                raise
+            self.generation_errors.pop(voice, None)
+            return result
+        return generate
+
+    def _generation_failed(self, voice, error):
+        self.generation_errors[voice] = error_headline(self._describe_error(error)) or type(error).__name__
+
+    def _job_failed(self, job):
+        """A designer that refused the account refuses every voice: its queued ones wait for the person instead."""
+        if job.error_type != "ProviderAccountRefused":
+            return
+        designer = job.scope.get("designer")
+        waiting = self.jobs.cancel_queued(
+            lambda queued: designer is not None and queued.scope.get("designer") == designer)
+        if waiting:
+            self.log(f"Stopped: {len(waiting)} queued voice(s) {DESIGNERS[designer]} were not started, because the "
+                     f"service refused the account: {error_headline(job.error).rstrip('. ')}. Once that is put right, B queues "
+                     "every voice still missing.", "error")
 
     def _open_pool(self, designer):
         from .casting_batch import GenerationPool
@@ -1731,7 +1779,9 @@ class CastController(LoggedJobs):
             by_id = {row["voice_id"]: row for row in pending}
             failed = [(result["voice_id"], result["error"]) for result in results if result["error"] is not None]
             for voice_id, error in failed:
-                self.log(f"Could not prepare {label(by_id[voice_id])}: {error}", "error")
+                self._generation_failed(canonical(by_id[voice_id]), error)
+                self.log(f"Could not prepare {label(by_id[voice_id])}: "
+                         f"{self.generation_errors[canonical(by_id[voice_id])]}", "error")
             if failed:
                 raise ValueError(f"{len(failed)} of {len(results)} voice(s) could not be prepared; "
                                  "select one and press g to retry it")

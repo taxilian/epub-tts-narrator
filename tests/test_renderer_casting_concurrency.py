@@ -211,6 +211,35 @@ class CastingConcurrencyTests(unittest.TestCase):
         # The lease is released: an ordinary locked action works again.
         session.update_prompt(extra, "An extra voice, edited afterwards.")
 
+    def test_a_refused_account_is_asked_once_and_stops_the_pool_with_the_providers_own_reason(self):
+        import json
+        from epub_tts_narrator.renderer.casting_batch import GenerationPool
+        from epub_tts_narrator.renderer.gemini_voice_design import _RequestFailure
+        from epub_tts_narrator.renderer.workflow import ProviderAccountRefused
+        from epub_tts_narrator.tui_jobs import error_headline
+        body = json.dumps({"error": {"message": "Your prepayment credits are depleted.", "code": "payment_required"}},
+                          indent=2)
+        refusal = _RequestFailure("Gemini API request failed (HTTP 402): Payment Required\n"
+                                  "POST /interactions; model fixture\n" + body,
+                                  definite_rejection=True, status_code=402)
+        remote = GeminiOverlapTransport(self, blocked=())
+        remote.errors = {number: refusal for number in range(1, 10)}
+        session = self.session(remote, bundle=self.narration_bundle())
+        pool = GenerationPool(session, 1)
+        pool.open()
+        try:
+            with self.assertRaises(ProviderAccountRefused) as raised:
+                pool.regenerate("voice_mara")
+            asked = len(remote.calls)
+            self.assertEqual(len(remote.interaction_voice_ids), 1, "a refused account is not asked three times")
+            with self.assertRaises(ProviderAccountRefused):
+                pool.regenerate("voice_lena")
+            self.assertEqual(len(remote.calls), asked, "no other voice is tried")
+        finally:
+            pool.close()
+        self.assertEqual(error_headline(raised.exception), "Gemini API request failed (HTTP 402): Payment Required: "
+                                                           "Your prepayment credits are depleted.")
+
     def test_a_voice_without_lines_in_the_book_is_never_offered_or_prepared(self):
         from epub_tts_narrator.renderer.casting import speaking_voices
         bundle = self.narration_bundle()

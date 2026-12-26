@@ -453,6 +453,57 @@ class ParallelAndImmediateTests(unittest.TestCase):
         self.assertEqual(opened, [(3, "gemini"), "closed"])  # one pool for the run of Gemini voices
         self.assertEqual([call[0] for call in session.calls], ["regenerate"])  # only the local one
 
+    def test_a_refused_account_leaves_that_designers_queued_voices_unstarted_and_says_so_once(self):
+        import threading
+        from unittest.mock import patch
+        from epub_tts_narrator.renderer.workflow import ProviderAccountRefused
+        started, gate = [], threading.Event()
+
+        class Pool:
+            def __init__(self, session, limit, designer):
+                self.designer = designer
+
+            def open(self):
+                pass
+
+            def regenerate(self, voice_id):
+                started.append(voice_id)
+                gate.wait(5)
+                if self.designer == "gemini":
+                    raise ProviderAccountRefused("HTTP 402: no credit left")
+                return voice_id
+
+            def close(self):
+                pass
+        session = FakeSession(config={"casting": {"reference_clips": 3, "gemini_concurrency": 2,
+                                                  "elevenlabs_concurrency": 2}, "voice_design": {"type": "gemini"}})
+        controller = self.controller(session)
+        with patch("epub_tts_narrator.renderer.casting_batch.GenerationPool", Pool):
+            for voice_id in ("v-ben", "v-cole", "v-ava", "v-dee"):
+                controller.regenerate(controller.row(voice_id), "gemini")
+            controller.regenerate(controller.row("v-eli"), "elevenlabs")
+            for _ in range(100):
+                if len(started) == 3:  # both Gemini slots and the ElevenLabs voice
+                    break
+                threading.Event().wait(0.02)
+            gate.set()
+            self.assertTrue(controller.jobs.wait_idle(5))
+        states = {job.scope["voice_id"]: job.state for job in controller.jobs.jobs()}
+        self.assertEqual(states, {"v-ben": "failed", "v-cole": "failed", "v-ava": "cancelled",
+                                  "v-dee": "cancelled", "v-eli": "done"})
+        stopped = [text for _, severity, text in controller.messages if text.startswith("Stopped:")]
+        self.assertEqual(len(stopped), 1)
+        self.assertIn("2 queued voice(s) with Gemini were not started", stopped[0])
+        self.assertIn("HTTP 402: no credit left", stopped[0])
+        self.assertEqual(controller.status(controller.row("v-ben")), ("failed", "HTTP 402: no credit left"))
+        status, note = controller.status(controller.row("v-cole"))
+        self.assertEqual(status, "pending")
+        self.assertIn("its last generation failed: HTTP 402: no credit left", note)
+        # A later success clears it.
+        controller.regenerate(controller.row("v-ben"), "local")
+        self.assertTrue(controller.jobs.wait_idle(5))
+        self.assertEqual(controller.status(controller.row("v-ben"))[0], "missing")  # the fake keeps no take
+
     def test_gemini_and_elevenlabs_generations_run_at_the_same_time_each_up_to_its_own_limit(self):
         import threading
         from unittest.mock import patch

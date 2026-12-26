@@ -77,6 +77,10 @@ class RenderServiceUnavailable(VerificationUnavailable):
     """
 
 
+class ProviderAccountRefused(RenderBlocked):
+    """A hosted voice designer refused the account itself (no credit, a bad key): no other voice can be made either."""
+
+
 class SpeechVerificationFailed(RenderBlocked):
     """A bounded set of generated takes failed audio or transcript checks."""
 
@@ -1219,6 +1223,9 @@ def _verified_take(text, generate, directory, request, verifier, config, *, noti
                 report["provider_error"] = error
             if getattr(exc, "retryable", True) is False:
                 report["retryable"] = False
+            if getattr(exc, "account_refused", False):
+                # Credit or a key can be put right between runs, so a resumed request asks again.
+                report["account_refused"] = report["retry_on_resume"] = True
             if getattr(exc, "transport_error", False):
                 # A new invocation may have repaired credentials/connectivity.
                 # Permanent HTTP errors still stop immediately within this run.
@@ -1303,7 +1310,8 @@ def _verified_take(text, generate, directory, request, verifier, config, *, noti
         if pending_confirmation(report):
             stop_for_confirmation(report)
         if report.get("retryable") is False:
-            raise RenderBlocked(report["provider_error"] if "provider_error" in report else report["error"])
+            refused = ProviderAccountRefused if report.get("account_refused") is True else RenderBlocked
+            raise refused(report["provider_error"] if "provider_error" in report else report["error"])
         if policy_recheck is not None:
             # Rejected again: it was reported and recovered from when it was
             # first rejected, so it starts no recovery decision now.
@@ -1387,6 +1395,8 @@ def _verified_take(text, generate, directory, request, verifier, config, *, noti
     error = (last_report or {}).get("provider_error") or (last_report or {}).get("error")
     if error:
         failure += "\nLast error: " + safe_error_text(error, secrets=secrets)
+    elif purpose == "reference" and (last_report or {}).get("reasons"):
+        failure += "\nLast take rejected: " + ", ".join(last_report["reasons"])
     raise SpeechVerificationFailed(failure, request=request, report=last_report or {})
 
 

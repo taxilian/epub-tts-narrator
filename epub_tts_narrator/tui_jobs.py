@@ -22,6 +22,7 @@ from __future__ import annotations
 from collections import deque
 from dataclasses import dataclass, field
 import itertools
+import json
 import threading
 import time
 from typing import Any, Callable
@@ -376,7 +377,9 @@ class LoggedJobs:
     ``tui_widgets.MessageLog``; ``jobs`` is a ``JobQueue`` whose jobs are
     logged as they start, fail, finish or are cancelled. Every change calls
     ``on_change`` (from any thread; the screen redraws on its own thread).
-    ``_job_finished(job)`` lets a controller count what a finished job changed.
+    ``_job_finished(job)`` lets a controller count what a finished job changed,
+    ``_job_failed(job)`` act on a failure once it is logged. The log gives a
+    failure's reason on one line (``error_headline``); the job keeps it whole.
     """
 
     def _start_log(self, *, jobs=None, on_change=None, clock=time.monotonic, describe_error=None):
@@ -397,11 +400,15 @@ class LoggedJobs:
     def _job_finished(self, job):
         pass
 
+    def _job_failed(self, job):
+        pass
+
     def _job_changed(self, job):
         if job.state == RUNNING:
             self.log("Started: " + job.label)
         elif job.state == FAILED:
-            self.log(f"Failed: {job.label}: {job.error}", "error")
+            self.log(f"Failed: {job.label}: {error_headline(job.error) or job.error_type}", "error")
+            self._job_failed(job)
         elif job.state == DONE:
             self._job_finished(job)
             self.log("Done: " + job.label)
@@ -417,6 +424,45 @@ def described(error):
     text = " ".join(_display(error).split())
     return text if isinstance(error, (ValueError, RuntimeError, OSError)) and text else (
         f"{type(error).__name__}: {text}" if text else type(error).__name__)
+
+
+# What a take loop's error says after "failed after N attempts. Inspect FOLDER": the reason itself.
+_CAUSES = ("\nLast error: ", "\nLast take rejected: ")
+
+
+def error_headline(error, limit=None):
+    """Why something failed, on one line: the last cause an error names, with a provider's own message.
+
+    A take loop's error opens with how many attempts failed and where they are
+    saved, and a provider's with the HTTP status and a JSON body; what a person
+    needs is after both. The whole error stays with the job.
+    """
+    text = str(error or "").strip()
+    for marker in _CAUSES:
+        text = text.rpartition(marker)[2]
+    lines = text.splitlines()
+    if not lines:
+        return ""
+    said = _provider_message(text)
+    headline = " ".join(lines[0].split())
+    if said and said not in headline:
+        headline = f"{headline.rstrip(':. ')}: {said}"
+    return headline if limit is None or len(headline) <= limit else headline[:limit - 1] + "…"
+
+
+def _provider_message(text):
+    """The message inside an error's JSON body (``{"error": {"message": …}}``, ``{"detail": …}``), or ''."""
+    start = text.find("{")
+    if start < 0:
+        return ""
+    try:
+        body, _ = json.JSONDecoder().raw_decode(text[start:])
+    except ValueError:
+        return ""
+    for key in ("error", "detail"):
+        body = body.get(key, body) if isinstance(body, dict) else body
+    said = body.get("message") if isinstance(body, dict) else body
+    return " ".join(said.split()) if isinstance(said, str) else ""
 
 
 def _scope_values(value):

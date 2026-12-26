@@ -36,12 +36,23 @@ _VOICE_ID = re.compile(r"voice_[A-Za-z0-9_-]{1,200}\Z")
 
 
 class GeminiVoiceError(EngineError):
-    """A complete provider diagnostic with configured credentials removed."""
+    """A complete provider diagnostic with configured credentials removed.
+
+    ``account_refused``: the service refused the account or key itself (no
+    credit, a bad key), so every other request would be refused the same way.
+    """
+
+    def __init__(self, message, *, account_refused=False):
+        super().__init__(message)
+        self.account_refused = account_refused
+        self.retryable = not account_refused
 
 
 class _RequestFailure(GeminiVoiceError):
     def __init__(self, message, *, definite_rejection=False, status_code=None):
-        super().__init__(message)
+        # Gemini answers an invalid key with 400 (reason API_KEY_INVALID).
+        super().__init__(message, account_refused=status_code in {401, 402, 403} or (
+            status_code == 400 and "API_KEY_INVALID" in message))
         self.definite_rejection = definite_rejection
         self.status_code = status_code
 
@@ -417,7 +428,7 @@ class GeminiVoiceDesigner:
         except _RequestFailure as exc:
             if exc.definite_rejection:
                 pending_path.unlink()
-                raise GeminiVoiceError(str(exc)) from None
+                raise GeminiVoiceError(str(exc), account_refused=exc.account_refused) from None
             if exc.status_code is not None:
                 # An answered request was processed and rejected, unlike a lost
                 # connection, so its outcome is knowable by listing: adopt a

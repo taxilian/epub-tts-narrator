@@ -9,7 +9,7 @@ from .elevenlabs_voice_design import ElevenLabsVoiceError
 from .gemini_voice_design import GeminiVoiceError
 from .local_runtime import LocalRuntime, requires_mlx
 from .model_setup import ModelSetupError
-from .workflow import RenderBlocked, SpeechVerificationFailed, VerificationUnavailable
+from .workflow import ProviderAccountRefused, RenderBlocked, SpeechVerificationFailed, VerificationUnavailable
 
 
 _ORDINARY_ERRORS = (
@@ -33,7 +33,7 @@ def concurrency(config, designer):
 
 def ordinary_error(error):
     """Classify per-voice failures without hiding batch-fatal prerequisites."""
-    return (not isinstance(error, (ModelSetupError, VerificationUnavailable))
+    return (not isinstance(error, (ModelSetupError, VerificationUnavailable, ProviderAccountRefused))
             and isinstance(error, _ORDINARY_ERRORS))
 
 
@@ -280,8 +280,8 @@ class GenerationPool:
     ``run_designer_batch`` does for a whole list; each ``regenerate`` then
     borrows a free worker, so a screen can start up to ``limit`` voices
     together and start the next as one finishes. ``close`` releases
-    everything. A batch-fatal error (setup, verification outage,
-    interruption) fails every later generation until the pool is reopened.
+    everything. A batch-fatal error (setup, verification outage, the
+    designer refusing the account, interruption) fails every later generation until the pool is reopened.
     The workers alone use ``designer``; the session's own settings never
     change, so a Gemini pool and an ElevenLabs pool can be open at once, each
     with its own workers and limit, sharing the store lease and the

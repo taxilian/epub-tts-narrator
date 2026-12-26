@@ -79,6 +79,8 @@ class ElevenLabsVoiceError(EngineError):
         super().__init__(message)
         self.retryable = retryable
         self.status = status
+        # The account or key itself was refused (no credit, a bad key or plan): every request would be.
+        self.account_refused = status in {401, 402, 403}
 
 
 def _missing_permission(error):

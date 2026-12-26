@@ -43,7 +43,7 @@ import wave
 
 from .audio_naming import descriptive_audio_filename
 from .common import digest, read_json
-from .workflow import RenderBlocked, SpeechVerificationFailed, verified_take
+from .workflow import ProviderAccountRefused, RenderBlocked, SpeechVerificationFailed, verified_take
 
 
 PAUSE_SECONDS = 0.5  # the pause older voices' joined recordings put between clips (``clip_split``)
@@ -195,7 +195,8 @@ def add_clips(first_wav, first_accepted, scripts, *, designer, prompt, directory
             except RenderBlocked as exc:
                 # A provider refusal (permissions, quota) would refuse every further clip
                 # too; the first clip stays a complete voice.
-                if isinstance(exc, FreshVoiceRequired) or not speaks_clips:
+                if isinstance(exc, FreshVoiceRequired) or not (
+                        speaks_clips or isinstance(exc, ProviderAccountRefused)):
                     raise
                 notify(f"  Reference clip {index} could not be made, so the voice keeps the clips "
                        f"it has: {exc}")

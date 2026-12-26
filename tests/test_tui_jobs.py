@@ -42,6 +42,22 @@ class JobQueueTests(unittest.TestCase):
         self.assertEqual((later.state, later.result), (DONE, "ok"))
         self.assertEqual(self.queue.failures(), [failed])
 
+    def test_a_headline_is_the_reason_not_how_many_attempts_failed_or_where_they_are(self):
+        from epub_tts_narrator.tui_jobs import error_headline
+        attempts = "Speech verification failed after 3 attempts. Inspect /work/casting-candidates/abc"
+        gemini = ('Gemini API request failed (HTTP 402): Payment Required\nPOST /interactions; model m\n'
+                  '{\n  "error": {\n    "message": "Your prepayment credits are depleted."\n  }\n}. More advice.')
+        self.assertEqual(error_headline(attempts + "\nLast error: " + gemini),
+                         "Gemini API request failed (HTTP 402): Payment Required: Your prepayment credits are depleted.")
+        self.assertEqual(error_headline('ElevenLabs voice design failed (HTTP 401; model m):\n'
+                                        '{"detail": {"status": "quota_exceeded", "message": "No credits left."}}'),
+                         "ElevenLabs voice design failed (HTTP 401; model m): No credits left.")
+        self.assertEqual(error_headline(attempts + "\nLast take rejected: text_mismatch"), "text_mismatch")
+        self.assertEqual(error_headline(attempts), attempts)
+        self.assertEqual(error_headline("bad {not json"), "bad {not json")
+        self.assertEqual(error_headline(None), "")
+        self.assertEqual(error_headline("x" * 50, 10), "x" * 9 + "…")
+
     def test_retry_runs_the_same_work_again_and_supersedes_the_failure(self):
         attempts = []
 
