@@ -336,7 +336,7 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
         detail = self.query_one("#detail", Static)
         takes = self.query_one("#takes", DataTable)
         if row is None:
-            detail.update("No voice matches the filter." if self.controller.rows else "This book has no voices.")
+            detail.update(Text(self.controller.empty_words()))
             sync_table(takes, [])
             return
         text = Text()

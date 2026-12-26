@@ -49,7 +49,8 @@ Root `AGENTS.md` owns the map; this file owns the web server's details.
   `tui_support.surface_host` they hand their Textual-free controller (`CastController`, `AccentController`,
   `NotesModel`, the pronounce/queue command) to `Worker._show_screen` instead of opening Textual
   (`tui_support.wants_screen` decides; `--plain` keeps the line interface), and everything after (saving,
-  reopening after a merge) runs as on the terminal. The screen's actions are the terminal's flows (`cast_flows`,
+  reopening after a merge) runs as on the terminal. A screen that reads its data on opening does it in
+  `Surface.opening` (the cast's `CastController.startup`; without it the list stays empty). The screen's actions are the terminal's flows (`cast_flows`,
   `accent_flows`, `notes_flows`); the editors those flows open (`Open`) are sub-surfaces
   (`editor_surfaces`: effects, sample words, scripts, revisions, murmur takes, the accent plan and its picker,
   and pronounce, which runs inside the cast's worker on its own thread with a thread-local `surface_host`).
@@ -88,7 +89,7 @@ Root `AGENTS.md` owns the map; this file owns the web server's details.
 | `run_surface.py` | A render's run view (`RunSurface`): snapshot of every run-shell view as cells, `failure(id)` and `chapter(key)` details, `RUN_FLOWS` targeted by failure/book/rejection, `takes` opening a takes view in the worker |
 | `wire.py` | `Connection`: JSON lines, a bounded send queue (views and logs dropped when full, the next message marked `gap`), shutdown on close |
 | `findings_surface.py` | verify-attribution's findings (`finding_flows`) as a surface inside the worker |
-| `cast_surface.py` | The cast screen (`CastSurface` over `CastController`, `cast_flows`): rows, jobs, log, list settings (`view`), one voice's details and takes (`voice`); `work_result` turns a work's `Done` into notice + `then`; `job_rows`/`log_rows` shared with the accent plan |
+| `cast_surface.py` | The cast screen (`CastSurface` over `CastController`, `cast_flows`): rows, why there are none (`empty`), jobs, log, list settings (`view`), one voice's details and takes (`voice`); `work_result` turns a work's `Done` into notice + `then`; `job_rows`/`log_rows` shared with the accent plan |
 | `accent_surface.py` | The accent plan (`AccentSurface` over `AccentController`, `accent_flows`): groups and a group's words as tone pieces (`accent_review` views), `first` = the flow asked on opening (`accent_review.opening`), `leave` result `ok` closes the view; `AccentPickerSurface` (the picker sub-surface) |
 | `editor_surfaces.py` | The cast flows' `Open` editors: `EffectsEditor`, `SampleEditor` (sample words or scripts), `RevisionEditor`, murmur takes (`TakesSurface`), the accent plan, `PronounceFromCast`; `edit(action, values)` changes a draft or listens, `result_of_open` turns the page's answer into the flow's; `dispose` when dropped |
 | `pronounce_surface.py` | `pronounce` and the pronunciation queue (`PronounceSurface`): runs the tool's command on its thread with line input from the page, plays words in the browser and waits for the page to say they ended; actions and needs from `renderer/pronounce_words` |

@@ -826,6 +826,11 @@ export interface CastFilterState {
   show_all: boolean;
 }
 
+export interface CastEmpty {
+  text: string;
+  filtered: boolean;
+}
+
 export interface CastSnapshot {
   surface_id: string;
   kind: string;
@@ -835,6 +840,7 @@ export interface CastSnapshot {
   summary: string;
   filter: CastFilterState;
   rows: CastRow[];
+  empty: CastEmpty | null;
   jobs: CastJob[];
   log: CastLog[];
   busy: string[];

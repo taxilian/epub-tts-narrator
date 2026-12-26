@@ -72,7 +72,8 @@ voice speaks.
 - A render shows the run shell's views: summary, chapters, nodes, log, errors and rejected takes, with
   retry, takes, direction and the book controls.
 - The interactive commands show their own screen:
-  - **Cast**: voices, takes, jobs, every cast action and its editors.
+  - **Cast**: voices, takes, jobs, every cast action and its editors. The voices are listed as soon as it opens;
+    when a filter hides them all, the page says which and offers to clear it.
   - **Accents**: the accent plan.
   - **Pronounce** and **Pronunciations**: the listening queue.
   - **Notes**: series notes.

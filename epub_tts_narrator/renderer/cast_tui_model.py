@@ -794,6 +794,19 @@ class CastController(LoggedJobs):
     def status(self, row):
         return voice_status(row, self.jobs.active_scopes("voice"), self.generation_errors)
 
+    def hidden(self):
+        """How many voices the filter leaves out of the list."""
+        return len(self._rows) + len(self._unused) - len(self.visible())
+
+    def empty_words(self):
+        """Why the list shows no voice (``visible()`` is empty): the filter hides them, or there are none."""
+        hidden = self.hidden()
+        if not hidden:
+            return "This book has no voices."
+        chosen = [f"status {self.filter.status}"] if self.filter.status is not None else []
+        chosen += [f"“{self.filter.text.strip()}”"] if self.filter.text.strip() else []
+        return f"No voice matches the filter ({', '.join(chosen)}). It hides {hidden} voice{'s' if hidden != 1 else ''}."
+
     def visible(self):
         """``[(row, status, note)]`` as the list shows them: a group's voices right after the group."""
         active = self.jobs.active_scopes("voice")
@@ -1797,8 +1810,9 @@ class CastController(LoggedJobs):
                                                                   stopped=self._warming_stopped.is_set),
                                 lane=PLAYBACK_LANE)
 
-    def startup(self):
-        """Opening work, as visible jobs: drafts and playback copies. No voice is generated until asked.
+    def startup(self, *, playback_copies=True):
+        """Opening work: the cast is read, then drafts and playback copies as visible jobs. No voice is
+        generated until asked. Every front end calls this as it opens; the list is empty before it.
 
         Voices are designed with their accents, so a person settles accents
         (v) before generating (g for one voice, B for many).
@@ -1811,7 +1825,8 @@ class CastController(LoggedJobs):
         if missing:
             self.log(f"{missing} voice(s) have no accepted take. Nothing is generated until you ask: review accents "
                      "first (v), then g generates one voice and B generates many.")
-        self.prepare_playback()
+        if playback_copies:
+            self.prepare_playback()
 
     # Pronunciations of the cast's names -------------------------------------------
 

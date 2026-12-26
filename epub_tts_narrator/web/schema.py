@@ -862,6 +862,12 @@ class CastFilterState(TypedDict):
     show_all: bool
 
 
+class CastEmpty(TypedDict):
+    """Why the voice list shows nothing; ``filtered``: a filter hides every voice, so clearing it shows them."""
+    text: str
+    filtered: bool
+
+
 class CastSnapshot(TypedDict):
     """A book's cast on the web (``web/cast_surface.CastSurface``): the list, its jobs and log, its actions."""
     surface_id: str
@@ -872,6 +878,7 @@ class CastSnapshot(TypedDict):
     summary: str
     filter: CastFilterState
     rows: list[CastRow]
+    empty: CastEmpty | None
     jobs: list[CastJob]
     log: list[CastLog]
     busy: list[str]
@@ -1181,7 +1188,7 @@ EXPORTED = (Version, RenderMark, Cue, PassageRow, FlowRow, FlowList, ChapterPage
             FindingsSnapshot, NewCharacterDecision, FindingDetail, Finding, JobNotice, Cell, RunRow, RunBookRow,
             RunChapterRow, RunErrorRow, RunRejectedRow, RunTable, RunChapters, RunNodes, RunErrors, RunRejected,
             RunHealth, RunSnapshot, RepairAction, FailureChapter, RunFailure, RunChapterDetail, LiveTake, LiveRender,
-            BookLive, CastRow, CastJob, CastLog, CastFilterState, CastSnapshot, CastDetail, CastTake, CastVoice,
+            BookLive, CastRow, CastJob, CastLog, CastFilterState, CastEmpty, CastSnapshot, CastDetail, CastTake, CastVoice,
             PronounceAction, PronounceLine, PronouncePlaying, SentencePiece, ReadingForm, PronounceDefine,
             PronounceTag, QueueEntry, PronounceSnapshot, PartOption, PronounceNeeds, ToneLine, QueueDetail,
             NoteRow, NotesSnapshot, NoteDetail, AccentGroupRow, AccentsSnapshot, AccentMember, AccentGroup,

@@ -58,6 +58,7 @@ function CastPage({ data, onClosed }: { data: CastSnapshot; onClosed: () => void
     api.castList(surface, change).catch((error: unknown) =>
       notify(error instanceof Error ? error.message : "The list did not change", "error"));
   };
+  const showEvery = () => { setText(""); list({ status: null, text: "" }); };
   // The typed filter is sent once typing pauses.
   useEffect(() => {
     if (text === data.filter.text) return undefined;
@@ -175,7 +176,11 @@ function CastPage({ data, onClosed }: { data: CastSnapshot; onClosed: () => void
               ))}
             </tbody>
           </table>
-          {rows.length === 0 && <p className="quiet">No voice matches the filter.</p>}
+          {data.empty && (
+            <p role="status">{data.empty.text}{" "}
+              {data.empty.filtered && <button type="button" className="small" onClick={showEvery}>Clear the filter</button>}
+            </p>
+          )}
         </div>
         <div className="cast-side">
           {shown ? (
@@ -207,7 +212,7 @@ function CastPage({ data, onClosed }: { data: CastSnapshot; onClosed: () => void
                 {shown.takes.length === 0 && <p className="quiet">No takes yet.</p>}
               </div>
             </>
-          ) : current ? <p className="quiet">Reading {current.label}…</p> : <p className="quiet">This book has no voices.</p>}
+          ) : current && <p className="quiet">Reading {current.label}…</p>}
         </div>
       </div>
       <div className="cast-bottom">

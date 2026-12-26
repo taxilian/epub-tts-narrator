@@ -46,6 +46,9 @@ class Surface:
         for listener in list(self.listeners):
             listener(self)
 
+    def opening(self):
+        """What the terminal's screen does as it opens, before the page draws this one."""
+
     def has_unsaved(self) -> bool:
         return False
 

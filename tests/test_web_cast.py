@@ -39,6 +39,35 @@ class CastSurfaceTests(unittest.TestCase):
         self.addCleanup(self.surface.lanes.shutdown)
         self.sessions = FlowSessions(_Hub(), _Audio(), _Surfaces())
 
+    def test_opening_reads_the_cast_so_its_voices_are_listed_at_once(self):
+        session = FakeSession()
+        controller = CastController(session, FakePlayer(), config_path="config.toml", describe_error=str)
+        self.addCleanup(controller.close)
+        surface = CastSurface("cast-2", "job-1", controller, title="The Book")
+        surface.opening()
+        snapshot = surface.snapshot()
+        self.assertEqual({row["voice_id"] for row in snapshot["rows"]}, {row["voice_id"] for row in session.rows()})
+        self.assertIsNone(snapshot["empty"])
+        self.assertEqual(snapshot["filter"], {"status": None, "text": "", "by_status": False, "show_all": False})
+        controller.jobs.wait_idle(5)
+        self.assertEqual([job["label"] for job in surface.snapshot()["jobs"]], ["Save default voice drafts"],
+                         "no copies are made for a player on this machine")
+
+    def test_an_empty_list_says_why(self):
+        self.surface.view({"status": "missing", "text": "zzz"})
+        snapshot = self.surface.snapshot()
+        every = len(self.controller.rows)
+        self.assertEqual(snapshot["rows"], [])
+        self.assertEqual(snapshot["empty"], {"text": f"No voice matches the filter (status missing, “zzz”). It hides {every} voices.",
+                                             "filtered": True})
+        self.surface.view({"status": None, "text": ""})
+        self.assertEqual(len(self.surface.snapshot()["rows"]), every)
+        controller = CastController(FakeSession([]), FakePlayer(), config_path="config.toml", describe_error=str)
+        self.addCleanup(controller.close)
+        surface = CastSurface("cast-3", "job-1", controller)
+        surface.opening()
+        self.assertEqual(surface.snapshot()["empty"], {"text": "This book has no voices.", "filtered": False})
+
     def test_the_snapshot_lists_the_voices_as_the_terminal_does(self):
         snapshot = self.surface.snapshot()
         listed = [(row["voice_id"], row["status"]) for row in snapshot["rows"]]

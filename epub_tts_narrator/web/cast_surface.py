@@ -73,6 +73,11 @@ class CastSurface(Surface):
         target = dict(target or {})
         return (model, {"voice_id": target.get("voice_id"), "take": target.get("take"), "job": target.get("job")})
 
+    def opening(self):
+        """The cast is read here: a ``CastController`` lists nothing until it is. Takes play in the browser from
+        their own files, so no playback copies are made for this machine's player."""
+        self.ctl.startup(playback_copies=False)
+
     def result(self, flow_id, ending, value):
         return work_result(ending, value)
 
@@ -124,7 +129,9 @@ class CastSurface(Surface):
                     "drawn": getattr(self, "drawn", 0), "title": self.title, "summary": " · ".join(summary),
                     "filter": {"status": ctl.filter.status, "text": ctl.filter.text, "by_status": ctl.filter.by_status,
                                "show_all": ctl.show_all},
-                    "rows": rows, "jobs": jobs, "log": log_rows(ctl),
+                    "rows": rows, "jobs": jobs,
+                    "empty": None if rows else {"text": ctl.empty_words(), "filtered": ctl.hidden() > 0},
+                    "log": log_rows(ctl),
                     "busy": [job["label"] for job in jobs if job["lane"] == "ask" and job["state"] in ("queued", "running")],
                     "compare": list(ctl.compare) if ctl.compare else None,
                     "flows": self.flow_rows(ctl)}

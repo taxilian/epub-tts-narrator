@@ -196,6 +196,7 @@ class Worker:
             # Every log line and job step reports a change: the page is drawn again at most every 0.2 s.
             previous = getattr(controller, "_on_change", None)
             controller._on_change = dirty.set
+            surface.opening()
         self._sessions()
         self.host_surface(surface, kind)
         if tool is not None:
