@@ -265,7 +265,7 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
         if width != self._fitted_width:
             # The screen was resized: fit the voice table's columns to its new width.
             self.render_all()
-        if self.controller.reopen and self.controller.jobs.running() is None:
+        if self.controller.ready_to_reopen():
             self.exit()
             return
         if self.controller.jobs.running() is not None:

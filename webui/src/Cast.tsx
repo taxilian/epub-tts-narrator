@@ -52,7 +52,24 @@ function CastPage({ surface, item, book, data, onClosed }: CastProps & { data: C
 
   const rows = data.rows;
   const chosen = book ? item : here;
-  const voiceId = data.slugs[chosen ?? last ?? ""] ?? rows[0]?.voice_id ?? null;
+  // The voice last shown, kept as its name in the address and its ID: a rename changes the name, and the cast opens
+  // again after one.
+  const [lastName, lastId] = last?.split(" ") ?? [];
+  const kept = lastId !== undefined && Object.values(data.slugs).includes(lastId) ? lastId : null;
+  const named = chosen === null ? null : data.slugs[chosen] ?? null;
+  const voiceId = named ?? kept ?? rows[0]?.voice_id ?? null;
+  useEffect(() => {
+    if (chosen === null) return;
+    if (named !== null) {
+      setLast(`${chosen} ${named}`);
+      return;
+    }
+    // Nothing is called that (any more): the address of the voice that was, else the list.
+    const now = kept !== null && lastName === chosen ? slugOf(data, kept) : null;
+    if (now === null) notify(`This cast has no voice called “${chosen}”`, "warning");
+    if (book) navigate(viewHref(book.slug, "cast", now), { replace: true });
+    else setHere(now);
+  }, [chosen, named, lastName, kept, data, book, setLast, notify]);
   const voice = useQuery({
     queryKey: ["cast-voice", surface, voiceId ?? "", data.drawn, data.version.counter],
     queryFn: () => api.castVoice(surface, voiceId ?? ""),
@@ -64,7 +81,6 @@ function CastPage({ surface, item, book, data, onClosed }: CastProps & { data: C
 
   const choose = (row: Pick<CastRow, "slug">) => {
     setTakeId(null);
-    setLast(row.slug);
     if (book) navigate(viewHref(book.slug, "cast", row.slug), { replace: sideBySide() });
     else setHere(row.slug);
   };

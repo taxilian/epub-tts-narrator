@@ -1,6 +1,7 @@
 """The cast on the web (``web/cast_surface.py``): the terminal's cast screen served from a job's worker."""
 
 import tempfile
+import threading
 import unittest
 import wave
 from pathlib import Path
@@ -56,6 +57,20 @@ class CastSurfaceTests(unittest.TestCase):
         controller.jobs.wait_idle(5)
         self.assertEqual([job["label"] for job in surface.snapshot()["jobs"]], ["Save default voice drafts"],
                          "no copies are made for a player on this machine")
+
+    def test_a_changed_cast_reopens_once_its_jobs_are_done(self):
+        release = threading.Event()
+        self.addCleanup(release.set)
+        self.controller.jobs.submit("Generate a voice", lambda: release.wait(10))
+        self.surface.refreshed()
+        self.assertFalse(self.surface.closed.is_set())
+        self.controller.reopen = True  # as a saved merge or rename leaves it
+        self.surface.refreshed()
+        self.assertFalse(self.surface.closed.is_set(), "its queued work still needs this cast")
+        release.set()
+        self.controller.jobs.wait_idle(5)
+        self.surface.refreshed()
+        self.assertTrue(self.surface.closed.is_set())
 
     def test_an_empty_list_says_why(self):
         self.surface.view({"status": "missing", "text": "zzz"})
@@ -445,6 +460,27 @@ checkpoint = "{root / 'no-engine'}"
             self.assertEqual((asked["kind"], len(asked["audio"])), ("play", clips))
             self.assertTrue(all(url.startswith("/api/audio/") for url in asked["audio"]))
         self.assertFalse(self.trace.exists())
+
+    def test_a_rename_opens_the_changed_cast_again_by_itself(self):
+        job = self.start()
+        self.assertTrue(wait_for(lambda: job.surfaces or not job.running, 60), job.snapshot())
+        first = job.surfaces[0]["surface_id"]
+        surface = self.jobs.surfaces[first]
+        voice_id = next(row["voice_id"] for row in surface.latest["rows"] if row["label"] == "Mara")
+        target = {"voice_id": voice_id, "take": None, "job": None}
+        # An editor left open in another tab closes with the cast it is about.
+        surface.call("start", flow="effects", version=None, target=target)
+        self.assertTrue(wait_for(lambda: len(job.surfaces) == 2, 10), job.surfaces)
+        step = surface.call("start", flow="rename", version=None, target=target)
+        for answer in ("Marnie", True):
+            step = surface.call("answer", flow_id=step["flow_id"], ask_id=step["ask"]["ask_id"], answer=answer)
+        self.assertEqual(step["result"]["kind"], "run", step)
+        self.assertTrue(wait_for(lambda: job.surfaces and all(item["surface_id"] != first for item in job.surfaces), 20),
+                        surface.latest["log"])
+        self.assertEqual([item["kind"] for item in job.surfaces], ["cast"])
+        self.assertTrue(job.running, job.snapshot())
+        reopened = self.jobs.surfaces[job.surfaces[0]["surface_id"]].latest
+        self.assertIn((voice_id, "Marnie"), [(row["voice_id"], row["label"]) for row in reopened["rows"]])
 
     def test_the_play_command_plays_on_the_page_and_a_stop_ends_it(self):
         job = self.start(action="play", voice_id=self.voices[1])
