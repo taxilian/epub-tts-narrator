@@ -11,6 +11,7 @@ from contextlib import contextmanager
 from copy import deepcopy
 from datetime import datetime, timezone
 from pathlib import Path
+import os
 import re
 import sys
 import threading
@@ -1958,6 +1959,10 @@ class CastingSession:
                         or not isinstance(previous.get("series_id"), str)):
                     raise ValueError
             except (OSError, ValueError, TypeError, KeyError, IndexError, StopIteration):
+                if not os.path.lexists(pending_path):
+                    # A voice generated beside this one: its creation finished, and its worker removed
+                    # the record, after the listing above. Nothing is pending there any more.
+                    continue
                 raise RenderBlocked(
                     f"Cannot identify the pending Gemini creation at {pending_path}. "
                     "Inspect its casting request before generating another remote voice."
