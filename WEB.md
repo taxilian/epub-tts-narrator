@@ -54,6 +54,8 @@ there. It needs Cloudflare's `cloudflared` (`brew install cloudflared`), and no 
 - You both see the same books and the same open edits, so agree on who changes what.
 - Your computer must stay awake: Cloudflare only passes the pages on. Cloudflare promises no uptime for these
   addresses. If the tunnel ends by itself, the terminal says so.
+- When no address comes, everything `cloudflared` printed is shown and it is tried once more. All of its output is
+  kept in `cloudflared.log` in the state folder (`.web-state`).
 
 ## From another machine: an SSH tunnel
 

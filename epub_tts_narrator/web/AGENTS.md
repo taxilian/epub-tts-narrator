@@ -72,7 +72,7 @@ Root `AGENTS.md` owns the map; this file owns the web server's details.
 | `settings.py` | `[web]` (`library`, `port`, `state_dir`, `idle_render_minutes`) resolved against the config file's folder |
 | `library.py` | Books under the roots (saved or pending), series chains by `continuation`, render status, in-use marks |
 | `auth.py` | Login token → cookie, Host and Origin checks |
-| `share.py` | `Tunnel`: `cloudflared` Quick Tunnel for `--share` (address read from its output, `close` with the server, `on_lost`). Quick Tunnels hold an SSE response back until it ends, so at the shared host `/api/events` ends after its first events or `KEEPALIVE_SECONDS`, and `EventSource` reconnects with its last ID |
+| `share.py` | `Tunnel`: `cloudflared` Quick Tunnel for `--share` (address read from its output, `close` with the server, `on_lost`; never filter what it says: it gives up without an error marker, so failures show all of it and `state_dir/cloudflared.log` keeps it, secrets removed). Quick Tunnels hold an SSE response back until it ends, so at the shared host `/api/events` ends after its first events or `KEEPALIVE_SECONDS`, and `EventSource` reconnects with its last ID |
 | `app.py` | `WebServer` (what requests reach) + `create_app` routes, security headers, error bodies `{"error"}`, the page (`static/index.html` for every non-API path) |
 | `surfaces.py` | `Surface` (lock + version) and `SurfaceRegistry` (one per kind and book, opaque IDs, LRU drop of idle ones) |
 | `review_surface.py` | `BookView` (banners, unsaved count), `ChapterPage` (passage rows, cues, render marks from `RenderIndex`), book-wide search; flows focused per target (`focused`); unsaved edits journaled (`journal`); `check_files` for the change watch; `chapter_takes` (play from here) |

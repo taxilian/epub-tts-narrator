@@ -1,8 +1,10 @@
 """``web --share``: cloudflared's output read, the public address admitted, events that end (offline)."""
 
 import io
+from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import threading
 import unittest
 from contextlib import redirect_stderr
@@ -15,7 +17,7 @@ from epub_tts_narrator.web.auth import COOKIE
 from tests.test_web import BASE, ServerCase
 
 PUBLIC = "https://wilderness-howard-babies.trycloudflare.com"
-# What cloudflared 2026.12 printed for a real Quick Tunnel.
+# What cloudflared 2026.12 printed for a real Quick Tunnel (and, below, when it gave up: no error marker).
 STARTED = f"""2026-12-26T21:56:41Z INF Requesting new quick Tunnel on trycloudflare.com...
 2026-12-26T21:56:43Z INF |  Your quick Tunnel has been created! Visit it at (it may take some time to be reachable):  |
 2026-12-26T21:56:43Z INF |  {PUBLIC}                    |
@@ -23,8 +25,7 @@ STARTED = f"""2026-12-26T21:56:41Z INF Requesting new quick Tunnel on trycloudfl
 2026-12-26T21:56:44Z INF Registered tunnel connection connIndex=0 event=0 ip=198.41.192.27 protocol=quic
 """
 REFUSED = ('2026-12-26T21:56:41Z INF Requesting new quick Tunnel on trycloudflare.com...\n'
-           '2026-12-26T21:56:42Z ERR failed to request quick Tunnel: Post "https://api.trycloudflare.com/tunnel": '
-           'no such host\n')
+           'failed to request quick Tunnel: Post "https://api.trycloudflare.com/tunnel": no such host\n')
 
 
 def cloudflared(output, *, then="time.sleep(60)", calls=None):
@@ -42,41 +43,67 @@ class TunnelTests(unittest.TestCase):
         patcher = mock.patch.object(share.shutil, "which", return_value="/opt/bin/cloudflared")
         self.which = patcher.start()
         self.addCleanup(patcher.stop)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.state = Path(folder.name)
 
     def test_the_public_address_is_read_and_close_ends_the_process(self):
         calls, lost = [], []
-        tunnel = share.Tunnel(8765, on_lost=lost.append, spawn=cloudflared(STARTED, calls=calls))
+        tunnel = share.Tunnel(8765, self.state, on_lost=lost.append, spawn=cloudflared(STARTED, calls=calls))
         self.assertEqual(tunnel.url, PUBLIC)
+        self.assertTrue(tunnel.connected)
         self.assertEqual(calls[0][-2:], ["--url", "http://127.0.0.1:8765"])
         self.assertIsNone(tunnel._process.poll())
         tunnel.close()
         self.assertIsNotNone(tunnel._process.poll())
         self.assertEqual(lost, [])
 
-    def test_a_refusal_says_why_and_is_never_taken_for_an_address(self):
+    def test_a_refusal_shows_what_cloudflared_said_and_is_never_taken_for_an_address(self):
         with self.assertRaisesRegex(RuntimeError, "failed to request quick Tunnel.*no such host"):
-            share.Tunnel(8765, spawn=cloudflared(REFUSED, then=""))
+            share.Tunnel(8765, self.state, spawn=cloudflared(REFUSED, then=""))
+
+    def test_all_output_of_both_streams_is_kept_without_secrets(self):
+        tunnel = share.Tunnel(8765, self.state, safe=lambda line: line.replace("s3cret", "[REDACTED]"),
+                              spawn=cloudflared(STARTED, then="print('to stdout: s3cret', flush=True)\n"
+                                                              "time.sleep(60)"))
+        self.addCleanup(tunnel.close)
+        for _ in range(200):
+            if "to stdout" in tunnel.said():
+                break
+            threading.Event().wait(0.05)
+        kept = tunnel.log.read_text(encoding="utf-8")
+        self.assertIn("to stdout: [REDACTED]", kept)
+        self.assertIn(STARTED, kept)
+        self.assertEqual(tunnel.log.stat().st_mode & 0o777, 0o600)
+
+    def test_an_address_without_a_connection_is_told_apart(self):
+        with mock.patch.object(share, "CONNECT_SECONDS", 0.1):
+            tunnel = share.Tunnel(8765, self.state, spawn=cloudflared(STARTED.rsplit("2026", 1)[0]))
+        self.addCleanup(tunnel.close)
+        self.assertEqual((tunnel.url, tunnel.connected), (PUBLIC, False))
 
     def test_silence_ends_with_an_error_and_no_process_left(self):
         started = []
         spawn = cloudflared("")
-        with mock.patch.object(share, "START_SECONDS", 0.1), self.assertRaisesRegex(RuntimeError, "in time"):
-            share.Tunnel(8765, spawn=lambda *args, **options: started.append(spawn(*args, **options)) or started[0])
+        with mock.patch.object(share, "START_SECONDS", 0.1), self.assertRaisesRegex(
+                RuntimeError, r"(?s)in time.*printed nothing"):
+            share.Tunnel(8765, self.state,
+                         spawn=lambda *args, **options: started.append(spawn(*args, **options)) or started[0])
         self.assertIsNotNone(started[0].poll())
 
     def test_a_tunnel_that_ends_by_itself_is_reported(self):
         said, lost = threading.Event(), []
         with mock.patch.object(share, "STOPPING_SECONDS", 0):
-            tunnel = share.Tunnel(8765, on_lost=lambda problem: (lost.append(problem), said.set()),
+            tunnel = share.Tunnel(8765, self.state, on_lost=lambda last: (lost.append(last), said.set()),
                                   spawn=cloudflared(STARTED + "2026-12-26T22:00:00Z ERR gone away\n", then=""))
             self.assertTrue(said.wait(10))
-        self.assertEqual(lost, ["gone away"])
+        self.assertIn("gone away", lost[0])
         tunnel.close()
 
     def test_a_missing_cloudflared_is_named_before_anything_starts(self):
         self.which.return_value = None
         with self.assertRaisesRegex(ValueError, "brew install cloudflared"):
-            share.Tunnel(8765, spawn=mock.Mock(side_effect=AssertionError("started")))
+            share.Tunnel(8765, self.state, spawn=mock.Mock(side_effect=AssertionError("started")))
 
 
 class SharedServerTests(ServerCase):
@@ -132,9 +159,20 @@ class SharedServerTests(ServerCase):
 
 
 class CommandTests(unittest.TestCase):
+    def test_a_first_failure_is_shown_and_tried_once_more(self):
+        server, said = mock.Mock(settings=SimpleNamespace(port=8765, state_dir=Path("/unused"))), io.StringIO()
+        server.guard.share.return_value = "the link"
+        tunnel = mock.Mock(url=PUBLIC, connected=False, log="cloudflared.log")
+        tunnel.said.return_value = "UDP is blocked"
+        with (mock.patch.object(share, "Tunnel", side_effect=[RuntimeError("status 429"), tunnel]),
+              mock.patch("signal.signal"), redirect_stderr(said)):
+            self.assertIs(command._share(server), tunnel)
+        for words in ("status 429", "once more", "Link to share: the link", "may not work", "UDP is blocked"):
+            self.assertIn(words, said.getvalue())
+
     def test_share_prints_the_public_link_and_closes_the_tunnel_when_the_server_ends(self):
         from epub_tts_narrator.web.auth import Guard
-        server = mock.Mock(guard=Guard(8765), settings=SimpleNamespace(port=8765))
+        server = mock.Mock(guard=Guard(8765), settings=SimpleNamespace(port=8765, state_dir=Path("/unused")))
         server.busy.return_value = []
         tunnel = mock.Mock(url=PUBLIC)
         args = SimpleNamespace(share=True, dev=False, no_browser=True)

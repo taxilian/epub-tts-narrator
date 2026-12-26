@@ -54,12 +54,26 @@ def _share(server):
     from .share import Tunnel
     # A stop asked with SIGTERM ends this function's caller normally, so cloudflared never outlives the server.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+
+    def lost(said):
+        print("The shared link has stopped working; start the web interface again for a new one. cloudflared "
+              "said:\n" + said, file=sys.stderr)
+
+    def ask():
+        return Tunnel(server.settings.port, server.settings.state_dir, safe=server.safe, on_lost=lost)
     print("Asking Cloudflare for a public address…", file=sys.stderr)
-    tunnel = Tunnel(server.settings.port, on_lost=lambda problem: print(
-        "The shared link has stopped working" + (f" ({problem})" if problem else "")
-        + "; start the web interface again for a new one.", file=sys.stderr))
+    try:
+        tunnel = ask()
+    except RuntimeError as error:
+        # Quick Tunnels promise no uptime: one more try, with the first one's reason shown.
+        print(f"{error}\nTrying once more…", file=sys.stderr)
+        tunnel = ask()
     print("Link to share: " + server.guard.share(tunnel.url), file=sys.stderr)
     print("Anyone with that link can do everything you can here, until this server stops.", file=sys.stderr)
+    if not tunnel.connected:
+        print("The link may not work: cloudflared has not said that it is connected. It said:\n" + tunnel.said(),
+              file=sys.stderr)
+    print(f"What cloudflared says is kept in {tunnel.log}", file=sys.stderr)
     return tunnel
 
 
