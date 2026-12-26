@@ -263,6 +263,33 @@ class CastingConcurrencyTests(unittest.TestCase):
         self.assertEqual([row["error"] for row in results], [None, None])
         self.assertTrue(all(row["selected"] is not None for row in results))
 
+    def test_opening_another_designers_pool_leaves_gemini_voices_being_made_alone(self):
+        # G11 pressed while GG still generates: opening the ElevenLabs pool finishes earlier runs' hosted
+        # voices, never the one a Gemini worker is reading its sample from.
+        from epub_tts_narrator.renderer.casting_batch import GenerationPool
+        self.config["elevenlabs"]["api_key"] = "fixture-credential-never-sent"
+        remote = GeminiOverlapTransport(self, blocked=(1,), release_on_overlap=False)
+        session = self.session(remote, bundle=self.narration_bundle())
+        gemini, elevenlabs = GenerationPool(session, 2), GenerationPool(session, 1, designer="elevenlabs")
+        gemini.open()
+        try:
+            with ThreadPoolExecutor(max_workers=1) as callers:
+                generating = callers.submit(gemini.regenerate, "voice_mara")
+                try:
+                    self.assertTrue(remote.first_interaction.wait(WAIT_SECONDS))
+                    elevenlabs.open()
+                    deleted_while_generating = list(remote.deleted_voice_ids)
+                finally:
+                    remote.release.set()
+                selected = generating.result(2 * WAIT_SECONDS)
+        finally:
+            elevenlabs.close()
+            gemini.close()
+        self.assertEqual(deleted_while_generating, [])
+        self.assertIsNotNone(selected)
+        self.assertEqual(remote.deleted_voice_ids, remote.created_voice_ids)  # removed once, by its own worker
+        self.assertFalse([notice for notice in self.notices if notice.startswith("Warning")])
+
     def test_a_refused_account_is_asked_once_and_stops_the_pool_with_the_providers_own_reason(self):
         import json
         from epub_tts_narrator.renderer.casting_batch import GenerationPool

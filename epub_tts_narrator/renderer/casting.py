@@ -285,6 +285,9 @@ class CastingSession:
         self._designer = None
         self._samples = {}
         self._cleanup_attempted = set()
+        # Casting folders (request hashes) whose hosted Gemini voice is being made now, by this session or
+        # its pool workers, which share this set: a cleanup sweep leaves them to their own generation.
+        self._creations_in_progress = set()
         self._batch_lease = batch_lease
         self._lock_guard = threading.Lock()
         self._lock_holders = 0
@@ -1858,7 +1861,7 @@ class CastingSession:
                                if not (path.parent / "gemini-voice-cleanup.json").exists())
         for directory in sorted(directories):
             marker_path = directory / "gemini-cleanup-pending.json"
-            if str(marker_path) in self._cleanup_attempted:
+            if str(marker_path) in self._cleanup_attempted or directory.name in self._creations_in_progress:
                 continue
             try:
                 if (root.is_symlink() or directory.is_symlink()
@@ -2035,6 +2038,8 @@ class CastingSession:
             directory = directory.parent / digest(request)
         if directory.exists() or directory.is_symlink():
             raise RenderBlocked("Casting candidate directory already exists")
+        # Before the folder exists, so no cleanup sweep ever finds it unmarked; _generate_locked unmarks it.
+        self._creations_in_progress.add(directory.name)
         directory.mkdir(parents=True)
         write_json(directory / "casting-request.json", request)
         if not recoveries:
@@ -2310,6 +2315,7 @@ class CastingSession:
             if pending is not None:
                 directory, request, resume_attempt = pending
                 nonce = request["nonce"]
+                self._creations_in_progress.add(directory.name)
                 self.notify("Retrying verification of the saved voice sample; no new voice is being generated.")
             else:
                 resume_attempt = None
@@ -2401,6 +2407,7 @@ class CastingSession:
             if self.config.get("voice_design", {}).get("type") == "gemini":
                 self._release_gemini_voice(designer, directory, request,
                                            preserve_error=sys.exception() is not None)
+            self._creations_in_progress.discard(directory.name)
 
     @_about_voice
     def ensure_ready(self, voice_id):
@@ -2460,13 +2467,15 @@ class CastingSession:
         if designer is not None:
             from .config import select_voice_designer
             config = select_voice_designer(self.config, designer)
-        return CastingSession(
+        worker = CastingSession(
             self.bundle, config,
             engine_factory=lambda _: resources.engine,
             verifier_factory=lambda *_args, **_kwargs: resources.verifier,
             designer_factory=self._designer_factory,
             notify=self.notify, batch_lease=lease,
         )
+        worker._creations_in_progress = self._creations_in_progress
+        return worker
 
     def _batch_representatives(self, voice_ids):
         representatives = []
