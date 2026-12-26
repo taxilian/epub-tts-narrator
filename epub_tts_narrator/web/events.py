@@ -22,10 +22,11 @@ class EventHub:
         self._ids = itertools.count(1)
         self._ring: deque[tuple[int, str, dict]] = deque(maxlen=ring)
         self._listeners: list = []
+        self.last_id = 0
 
     def publish(self, kind: str, data: dict) -> int:
         with self._lock:
-            event_id = next(self._ids)
+            event_id = self.last_id = next(self._ids)
             self._ring.append((event_id, kind, data))
             listeners = list(self._listeners)
         for listener in listeners:

@@ -19,6 +19,9 @@ from .surfaces import SurfaceRegistry
 from .watch import ChangeWatch
 
 KEEPALIVE_SECONDS = 15
+RETRY_MS = 2000
+#: At the shared address every event ends its response (``events`` below), so the page asks again at once.
+SHARED_RETRY_MS = 200
 
 SECURITY_HEADERS = {
     "Content-Security-Policy": "default-src 'self'; img-src 'self' data:; media-src 'self'; "
@@ -104,7 +107,7 @@ def create_app(server: WebServer):
     async def checks(request: Request, call_next):
         host = request.headers.get("host")
         if not guard.host_ok(host):
-            return error(421, "This server answers only at its own loopback address")
+            return error(421, "This server answers only at its own address")
         path = request.url.path
         if path.startswith("/api/"):
             if not guard.origin_ok(request.method, request.headers.get("origin"),
@@ -133,12 +136,13 @@ def create_app(server: WebServer):
         return error(500, format_fatal(exc, server.secrets()))
 
     @app.get("/login")
-    def login(token: str = ""):
+    def login(request: Request, token: str = ""):
         cookie = guard.exchange(token)
         if cookie is None:
             return error(403, "This login link is not valid; use the one the server printed")
         response = RedirectResponse("/", status_code=303)
-        response.set_cookie(COOKIE, cookie, max_age=SESSION_SECONDS, httponly=True, samesite="strict", path="/")
+        response.set_cookie(COOKIE, cookie, max_age=SESSION_SECONDS, httponly=True, samesite="strict", path="/",
+                            secure=guard.is_shared(request.headers.get("host")))
         return response
 
     @app.get("/api/library")
@@ -443,19 +447,34 @@ def create_app(server: WebServer):
             loop.call_soon_threadsafe(put)
         last = request.headers.get("last-event-id")
         missed = server.hub.subscribe(listener, int(last) if last and last.isdigit() else None)
+        # Cloudflare's Quick Tunnels deliver an event stream only once it ends (``web --share``). There, each
+        # response ends with its first events, or after a quiet while; the browser asks again by itself with the
+        # last ID it saw, and gets what it missed.
+        shared = guard.is_shared(request.headers.get("host"))
+        start = server.hub.last_id
 
         async def stream():
             try:
-                yield "retry: 2000\n\n"
+                yield f"retry: {SHARED_RETRY_MS if shared else RETRY_MS}\n\n"
+                if shared and not last:
+                    yield f"id: {start}\n\n"  # an ID alone: the next request has one even if nothing happens now
                 for event in missed:
                     yield format_event(*event)
+                if shared and missed:
+                    return
                 while not await request.is_disconnected():
                     try:
                         event = await asyncio.wait_for(queue.get(), KEEPALIVE_SECONDS)
                     except asyncio.TimeoutError:
+                        if shared:
+                            return
                         yield ": keepalive\n\n"
                         continue
                     yield format_event(*event)
+                    if shared:
+                        while not queue.empty():
+                            yield format_event(*queue.get_nowait())
+                        return
             finally:
                 server.hub.unsubscribe(listener)
         return StreamingResponse(stream(), media_type="text/event-stream",

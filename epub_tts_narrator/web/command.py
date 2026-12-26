@@ -18,6 +18,9 @@ def add_parser(commands):
     web.add_argument("--dev", action="store_true",
                      help="Serve only the API, for the front end's own dev server (npm run dev in webui/)")
     web.add_argument("--no-browser", action="store_true", help="Print the login link without opening a browser")
+    web.add_argument("--share", action="store_true",
+                     help="Also give the interface a temporary public web address through Cloudflare (needs "
+                          "cloudflared) and print a link to send to someone; it works until the server stops")
     return web
 
 
@@ -29,6 +32,8 @@ def prepare(args):
     from .app import WebServer
     from .frontend import build_problem
     from .settings import web_settings
+    if args.share and args.dev:
+        raise ValueError("--share needs the built page; leave out --dev")
     path = resolve_config_path(args.config).resolve()
     config = load_config(path, require_verifier=False, require_engine=False)
     settings = web_settings(config, path)
@@ -43,6 +48,21 @@ def prepare(args):
     return WebServer(settings, config, dev_origins=DEV_ORIGINS if args.dev else ())
 
 
+def _share(server):
+    """Open the public address and print its link (``--share``)."""
+    import signal
+    from .share import Tunnel
+    # A stop asked with SIGTERM ends this function's caller normally, so cloudflared never outlives the server.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    print("Asking Cloudflare for a public address…", file=sys.stderr)
+    tunnel = Tunnel(server.settings.port, on_lost=lambda problem: print(
+        "The shared link has stopped working" + (f" ({problem})" if problem else "")
+        + "; start the web interface again for a new one.", file=sys.stderr))
+    print("Link to share: " + server.guard.share(tunnel.url), file=sys.stderr)
+    print("Anyone with that link can do everything you can here, until this server stops.", file=sys.stderr)
+    return tunnel
+
+
 def run(args) -> int:
     server = prepare(args)
     from .app import create_app
@@ -51,17 +71,20 @@ def run(args) -> int:
     url = server.guard.login_url()
     if args.dev:
         url = url.replace(f"127.0.0.1:{server.settings.port}", "localhost:5173")
-    # The link carries this run's one-time login token: it goes to this terminal only, never to a log.
-    print("Web interface: " + url, file=sys.stderr)
-    print("Keep this terminal open; Ctrl-C stops the server.", file=sys.stderr)
-    if not args.no_browser:
-        import webbrowser
-        webbrowser.open(url)
-    server.watch.start()
+    tunnel = _share(server) if args.share else None
     try:
+        # The link carries this run's login token: it goes to this terminal only, never to a log.
+        print("Web interface: " + url, file=sys.stderr)
+        print("Keep this terminal open; Ctrl-C stops the server.", file=sys.stderr)
+        if not args.no_browser:
+            import webbrowser
+            webbrowser.open(url)
+        server.watch.start()
         uvicorn.run(app, host="127.0.0.1", port=server.settings.port, log_level="warning", access_log=False,
                     server_header=False, timeout_graceful_shutdown=2)
     finally:
+        if tunnel is not None:
+            tunnel.close()
         busy = server.busy()
         if busy:
             print("Stopping with work unfinished: " + "; ".join(busy), file=sys.stderr)

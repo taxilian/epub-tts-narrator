@@ -15,7 +15,7 @@ Status: approved v7, 2026-12-20 (every decision taken as recommended). Built pha
 
 **Non-goals**:
 - several people at once (one person, on their own machine)
-- reaching the server from another machine, other than through an SSH tunnel
+- reaching the server from another machine, other than through an SSH tunnel or a temporary `--share` link
 - editing the TOML's secrets from the browser
 
 ## The idea
@@ -359,6 +359,7 @@ Each Textual app moves onto its surface in the phase its web page is built, and 
   3. It opens the one-time login URL.
 - **Dev mode**: `--dev` serves the API to Vite's dev server and accepts Vite's loopback Origin. Vite proxies `/api`.
 - **Another machine**: an SSH tunnel (`ssh -L`), documented in `WEB.md`.
+- **Someone else**: `--share` (added after P7) opens a Cloudflare Quick Tunnel with `cloudflared` and prints a second login link at its public address. It gives full access, for short uses, until the server stops. The server still binds `127.0.0.1`; the public host is admitted by exact name and origin. Quick Tunnels deliver an event stream only when it ends, so there each `/api/events` response ends with its first events and the browser asks again.
 
 **`[web]` config**:
 - `port`
