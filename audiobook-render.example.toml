@@ -133,6 +133,9 @@ heard_variants = "learn"
 # Explicit user-edited casting scripts take precedence.
 # Voices are written beneath <book-directory>/voices.
 # Continued books inherit the nearest saved voice in their parent-book chain.
+# Voices published for any other book to use (cast S, I and V) are kept outside every
+# book, in this folder (relative to this file).
+# shared_directory = "shared-voices"
 reference_text = "The morning light fell across the quiet room. I opened the door and listened to the wind in the trees. There was still time to decide what to do next."
 
 # Used automatically for voice creation when api_key is set, and by GG in the menu.

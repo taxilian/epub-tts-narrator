@@ -1173,19 +1173,31 @@ class CastingSession:
         description it was made with becomes this voice's draft. The other book,
         the analysis and the lines are unchanged; the old take stays a candidate.
         """
-        from .book_voice_copy import source_voice
-        from .speech_traits import save_accent, save_speech_traits
+        from .book_voice_copy import copied_creation, source_voice
         self._validate_paths()
         profile = self._copyable(voice_id)
         if Path(directory).resolve() == Path(self.bundle["directory"]).resolve():
             raise ValueError("Choose a voice from another book; d shares a voice of this book")
         source = source_voice(self.config, directory, source_voice_id)
+        self.notify(f"Copying {source['label']}'s voice from {source['book']}")
+        accepted = self._take_recording(voice_id, profile, source, copied_creation(source, directory, source_voice_id),
+                                        same=f"This voice already uses that recording of {source['label']}")
+        return {"voice_id": voice_id, "candidate_id": accepted["candidate_id"], "book": source["book"],
+                "label": source["label"], "accent": source["accent"], "speech_traits": source["speech_traits"]}
+
+    def _take_recording(self, voice_id, profile, source, creation, *, same):
+        """Copy ``source``'s recording in as ``voice_id``'s accepted take, with its accent, traits and description.
+
+        ``source``: ``{"binding", "accent", "speech_traits", "prompt"}``, from another book (``copy_book_voice``)
+        or the shared voices (``import_shared_voice``); ``same`` is said when the voice already has that recording.
+        """
+        from .speech_traits import save_accent, save_speech_traits
         binding = source["binding"]
         with self._locked():
             selected = self.store.load(voice_id)
             if selected is not None and recording_sha256(selected) == recording_sha256(binding):
-                raise ValueError(f"This voice already uses that recording of {source['label']}")
-            candidate = self._copy_recording(voice_id, deepcopy(profile), source, directory, source_voice_id)
+                raise ValueError(same)
+            candidate = self._copy_recording(voice_id, deepcopy(profile), binding, creation)
             accepted = self._accept_locked(voice_id, candidate["candidate_id"])
             from .speech_traits import earlier_book
             if earlier_book(self.bundle, self.config, voice_id, store=self.store) is None:  # else it keeps its earlier book's accent
@@ -1196,17 +1208,105 @@ class CastingSession:
             prompt = source["prompt"][:MAX_PROMPT_CHARACTERS]
             self._save_draft(voice_id, {**draft, "prompt": prompt})
             self._samples.clear()
-        return {"voice_id": voice_id, "candidate_id": candidate["candidate_id"], "book": source["book"],
-                "label": source["label"], "accent": source["accent"], "speech_traits": source["speech_traits"]}
+        return accepted
 
-    def _copy_recording(self, voice_id, profile, source, directory, source_voice_id):
-        from .book_voice_copy import copied_creation
-        binding = source["binding"]
-        self.notify(f"Copying {source['label']}'s voice from {source['book']}")
+    def _copy_recording(self, voice_id, profile, binding, creation):
         return self.store.publish_candidate(
-            voice_id, profile, stored_recording(binding), None,
-            deepcopy(binding["created_with"]), deepcopy(binding["verification"]),
-            copied_creation(source, directory, source_voice_id), candidate_id=uuid.uuid4().hex)
+            voice_id, profile, stored_recording(binding), None, deepcopy(binding["created_with"]),
+            deepcopy(binding["verification"]), creation, candidate_id=uuid.uuid4().hex)
+
+    # Shared voices (``shared_voices``) ----------------------------------------
+
+    def shared_voices(self):
+        """The shared voices' library; ``ValueError`` when its folder is not set or lies in a book."""
+        from .shared_voices import library_for
+        return library_for(self.config, self.bundle)
+
+    def shareable_voice(self, voice_id):
+        """What publishing ``voice_id`` copies, and the words its questions start from; changes nothing.
+
+        ``{"voice_id", "name", "description", "accent", "speech_traits", "recording", "recording_sha256",
+        "created_with", "verification", "creation", "source"}``. A voice using another's recording
+        shares that recording, with the accent this voice speaks with.
+        """
+        from .book_voice_copy import _title
+        from .shared_voices import original_scripts
+        from .speech_traits import accent_cues, effective_speech_traits
+        self._validate_paths()
+        profile, name = self._profile(voice_id), self.voice_label(voice_id)
+        binding = self.store.load(self.store.canonical_id(voice_id))
+        if binding is None:
+            raise ValueError(f"{name} has no accepted take yet: accept one before publishing it")
+        # A clone's own description is how it differs from its base voice, which says little without that voice.
+        description = profile["description"] if profile.get("derived_from") else self._draft(voice_id, binding)["prompt"]
+        return {"voice_id": voice_id, "name": name, "description": description,
+                "accent": accent_cues(self.bundle, self.config, store=self.store).get(voice_id) or "",
+                "speech_traits": effective_speech_traits(self.bundle, self.config, self._profiles.values())[voice_id] or "",
+                "recording": original_scripts(self.bundle, self.config, binding, name=name),
+                "recording_sha256": recording_sha256(binding), "created_with": binding["created_with"],
+                "verification": binding["verification"], "creation": binding.get("creation") or {},
+                "source": {"kind": "book", "book": _title(self.bundle, self.bundle["directory"]), "character": name}}
+
+    @_about_voice
+    def publish_shared_voice(self, voice_id, *, name, description, replace=None, expected_recording=None):
+        """Copy ``voice_id``'s accepted recording to the shared voices; this book is only read.
+
+        ``replace``: the shared voice it takes the place of. ``expected_recording``: the recording
+        the person was asked about; another one accepted since is refused.
+        """
+        found = self.shareable_voice(voice_id)
+        if expected_recording is not None and found["recording_sha256"] != expected_recording:
+            raise ValueError(f"{found['name']} has another accepted take now; publish it again")
+        published = self.shared_voices().publish(
+            found["recording"], name=name, description=description, replace=replace,
+            **{key: found[key] for key in ("accent", "speech_traits", "source", "created_with", "verification",
+                                           "creation")})
+        self.notify(f"Published {found['name']} to the shared voices as “{published['name']}”")
+        return published
+
+    def import_refused(self, voice_id):
+        """Why ``voice_id`` cannot be given a shared voice now, else None; asked before any dialog."""
+        from ..analysis_revision import save_blocked
+        reason = self.unheard_reason(voice_id)
+        if reason:
+            return reason
+        try:
+            self._copyable(voice_id)
+        except ValueError as error:
+            return str(error)
+        return save_blocked([self.bundle["directory"]], "shared-voice", action="importing a voice")
+
+    def usable_shared_clips(self, voice):
+        """``shared_voices.usable_clips`` for this book: the clips an import copies, and the ones it leaves out."""
+        from .shared_voices import usable_clips
+        return usable_clips(self.bundle, voice)
+
+    @_about_voice
+    def import_shared_voice(self, voice_id, shared_id, *, expected=None):
+        """Give ``voice_id`` a shared voice: its clips copied in and accepted, with its accent and description.
+
+        The character keeps its name, lines and identity; its old take stays
+        among its takes; the shared voice is unchanged. ``expected``: the
+        shared record's ``sha256`` the person chose.
+        """
+        from .shared_voices import as_binding
+        self._validate_paths()
+        reason = self.import_refused(voice_id)
+        if reason:
+            raise ValueError(reason)
+        voice = self.shared_voices().load(shared_id, expected=expected)
+        positions, left_out = self.usable_shared_clips(voice)
+        if not positions:
+            raise ValueError(f"Every clip of “{voice['name']}” says a word whose reading you chose in this book "
+                             f"({', '.join(dict.fromkeys(word for _, word in left_out))}), so this book cannot use it")
+        binding = as_binding(voice, positions)
+        self.notify(f"Copying the shared voice “{voice['name']}” into this book")
+        accepted = self._take_recording(
+            voice_id, self._profile(voice_id), {"binding": binding, "accent": voice["accent"],
+                                                "speech_traits": voice["speech_traits"], "prompt": voice["description"]},
+            binding["creation"], same=f"This voice already uses the shared voice “{voice['name']}”")
+        return {"voice_id": voice_id, "candidate_id": accepted["candidate_id"], "name": voice["name"],
+                "accent": voice["accent"], "clips": len(positions)}
 
     @_about_voice
     def shift_pitch(self, voice_id, semitones):
@@ -1262,7 +1362,7 @@ class CastingSession:
                                     + ", ".join(report.get("reasons") or ["unknown"]))
             reference_text = " ".join(voice_scripts(source))  # the same words, shifted
             creation = {key: deepcopy(value) for key, value in (source.get("creation") or {}).items()
-                        if key not in {"manual_acceptance", "pitch_shift", "copied_from_book"}}
+                        if key not in {"manual_acceptance", "pitch_shift", "copied_from_book", "shared_voice"}}
             creation.update({
                 "pitch_shift": {"semitones": semitones, "method": METHOD, "source": {
                     "candidate_id": None if source.get("inherited") else source.get("candidate_id"),
@@ -1445,7 +1545,7 @@ class CastingSession:
         be in this book's cast yet. Copied byte for byte (``copy_book_voice``) and accepted;
         nothing is done when this book already has that recording as its own.
         """
-        from .book_voice_copy import source_voice
+        from .book_voice_copy import copied_creation, source_voice
         self._validate_paths()
         source = source_voice(self.config, directory, voice_id)
         binding = source["binding"]
@@ -1454,7 +1554,9 @@ class CastingSession:
             if (selected is not None and not selected.get("inherited")
                     and recording_sha256(selected) == recording_sha256(binding)):
                 return selected
-            candidate = self._copy_recording(voice_id, deepcopy(binding.get("profile")), source, directory, voice_id)
+            self.notify(f"Copying {source['label']}'s voice from {source['book']}")
+            candidate = self._copy_recording(voice_id, deepcopy(binding.get("profile")), binding,
+                                             copied_creation(source, directory, voice_id))
             return self._accept_locked(voice_id, candidate["candidate_id"])
 
     def set_reference_clips(self, voice_id, count):

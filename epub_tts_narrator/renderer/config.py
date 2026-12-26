@@ -180,8 +180,10 @@ DEFAULTS = {
         "secret_access_key": "", "prefix": "epub-tts-narrator",
         "download_expiry_seconds": 3600,
     },
+    # ``shared_directory``: the shared voices, copied out of one book for any other to use
+    # (shared_voices.py), relative to the config file and outside every book.
     "voices": {
-        "directory": None, "series_id": None,
+        "directory": None, "series_id": None, "shared_directory": "shared-voices",
         "reference_text": (
             "The morning light fell across the quiet room. "
             "I opened the door and listened to the wind in the trees. "
@@ -545,7 +547,7 @@ def load_config(path=None, *, require_verifier=True, require_engine=True):
                 continue
             if not isinstance(value, str) or not value.strip():
                 raise ValueError(f"{section}.{key} must be a nonempty string")
-    for section, key in (("voices", "directory"), ("voices", "series_id"),
+    for section, key in (("voices", "directory"), ("voices", "series_id"), ("voices", "shared_directory"),
                          ("render", "work_dir"), ("render", "output_dir")):
         value = result[section][key]
         if value is not None and (not isinstance(value, str) or not value.strip()):
@@ -663,8 +665,8 @@ def load_config(path=None, *, require_verifier=True, require_engine=True):
     for section, key in (
         ("engine", "checkpoint"), ("verification", "model"), ("verification", "reference_model"),
         ("verification", "name_phoneme_model"), ("voice_design", "checkpoint"), ("voices", "directory"),
-        ("render", "work_dir"), ("render", "output_dir"), ("render", "epub"), ("render", "performance_plan"),
-        ("chapter_server", "data_dir"),
+        ("voices", "shared_directory"), ("render", "work_dir"), ("render", "output_dir"), ("render", "epub"),
+        ("render", "performance_plan"), ("chapter_server", "data_dir"),
     ):
         value = result[section][key]
         if value is not None:

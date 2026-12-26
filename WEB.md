@@ -115,6 +115,9 @@ model and never starts paid work.
 generate more, and change how it is described and sounds.
 - A voice without a sample script gets one from the analysis model when you generate that voice, not when the page
   opens.
+- **Publish** copies a voice to the shared voices, where any book can use it. **Import a shared voice** gives a
+  character one of them, after you have listened to its clips. **Shared voices** lists them to listen to, rename,
+  describe or remove ([RENDERER.md](RENDERER.md#shared-voices)). Everyone using this server sees the same ones.
 - When a filter hides every voice, the page says which and offers to clear it.
 - After a merge, a rename or another change to the cast itself, the page shows the changed cast by itself.
 

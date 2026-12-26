@@ -222,6 +222,8 @@ class Jobs:
         self.settings = settings
         self.safe = safe
         self.roots = tuple(roots if roots is not None else settings.roots)
+        # Folders whose audio the page may play: the books', and the shared voices kept beside them.
+        self.audio_roots = (*self.roots, *([settings.shared_voices] if settings.shared_voices else []))
         self.folder = Path(settings.state_dir) / "jobs"
         self.uploads = Uploads(settings.state_dir)
         self.spawn = spawn or spawn_worker
@@ -431,10 +433,10 @@ class Jobs:
 
     def _path_prefixes(self):
         """Folders whose paths a job's words may name, longest first, each with what the page reads instead:
-        the library roots by name, this program's source by its package path, the server's state, the home."""
+        the library roots and the shared voices by name, this program's source by its package path, the server's state, the home."""
         import epub_tts_narrator
         source = Path(epub_tts_narrator.__file__).resolve().parent.parent
-        pairs = [(Path(root).resolve(), Path(root).name) for root in self.roots]
+        pairs = [(Path(root).resolve(), Path(root).name) for root in self.audio_roots]
         pairs += [(Path(self.settings.state_dir).resolve(), "(web state)"), (source, ""), (Path.home(), "~")]
         prefixes = []
         for folder, name in pairs:
@@ -477,7 +479,7 @@ class Jobs:
             resolved = path.resolve()
         except OSError:
             return False
-        return any(resolved.is_relative_to(Path(root).resolve()) for root in self.roots)
+        return any(resolved.is_relative_to(Path(root).resolve()) for root in self.audio_roots)
 
     def live_for(self, book_path):
         """A web render of ``book_path`` (running or held): its chapter states and the takes it accepted."""

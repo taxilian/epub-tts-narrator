@@ -646,11 +646,15 @@ class ChoiceScreen(Dialog):
     """Choose one of ``options`` (``[(value, label)]``); type to filter, Escape cancels.
 
     ``filter_text`` is in the filter box when it opens; ``disabled`` values are
-    listed but cannot be chosen.
+    listed but cannot be chosen. A list that plays what it offers comes back
+    while it plays, so Space stops it and ``>`` changes its speed here too
+    (Textual checks no app bindings under a modal screen; in a filter box both are typed).
     """
 
     DEFAULT_CSS = BASE_CSS
-    BINDINGS = [Binding("escape", "cancel", "Cancel", priority=True)]
+    BINDINGS = [Binding("escape", "cancel", "Cancel", priority=True),
+                Binding("space", "playback('stop')", "Stop", show=False),
+                Binding("greater_than_sign", "playback('toggle_speed')", "Speed", show=False)]
 
     def __init__(self, title, options, *, help_text="", filterable=True, filter_text="", disabled=()):
         super().__init__()
@@ -665,6 +669,11 @@ class ChoiceScreen(Dialog):
                 yield FilterBox(self.filter_text, placeholder="Type to filter", id="choice-filter")
             yield OptionList(*self._options(self.filter_text if self.filterable else ""), id="choices")
             yield Static(Text(self.help_text or "Enter chooses · Escape cancels"), classes="dialog-help")
+
+    def action_playback(self, what):
+        playback = getattr(self.app, "playback", None)
+        if playback is not None:
+            getattr(playback, what)()
 
     def _options(self, text):
         return [Option(Text(label), id=str(index), disabled=value in self.unavailable)
