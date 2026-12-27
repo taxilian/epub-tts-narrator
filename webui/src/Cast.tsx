@@ -1,10 +1,10 @@
 // A book's cast (web/cast_surface.py, hosted by its `cast BOOK` job): every voice on the left, the chosen one's page on
 // the right; on a phone one or the other, each voice with its own address (/book/cast/mara). Every action is the
 // terminal's cast flow with its own words; the keys work here too, but every action has a button.
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api, type CastTarget } from "./api";
-import type { CastDetail, CastJob, CastRow, CastSnapshot, CastTake, CastVoice, FlowRow, LibraryBook } from "./api.gen";
+import type { CastDetail, CastJob, CastRow, CastSnapshot, CastTake, CastVoice, FlowResult, FlowRow, LibraryBook } from "./api.gen";
 import { FlowButtons, flowForKey, modalOpen, useFlowRunner } from "./flows";
 import { EDITORS } from "./Editors";
 import { useNotify } from "./notices";
@@ -38,7 +38,10 @@ const sideBySide = () => window.matchMedia("(min-width: 821px)").matches;
 function CastPage({ surface, item, book, data, onClosed }: CastProps & { data: CastSnapshot }) {
   const notify = useNotify();
   const player = usePlayer();
-  const runner = useFlowRunner(surface, data.version, { opens: EDITORS });
+  const onResult = useCallback((_flow: string, result: FlowResult) => {
+    if (result.page) navigate(viewHref(result.page, "cast"));
+  }, []);
+  const runner = useFlowRunner(surface, data.version, { opens: EDITORS, onResult });
   const start = (flow: string, on: CastTarget) => {
     // The accent plan is the book's own page, beside this one: the same plan, kept while going between them.
     if (flow === "accents" && book) navigate(viewHref(book.slug, "accents"));
@@ -162,7 +165,7 @@ function CastPage({ surface, item, book, data, onClosed }: CastProps & { data: C
       }
       if (event.key === "f") { event.preventDefault(); list({ status: "next" }); return; }
       if (event.key === "o") { event.preventDefault(); list({ by_status: !data.filter.by_status }); return; }
-      if (event.key === "H") { event.preventDefault(); list({ show_all: !data.filter.show_all }); return; }
+      if (event.key === "H" && data.in_book) { event.preventDefault(); list({ show_all: !data.filter.show_all }); return; }
       if (event.key === "Enter" || event.key === "p") { event.preventDefault(); play(take); return; }
       if (event.key === " ") { event.preventDefault(); player.stop(); return; }
       if (event.key === ">") { event.preventDefault(); player.toggleSpeed(); return; }
@@ -180,7 +183,7 @@ function CastPage({ surface, item, book, data, onClosed }: CastProps & { data: C
   return (
     <section className={chosen ? "cast with-voice" : "cast"}>
       <header className="cast-head">
-        <h1>Cast</h1>
+        <h1>{data.in_book ? "Cast" : "Shared voices"}</h1>
         <span className="quiet">{data.summary}</span>
         <span className="spacer" />
         <FlowButtons flows={castFlows} onStart={(flow) => start(flow, target())} />
@@ -221,9 +224,9 @@ function CastPage({ surface, item, book, data, onClosed }: CastProps & { data: C
             </select>
             <label><input type="checkbox" checked={data.filter.by_status}
                           onChange={(event) => list({ by_status: event.target.checked })} /> Sort by status</label>
-            <label title="Also list this book's voices with no line in it and earlier books' characters">
+            {data.in_book && <label title="Also list this book's voices with no line in it and earlier books' characters">
               <input type="checkbox" checked={data.filter.show_all}
-                     onChange={(event) => list({ show_all: event.target.checked })} /> Whole series</label>
+                     onChange={(event) => list({ show_all: event.target.checked })} /> Whole series</label>}
           </div>
           <ul className="voice-list">
             {rows.map((row) => (
@@ -241,7 +244,7 @@ function CastPage({ surface, item, book, data, onClosed }: CastProps & { data: C
           <button type="button" className="link back" onClick={toList}>‹ All voices</button>
           {shown ? (
             <VoicePage voice={shown} flows={voiceFlows} take={take?.take ?? null} comparing={data.compare?.[0] === voiceId}
-                       accents={book && shown.earlier_book === null
+                       accents={book && data.in_book && shown.earlier_book === null
                          ? viewHref(book.slug, "accents", slugOf(data, shown.voice_id)) : null}
                        onPlay={() => play(null)} onPlayTake={(one) => { setTakeId(one.take); setFocus("takes"); playTake(one); }}
                        onFlow={(flow, over) => start(flow, target({ take: null, job: null, ...over }))} />

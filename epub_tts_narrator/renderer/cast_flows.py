@@ -39,6 +39,7 @@ Screens a flow opens (``Open(what, args)``), each the terminal's own screen ther
 
 from __future__ import annotations
 
+from dataclasses import replace
 import functools
 import inspect
 
@@ -128,15 +129,32 @@ def _require_installed(ctl, name):
         raise _Refusal(f"{spec_of(name).label} is not installed on this Mac; the messages below say how to install it")
 
 
-def _designer(ctl, title):
-    """Which designer makes the voice: the configured one first; one that is not installed says how to install it."""
+def _installed(ctl, question, model=lambda answer: answer, *, ask_again=False):
+    """The answer to ``question``, whose answers name local models (``model``); one that is not installed is
+    refused with how to install it. ``ask_again`` asks once more instead, so earlier answers are not lost."""
+    while True:
+        answer = yield question
+        try:
+            _require_installed(ctl, model(answer))
+        except _Refusal as refused:
+            if not ask_again:
+                raise
+            question = replace(question, help=f"{refused}. Choose another, or Escape cancels")
+        else:
+            return answer
+
+
+def designer_options(ctl):
+    """``[(designer, words)]``: every designer, the configured one first."""
     default = (getattr(ctl.session, "config", {}).get("voice_design") or {}).get("type")
     order = sorted(DESIGNERS, key=lambda name: name != default)
-    chosen = yield Choice(title, [
-        (name, f"Generate {DESIGNERS[name]}" + (" (not installed)" if _missing_designer(ctl, name) else ""))
-        for name in order], filterable=False)
-    _require_installed(ctl, chosen)
-    return chosen
+    return [(name, f"Generate {DESIGNERS[name]}" + (" (not installed)" if _missing_designer(ctl, name) else ""))
+            for name in order]
+
+
+def _designer(ctl, title):
+    """Which designer makes the voice; one that is not installed says how to install it."""
+    return (yield from _installed(ctl, Choice(title, designer_options(ctl), filterable=False)))
 
 
 def _review(ctl, wait, instructions):
@@ -223,39 +241,50 @@ def _change_voice(ctl, row):
 
     A designer that only makes voices from a description (Gemini, ElevenLabs) is no way to change one.
     """
+    made = yield from change_settings(ctl, row)
+    if made is None:
+        return Cancelled()
+    way, settings = made
+    warning = ctl.regenerate_warning(row)
+    if warning:
+        yield Confirm(warning, title=f"Make {label(row)} with {way}?")
+    # The settings are saved by the job that makes the voice, just before it does.
+    return Run(lambda: ctl.regenerate(row, "local", **settings))
+
+
+def change_settings(ctl, row, *, ask_again=False):
+    """Asks how to make the changed voice ``row`` from its main voice, and that way's settings.
+
+    ``(the way's name, regenerate's settings)``, or None when left. ``row`` may be a voice not
+    added yet (``shared_cast_flows``); ``ask_again`` keeps what was typed about it (``_installed``).
+    """
     from .zonos_voice import LOCAL_NAMES, MINI, NAMES, SMALL
     base = ctl.base_label(row)
     details = {
         "drama3": f"Speaks the sample script in {base}'s voice, with a short direction and a pitch shift",
         MINI: f"Says {base}'s clips again with dials: age, pitch, huskiness, pace, mood… Little say over the acting",
-        SMALL: f"Says {base}'s clips again as a written instruction asks. No dials; needs about 41 GB of memory",
+        SMALL: f"Says {base}'s clips again as a written instruction asks. No dials; needs about 42 GB of memory",
     }
     names = {"drama3": "Drama 3", **NAMES}
     refused = ctl.tuning_refused(row)
     installed = {way: way == "drama3" or not _missing_designer(ctl, LOCAL_NAMES[way]) for way in names}
     now = (row.get("tuning") or {}).get("engine") or "drama3"
     ways = sorted(names, key=lambda way: way != now)  # the way it was last made comes first
-    way = yield Choice(f"Make {label(row)} from {base} with", [
+    way = yield from _installed(ctl, Choice(f"Make {label(row)} from {base} with", [
         Option(way, names[way] + ("" if installed[way] else " (not installed)"),
                f"Not available: {refused}" if refused and way != "drama3" else details[way],
-               disabled=bool(refused) and way != "drama3") for way in ways], filterable=False)
-    if way != "drama3":
-        _require_installed(ctl, LOCAL_NAMES[way])
+               disabled=bool(refused) and way != "drama3") for way in ways], filterable=False),
+        LOCAL_NAMES.get, ask_again=ask_again)
     settings = yield from {"drama3": _clone_settings, MINI: _mini_settings, SMALL: _small_settings}[way](ctl, row)
-    if settings is None:
-        return Cancelled()
-    warning = ctl.regenerate_warning(row)
-    if warning:
-        yield Confirm(warning, title=f"Make {label(row)} with {names[way]}?")
-    # The settings are saved by the job that makes the voice, just before it does.
-    return Run(lambda: ctl.regenerate(row, "local", **settings))
+    return None if settings is None else (names[way], settings)
 
 
 def _clone_settings(ctl, row):
     title = f"{label(row)}, cloned by Drama 3"
     direction = yield Text(f"Clone direction — {title}", row.get("prompt") or "",
                            validate=lambda value: ctl.validate_field(row, "prompt", value),
-                           help=CLONE_HELP + " Every line in the book is directed with it too. Ctrl+S goes on · Escape cancels")
+                           help=CLONE_HELP + (" Every line in the book is directed with it too." if ctl.in_book else "")
+                                + " Ctrl+S goes on · Escape cancels")
     pitch = yield Text(f"{FIELDS['pitch']} — {title}", ctl.field_value(row, "pitch"), single_line=True,
                        validate=lambda value: ctl.validate_field(row, "pitch", value),
                        help=PITCH_HELP + "Ctrl+S saves and clones · Escape cancels")
@@ -276,7 +305,7 @@ def _small_settings(ctl, row):
         f"Instruction for ZONOS3-Small — {label(row)}", last.get("instruction") or row.get("prompt") or "",
         validate=lambda value: make_tuning({"instruction": value}, SMALL),
         help=SMALL_HELP + (f"In the book, every line of this voice is still directed: {row['prompt']}. "
-                           if row.get("prompt") else "") + "Ctrl+S goes on · Escape cancels")
+                           if row.get("prompt") and ctl.in_book else "") + "Ctrl+S goes on · Escape cancels")
     usual = last.get("variation", VARIATION_DEFAULT)
     variation = yield Choice(f"How freely should it read? — {label(row)}",
                              sorted(VARIATION_WORDS, key=lambda pair: pair[0] != usual), filterable=False)
@@ -560,6 +589,7 @@ def from_book(ctl, target):
 
 
 SHARED_NONE = "There are no shared voices yet. Publish, on a voice of any book, copies it there."
+OPEN_SHARED = "Open the shared voices in cast: make new ones, new takes, accents…"
 DESCRIBE_HELP = "Shown to whoever chooses a voice for another book: say how it sounds and what it suits."
 
 
@@ -589,7 +619,7 @@ def _shared_help(voice):
     if voice["problem"]:
         return f"This voice cannot be used: {voice['problem']}."
     return (f"{display(voice['description'])}\n\nAccent: {display(voice['accent']) or 'none'} · "
-            f"{clips_words(clip_count(voice))} · from {display(source_words(voice))}"
+            f"{clips_words(clip_count(voice))} · {display(source_words(voice))}"
             " · Space stops a playing clip")
 
 
@@ -704,12 +734,12 @@ def import_voice(ctl, target):
 def shared_library(ctl, target):
     from .shared_voices import check_description, check_name
     voices = yield from _shared(ctl)
-    if not voices:
-        return Refused(SHARED_NONE)
     while True:
-        chosen = yield Choice("Shared voices", [(voice["id"], _shared_label(voice)) for voice in voices],
-                              help="Voices any book can use: Import, on a voice of a book, gives it one · type to filter · "
+        chosen = yield Choice("Shared voices", [("", OPEN_SHARED)] + [(voice["id"], _shared_label(voice)) for voice in voices],
+                              help=("" if voices else SHARED_NONE + " ") + "Voices any book can use: Import, on a voice of a book, gives it one · type to filter · "
                                    "Enter opens · Escape closes")
+        if chosen == "":
+            return Done(value={"cast": "shared"})  # each front end opens it its own way
         voice = next(voice for voice in voices if voice["id"] == chosen)
         name = display(voice["name"])
         while True:
@@ -1126,7 +1156,8 @@ FLOWS = registry(
              help="Give this character one of the shared voices: listen to its clips, then copy it into this book",
              available=_in_book),
     FlowSpec("shared_library", "Shared voices", shared_library, scope="cast", keys="V", show=False,
-             help="The voices published for any book to use: listen, change a name or description, or remove one"),
+             help="The voices published for any book to use: listen, change a name or description, remove one, or open "
+                  "them in cast to work on them and make new ones"),
     FlowSpec("clone", "Derive from", clone, button="Derive from a voice", scope="voice", keys="K", show=False,
              help="Derive this voice from another: clone that voice's recording with your direction "
                   "(e.g. older and rougher); choose it again to change or stop it", available=_in_book),

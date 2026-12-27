@@ -341,9 +341,8 @@ class Worker:
     def _screen_surface(self, kind, controller, *, title="", **options):
         surface_id = f"job-{self.job_id}-{kind}-{tokens.token_hex(4)}"
         if kind == "cast":
-            from ..renderer.cast_flows import FLOWS
             from .cast_surface import BUTTONS, CastSurface
-            name_actions(button_names(FLOWS, BUTTONS))
+            name_actions(button_names(controller.flows, BUTTONS))
             return CastSurface(surface_id, f"job-{self.job_id}", controller, title=title, audio_ref=_AudioRefs.url,
                                open_sub=self._open_editor)
         if kind in {"pronounce", "queue"}:

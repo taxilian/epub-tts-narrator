@@ -93,8 +93,12 @@ def with_clones(bundle, config):
     return {**bundle, "cast": {**bundle["cast"], "voices": voices}}
 
 
-def check_clone(bundle, config, voice_id, base_id, *, canonical_id=lambda voice_id: voice_id):
-    """Why ``voice_id`` cannot be cloned from ``base_id``, as a ValueError; nothing when it can."""
+def check_clone(bundle, config, voice_id, base_id, *, canonical_id=lambda voice_id: voice_id, chains=False):
+    """Why ``voice_id`` cannot be cloned from ``base_id``, as a ValueError; nothing when it can.
+
+    ``chains`` lets the base be a changed voice itself: among the shared voices
+    (``shared_casting``) each is a voice of its own, whatever it was made from.
+    """
     profiles = {voice["id"]: voice for voice in bundle["cast"]["voices"]}
     names = {character["voice_id"]: character["name"] for character in bundle["cast"]["characters"]}
 
@@ -116,7 +120,7 @@ def check_clone(bundle, config, voice_id, base_id, *, canonical_id=lambda voice_
     chosen = {item: value["voice_id"] for item, value in chosen_clones(bundle, config).items()}
     derived = {**chosen, **analysis}
     derived.pop(voice_id, None)
-    if base_id in derived or canonical_id(base_id) in derived:
+    if not chains and (base_id in derived or canonical_id(base_id) in derived):
         raise ValueError(f"{name(base_id)}'s voice is itself cloned from {name(derived.get(base_id, base_id))}'s; "
                          "clone from a voice made on its own")
     followers = [item for item, base in derived.items() if canonical_id(base) == voice_id]
@@ -126,12 +130,13 @@ def check_clone(bundle, config, voice_id, base_id, *, canonical_id=lambda voice_
                          "so it must stay a voice of its own")
 
 
-def save_clone(bundle, config, voice_id, base_id, instruction, *, canonical_id=lambda voice_id: voice_id):
+def save_clone(bundle, config, voice_id, base_id, instruction, *, canonical_id=lambda voice_id: voice_id,
+               chains=False):
     """Save that ``voice_id`` is cloned from ``base_id`` with ``instruction`` in this book."""
     instruction = " ".join(str(instruction or "").split())
     value = {"voice_id": base_id, "instruction": instruction}
     _validate(value)
-    check_clone(bundle, config, voice_id, base_id, canonical_id=canonical_id)
+    check_clone(bundle, config, voice_id, base_id, canonical_id=canonical_id, chains=chains)
     from .book_context import resolve_book_config
     save_book_setting(_setting(), bundle, resolve_book_config(bundle, config), voice_id, value)
     return value

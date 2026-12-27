@@ -342,7 +342,7 @@ def _response(web_flow, *, ask=None, waiting=None, busy=None, result=None) -> di
 
 def _error_result(surface, error) -> dict:
     return {"kind": "error", "ok": False, "notice": surface.safe(error), "detail": None, "detail_title": "",
-            "value": None, "then": None}
+            "value": None, "then": None, "page": None}
 
 
 def _result(ending, value=None, notice="") -> dict:
@@ -355,7 +355,8 @@ def _result(ending, value=None, notice="") -> dict:
         notice = ending.notice
     return {"kind": kind, "ok": ok, "notice": notice,
             "detail": getattr(ending, "detail", None), "detail_title": getattr(ending, "detail_title", ""),
-            "value": getattr(ending, "value", None) if isinstance(ending, ui_flows.Done) else None, "then": None}
+            "value": getattr(ending, "value", None) if isinstance(ending, ui_flows.Done) else None, "then": None,
+            "page": None}
 
 
 ending_result = _result

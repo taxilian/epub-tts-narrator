@@ -10,7 +10,7 @@ import { isOpen, stateClass, words } from "./jobs";
 import { inScope, Log } from "./Log";
 import { useNotify } from "./notices";
 import { JobQuestions, useJobNotices } from "./Questions";
-import { activityHref, commandHref, jobHref, navigate } from "./route";
+import { activityHref, commandHref, jobHref, navigate, SHARED_BOOK } from "./route";
 import { SCREENS } from "./OpenView";
 import { RunView, type LogScope } from "./Run";
 
@@ -24,7 +24,7 @@ function JobTable({ books, book }: { books: readonly LibraryBook[]; book: Librar
   if (jobs.isError) return <main className="library"><InTheWay error={jobs.error} /></main>;
   if (!jobs.data) return <p className="quiet pad">Reading…</p>;
   const shown = jobs.data.jobs.filter((item) => book === null || item.books.includes(book.book_id));
-  const titles = new Map(books.map((item) => [item.book_id, item.title]));
+  const titles = new Map([SHARED_BOOK, ...books].map((item) => [item.book_id, item.title]));
   return (
     <main className="library">
       <h1>Activity</h1>

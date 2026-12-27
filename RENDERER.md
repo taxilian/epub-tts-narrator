@@ -1695,11 +1695,34 @@ A voice that came out well can be used in any other book, of any series. The sha
 - A clip that says a word whose reading you chose in this book is left out, and the confirmation says so, because Drama 3 would copy the clip's way of saying it. When every clip does, the voice cannot be used in this book.
 - As with `F`, a voice that shares another's recording (stop sharing with `D` first) or is cloned from another is refused, and so is a book that is being rendered, before anything is asked.
 
-**Shared voices** (`V`) lists them to listen to, rename, describe or remove. Removing asks first and cannot be undone. A shared voice whose clip is missing or damaged is listed with what is wrong and cannot be imported, only removed.
+**Shared voices** (`V`) lists them to listen to, rename, describe or remove, and opens them in cast (below). Removing asks first and cannot be undone. A shared voice whose clip is missing or damaged is listed with what is wrong and cannot be imported, only removed.
 
 A shared voice and the books are independent copies. Changing, re-casting or deleting the book it came from never changes it, and editing, replacing or removing it never changes a book that imported it.
 
-Each voice is a folder with one record, `voice.json`, and its clips as FLAC (`renderer/shared_voices.py`). The record is versioned and carries a checksum, so change it with `V`, not by hand. Its `source.kind` is `book`; other kinds of voice, such as clips a person records, can be added there.
+Each voice is a folder with one record, `voice.json`, and its clips as FLAC (`renderer/shared_voices.py`). The record is versioned and carries a checksum, so change it in `cast`, not by hand. Its `source.kind` says where the voice comes from: `book` (published from one), `made` (from a description) or `changed` (made from another shared voice, whose name it keeps). Other kinds of voice, such as clips a person records, can be added there.
+
+#### Working on the shared voices in cast
+
+The cast screen also opens on the shared voices themselves, without a book:
+
+```bash
+just cast shared-voices
+```
+
+(`audiobook-render cast shared-voices`; the folder's own path works too, wherever `shared_directory` puts it.) From a book's cast, `V` and its first entry closes that cast and opens this one; `V` here goes back to the book. On the web page it is **Shared voices** at the top, or `/shared-voices/cast`. It needs the full screen: `--plain` offers only `--action list`, and the bulk actions of a book's cast are inside (`B`).
+
+Everything about a voice works as in a book's cast: listen and compare takes, make new ones (`g`), accept (`a`), the description the next take is made from (`e`), its scripts (`s`), the words its clips read (`T`), accent (`A`), speech traits (`t`), pitch (`P`, `E`) and the number of clips (`c`). `D` edits the description people read when they choose a voice, `N` renames a voice and `d` removes one. What needs a book's text or characters is not there: a character's lines, notes, merging, groups, the accent plan, and an effect or space (those belong to the book that uses the voice).
+
+**A new voice** (`n`) belongs to no book. It is made in one of two ways:
+
+- **From a description.** You give its name, how it sounds, its accent, its speech traits and up to three scripts, one clip each (or let the text model write the scripts), then choose the designer. "Not yet" only adds it; `g` makes it later. Drama 3 records only the first script; every other designer records them all.
+- **From another shared voice**, to give it another accent, age, pitch or manner. You choose the voice to start from, then the new one's name, accent and description, and how to make it: Drama 3, ZONOS3-Mini's dials or an instruction to ZONOS3-Small, exactly as for a [derived voice](#changing-voices-and-equipment-effects). With another accent, ZONOS3-Small's instruction starts by asking for it. The voice it starts from is not changed, and may itself have been made from another.
+
+Both use the local speech server as a book's cast does: a voice waits its turn while another model is in use (`X` cancels it) and `U` unloads the model. Choosing a model that is not installed lists the install commands and asks again, so nothing you typed is lost.
+
+A voice becomes a shared voice, which books can import, once it has an accepted take. From then on every accepted take and every saved change here updates it at once, under the same name. **A book that already uses the voice keeps its own copy**: import it again to take the change over. Removing a voice also deletes its takes here; voices made from it keep their recordings, and their next takes are designed from their descriptions.
+
+The takes and drafts are kept in `.casting` inside the shared voices' folder. One program at a time opens it: a second one says it is open elsewhere. Books can publish and import meanwhile, and a voice published from a book appears here after the next change you make, or within seconds on the web page.
 
 ## Changing voices and equipment effects
 

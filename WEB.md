@@ -81,6 +81,7 @@ You pick a book once. Everything after that is a page of that book, with its own
 |---|---|
 | **Read**: the book, colour-coded by speaker | `/worm` or `/worm/read` |
 | **Cast**: its voices | `/worm/cast`, one voice `/worm/cast/mara` |
+| **Shared voices**: those any book can use | `/shared-voices/cast`, one voice `/shared-voices/cast/old-innkeeper` |
 | **Accents**: who speaks with which accent | `/worm/accents` |
 | **Pronunciations**: how its names are said | `/worm/pronunciations` |
 | **Notes**: what later books should know | `/worm/notes` |
@@ -123,6 +124,10 @@ generate more, and change how it is described and sounds.
 - **Publish** copies a voice to the shared voices, where any book can use it. **Import a shared voice** gives a
   character one of them, after you have listened to its clips. **Shared voices** lists them to listen to, rename,
   describe or remove ([RENDERER.md](RENDERER.md#shared-voices)). Everyone using this server sees the same ones.
+- **Shared voices**, at the top of the Books, Commands and Activity pages and first in that list, opens them in this
+  same page without a book. There you can make a new voice, from a description or from another shared voice, and work
+  on the takes, accent and words of those there are
+  ([RENDERER.md](RENDERER.md#working-on-the-shared-voices-in-cast)). "Back to the book" returns to where you were.
 - When a filter hides every voice, the page says which and offers to clear it.
 - After a merge, a rename or another change to the cast itself, the page shows the changed cast by itself.
 

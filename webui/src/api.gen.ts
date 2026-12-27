@@ -360,6 +360,7 @@ export interface FlowResult {
   detail_title: string;
   value: TakeChoice | null;
   then: string | null;
+  page: string | null;
 }
 
 export interface FlowResponse {
@@ -875,6 +876,7 @@ export interface CastEmpty {
 }
 
 export interface CastSnapshot {
+  in_book: boolean;
   undecided: string[];
   accents_unsaved: boolean;
   surface_id: string;

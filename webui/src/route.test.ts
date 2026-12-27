@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { JobSummary, LibraryBook } from "./api.gen";
-import { activityHref, commandHref, jobHref, oldAddress, parseRoute, viewHref, withLogin } from "./route";
+import { activityHref, commandHref, jobHref, oldAddress, parseRoute, SHARED_VOICES, viewHref, withLogin } from "./route";
 
 const book = (slug: string, id: string): LibraryBook => ({
   book_id: id, slug, name: slug, root: "runs", title: slug, authors: [], chapters: 1, state: "published", stage: null, ready: true,
@@ -40,6 +40,7 @@ describe("where a job is shown", () => {
   it("is its book's view when it is that view's screen", () => {
     expect(jobHref(job({ view_kind: "cast" }), books)).toBe("/worm/cast");
     expect(jobHref(job({}), books)).toBe("/worm/activity/J_1");
+    expect(jobHref(job({ view_kind: "cast", books: [SHARED_VOICES] }), books)).toBe("/shared-voices/cast");
     expect(jobHref(job({ books: [] }), books)).toBe(activityHref("J_1"));
     expect(jobHref(job({ books: books.map((item) => item.book_id), view_kind: "render" }), books)).toBe("/activity/J_1");
   });

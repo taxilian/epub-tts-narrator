@@ -791,6 +791,26 @@ def _leave_scripts_missing():
     return False
 
 
+def playback_normalizer(bundle, config):
+    """What makes level-matched playback copies of samples, or None when turned off (``casting.normalize_samples``)."""
+    settings = config.get("casting", {})
+    if not settings.get("normalize_samples", True):
+        return None
+    from .book_context import book_store, earlier_stores
+    from .loudness import SampleNormalizer
+    render = config.get("render", {})
+    work = render.get("work_dir") or book_store(bundle["directory"], "work_dir")
+    # Earlier books of the series keep their render work in their own directory; their previews are
+    # reused for the voices this book inherits.
+    earlier = [earlier_work / "voice-previews" for earlier_work in earlier_stores(config, "work_dir")]
+    return SampleNormalizer(
+        Path(work) / "voice-previews", earlier_dirs=earlier,
+        target_lufs=settings.get("sample_loudness_lufs", -20.0),
+        true_peak_db=settings.get("sample_true_peak_db", -1.5),
+        ffmpeg=render.get("ffmpeg", "ffmpeg"),
+    )
+
+
 def casting_command(args, bundle, config):
     from .casting import CastingSession
     import json
@@ -860,21 +880,8 @@ def casting_command(args, bundle, config):
             ask = _leave_scripts_missing if action == "interactive" and active_surface_host() is not None else None
             bundle = ensure_bundle_scripts(bundle, getattr(args, "config", None), canonical_id=store.canonical_id,
                                            voice_ids=voice_ids, may_ask_model=ask, extra_clips=extra_clip_plan(bundle, config, canonical_id=store.canonical_id))
-    normalizer = None
-    if enabled and action in {"interactive", "play", "normalize-samples"}:
-        from .loudness import SampleNormalizer
-        render = config.get("render", {})
-        from .book_context import book_store, earlier_stores
-        work = render.get("work_dir") or book_store(bundle["directory"], "work_dir")
-        # Earlier books of the series keep their render work in their own directory; their previews are
-        # reused for the voices this book inherits.
-        earlier = [earlier_work / "voice-previews" for earlier_work in earlier_stores(config, "work_dir")]
-        normalizer = SampleNormalizer(
-            Path(work) / "voice-previews", earlier_dirs=earlier,
-            target_lufs=settings.get("sample_loudness_lufs", -20.0),
-            true_peak_db=settings.get("sample_true_peak_db", -1.5),
-            ffmpeg=render.get("ffmpeg", "ffmpeg"),
-        )
+    normalizer = (playback_normalizer(bundle, config)
+                  if action in {"interactive", "play", "normalize-samples"} else None)
     from epub_tts_narrator.tui_support import wants_tui
     use_tui = action == "interactive" and wants_tui(args)
     session = CastingSession(bundle, config, model_setup_factory=ModelSetup)
@@ -916,6 +923,12 @@ def casting_command(args, bundle, config):
                 controller.close()
                 session.close()
                 from .bundle import load_bundle
+                if controller.open_next == "shared":
+                    # The shared voices' own cast (V), and this one again when the person comes back.
+                    from .shared_casting import command as open_shared
+                    code, back = open_shared(args, config, book=title)
+                    if back != "book":
+                        return code
                 return casting_command(args, load_bundle(bundle["directory"]), config)
         elif action == "interactive":
             run_casting(session, player, config_path=getattr(args, "config", None))

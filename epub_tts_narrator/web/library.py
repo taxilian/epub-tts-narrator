@@ -16,7 +16,9 @@ from pathlib import Path, PurePosixPath
 
 MAX_DEPTH = 3
 # The page's own first address parts (webui/src/route.ts), and the server's.
-RESERVED = frozenset({"api", "assets", "login", "books", "commands", "activity", "index.html"})
+#: The shared voices' cast has a book's address and ID without being a book (``renderer/shared_casting``).
+SHARED_VOICES = "shared-voices"
+RESERVED = frozenset({"api", "assets", "login", "books", "commands", "activity", "index.html", SHARED_VOICES})
 PENDING = ".analysis-pending"
 # Locks whose owner record says another process is using the book right now.
 LOCKS = {".analysis-update.lock": "saving", ".audio-render.lock": "rendering",

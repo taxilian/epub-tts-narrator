@@ -1,7 +1,7 @@
 // The library: a short way to switch to another book, or add one. Everything about a book is on its own pages.
 import type { Library as LibraryData, LibraryBook } from "./api.gen";
 import { lastBook, lastView } from "./remembered";
-import { commandHref, viewHref } from "./route";
+import { commandHref, SHARED_VOICES, viewHref } from "./route";
 
 function chains(books: readonly LibraryBook[]): LibraryBook[][] {
   const grouped = new Map<string, LibraryBook[]>();
@@ -24,6 +24,8 @@ export function Library({ library }: { library: LibraryData }) {
   return (
     <main className="library">
       <h1>Books <a className="button" href={commandHref("analyzer:analyze")}>Add a book</a></h1>
+      <p><a href={viewHref(SHARED_VOICES, "cast")}>Shared voices</a>{" "}
+        <span className="quiet">Voices any book can use: make new ones and work on those there are.</span></p>
       {roots.filter((root) => !root.exists).map((root) => (
         <p className="problem" key={root.index}>The book folder “{root.name}” does not exist.</p>
       ))}

@@ -25,6 +25,7 @@ from epub_tts_narrator.tui_widgets import (
 from epub_tts_narrator.ui_flows import Done, Open, Run
 
 from .cast_flows import CLONE_HELP, FLOWS, REVISE_SCOPES
+from .shared_cast_flows import FLOWS as SHARED_FLOWS
 from .cast_tui_model import SHARED_MARK, SHOW_ALL_WORDS, STATUS_FILTERS, CastController, candidate_rows, label, share_note
 
 
@@ -454,7 +455,7 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
         target = self._target() if target is None else target
         if flow_id == "compare":
             kwargs["playing"] = self.playback.key
-        run_flow(self, self._guarded(FLOWS[flow_id].flow), self.controller, target, log=self._say,
+        run_flow(self, self._guarded(self.controller.flows[flow_id].flow), self.controller, target, log=self._say,
                  on_end=lambda ending, result: self._flow_ended(target, ending, result),
                  play=lambda audio, title: self._play_audio(target["voice_id"], audio, title),
                  opens=self._opens(), **kwargs)
@@ -528,7 +529,11 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
         if isinstance(ending, Run):
             self.render_all()
         follow = said.value if said is not None and isinstance(said.value, dict) else None
-        if follow and follow.get("next") in FLOWS:
+        if follow and follow.get("cast"):
+            if self._attempt(lambda: self.controller.open_cast(follow["cast"]) or True):
+                self._tick()
+            return
+        if follow and follow.get("next") in self.controller.flows:
             self.action_flow(follow["next"], target, **(follow.get("args") or {}))
 
     # Pronunciations ---------------------------------------------------------------
@@ -572,6 +577,8 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
     def check_action(self, action, parameters):
         """While the accent view is open, the cast's own keys do nothing (its keys are the accent view's)."""
         if action in _CAST_ACTIONS and action != "quit_cast" and self._accent_view() is not None:
+            return False
+        if action == "flow" and parameters and parameters[0] not in self.controller.flows:
             return False
         return True
 
@@ -687,11 +694,35 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
 _CAST_ACTIONS = {binding.action.split("(")[0] for binding in CastApp.BINDINGS} - {"vim_key"}
 
 
+class SharedCastApp(CastApp):
+    """The casting screen over the shared voices (``shared_casting``): its own actions, and none that need a book."""
+
+    BINDINGS = flow_bindings(SHARED_FLOWS, "new_voice", "describe", "rename_voice", "remove_voice", "to_book",
+                             "description", "effects", "traits", "accent", "bulk")
+
+    def check_action(self, action, parameters):
+        return False if action == "show_all" else super().check_action(action, parameters)
+
+    def action_keys(self):
+        own = [*CastApp.BINDINGS, *type(self).BINDINGS]
+        by_key = {binding.key: binding for binding in own}   # this screen's own key replaces the cast's
+        self.push_screen(KeysScreen([binding for binding in by_key.values()
+                                     if self.check_action(*_parsed(binding.action)) is not False],
+                                    title="Shared voices keys"))
+
+
+def _parsed(action):
+    """``("flow", ("play",))`` of ``"flow('play')"``."""
+    from textual.actions import parse
+    _namespace, name, parameters = parse(action)
+    return name, parameters
+
+
 def run_cast_tui(controller, *, title="Cast"):
     """Open the casting screen; returns after the person quits and jobs settle."""
     from epub_tts_narrator.tui_support import prompt_streams
     from epub_tts_narrator.tui_widgets import PromptBridge
-    app = CastApp(controller, title=title)
+    app = (CastApp if controller.in_book else SharedCastApp)(controller, title=title)
     # Model download questions are answered in a dialog, never on the raw terminal.
     bridge = PromptBridge(app)
     try:
@@ -706,4 +737,4 @@ def run_cast_tui(controller, *, title="Cast"):
     return 0
 
 
-__all__ = ["CastApp", "run_cast_tui", "STATUS_FILTERS", "CLONE_HELP", "REVISE_SCOPES"]
+__all__ = ["CastApp", "SharedCastApp", "run_cast_tui", "STATUS_FILTERS", "CLONE_HELP", "REVISE_SCOPES"]

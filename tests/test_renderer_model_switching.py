@@ -3,7 +3,7 @@
 The seat, the server, its HTTP and the designers' processes are real; every model is a stand-in.
 """
 
-from contextlib import closing
+from contextlib import closing, contextmanager
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 import http.client
@@ -28,6 +28,7 @@ from epub_tts_narrator.renderer.server import make_server
 from epub_tts_narrator.renderer.voice_design import create_designer
 from epub_tts_narrator.renderer.workflow import DesignerUnavailable
 from epub_tts_narrator.renderer.zonos_voice import SMALL, Maker, make_tuning
+from epub_tts_narrator import ui_flows
 from epub_tts_narrator.tui_jobs import CANCELLED, DONE, JobQueue
 import local_server_guard
 import test_renderer_local_designers as local_designer_tests  # as a module: its tests are not run twice
@@ -656,6 +657,93 @@ class CastingOnTheServerTests(local_designer_tests.CastingWithLocalDesignersTest
         for item in (patcher, ended, found):
             item.start()
             self.addCleanup(item.stop)
+
+
+@unittest.skipUnless(local_designer_tests.FFMPEG, "FFmpeg is required for casting integration")
+class SharedVoicesOnTheServerTests(ServerCase):
+    """New voices made in the shared voices' cast (``shared_casting``), by its own questions: every one is the server's."""
+
+    SCRIPTS = ("The harbor lay quiet under the morning fog.", "Nobody had crossed the bridge since winter.")
+
+    def setUp(self):
+        super().setUp()
+        self.config["voices"]["shared_directory"] = str(self.root / "shared-voices")
+        self.config["render"].update(max_attempts=2, ffmpeg=local_designer_tests.FFMPEG,
+                                     ffprobe=local_designer_tests.FFPROBE or "ffprobe")
+        self.config["quality"] = local_designer_tests.validate_policy({})
+        self.config["verification"]["model"] = str(self.root / "asr-model")
+        for item in (patch("epub_tts_narrator.renderer.served_designers.uses_speech_server", return_value=True),
+                     patch("epub_tts_narrator.renderer.auto_serve.switching_server", self.found),
+                     patch("epub_tts_narrator.renderer.cast_flows.not_installed", return_value=None),
+                     patch("epub_tts_narrator.renderer.local_designers.LocalDesigner.check")):
+            item.start()
+            self.addCleanup(item.stop)
+
+    @contextmanager
+    def controller(self):
+        from cast_tui_fixtures import FakePlayer
+        from epub_tts_narrator.renderer.shared_casting import SharedCastController, SharedCastingSession, Workspace
+        workspace = Workspace(self.config)
+        with workspace.opened():
+            session = SharedCastingSession(
+                workspace, self.config, engine_factory=lambda _: local_designer_tests.DramaEngine({}),
+                verifier_factory=lambda *_, **__: local_designer_tests.SpokenWordsVerifier(self.calls),
+                notify=self.events.append)
+            controller = SharedCastController(session, FakePlayer(), describe_error=str)
+            try:
+                controller.startup(playback_copies=False)
+                yield controller
+            finally:
+                controller.close()
+                session.close()
+
+    def begin(self, controller, *answers):
+        """Answer ``n``'s questions and start what they ask for."""
+        flow, item = ui_flows.begin(controller.flows["new_voice"].flow, controller, None)
+        for answer in answers:
+            self.assertIsInstance(item, ui_flows.Ask, getattr(item, "reason", item))
+            item = flow.answer(answer(item) if callable(answer) else answer)
+        self.assertIsInstance(item, ui_flows.Run, getattr(item, "reason", item))
+        item.work()
+
+    def finish(self, controller):
+        self.assertTrue(controller.jobs.wait_idle(30))
+        self.assertEqual([job.error for job in controller.jobs.failures()], [])
+        controller.refresh()
+
+    def test_every_way_of_making_one_waits_for_drama_3_and_runs_on_the_server(self):
+        def older(ask):
+            draft = ask.args["draft"]
+            draft.values["age"] = 3
+            return draft
+        initial, first = (lambda ask: ask.initial), (lambda ask: ask.choices[0].value)
+        with self.controller() as controller, ThreadPoolExecutor(1) as pool:
+            base = lambda _: next(row["voice_id"] for row in controller.rows if row["characters"] == ["Innkeeper"])
+            ways = (("design", ("description", "Innkeeper", "An old man.", "", "", "own", *self.SCRIPTS, "", "qwen3")),
+                    ("change", ("voice", base, "Older innkeeper", "", initial, "zonos3_mini", older)),
+                    ("continue", ("voice", base, "Texan innkeeper", "Texan accent", initial, SMALL, initial, first)))
+            for number, (op, answers) in enumerate(ways):
+                with self.subTest(op=op):
+                    before = len(self.calls())
+                    entered, release = threading.Event(), threading.Event()
+                    self.addCleanup(release.set)
+                    self.engine.gate = (entered, release)
+                    take = pool.submit(self.drama, f"take-{number}")
+                    self.assertTrue(entered.wait(10))
+                    self.begin(controller, *answers)
+                    until(lambda: self.health()["models"]["waiting"])
+                    self.assertEqual(len(self.calls()), before, "no model is started while Drama 3 speaks")
+                    release.set()
+                    take.result(20)
+                    self.finish(controller)
+                    made = self.calls()[before:]
+                    self.assertEqual(made[0]["op"], op)
+                    self.assertEqual([call["text"] for call in made], list(self.SCRIPTS))
+                    self.assertEqual(len({call["pid"] for call in made}), 1, "one model for the whole voice")
+                    until(lambda: not alive(made[0]["pid"]))
+            self.assertEqual({row["characters"][0]: row["published"] for row in controller.rows},
+                             {"Innkeeper": True, "Older innkeeper": True, "Texan innkeeper": True})
+            self.assertEqual(self.engine.calls.count("LOAD"), 3, "Drama 3 made room each time")
 
 
 for _name in dir(local_designer_tests.CastingWithLocalDesignersTests):

@@ -52,8 +52,17 @@ export const viewHref = (book: string, view: View, item?: string | null) => join
 export const commandHref = (command: string | null, book?: string | null) => join(book, "commands", command);
 export const activityHref = (job: string | null, book?: string | null) => join(book, "activity", job);
 
+/** The shared voices' cast: a book's address and ID, without a book (web/library.SHARED_VOICES). */
+export const SHARED_VOICES = "shared-voices";
+export const SHARED_BOOK: LibraryBook = {
+  book_id: SHARED_VOICES, slug: SHARED_VOICES, name: SHARED_VOICES, root: "", title: "Shared voices", authors: [], chapters: 0,
+  state: "published", stage: null, ready: true, continues: null, chain: SHARED_VOICES,
+  render: { status: null, published: false }, in_use: [],
+};
+
 /** Where a job is shown: a book's view when it is that view's screen, else under its book's activity. */
 export function jobHref(job: JobSummary, books: readonly LibraryBook[]): string {
+  if (job.books[0] === SHARED_VOICES && job.view_kind === "cast") return viewHref(SHARED_VOICES, "cast");
   const book = job.books.length === 1 ? books.find((item) => item.book_id === job.books[0]) : undefined;
   if (book && job.view_kind) return viewHref(book.slug, job.view_kind);
   return activityHref(job.job_id, book?.slug);
