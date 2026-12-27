@@ -361,10 +361,12 @@ def word_error(expected, heard):
 
 
 def pick(takes):
-    """The take of one arm to listen to and clone from: words right first, then most like the base recording."""
+    """The take of one arm to listen to and clone from: words right first, then the typical one by likeness.
+
+    Never the one most like the base recording: that would be the take that changed least."""
     fewest = min(take["word_error"] for take in takes)
     usable = [take for take in takes if take["word_error"] <= max(MAX_WORD_ERROR, fewest)]
-    return max(usable, key=lambda take: take["likeness"])
+    return sorted(usable, key=lambda take: take["likeness"])[(len(usable) - 1) // 2]
 
 
 def acoustics(path):

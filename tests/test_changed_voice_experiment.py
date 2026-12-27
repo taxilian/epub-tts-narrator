@@ -150,12 +150,13 @@ class Measuring(unittest.TestCase):
         self.assertEqual(experiment.word_error("one two three four", "one too three"), 0.5)
         self.assertEqual(experiment.word_error("one two", "one two three four"), 1.0)
 
-    def test_the_pick_has_its_words_right_before_it_is_like_the_character(self):
-        takes = [{"key": "wrong", "word_error": 0.3, "likeness": 0.95}, {"key": "right", "word_error": 0.02, "likeness": 0.8},
-                 {"key": "less", "word_error": 0.0, "likeness": 0.7}]
-        self.assertEqual(experiment.pick(takes)["key"], "right")
-        self.assertEqual(experiment.pick([takes[0], {**takes[0], "key": "worse", "word_error": 0.4, "likeness": 1}])["key"],
-                         "wrong")
+    def test_the_pick_has_its_words_right_and_is_the_typical_take_not_the_least_changed(self):
+        def take(key, wrong, likeness):
+            return {"key": key, "word_error": wrong, "likeness": likeness}
+        wrong = take("wrong", 0.3, 0.9)
+        takes = [take("least-changed", 0.0, 0.97), wrong, take("most-changed", 0.02, 0.8), take("typical", 0.04, 0.93)]
+        self.assertEqual(experiment.pick(takes)["key"], "typical")
+        self.assertEqual(experiment.pick([wrong, take("worse", 0.4, 0.95)])["key"], "wrong")
 
     def test_averages_leave_out_takes_without_a_measurable_pitch(self):
         self.assertEqual(experiment.average([100, None, 200]), 150)
