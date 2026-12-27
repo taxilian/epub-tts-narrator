@@ -12,6 +12,7 @@ import { isTyping, tracksOf, usePlayer } from "./player";
 import { Problem } from "./Problem";
 import { useRemembered } from "./remembered";
 import { navigate, viewHref } from "./route";
+import { Log } from "./Log";
 
 interface CastProps {
   surface: string;
@@ -249,9 +250,7 @@ function CastPage({ surface, item, book, data, onClosed }: CastProps & { data: C
       <details className="cast-activity" onToggle={(event) => setFocus(event.currentTarget.open ? "jobs" : "voices")}>
         <summary>What was done here <span className="quiet">{data.log[data.log.length - 1]?.text}</span></summary>
         <div className="cast-bottom">
-          <div className="log">
-            {data.log.map((line) => <div key={line.seq} className={`line ${line.severity}`}>{line.text}</div>)}
-          </div>
+          <Log lines={data.log} />
           <div className="cast-jobs" onClick={() => setFocus("jobs")}>
             <ul>
               {data.jobs.map((job) => (

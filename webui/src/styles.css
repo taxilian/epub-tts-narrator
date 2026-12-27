@@ -352,8 +352,8 @@ button.play:disabled { opacity: 0.25; }
 .action-list button { text-align: left; }
 .cast-activity { flex: none; border-top: 1px solid var(--line); }
 .cast-activity > summary { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 0.88rem; }
-.cast-bottom { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 40%); gap: 0.8rem; max-height: 14rem; }
-.cast-bottom .log { min-height: 0; }
+.cast-bottom { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 40%); gap: 0.8rem; }
+.cast-bottom .log, .cast-bottom .cast-jobs { min-height: 0; max-height: 14rem; }
 .cast-jobs ul { list-style: none; margin: 0 0 0.4rem; padding: 0; }
 .working { border-color: var(--busy); padding: 0.35rem 0.8rem; justify-content: flex-start; }
 .spinner { width: 0.9rem; height: 0.9rem; flex: none; border: 2px solid var(--busy); border-top-color: transparent; border-radius: 50%; animation: spin 1s linear infinite; }
@@ -401,6 +401,7 @@ button.play:disabled { opacity: 0.25; }
 .member-words .status { margin-left: 0.5rem; }
 .member-actions { display: flex; gap: 0.4rem; align-items: center; }
 .done-here { margin-top: 1rem; border-top: 1px solid var(--line); padding-top: 0.6rem; font-size: 0.85rem; }
+.done-here > .log { min-height: 0; max-height: 14rem; margin-top: 0.4rem; }
 .done-here > summary { font-size: 0.95rem; cursor: pointer; overflow: hidden; text-overflow: ellipsis; }
 .word-list { max-width: 60rem; }
 .word-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.8rem; padding: 0.7rem 0.2rem; border-top: 1px solid var(--line); }
@@ -516,8 +517,8 @@ button.play:disabled { opacity: 0.25; }
   .cast-list-tools { padding: 0 0 0.6rem; }
   .cast:not(.with-voice) .cast-voice, .cast.with-voice .cast-voices, .cast.with-voice .cast-head { display: none; }
   .cast-voice > .back { display: block; margin-bottom: 0.4rem; }
-  .cast-bottom { max-height: none; }
   .cast-bottom .log { max-height: 40dvh; }
+  .cast-bottom .cast-jobs { max-height: none; }
   .voice-row { padding: 0.15rem 0; }
   .voice-actions button { flex: 1; min-height: 3rem; }
   .take-actions { flex-basis: 100%; }

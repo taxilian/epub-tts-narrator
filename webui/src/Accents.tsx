@@ -14,6 +14,7 @@ import { isTyping, tracksOf, usePlayer } from "./player";
 import { InTheWay } from "./InTheWay";
 import { Problem } from "./Problem";
 import { navigate, viewHref } from "./route";
+import { Log } from "./Log";
 
 const PICKERS = { accent_picker: (props: OpenProps) => <AccentPicker {...props} /> };
 
@@ -209,7 +210,7 @@ function AccentsPage({ data, item, book, onClosed }: AccentsProps & { data: Acce
               {job.label}: {job.state}{job.error ? `: ${job.error}` : ""}
             </div>
           ))}
-          {data.log.map((line) => <div key={line.seq} className={line.severity === "error" ? "tone-fail" : undefined}>{line.text}</div>)}
+          <Log lines={data.log} />
         </details>
       )}
       {runner.element}

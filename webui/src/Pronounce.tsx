@@ -10,6 +10,7 @@ import { modalOpen } from "./flows";
 import { useNotify } from "./notices";
 import { isTyping, usePlayer } from "./player";
 import { Problem } from "./Problem";
+import { Log } from "./Log";
 
 export function PronounceView({ surface, onClosed }: { surface: string; onClosed: () => void }) {
   const view = useQuery({ queryKey: ["pronounce", surface], queryFn: () => api.pronounceView(surface) });
@@ -196,9 +197,7 @@ function PronouncePage({ data, onClosed }: { data: PronounceSnapshot; onClosed: 
           ))}
         </div>
       </div>
-      <div className="log">
-        {data.lines.map((line) => <div key={line.seq} className="line">{line.text}</div>)}
-      </div>
+      <Log lines={data.lines} />
       <p className="quiet keys-help">{data.help}{data.help && " · "}Space stops audio · {data.speed_key} speed ({player.speed}x)</p>
       {asking && (
         <FlowDialog ask={asking.ask} onCancel={() => setAsking(null)}
