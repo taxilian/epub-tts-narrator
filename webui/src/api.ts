@@ -1,6 +1,6 @@
 // Requests to the server. Every word a person reads comes from the server; this file only moves data.
 import type { Blocker, WordsSnapshot, ShareLink, AccentGroup, AccentPickerSnapshot, AccentsBeside, AccentsSnapshot, EditorResult, EffectsSnapshot, TuningSnapshot, RevisionSnapshot,
-  SampleSnapshot, RecordingSnapshot,
+  SampleSnapshot, RecordingSnapshot, TrialSnapshot,
   BookLive, BookView, CastSnapshot, CastVoice, Catalog, ChapterPage, NoteDetail, NotesSnapshot, PronounceNeeds, PronounceSnapshot, QueueDetail, ErrorBody, Finding, FindingsSnapshot, FlowList, FlowResponse, Job, JobList,
   JobSummary, Library, ListenList, Notice, RouteResponse, RunChapterDetail, RunFailure, RunSnapshot, SearchResult,
   TakesView, Upload, Version,
@@ -72,7 +72,8 @@ export type FlowTarget = { segment_id: string } | { chapter: number } | { attemp
 export interface AccentTarget { group: string | null; voice_id: string | null }
 
 /** What a cast action acts on: the voice listed, its take highlighted, a job of the queue. */
-export interface CastTarget { voice_id: string | null; take: string | null; job: string | null }
+/** `segments`: the lines chosen on the Read page to hear in another voice (the `try` action). */
+export interface CastTarget { voice_id: string | null; take: string | null; job: string | null; segments?: string[] }
 
 /** An answer to a question: an option ID, several, typed text, a yes, how playback ended, a speaker choice. */
 export type FlowAnswer = string | string[] | boolean | null | SpeakerAnswer | TakeAnswer | OwnAccent;
@@ -165,6 +166,7 @@ export const api = {
   tuningView: (surface: string) => request<TuningSnapshot>("GET", `/api/job-surfaces/${surface}`),
   effectsView: (surface: string) => request<EffectsSnapshot>("GET", `/api/job-surfaces/${surface}`),
   sampleView: (surface: string) => request<SampleSnapshot>("GET", `/api/job-surfaces/${surface}`),
+  trialView: (surface: string) => request<TrialSnapshot>("GET", `/api/job-surfaces/${surface}`),
   recordingView: (surface: string) => request<RecordingSnapshot>("GET", `/api/job-surfaces/${surface}`),
   /** One clip of a voice being recorded: the audio itself. */
   sendRecording: (surface: string, position: number, audio: Blob) =>

@@ -988,8 +988,9 @@ class CastingSession:
                 "base_clips": self._base_clips(derived),
                 "clone_stale": clone_stale,
                 "pitch_stale": pitch_stale,
-                # A voice of its own whose recording a person shifted (shift_pitch); a changed voice's is "pitch".
-                "recording_pitch": None if derived else recording_pitch(selected),
+                # How far a person shifted its finished recording (shift_pitch); the shift of the base recording
+                # a changed voice is cloned from is "pitch".
+                "recording_pitch": recording_pitch(selected),
                 # How it sounds once recorded (voice_sound): effect, strength, space; "" source when none is chosen.
                 "sound": deepcopy(sounds.get(voice_id) or {}),
                 "sound_source": ("" if voice_id not in sounds else "this book" if voice_id in own_sounds
@@ -1384,14 +1385,17 @@ class CastingSession:
         accepted like any take; 0 accepts the unshifted recording again (an
         earlier book's, by giving up this book's own choice). Every line of the
         voice is rendered again with it; the old take stays among its takes.
-        A changed voice is cloned from its shifted base instead (P), and a
-        voice using another voice's recording stops sharing first.
+        A changed voice ZONOS3 made is shifted the same way, on top of its own
+        settings; one Drama 3 cloned is cloned again from its shifted base
+        instead (P). A voice using another voice's recording stops sharing first.
         """
         from .pitch_shift import METHOD, PITCH_LIMIT, pitch_words, recording_pitch, shifted_reference, valid_pitch
         from .reference_clips import recheck_voice
         from .speech_traits import accent_cues, earlier_book, save_accent
         self._validate_paths()
-        profile = self._copyable(voice_id)
+        profile = self._profile(voice_id)
+        if not isinstance(profile.get("derived_from"), dict) or not self._finished_recording(voice_id):
+            profile = self._copyable(voice_id)
         if semitones != 0 and not valid_pitch(semitones):
             raise ValueError(f"A pitch shift is a whole number of semitones up to {PITCH_LIMIT} either way")
         with self._locked():
@@ -1609,6 +1613,18 @@ class CastingSession:
                     f"{self.voice_label(voice_id)}'s sample now says the words you gave; its lines are "
                     "rendered again with it")
         return candidate_id
+
+    def _finished_recording(self, voice_id):
+        """Whether a changed voice's pitch is moved in the recording it has (ZONOS3 made it, or makes its next one,
+        or a person modified it from another take), not by cloning it again from a shifted base."""
+        if self.store.canonical_id(voice_id) != voice_id:
+            return False
+        from .pitch_shift import recording_pitch
+        selected = self.store.load(voice_id)
+        creation = (selected or {}).get("creation") or {}
+        made = creation.get("derived_from")
+        return bool(selected is not None and (creation.get("modified_from") or self._draft(voice_id, selected).get("tuning") or recording_pitch(selected)
+                                              or (isinstance(made, dict) and made.get("tuning"))))
 
     def _unshifted(self, voice_id, selected):
         """The recording ``selected`` was shifted from (``shift_pitch``), or ``selected`` itself when it is not shifted."""

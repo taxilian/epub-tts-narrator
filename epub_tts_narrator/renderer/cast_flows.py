@@ -30,6 +30,9 @@ Screens a flow opens (``Open(what, args)``), each the terminal's own screen ther
 ``murmur_takes`` (C, a group's murmur line)
     args ``{"voice_id", "label", "review"}`` (a ``take_review.TakeReview``); answer: the take row chosen
     (with its ``attempt``), or None.
+``trial`` (y)
+    args ``{"voice_id", "trial"}`` (a ``voice_trial.Trial``, its lines being made); answer: "use" to give the
+    character the voice, or None. The screen stops the trial when it closes.
 ``accents`` (v)
     args ``{}``; the book's accent plan (``accent_flows``); answer: ignored.
 ``pronounce`` (w)
@@ -47,8 +50,8 @@ from epub_tts_narrator.tui_jobs import described
 from epub_tts_narrator.ui_flows import (Cancelled, Choice, Confirm, Done, FlowSpec, Multi, Open, Option, Play, Refused, Run,
                                         Text, Wait, act, registry)
 
-from .cast_tui_model import (DESIGNERS, FIELDS, display, label, murmur_choices, murmur_text, take_words, takes_word,
-                             tuned_pitch)
+from .cast_tui_model import (DESIGNERS, FIELDS, candidate_rows, display, label, murmur_choices, murmur_text, take_words,
+                             takes_word, tuned_pitch)
 from .local_designers import CHANGERS, is_local, not_installed, settings_of, spec_of
 from .reference_parts import clip_count, clips as clips_of_voice, recording_sha256, scripts
 
@@ -634,7 +637,11 @@ def share(ctl, target):
     by_id = {choice["voice_id"]: choice for choice in choices}
     target_id = yield Choice(f"Which voice should {label(row)} use?",
                              [(choice["voice_id"], choice["text"]) for choice in choices])
-    other = by_id[target_id]
+    return (yield from _use_voice_of(ctl, row, by_id[target_id]))
+
+
+def _use_voice_of(ctl, row, other):
+    """Give ``row`` another voice of the series (an entry of ``series_voices``)."""
     if other["earlier"]:
         _not_blocked(ctl, "take-in")
     taken = (f" {label(other)} joins this book's cast first (with no lines of its own)." if other["earlier"] else "")
@@ -664,7 +671,12 @@ def from_book(ctl, target):
         return Refused("No other book of this series has a voice of its own to give it")
     index = yield Choice(f"Which voice from another book should {label(row)} use?", choices,
                          help="Same names first · type to filter · Enter chooses · Escape cancels")
-    plan = ctl.join_plan(row, options[index])
+    return (yield from _use_book_voice(ctl, row, options[index]))
+
+
+def _use_book_voice(ctl, row, option):
+    """Give ``row`` a voice of another book (an option of ``book_voice_options``)."""
+    plan = ctl.join_plan(row, option)
     if plan.merge is not None:
         _not_blocked(ctl, "merge", plan.paths)
     yield Confirm(plan.text + "\n\nSave this?",
@@ -813,6 +825,14 @@ def import_voice(ctl, target):
             yield from _listen(voice, choice)
         if choice == "use":
             break
+    return (yield from _use_shared(ctl, row, voice))
+
+
+def _use_shared(ctl, row, voice):
+    """Give ``row`` a shared voice."""
+    reason = ctl.import_refused(row)
+    if reason:
+        return Refused(reason)
     yield Confirm(ctl.import_text(row, voice), title=f"Use “{display(voice['name'])}” for {label(row)}?")
     return Run(lambda: ctl.import_shared(row, voice))
 
@@ -1171,6 +1191,175 @@ def _has_model(ctl, target=None):
 # The registry -------------------------------------------------------------------------------------
 
 
+def _found(work, title):
+    """``work()``'s result, computed off the screen; its error ends the flow with its words."""
+    def run():
+        try:
+            return work(), None
+        except ERRORS as error:
+            return None, described(error)
+    value, problem = yield Wait(run, title=title, lane="ask")
+    if problem:
+        raise _Refusal(problem)
+    return value
+
+
+# Trying a voice on lines of the book (``voice_trial``) ----------------------------------------------
+
+
+def _take_words(item):
+    said = ["its voice now"] if item["accepted"] else []
+    if item["verified"] != "yes":
+        said.append("failed verification" if item.get("rejected") else item["verified"])
+    said += [word for word in (item["created"], item["designer"]) if word]
+    return f"Take {item['candidate_id'][:12]} — {', '.join(said)}"
+
+
+def _take_source(ctl, row, take):
+    rejected = ctl.rejected_take(row, take)
+    return ({"kind": "failed", "take": take, "attempt_file": rejected["attempt_file"]} if rejected is not None
+            else {"kind": "take", "take": take})
+
+
+def _this_take(ctl, row, take):
+    return _take_source(ctl, row, take), (None if take == _accepted(row) else
+                                          lambda: accept(ctl, {"voice_id": row["voice_id"], "take": take}))
+
+
+def _voice_to_try(ctl, row, take):
+    """``(source, how it is given to row)`` of the voice a person chooses to try; the highlighted ``take`` is offered first."""
+    name = label(row)
+    takes = [("take", item["candidate_id"], _take_words(item)) for item in
+             sorted(candidate_rows(row), key=lambda item: item["candidate_id"] != take)]
+    chosen = yield Choice(
+        f"Which voice do you want to try for {name}?",
+        [((kind, value), words) for kind, value, words in takes]
+        + [(("shared", ""), "A shared voice…"), (("cast", ""), "Another voice of this cast…"),
+           (("book", ""), "A voice from another book of the series…")],
+        help="It speaks lines of the book as a render would; nothing in the book changes · Escape cancels")
+    kind, value = chosen
+    if kind == "take":
+        return _this_take(ctl, row, value)
+    if kind == "shared":
+        voices = yield from _shared(ctl)
+        if not voices:
+            raise _Refusal(SHARED_NONE)
+        index = yield Choice(f"Which shared voice do you want to try for {name}?",
+                             [Option(voice["id"], _shared_label(voice), disabled=bool(voice["problem"])) for voice in voices],
+                             help="Type to filter · Escape cancels")
+        voice = next(voice for voice in voices if voice["id"] == index)
+        return ({"kind": "shared", "id": voice["id"], "sha256": voice["sha256"]}, lambda: _use_shared(ctl, row, voice))
+    if kind == "cast":
+        # An earlier book's character is tried from its book, where its accent is known.
+        others = [other for other in ctl.series_voices(row) if not other["earlier"]
+                  and (ctl.row(other["voice_id"]) or {}).get("selected")]
+        if not others:
+            raise _Refusal("No other voice of this cast has an accepted take yet")
+        index = yield Choice(f"Which voice do you want to try for {name}?",
+                             [(other["voice_id"], other["text"]) for other in others],
+                             help="Type to filter · Escape cancels")
+        other = next(other for other in others if other["voice_id"] == index)
+        return {"kind": "cast", "voice_id": index}, lambda: _use_voice_of(ctl, row, other)
+    options = yield from _found(lambda: ctl.session.book_voice_options(row["voice_id"]),
+                                f"Finding voices for {name} in other books")
+    if not options:
+        raise _Refusal("No other book of this series has a voice of its own to try")
+    index = yield Choice(f"Which voice from another book do you want to try for {name}?",
+                         [(index, f"{option['label']} — {option['book']}  ({option['voice_id']})")
+                          for index, option in enumerate(options)],
+                         help="Same names first · type to filter · Escape cancels")
+    return {"kind": "book", "option": options[index]}, lambda: _use_book_voice(ctl, row, options[index])
+
+
+def _accepted(row):
+    return next((item["candidate_id"] for item in candidate_rows(row) if item["accepted"]), None)
+
+
+def _line_option(line):
+    from ..spoken_text import effective_delivery
+    direction = effective_delivery(line["row"])
+    text = display(" ".join(line["text"].split()))
+    return Option(line["segment_id"], f"Chapter {line['chapter']}: {text if len(text) <= 160 else text[:159] + '…'}"
+                  + (f"  [{display(direction)}]" if direction else ""))
+
+
+def _choose_lines(lines, title):
+    from .voice_trial import MAX_LINES
+    chosen, note = [], ""
+    while True:
+        chosen = yield Multi(title, [_line_option(line) for line in lines], selected=chosen, minimum=1, order="options",
+                             too_few="Choose at least one line",
+                             help=f"{note}Up to {MAX_LINES} lines; each hears the ones before it, as in the book · "
+                                  "type to filter · Escape cancels")
+        if len(chosen) <= MAX_LINES:
+            return chosen
+        note = f"You chose {len(chosen)}. "
+
+
+def _lines_to_try(ctl, row):
+    from .voice_trial import suggested
+    name = label(row)
+    own = yield from _found(lambda: ctl.trial_lines(voice_id=row["voice_id"]), f"Reading {name}'s lines")
+    best = suggested(own)
+    choice = yield Choice("Which lines do you want to hear?", [
+        *([("suggested", f"{len(best)} of {name}'s lines that differ most in how they are said")] if len(best) > 1 else []),
+        *([("own", f"Choose from {name}'s {len(own)} line(s)…")] if own else []),
+        ("other", "Another character's lines…"), ("chapter", "Lines of one chapter, whoever says them…")],
+        filterable=False, help="Escape cancels")
+    if choice == "suggested":
+        return best
+    if choice == "own":
+        return (yield from _choose_lines(own, f"Which of {name}'s lines?"))
+    if choice == "other":
+        others = [other for other in ctl.rows if other["voice_id"] != row["voice_id"] and other.get("passages")]
+        if not others:
+            raise _Refusal("No other character has lines in this book")
+        other_id = yield Choice("Whose lines?", [(other["voice_id"], f"{label(other)} — {other['passages']} line(s)")
+                                                 for other in others], help="Type to filter · Escape cancels")
+        lines = yield from _found(lambda: ctl.trial_lines(voice_id=other_id), "Reading the lines")
+        title = f"Which of {label(ctl.row(other_id))}'s lines?"
+    else:
+        chapters = ctl.session.bundle["chapters"]
+        number = yield Choice("Which chapter?", [(index, f"{index}. {display(item['entry']['title'])}")
+                                                 for index, item in enumerate(chapters, 1)],
+                              help="Type to filter · Escape cancels")
+        lines = yield from _found(lambda: ctl.trial_lines(chapter=number), "Reading the chapter")
+        title = f"Which lines of chapter {number}?"
+    if not lines:
+        raise _Refusal("There are no lines to hear there (ignored lines are left out)")
+    return (yield from _choose_lines(lines, title))
+
+
+@_refusing
+def try_voice(ctl, target):
+    """Hear lines of the book in any voice, changing nothing. ``target["segments"]``: the lines, chosen where the book is read."""
+    from .voice_trial import MAX_LINES
+    row = _row(ctl, target)
+    if len(target.get("segments") or ()) > MAX_LINES:
+        return Refused(f"A trial speaks at most {MAX_LINES} lines; you chose {len(target['segments'])}")
+    source, use = yield from _voice_to_try(ctl, row, target.get("take"))
+    return (yield from _try(ctl, row, source, use, target.get("segments")))
+
+
+@_refusing
+def try_take(ctl, target):
+    """Hear lines of the book in one of the voice's takes, changing nothing."""
+    row = _row(ctl, target)
+    source, use = _this_take(ctl, row, target["take"])
+    return (yield from _try(ctl, row, source, use))
+
+
+def _try(ctl, row, source, use, segments=None):
+    lines = segments or (yield from _lines_to_try(ctl, row))
+    trial = yield from _found(lambda: ctl.voice_trial(row, source, lines), "Preparing the lines")
+    trial.usable = use is not None
+    answer = yield Open("trial", {"voice_id": row["voice_id"], "trial": trial},
+                        title=f"{display(trial.tried['name'])}, tried for {label(row)}")
+    if answer != "use" or use is None:
+        return Cancelled()
+    return (yield from use())
+
+
 def _in_book(ctl, target=None):
     """A voice of this book is highlighted (an earlier book's character, listed by H, is only listened to)."""
     if not target:
@@ -1237,7 +1426,7 @@ FLOWS = registry(
              label_on=_made_again),
     FlowSpec("accept", "Accept", accept, scope="take", keys="a",
              help="Accept the highlighted take, a failed one too (Verified \"no\")", available=_has_take),
-    FlowSpec("modify", "Modify", modify, button="Modify this take", scope="take", keys="y", show=False,
+    FlowSpec("modify", "Modify", modify, button="Modify this take", scope="take", keys="Y", show=False,
              help="Make a new take from this take's own recording, changed with Drama 3, ZONOS3-Mini's dials or an "
                   "instruction to ZONOS3-Small; nothing else changes until you accept it", available=_with_own_take),
     FlowSpec("again", "Try from this", again, button="Change and try again", scope="take", keys="u", show=False,
@@ -1250,6 +1439,11 @@ FLOWS = registry(
              keys="Z", show=False, help="Delete every take of this voice except the one in use", available=_with_others),
     FlowSpec("original", "Original", original, button="▶ The original", scope="voice", keys="O", show=False,
              help="Listen to the voice a changed voice is made from, to compare", available=_with(derived_from=True)),
+    FlowSpec("try", "Try on the book", try_voice, scope="voice", keys="y", show=False,
+             help="Hear lines of the book in one of the takes, a shared voice or any other voice, before you choose it: as "
+                  "a render would speak them, without changing the book", available=_in_book),
+    FlowSpec("try_take", "Try on the book", try_take, scope="take", show=False,
+             help="Hear lines of the book in this take, without changing the book", available=_has_take),
     FlowSpec("mark", "Mark A", mark, scope="take", keys="m", show=False,
              help="Mark the highlighted take as A for comparison",
              available=lambda ctl, target=None: not target or target.get("take") is not None),

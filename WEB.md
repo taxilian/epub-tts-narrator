@@ -105,6 +105,8 @@ waits its turn, says so, and can be cancelled. Opening a page never loads a spee
 **Read** is the book, coloured as in the terminal: the most-heard voices get the most distinct colours.
 - Point at a passage to see who reads it, its direction and its render state. Click or tap it for every review-ui
   action: speakers, direction, spoken words, review flag, voices together, space, controls, ignore, takes.
+- **Hear lines in another voice**: select the text of one or more passages, and a button at the bottom offers to
+  hear them in another voice (a clicked passage offers it too). It opens Cast, asks which voice, and speaks them.
 - The legend filters to one voice, and search covers the whole book.
 - Changes wait until you save, as in review-ui. They also survive a closed tab: you are offered them again
   next time.
@@ -122,6 +124,10 @@ generate more, and change how it is described and sounds.
   loaded, and **Unload the speech model** frees its memory at once when nothing uses it.
 - A voice without a sample script gets one from the analysis model when you generate that voice, not when the page
   opens.
+- **Try on the book**, beside a take or in "More to do with this voice", speaks lines of the book in that take, a
+  shared voice or any other voice before you choose it, beside the book's own audio where there is some. Closing it
+  changes nothing; **Use this voice** gives it to the character
+  ([RENDERER.md](RENDERER.md#trying-a-voice-on-the-book-cast-y)).
 - **Publish** copies a voice to the shared voices, where any book can use it. **Import a shared voice** gives a
   character one of them, after you have listened to its clips. **Shared voices** lists them to listen to, rename,
   describe or remove ([RENDERER.md](RENDERER.md#shared-voices)). Everyone using this server sees the same ones.

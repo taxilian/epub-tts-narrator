@@ -40,6 +40,7 @@ SCREEN_MODULES = (
     "epub_tts_narrator.renderer.accent_tui", "epub_tts_narrator.renderer.pronounce_tui",
     "epub_tts_narrator.renderer.voice_effects_tui", "epub_tts_narrator.renderer.sample_text_tui",
     "epub_tts_narrator.renderer.voice_tuning_tui", "epub_tts_narrator.renderer.recording_tui",
+    "epub_tts_narrator.renderer.trial_tui",
 )
 
 
@@ -70,6 +71,8 @@ EDITOR_ACTIONS = {
     # f: a file named in the terminal; the page records it, or sends one (``Recorder.tsx``).
     "RecordingScreen": (editor_surfaces.RecordingEditor, {"edit": "set_text", "listen": "listen",
                                                           "remove": "remove", "check": "check"}),
+    "TrialScreen": (editor_surfaces.TrialEditor, {"listen": "listen", "listen_all": "listen", "redo": "redo", "make": "make",
+                                                  "halt": "stop", "delete": "delete"}),
     "ScriptsScreen": (editor_surfaces.SampleEditor, {"edit": "set_text"}),
 }
 
@@ -141,6 +144,8 @@ def _classify(screen, name, args):
         return "take flows" if name == "use" else None
     if screen == "RecordingScreen" and name == "file":
         return "upload"  # RecordingEditor.put, from the page's recorder or a file chosen there
+    if screen == "TrialScreen" and name == "use":
+        return "answer"  # TrialEditor.result_of_open
     if screen in EDITOR_ACTIONS:
         editor, actions = EDITOR_ACTIONS[screen]
         return "editor" if name in actions and callable(getattr(editor, f"do_{actions[name]}", None)) else None

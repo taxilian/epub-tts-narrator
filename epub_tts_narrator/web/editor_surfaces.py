@@ -339,6 +339,68 @@ class RecordingEditor(_Editor):
         return self.recording
 
 
+class TrialEditor(_Editor):
+    """A voice tried on lines of the book (cast ``y``): the lines as they are made, heard beside the book's own."""
+
+    kind = "trial"
+
+    def __init__(self, surface_id, epoch, ctl, trial, *, opener=None, **kwargs):
+        super().__init__(surface_id, epoch, ctl, None, **kwargs)
+        self.trial, self.flow = trial, opener
+        self.trial.listeners.append(self._moved)
+
+    def dispose(self):
+        """However the page left it: no more lines are made."""
+        self.trial.listeners.remove(self._moved)
+        self.ctl.stop_trial(self.trial)
+
+    def _moved(self):
+        self._in_use()
+        self.changed()
+
+    def _in_use(self):
+        """Lines being made, and listening to them, keep the flow that opened it from being given up as idle."""
+        if self.flow is not None:
+            sessions, web_flow = self.flow
+            web_flow.used = sessions.clock()
+
+    def edit(self, action, values):
+        self._in_use()
+        return super().edit(action, values)
+
+    def snapshot(self):
+        from ..renderer.cast_editors import TRIAL_DELETE, trial_view
+        return {"surface_id": self.surface_id, "kind": self.kind, "version": self.version(), "title": self.title,
+                "delete_question": TRIAL_DELETE, **trial_view(self.trial)}
+
+    def _line(self, values):
+        position = values.get("position")
+        if type(position) is not int or not 0 <= position < len(self.trial.lines):
+            raise ValueError("Choose a line")
+        return position
+
+    def do_listen(self, values):
+        from ..renderer.cast_editors import trial_audio
+        return trial_audio(self.trial, values.get("position"), book=values.get("book") is True)
+
+    def do_redo(self, values):
+        self.ctl.redo_trial(self.trial, self._line(values))
+
+    def do_make(self, values):
+        self.ctl.make_trial(self.trial)
+
+    def do_stop(self, values):
+        self.ctl.stop_trial(self.trial)
+
+    def do_delete(self, values):
+        self.trial.delete()
+
+    def result_of_open(self, answer):
+        if answer != "use" or not self.trial.usable:
+            raise ValueError("Use the voice or close the trial")
+        return "use"
+
+
 class RevisionEditor(_Editor):
     """The model's revised descriptions (cast ``i``, or after notes): the page answers with the voices to save."""
 
@@ -420,6 +482,8 @@ def editor_surface(ask, surface_id, epoch, *, audio_ref, opener, host):
         return SampleEditor(surface_id, epoch, ctl, row, args["draft"], scripts=what == "scripts", **common)
     if what == "recording":
         return RecordingEditor(surface_id, epoch, ctl, args["recording"], opener=opener, **common)
+    if what == "trial":
+        return TrialEditor(surface_id, epoch, ctl, args["trial"], opener=opener, **common)
     if what == "revision":
         return RevisionEditor(surface_id, epoch, ctl, args, **common)
     if what == "murmur_takes":

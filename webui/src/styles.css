@@ -122,7 +122,7 @@ kbd { margin-left: 0.35rem; padding: 0 0.25rem; border: 1px solid var(--quiet); 
 .chapter-menu > summary:hover, .chapter-menu[open] > summary { background: var(--line); color: var(--text); }
 
 .modal { position: fixed; inset: 0; z-index: 30; background: #0009; display: flex; align-items: center; justify-content: center; }
-.dialog { width: min(34rem, 94vw); max-height: 90vh; overflow: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 0.5rem; padding: 1rem 1.2rem; box-shadow: 0 10px 40px #000a; display: flex; flex-direction: column; gap: 0.6rem; }
+.dialog { overflow-wrap: anywhere; width: min(34rem, 94vw); max-height: 90vh; overflow: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 0.5rem; padding: 1rem 1.2rem; box-shadow: 0 10px 40px #000a; display: flex; flex-direction: column; gap: 0.6rem; }
 .dialog.wide { width: min(64rem, 96vw); }
 .dialog h2 { margin: 0; font-size: 1.05rem; }
 .dialog h3 { margin: 0.5rem 0 0.2rem; font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--quiet); }
@@ -426,6 +426,16 @@ button.play:disabled { opacity: 0.25; }
 .editor-clips li { padding: 0.3rem 0.4rem; border-radius: 0.3rem; cursor: pointer; }
 .editor-clips li.chosen { background: var(--chosen); }
 .editor-clips .clip-text { display: block; margin-left: 1rem; white-space: pre-wrap; }
+.trial-summary { margin: 0; }
+.trial-lines { margin: 0; padding: 0 0 0 1.6rem; max-height: 50vh; overflow: auto; display: flex; flex-direction: column; gap: 0.8rem; }
+.trial-lines p { margin: 0.2rem 0 0.4rem; white-space: pre-wrap; }
+.trial-lines li.making p, .trial-lines li.waiting p { color: var(--quiet); }
+.trial-lines .buttons, .trial-play { flex-wrap: wrap; align-items: center; justify-content: flex-start; }
+.trial-failed { color: var(--fail); }
+.trial-delete { border: 1px solid var(--fail); border-radius: 0.4rem; padding: 0.6rem 0.8rem; }
+.trial-delete p { margin: 0 0 0.5rem; }
+.selected-lines { position: fixed; z-index: 11; left: 50%; transform: translateX(-50%); bottom: calc(var(--foot, 3rem) + 1rem + env(safe-area-inset-bottom)); }
+.selected-lines button { box-shadow: 0 6px 24px #0008; }
 .recording-clips { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.6rem; }
 .recording-clips li { border: 1px solid var(--line); border-radius: 0.4rem; padding: 0.6rem 0.8rem; }
 .recording-clips li.chosen { border-color: var(--accent); }

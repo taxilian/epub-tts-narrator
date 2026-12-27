@@ -12,6 +12,7 @@ import { isTyping, tracksOf, usePlayer } from "./player";
 import { Problem } from "./Problem";
 import { useRemembered } from "./remembered";
 import { navigate, viewHref } from "./route";
+import { takeLines } from "./tryLines";
 import { Log } from "./Log";
 
 interface CastProps {
@@ -126,6 +127,17 @@ function CastPage({ surface, item, book, data, onClosed }: CastProps & { data: C
     else notify(`${shown?.label ?? "This voice"} has no voice yet`, "warning");
   };
   const playRow = (row: CastRow) => player.play(tracksOf(row.audio, row.label));
+
+  // Lines chosen on the Read page: heard in another voice here, for the voice that speaks them.
+  const { start: startFlow } = runner;
+  const slug = book?.slug ?? null;
+  useEffect(() => {
+    const lines = slug === null ? null : takeLines(slug);
+    if (!lines || slug === null) return;
+    const its = slugOf(data, lines.voiceId);
+    if (its !== null) navigate(viewHref(slug, "cast", its), { replace: true });
+    startFlow("try", { voice_id: lines.voiceId, take: null, job: null, segments: lines.segments });
+  }, [slug, data, startFlow]);
 
   const close = (now: boolean) => {
     api.closeScreen(surface, now).then((answer) => {

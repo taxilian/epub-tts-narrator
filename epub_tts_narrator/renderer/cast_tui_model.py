@@ -610,10 +610,20 @@ def tuning_words(tuning):
 
 
 def tuned_pitch(row):
-    """Why a changed voice made with ZONOS3 has no pitch shift of its own, or None."""
+    """Why a changed voice made with ZONOS3 has no pitch shift before cloning, or None."""
     from .zonos_voice import maker_name
-    return (f"{maker_name(row['tuning'])} makes this voice, and its pitch is set there ({act('g')})"
+    return (f"{maker_name(row['tuning'])} makes this voice, so no recording is shifted before cloning: {act('g')} "
+            f"changes how it is made, and {act('E')} shifts the recording it made"
             if row.get("tuning") else None)
+
+
+def shifts_recording(row):
+    """Whether ``row``'s pitch is moved in its finished recording (``CastingSession.shift_pitch``): every voice but a
+    Drama 3 clone, which is cloned again from its shifted base (unless it uses a take a person modified, which
+    cloning again would lose)."""
+    return bool(not row.get("derived_from") or row.get("tuning") or row.get("recording_pitch")
+                or made_tuning(row.get("selected"))
+                or ((row.get("selected") or {}).get("creation") or {}).get("modified_from"))
 
 
 class SampleTextDraft:
@@ -674,8 +684,8 @@ class SampleTextDraft:
 class EffectsDraft:
     """One voice's pitch and sound as the effects dialog (cast ``E``) edits them, before anything is saved.
 
-    ``pitch`` is semitones: a changed voice's clone pitch (``derived_from.pitch``,
-    cloned again on save), else how far its own recording is shifted
+    ``pitch`` is semitones: a Drama 3 clone's pitch (``derived_from.pitch``,
+    cloned again on save), else how far its finished recording is shifted
     (``CastingSession.shift_pitch``); both need new takes of every line. The
     sound (``voice_sound``: effect, strength, space) only puts chapters together
     again. ``pitch_reason`` says why pitch cannot be changed here, else None.
@@ -688,8 +698,8 @@ class EffectsDraft:
         from .voice_sound import DEFAULT_STRENGTH, normalized
         self.row = row
         sound = normalized(row.get("sound") or {})
-        self.derived = bool(row.get("derived_from"))
-        self.original_pitch = (row.get("pitch") or 0) if self.derived else (row.get("recording_pitch") or 0)
+        self.recloned = not shifts_recording(row)
+        self.original_pitch = (row.get("pitch") or 0) if self.recloned else (row.get("recording_pitch") or 0)
         self.original_sound = sound
         self.pitch = self.original_pitch
         self.effect = sound.get("effect")
@@ -699,8 +709,8 @@ class EffectsDraft:
 
     @staticmethod
     def _pitch_reason(row):
-        if row.get("derived_from"):
-            return tuned_pitch(row)
+        if not shifts_recording(row):
+            return None
         if row.get("canonical_voice_id") not in (None, row["voice_id"]):
             return (f"it uses {row.get('canonical_label') or 'another voice'}'s recording: give it its own "
                     "recording first (D)")
@@ -763,7 +773,7 @@ class EffectsDraft:
         if field == "pitch":
             return ("Drama 3 copies pitch from the recording, so "
                     + ("this changed voice is cloned again from its base recording shifted this far"
-                       if self.derived else "this voice's recording is shifted this far and becomes its "
+                       if self.recloned else "this voice's recording is shifted this far and becomes its "
                        "accepted take") + "; the formants move a third as far and a lowered voice's intonation "
                     "flattens. Every line of the voice is rendered again (new takes).")
         if field == "effect":
@@ -809,7 +819,7 @@ class EffectsDraft:
                          "rendered again. Later books of the series inherit it.")
         if self.pitch_changed:
             lines.append(f"Pitch: {pitch_words(self.original_pitch)} → {pitch_words(self.pitch)}. "
-                         + ("The changed voice is cloned again (a job, as g does)" if self.derived else
+                         + ("The changed voice is cloned again (a job, as g does)" if self.recloned else
                             "Its recording is shifted, checked and accepted (a job)")
                          + ": every line of this voice gets new takes at the next render.")
         return lines or ["Nothing changed."]
@@ -818,6 +828,7 @@ class EffectsDraft:
 class CastController(LoggedJobs):
     """Casting state for a screen: rows, statuses, filtering, and job-backed actions."""
 
+    _trial_book = None  # the book as last read for a trial (``_saved_book``)
     in_book = True     # the shared voices' cast (``shared_casting``) has no book: no lines, no accent plan
     open_next = None   # the cast to open once this one closes ("shared", or "book" from there)
 
@@ -1171,7 +1182,7 @@ class CastController(LoggedJobs):
             self.generation_errors.pop(voice, None)
             if self.tries or a_try:
                 self.log(f"{label(row)} has a new take, not in use yet. Listen to it: {act('a')} uses it, "
-                         f"{act('y')} changes it further, {act('z')} discards it.")
+                         f"{act('Y')} changes it further, {act('z')} discards it.")
             return result
         return generate
 
@@ -1277,11 +1288,11 @@ class CastController(LoggedJobs):
         modified = (candidate.get("creation") or {}).get("modified_from")
         if modified:
             if all(take["candidate_id"] != modified["candidate_id"] for take in row["candidates"]):
-                raise ValueError(f"The take this one was made from is gone: {act('y')} starts from this one instead")
+                raise ValueError(f"The take this one was made from is gone: {act('Y')} starts from this one instead")
             return self.modifying(row, modified["candidate_id"], modified)
         if not row.get("derived_from") or not isinstance(made, dict) or not made.get("instruction"):
             raise ValueError("This take has no settings to start from: it was not made from another recording. "
-                             f"{act('y')} makes a new take from it")
+                             f"{act('Y')} makes a new take from it")
         return self._as_made(row, made)
 
     @staticmethod
@@ -1455,7 +1466,7 @@ class CastController(LoggedJobs):
         if draft.pitch_changed:
             if draft.pitch_reason is not None:
                 raise ValueError(f"Its pitch cannot be changed: {draft.pitch_reason}")
-            if draft.derived:
+            if draft.recloned:
                 jobs.append(self.regenerate(row, "local", pitch=str(draft.pitch)))
             else:
                 semitones = draft.pitch
@@ -2068,6 +2079,49 @@ class CastController(LoggedJobs):
                  (row["voice_id"], "murmur" if murmur else "ensemble"))
         return self.jobs.submit(f"Hear {label(row)}'s " + ("murmur" if murmur else "voices"), run,
                                 scope={"voice": [row["voice_id"]]})
+
+    # Trying a voice on lines of the book (``voice_trial``) ------------------------
+
+    def trial_lines(self, *, voice_id=None, chapter=None):
+        """The book's lines a trial may speak (``voice_trial.book_lines``)."""
+        from .voice_trial import book_lines
+        return book_lines(self._saved_book(), voice_id=voice_id, chapter=chapter)
+
+    def _saved_book(self):
+        """The book as saved now, kept until it is saved again (``voice_trial.saved_book``)."""
+        from .voice_trial import saved_book
+        self._trial_book = saved_book(self._trial_book or self.session.bundle)
+        return self._trial_book
+
+    def voice_trial(self, row, source, segments):
+        """A trial of ``source`` (``voice_trial.tried_voice``) on ``segments``, its lines already queued to be made."""
+        from .voice_trial import Trial, tried_voice
+        trial = Trial(self.session, row["voice_id"], tried_voice(self.session, row["voice_id"], source), segments,
+                      bundle=self._saved_book())
+        self.make_trial(trial)
+        return trial
+
+    def make_trial(self, trial):
+        """Make the trial's missing lines as a job; one that makes them already takes in whatever is missing."""
+        if trial.begin():
+            trial.job = self.jobs.submit(f"Try {trial.tried['name']} on {len(trial.unmade)} line(s) of the book",
+                                         lambda: trial.make(self.session), scope={"voice": [], "voice_id": trial.voice_id})
+            trial.changed()
+        return trial.job
+
+    def redo_trial(self, trial, position):
+        trial.redo(position)
+        return self.make_trial(trial)
+
+    def stop_trial(self, trial):
+        """No more lines after the one being spoken; a trial still waiting its turn is taken out of the queue."""
+        trial.stop()
+        if trial.job is not None and trial.job.active:
+            try:
+                self.cancel(job_id=trial.job.job_id)
+            except ValueError:
+                pass  # it is speaking a line, which is finished first
+        trial.changed()
 
     def session_for(self, directory):
         """A casting session on the saved book at ``directory`` (after a change this screen published)."""

@@ -141,6 +141,42 @@ class TunedVoiceCastingTests(unittest.TestCase):
         # Its lines are directed as before, whichever way its recording was made.
         self.assertEqual(made["derived_from"]["instruction"], "a small girl, high and light")
 
+    def test_effects_shifts_the_recording_zonos3_made_on_top_of_its_own_pitch(self):
+        from epub_tts_narrator.renderer.cast_tui_model import EffectsDraft
+        from shared_fixtures import pcm_hash
+
+        def transform(source, target, semitones, median=None):  # the real one is tested in test_voice_pitch
+            import wave
+            with wave.open(str(source)) as audio:
+                settings, frames = audio.getparams(), audio.readframes(audio.getnframes())
+            with wave.open(str(target), "wb") as audio:
+                audio.setparams(settings)
+                audio.writeframes(frames[:-200])
+            self.transcripts[pcm_hash(target)] = self.transcripts[pcm_hash(source)]
+        session, voice_id = self.ready(), "voice_mara_young"
+        self.assertFalse(EffectsDraft(self.row(session)).pitch_changed)
+        tuning = make_tuning({"age": -2, "pitch": 1})
+        session.update_prompt(voice_id, tuning=tuning)
+        made = session.regenerate(voice_id)
+        draft = EffectsDraft(self.row(session))
+        self.assertEqual((draft.pitch_reason, draft.pitch, draft.recloned), (None, 0, False))
+        with patch("epub_tts_narrator.renderer.pitch_shift._transform", transform):
+            session.shift_pitch(voice_id, -3)
+        shifted = session.store.load(voice_id)
+        self.assertEqual(shifted["creation"]["pitch_shift"]["source"]["asset_hash"], made["asset_hash"])
+        row = self.row(session)
+        self.assertEqual((row["recording_pitch"], row["tuning"]), (-3, tuning), "g still makes it with its own settings")
+        self.assertEqual((row["clone_stale"], row["pitch_stale"]), (False, False))
+        self.assertEqual(EffectsDraft(row).pitch, -3)
+        session.shift_pitch(voice_id, 0)
+        self.assertEqual(session.store.load(voice_id)["asset_hash"], made["asset_hash"])
+
+    def test_a_drama_3_clones_pitch_is_never_shifted_in_its_recording(self):
+        session = self.ready()
+        session.regenerate("voice_mara_young")
+        with self.assertRaisesRegex(ValueError, "cloned from another voice"):
+            session.shift_pitch("voice_mara_young", -3)
+
     def several_clips(self, session):
         """Mara's recording as three clip files, each with its own script."""
         from epub_tts_narrator.renderer import reference_parts

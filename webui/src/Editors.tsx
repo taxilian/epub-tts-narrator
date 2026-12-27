@@ -1,6 +1,6 @@
 // The editors a cast flow opens (web/editor_surfaces.py; the terminal's dialogs): a voice's effects (E), a changed
 // voice's ZONOS3-Mini controls (g), its sample's words (T), the next generation's scripts (s), a person's recordings
-// for a new shared voice (Recorder.tsx), the model's revised descriptions (i) and a
+// for a new shared voice (Recorder.tsx), a voice tried on lines of the book (y, Trial.tsx), the model's revised descriptions (i) and a
 // name's pronunciation (w). The accent plan (v) is the book's Accents page. Every word is the server's (renderer/cast_editors.py); the
 // flow saves once the editor answers it.
 import { useEffect, useState, type ReactNode } from "react";
@@ -14,6 +14,7 @@ import { Pieces } from "./pieces";
 import { PronounceView } from "./Pronounce";
 import { Problem } from "./Problem";
 import { RecordingEditor } from "./Recorder";
+import { TrialEditor } from "./Trial";
 
 export const EDITORS: Openers = {
   effects: (props) => <EffectsEditor {...props} />,
@@ -21,6 +22,7 @@ export const EDITORS: Openers = {
   sample_text: (props) => <SampleEditor {...props} />,
   scripts: (props) => <SampleEditor {...props} />,
   recording: (props) => <RecordingEditor {...props} />,
+  trial: (props) => <TrialEditor {...props} />,
   revision: (props) => <RevisionEditor {...props} />,
   pronounce: (props) => (
     <div className="sheet" role="dialog" aria-label={props.title}>

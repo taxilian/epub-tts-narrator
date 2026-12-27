@@ -367,6 +367,21 @@ class ChapterContinuity:
         if self.examples is not None and entry["readings"]:
             self.examples.add(path, accepted)
 
+    def remember(self, directory, marker, *, pinnable, voices, position):
+        """Add a voice trial's take (``voice_trial``): later lines of the trial hear it although nothing verified it.
+
+        Never for a chapter: its history holds only verified takes (``accept``).
+        """
+        from .continuity_codes import load_codes
+        path = Path(directory) / marker["file"]
+        load_codes(path, marker)
+        entry = {"path": str(path), "marker": deepcopy(marker), "pinnable": pinnable, "readings": [],
+                 "voices": list(voices), "position": position,
+                 "identity": {"codes_sha256": marker["sha256"], "text_sha256": digest(marker["text"]),
+                              "speakers": list(marker["speakers"])}}
+        with self._lock:
+            self.entries.append(entry)
+
 
 def _moved_voices(accepted, unknown, voices):
     """Map a reused take's voice assets that this chapter no longer loads to the current records.

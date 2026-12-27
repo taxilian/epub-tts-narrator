@@ -14,7 +14,7 @@ from epub_tts_narrator.renderer.reference_parts import clips, recording_sha256, 
 from epub_tts_narrator.renderer.shared_casting import (IN_USE, SharedCastController, SharedCastingSession, Workspace,
                                                        cast_id, names_library, shared_id)
 from epub_tts_narrator.renderer.shared_voices import RECORD
-from epub_tts_narrator.renderer.cast_tui_model import candidate_rows
+from epub_tts_narrator.renderer.cast_tui_model import EffectsDraft, candidate_rows
 from cast_tui_fixtures import FakePlayer
 from test_shared_voices import SCRIPTS, SharedVoiceFixture
 
@@ -359,6 +359,12 @@ class SharedCastFlowTests(SharedCastFixture):
             self.assertEqual((row["selected"]["candidate_id"], row["clone_stale"], row["prompt"], row["pitch"]),
                              (second["candidate_id"], False, "older, rougher", -2),
                              "g still starts from the original, with the settings that made it")
+            # Its pitch is moved in the modified recording; cloning the original again would lose the change.
+            self.assertFalse(EffectsDraft(row).recloned)
+            with mock.patch("epub_tts_narrator.renderer.pitch_shift.shifted_reference", side_effect=RuntimeError("shifting")) \
+                    as shift, self.assertRaisesRegex(RuntimeError, "shifting"):
+                controller.session.shift_pitch(voice_id, -2)
+            self.assertEqual(recording_sha256(shift.call_args.args[0]), recording_sha256(second))
 
     def test_a_shifted_recording_keeps_the_take_it_was_shifted_from(self):
         voice_id = cast_id(self.published["id"])
@@ -490,7 +496,7 @@ class SharedCastFlowTests(SharedCastFixture):
 
     def test_the_actions_that_need_a_book_are_left_out(self):
         self.assertEqual(set(cast_flows.FLOWS) - set(shared_cast_flows.FLOWS),
-                         {"notes", "follow_notes", "accents", "share", "stop_sharing", "from_book", "publish",
+                         {"try", "try_take", "notes", "follow_notes", "accents", "share", "stop_sharing", "from_book", "publish",
                           "import_voice", "shared_library", "clone", "merge", "rename", "lines", "ensemble", "pronounce"})
         keys = [key for spec in shared_cast_flows.FLOWS.values() for key in spec.keys.split(",") if key]
         self.assertEqual(len(keys), len(set(keys)), "one action for each key")
@@ -590,7 +596,7 @@ class SharedCastScreenTests(SharedCastFixture, unittest.IsolatedAsyncioTestCase)
                 keys = dict(app.screen.rows)
                 self.assertTrue(keys["n"].startswith("New voice"))
                 self.assertTrue(keys["d"].startswith("Remove"))
-                self.assertTrue({"y", "u", "z", "Z", "O"} <= set(keys))
+                self.assertTrue({"Y", "u", "z", "Z", "O"} <= set(keys))
                 self.assertFalse({"J", "K", "H", "w"} & set(keys))
                 await pilot.press("escape")
                 await pilot.press("n")
