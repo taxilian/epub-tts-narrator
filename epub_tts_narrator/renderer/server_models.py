@@ -98,6 +98,10 @@ class Models:
         self._made, self._lock = {}, threading.Lock()
         self._installed = None
 
+    def look_again(self):
+        """A model was installed just now."""
+        self._installed = None
+
     def installed(self):
         """The models installed here; reading the folders again at most every ``INSTALLED_SECONDS``."""
         from .local_designers import CHANGERS, SPECS, not_installed, settings_of

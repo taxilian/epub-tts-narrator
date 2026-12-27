@@ -138,23 +138,30 @@ bracketed_text = "Give this bracketed text a slight, audible change in delivery 
 
 # Who designs new voices: auto (Gemini when its key is set, else Drama 3), engine
 # (Drama 3), gemini, elevenlabs, or one that runs on this Mac: qwen3, fireredtts3,
-# moss, zonos3 (RENDERER.md, "Local voice designers", says how to install them).
+# moss, zonos3 (RENDERER.md, "Local voice designers").
 # [voice_design]
 # type = "auto"
 #
-# Only when a model or its Python environment is somewhere else (these are the defaults):
-# [fireredtts3]
+# The speech server downloads those four, and ZONOS3-Mini below, in the background when it starts and
+# one is missing (about 70 GB for all). enabled = false in a model's section turns it off: it is neither
+# downloaded nor used. The paths are needed only when a model or its Python environment is somewhere
+# else (these are the defaults):
+# [fireredtts3]                                     # 12.3 GB
+# enabled = true
 # checkpoint = "models/fireredtts3-instruct"
 # source = "models/fireredtts3-source"
 # python = ".venv-voice-fireredtts3/bin/python"
-# [moss]
+# [moss]                                            # 11.4 GB
+# enabled = true
 # checkpoint = "models/moss-voice-generator"
 # audio_tokenizer = "models/moss-audio-tokenizer"
 # python = ".venv-voice-designers/bin/python"
-# [zonos3]
+# [zonos3]                                          # 40.4 GB
+# enabled = true
 # checkpoint = "models/zonos3-small-nvfp4"
 # python = ".venv-voice-designers/bin/python"
-# [qwen3]
+# [qwen3]                                           # 4.5 GB
+# enabled = true
 # checkpoint = "models/qwen3-voice-design"
 
 # Gemini and ElevenLabs bulk casting overlap remote voice jobs, each designer up
@@ -170,8 +177,9 @@ bracketed_text = "Give this bracketed text a slight, audible change in delivery 
 # shared_directory = "shared-voices"
 
 # ZONOS3-Mini makes a changed voice's clips (cast `g` on a derived voice; RENDERER.md
-# "Changing voices"). scripts/setup_zonos3_mini.py installs it; only when it is somewhere else:
-# [zonos3_mini]
+# "Changing voices"). The speech server downloads it too; the paths only when it is somewhere else:
+# [zonos3_mini]                                     # 2.4 GB
+# enabled = true
 # checkpoint = "models/zonos3-mini/models"
 # python = "models/zonos3-mini/env/bin/python"
 

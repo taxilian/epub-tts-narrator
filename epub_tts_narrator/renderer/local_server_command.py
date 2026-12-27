@@ -46,6 +46,8 @@ def describe(status):
             lines.append(f"  can load: {', '.join(models.get('available') or [])}")
         else:
             lines.append("  memory: this older server keeps Drama 3 loaded and cannot switch models")
+        for entry in ((health.get("downloads") or {}).get("models") or {}).values():
+            lines.append(f"  {entry.get('label')}: {entry.get('words')}")
         work = health.get("work") or {}
         if work.get("requests"):
             rows = [f"{work[key]} {key}" for key in ("decoding", "prefilling", "waiting") if work.get(key)]

@@ -2,14 +2,10 @@
 
 from copy import deepcopy
 import json
-from pathlib import Path
-import sys
-import tempfile
 import unittest
 from unittest.mock import patch
 
 from epub_tts_narrator.renderer import zonos_voice
-from epub_tts_narrator.renderer.local_designers import CHANGERS
 from epub_tts_narrator.renderer.workflow import DesignerUnavailable
 from epub_tts_narrator.renderer.zonos_voice import MINI, SMALL, TuningDraft, make_tuning, valid_tuning
 from test_renderer_voice_changes import FFMPEG, DerivedVoiceCastingTests as DerivedVoiceFixture
@@ -73,29 +69,6 @@ class TuningTests(unittest.TestCase):
         for field in draft.FIELDS:
             self.assertTrue(draft.LABELS[field] and draft.GROUPS[field] and draft.help_text(field), field)
             self.assertIn(draft.value(field), [value for value, _ in draft.options(field)], field)
-
-
-class SetupTests(unittest.TestCase):
-    def test_a_file_that_is_not_the_pinned_one_is_never_kept(self):
-        import hashlib
-        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-        self.addCleanup(sys.path.pop, 0)
-        import setup_zonos3_mini as setup
-        part, = CHANGERS["zonos3_mini"].parts
-        self.assertEqual(set(setup.SHA256), set(part.files), "it installs what cast looks for")
-        self.assertIn(part.revision, setup.FILES)
-        temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        root = Path(temporary.name)
-        (root / "steer.gguf").write_bytes(b"other bytes")
-        target = root / "models-steer.gguf"
-        with patch("builtins.print"), self.assertRaisesRegex(SystemExit, "not the expected file"):
-            setup.model_file("steer.gguf", target, root)
-        self.assertEqual([path.name for path in root.iterdir()], ["steer.gguf"])
-        with patch("builtins.print"), \
-                patch.dict(setup.SHA256, {"steer.gguf": hashlib.sha256(b"other bytes").hexdigest()}):
-            setup.model_file("steer.gguf", target, root)
-        self.assertEqual(target.read_bytes(), b"other bytes")
 
 
 class FakeMaker:
