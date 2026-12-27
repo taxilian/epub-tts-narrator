@@ -2,7 +2,7 @@
 
 How cast can make a character's changed voice (older, ill, hoarse, growling) with ZONOS3-Mini or ZONOS3-Small, and what is known about them. How to use it: [RENDERER.md](RENDERER.md#changing-voices-and-equipment-effects).
 
-**Status (2026-12-26): built into cast, not yet heard from there.** ZONOS3-Mini was run on five voices by the first test below, outside cast. ZONOS3-Small has not been run by this project.
+**Status (2026-12-26): built into cast.** ZONOS3-Mini made one voice through cast's own steps, on a copy of a book: Aemond's hoarse voice from his three clips (3 huskier, 2 raspier, 0.5 slower) in 9 seconds, all three clips passing the word check. No book lines have been rendered from it. The model also accepted every dial at both ends of its range and its tested range, every accent and every variation. The first test below ran it on five voices outside cast. ZONOS3-Small has not been run by this project.
 
 ## Which one
 
@@ -10,7 +10,7 @@ How cast can make a character's changed voice (older, ill, hoarse, growling) wit
 
 | | ZONOS3-Mini | ZONOS3-Small |
 |---|---|---|
-| How a change is asked for | 24 dials, an accent, and how it is made | A written instruction |
+| How a change is asked for | 24 dials, an accent and how much tries vary | A written instruction |
 | What it hears of the main voice | An embedding of every clip: who speaks, not how they spoke | One recording, the longest clip, with its delivery |
 | Good for | An exact, repeatable amount of age, pitch or huskiness; trying one step more | A performance or a condition no dial names |
 | Weak at | Acting: moods are only pushes | Exact amounts; the same words may do more or less |
@@ -27,10 +27,12 @@ Either one says each of the main voice's clips again with the same words, so a m
 | Runs on Apple Silicon through Zyphra's own MLX package, with its controls. The `mlx-audio` port does not expose them | [MLX server](https://github.com/Zyphra/ZONOS3-Mini/blob/main/servers/mlx/README.md), [port's card](https://huggingface.co/mlx-community/ZONOS3-Mini) |
 | Illness, drunkenness and monsters have no dial of their own: they must be mixtures | [guide](https://github.com/Zyphra/ZONOS3-Mini/blob/main/docs/guide.md#steering-controls) |
 | Age, pitch and texture work only from the 192-number speaker embedding of a clip, never from the clip itself, so the clip's own delivery is not copied | same guide |
-| Mood and delivery fade to 35% after about 5 seconds unless "Mood later on" says otherwise; age, pitch, texture, room and accents never fade, nor do pace and whisper | same guide and the engine's code |
+| Every dial stays at full strength for the whole clip. The guide describes fading mood and delivery after the first seconds (`steer_hold`), because a steady push can climb on a long line, but the released `steer.gguf` has no `steer_release` block and the engine refuses it | same guide, the file's metadata, and the first try from cast (2026-12-26) |
 | Zyphra's own likeness scores fall with the dose (its threshold is 0.8): age +1 0.82, age +2 0.69; raspy 2 0.85, raspy 4 0.64 | `assets/steering/studio_bundle_mect60k_x10.json` in the repository |
 
 The dials' ranges, tested ranges and effects (`zonos_voice.CONTROLS`) are Zyphra's, from that bundle. The hesitation dial stops at 16 of its 20, because words are dropped from there on.
+
+Its clips can come out quieter than the main voice's (Aemond's by about 5 dB). They are kept as made, like every recording; rendering levels each line.
 
 Measured on this Mac (M5 Max): 1.1 GB of model files, 45 clips of 12 to 30 seconds in about a minute.
 

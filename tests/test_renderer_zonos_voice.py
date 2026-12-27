@@ -62,8 +62,9 @@ class TuningTests(unittest.TestCase):
                          {"mandarin.cmn": 1.5, "mandarin_hidden.cmn": 0.5})
 
     def test_each_model_is_asked_in_its_own_terms(self):
-        mini = zonos_voice.request_for("Hello.", make_tuning({"age": 2, "hold": 0.5}), 7)
-        self.assertEqual((mini["controls"], mini["steer_hold"], mini["seed"]), ({"identity.age": 2}, 0.5, 7))
+        mini = zonos_voice.request_for("Hello.", make_tuning({"age": 2}), 7)
+        self.assertEqual((mini["controls"], mini["seed"]), ({"identity.age": 2}, 7))
+        self.assertNotIn("steer_hold", mini, "the released steering file refuses it")
         self.assertNotIn("controls", zonos_voice.request_for("Hello.", make_tuning({}), 7))
         small = make_tuning({"instruction": "  Much   older.\n", "variation": 1.0}, SMALL)
         self.assertEqual(zonos_voice.request_for("Hello.", small, 7),

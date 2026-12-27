@@ -493,7 +493,7 @@ class CastAppTests(unittest.IsolatedAsyncioTestCase):
             rows = str(screen.query_one("#tuning-rows").render())
             self.assertIn("› Variation", rows)
             self.assertLessEqual(screen.query_one(".dialog").region.bottom, size[1])
-            await pilot.press("right", "0", "up", "up")                     # accent strength, no accent chosen
+            await pilot.press("right", "0", "up")                           # accent strength, no accent chosen
             await pilot.press("right")
             self.assertEqual(screen.draft.tuning["values"], {"age": 2})
             await pilot.press("escape")

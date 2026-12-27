@@ -136,8 +136,6 @@ def accent_limit(accent):
     return 1.5 if accent == "mandarin" else ACCENT_LIMIT
 
 
-HOLDS = (0.35, 0.5, 0.75, 1.0)
-HOLD_DEFAULT = 0.35
 VARIATIONS = (0.5, 0.6, 0.75, 0.9, 1.0)
 VARIATION_DEFAULT = 0.75
 VARIATION_WORDS = ((0.75, "As usual"), (0.5, "Steadier: tries differ less"), (1.0, "Freer: tries differ more"))
@@ -145,13 +143,13 @@ VARIATION_WORDS = ((0.75, "As usual"), (0.5, "Steadier: tries differ less"), (1.
 # ``accent`` and what follows are choices, not dials.
 SETTINGS = {
     "accent": ("Accent", "Accent"), "accent_strength": ("Accent", "Accent strength"),
-    "hold": ("How it is made", "Mood later on"), "variation": ("How it is made", "Variation"),
+    "variation": ("How it is made", "Variation"),
 }
 FIELDS = tuple(control.id for control in CONTROLS) + tuple(SETTINGS)
 LABELS = {**{control.id: control.label for control in CONTROLS}, **{key: entry[1] for key, entry in SETTINGS.items()}}
 GROUPS = {**{control.id: control.group for control in CONTROLS}, **{key: entry[0] for key, entry in SETTINGS.items()}}
 DEFAULTS = {**{control.id: 0 for control in CONTROLS}, "accent": None, "accent_strength": ACCENT_DEFAULT,
-            "hold": HOLD_DEFAULT, "variation": VARIATION_DEFAULT}
+            "variation": VARIATION_DEFAULT}
 
 
 def _number(value):
@@ -187,9 +185,6 @@ def normalized_values(values):
             if not _is_number(value) or not 0 < value <= limit:
                 raise ValueError(f"Accent strength must be above 0 and at most {limit:g}")
             value = _number(value)
-        elif key == "hold":
-            if not _is_number(value) or not 0 <= value <= 1:
-                raise ValueError("Mood later on must be a number from 0 to 1")
         elif key == "variation":
             if not _is_number(value) or not 0.1 <= value <= 1.5:
                 raise ValueError("Variation must be a number from 0.1 to 1.5")
@@ -258,7 +253,9 @@ def request_for(text, tuning, seed):
                "temperature": values.get("variation", VARIATION_DEFAULT)}
     controls = doses(values)
     if controls:
-        request.update(controls=controls, steer_hold=values.get("hold", HOLD_DEFAULT))
+        # At full strength throughout: the released steering file has no ``steer_release``, so its engine
+        # refuses a ``steer_hold`` below 1.
+        request["controls"] = controls
     return request
 
 
@@ -279,8 +276,6 @@ def value_words(key, value):
         return "as it is" if value is None else ACCENTS[value][0] + (" (faint)" if ACCENTS[value][1] == "faint" else "")
     if key == "accent_strength":
         return f"{value:g}" + (" (past the tested range)" if value > ACCENT_TESTED else "")
-    if key == "hold":
-        return f"{value:.0%} after the first 5 seconds" if value < 1 else "full strength throughout"
     return f"{value:g}" + (" (usual)" if value == VARIATION_DEFAULT else "")
 
 
@@ -330,8 +325,6 @@ class TuningDraft:
             values = [None, *ACCENTS]
         elif name == "accent_strength":
             values = _steps(ACCENT_STEP, accent_limit(self.values["accent"]), ACCENT_STEP)
-        elif name == "hold":
-            values = list(HOLDS)
         elif name == "variation":
             values = list(VARIATIONS)
         else:
@@ -394,9 +387,6 @@ class TuningDraft:
             "accent": "Pushes the speech toward this accent. The accent every line is directed with (A) stays as it is, "
                       "so choose the same one or leave this alone.",
             "accent_strength": f"How far; tested up to {ACCENT_TESTED:g}.",
-            "hold": "The mood and delivery settings are at full strength for the first 4 seconds of a clip, then fade to "
-                    "this much, because on a long clip a steady push can climb into shouting. The others never fade, nor "
-                    "do pace and whisper.",
             "variation": "How freely it reads: lower is steadier, higher differs more from one try to the next.",
         }[name]
 
