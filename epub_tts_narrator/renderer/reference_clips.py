@@ -20,10 +20,11 @@ verified like any reference (a clip with background noise fails, see
 hard acoustic gates again at that level. The voice's report records
 ``basis: verified_clips`` and each clip's audio checksum and take request.
 
-The Gemini and ElevenLabs designers keep one voice across several scripts:
+Every designer but Drama 3 keeps one voice across several scripts:
 Gemini one hosted voice per creation request, ElevenLabs the chosen preview
 saved as a temporary voice that speaks the other clips and is deleted once
-they are made (``release_clip_voice``). The local designer would design a new
+they are made (``release_clip_voice``), and a local designer
+(``local_designers``) carries on from the first clip's recording. Drama 3 would design a new
 voice for each clip, so its voices keep one clip. A character without enough clean book
 speech and no prepared invented scripts keeps fewer clips. An extra clip that fails verification is left out.
 Once the hosted voice is deleted (an interrupted creation),
@@ -43,6 +44,7 @@ import wave
 
 from .audio_naming import descriptive_audio_filename
 from .common import digest, read_json
+from .local_designers import SPECS as LOCAL_DESIGNERS
 from .workflow import ProviderAccountRefused, RenderBlocked, SpeechVerificationFailed, verified_take
 
 
@@ -55,7 +57,8 @@ class FreshVoiceRequired(RenderBlocked):
     """The hosted voice that spoke the first clips is gone; another clip cannot match them."""
 
 
-SEVERAL_CLIP_DESIGNERS = {"gemini_voice_design", "elevenlabs_voice_design"}
+SEVERAL_CLIP_DESIGNERS = {"gemini_voice_design", "elevenlabs_voice_design",
+                          *(spec.engine for spec in LOCAL_DESIGNERS.values())}
 
 
 def keeps_one_voice(designer_identity):
@@ -119,7 +122,7 @@ def _generator(designer, prompt, text, directory, label, first=None):
 
     The hosted voice is keyed by the folder a take is written to, so every clip
     is first written beside the first clip's takes. A designer with
-    ``speak_clip`` (ElevenLabs) is told which first clip it continues.
+    ``speak_clip`` (ElevenLabs, the local designers) is told which first clip it continues.
     """
     from .voice_bindings import design_voice
 
@@ -176,6 +179,8 @@ def add_clips(first_wav, first_accepted, scripts, *, designer, prompt, directory
             notify(f"  Only one reference clip for {request['voice_id']}: {exc}")
             scripts = []
     release = getattr(designer, "release_clip_voice", None)
+    # What a designer continues the voice from: its own record of the first clip, that recording and its words.
+    first = {**(first_accepted.get("engine_metadata") or {}), "audio": str(first_wav), "text": request["text"]}
     try:
         for index, script in enumerate(scripts, 2):
             clip_directory = directory / f"clip-{index}"
@@ -187,7 +192,7 @@ def add_clips(first_wav, first_accepted, scripts, *, designer, prompt, directory
             try:
                 wav, accepted = verified_take(
                     script["text"], _generator(designer, prompt, script["text"], directory,
-                                               f"{label}-clip-{index}", first_accepted.get("engine_metadata")),
+                                               f"{label}-clip-{index}", first),
                     clip_directory, clip_request, verifier, config, notify=notify, purpose="reference")
             except SpeechVerificationFailed:
                 notify(f"  Reference clip {index} failed verification; the voice is saved without it.")

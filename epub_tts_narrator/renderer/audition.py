@@ -13,7 +13,8 @@ import unicodedata
 
 from .reference_parts import clips as voice_clips
 from . import playback_speed
-from .workflow import VerificationUnavailable
+from .workflow import DesignerUnavailable, VerificationUnavailable
+from .local_designers import SPECS as LOCAL_DESIGNERS
 from .model_setup import ModelSetup, ModelSetupError
 
 
@@ -279,12 +280,21 @@ def _menu_lines(rows, width):
     return output
 
 
+# The letters after G that choose a designer; G alone is Drama 3, on this Mac.
+DESIGNER_KEYS = {"g11": "elevenlabs", "gg": "gemini", "gq": "qwen3", "gf": "fireredtts3", "gm": "moss", "gz": "zonos3"}
+
+
+def _designer_words(name):
+    return {"local": "Drama 3", "gemini": "Gemini", "elevenlabs": "ElevenLabs"}.get(name) or LOCAL_DESIGNERS[name].label
+
+
 def _menu_help_lines(width, speed="1x"):
     commands = (
         "Number: play", "E [number]: edit", "N [number]: your notes", "W [number]: pronounce a name",
         "D [source] [target]: share target's voice", "A: accents",
-        "G [number]: regenerate locally", "GG [number]: regenerate with Gemini",
-        "G11 [number]: regenerate with ElevenLabs", "B: generate many", f">: playback speed (now {speed})", "Q: quit",
+        "G [number]: regenerate with Drama 3",
+        *(f"{key.upper()} [number]: with {_designer_words(name)}" for key, name in DESIGNER_KEYS.items()),
+        "B: generate many", f">: playback speed (now {speed})", "Q: quit",
     )
     lines, line = [], ""
     for command in commands:
@@ -481,16 +491,19 @@ def run_casting(session, player, *, input_fn=None, output=print, playback_fn=Non
 
     def designer():
         default = (getattr(session, "config", {}).get("voice_design") or {}).get("type")
-        default = default if default in {"local", "gemini", "elevenlabs"} else "local"
-        value = ask(f"Designer: L local / G Gemini / E ElevenLabs (Enter: {default}; B cancels): ").lower()
+        keys = {"l": "local", "g": "gemini", "e": "elevenlabs", "q": "qwen3", "f": "fireredtts3", "m": "moss",
+                "z": "zonos3"}
+        default = default if default in keys.values() else "local"
+        value = ask("Designer: " + " / ".join(f"{key.upper()} {_designer_words(name)}" for key, name in keys.items())
+                    + f" (Enter: {_designer_words(default)}; B cancels): ").lower()
         if value in {"b", "/cancel"}:
             return None
-        return {"": default, "l": "local", "g": "gemini", "e": "elevenlabs"}.get(value) or designer()
+        return {"": default, **keys}.get(value) or designer()
 
     def prepare_untaken(rows):
         try:
             prepared = session.ensure_ready_many([row["voice_id"] for row in rows])
-        except (ModelSetupError, VerificationUnavailable) as exc:
+        except (ModelSetupError, VerificationUnavailable, DesignerUnavailable) as exc:
             say(f"Voice preparation paused: {exc}")
             return
         by_id = {row["voice_id"]: row for row in rows}
@@ -526,14 +539,14 @@ def run_casting(session, player, *, input_fn=None, output=print, playback_fn=Non
         say(f"Voices: {'; '.join(_label(row) for row in targets)}")
         if replaced:
             say(f"The accepted voice of {len(replaced)} of them is replaced by the new one; old takes stay.")
-        if ask(f"Generate {len(targets)} voice(s) with {chosen_designer}? y confirms: ").lower() != "y":
+        if ask(f"Generate {len(targets)} voice(s) with {_designer_words(chosen_designer)}? y confirms: ").lower() != "y":
             say("Nothing generated.")
             return
         for index, row in enumerate(targets, 1):
             say(f"[{index}/{len(targets)}] Generating and verifying {_label(row)}…")
             try:
                 session.regenerate(row["voice_id"], voice_designer=chosen_designer)
-            except (ModelSetupError, VerificationUnavailable) as exc:
+            except (ModelSetupError, VerificationUnavailable, DesignerUnavailable) as exc:
                 say(f"Generation paused: {exc}")
                 return
             except (ValueError, RuntimeError, OSError) as exc:
@@ -738,16 +751,12 @@ def run_casting(session, player, *, input_fn=None, output=print, playback_fn=Non
                         say("No changes saved.")
                 elif action.startswith("g"):
                     # G11 is a provider command, not the compact local G 11.
-                    if action.startswith("g11"):
-                        voice_designer, prefix, location = "elevenlabs", 3, "with ElevenLabs"
-                    elif action.startswith("gg"):
-                        voice_designer, prefix, location = "gemini", 2, "with Gemini"
-                    else:
-                        voice_designer, prefix, location = "local", 1, "locally"
-                    row = selected_row(rows, action[prefix:].strip())
+                    key = next((key for key in DESIGNER_KEYS if action.startswith(key)), "g")
+                    voice_designer = DESIGNER_KEYS.get(key, "local")
+                    row = selected_row(rows, action[len(key):].strip())
                     if row is None:
                         continue
-                    say(f"\nRegenerate {_label(row)} {location}")
+                    say(f"\nRegenerate {_label(row)} with {_designer_words(voice_designer)}")
                     if voice_designer == "elevenlabs":
                         say("ElevenLabs receives this voice prompt and sample script; the verified preview is saved locally for cloning.")
                         say("ElevenLabs requires a 20–1000 character voice description and a 100–1000 character sample script.")
@@ -765,7 +774,7 @@ def run_casting(session, player, *, input_fn=None, output=print, playback_fn=Non
                 else:
                     row = choose(rows, action)
                     if row["selected"] is None:
-                        raise ValueError("No verified sample is available; use G, GG, or G11 followed by this voice number to retry")
+                        raise ValueError("No verified sample is available; use G followed by this voice number to retry")
                     last_voice_id = row["voice_id"]
                     play(row, row["selected"])
             except (ValueError, RuntimeError, OSError) as exc:
@@ -956,7 +965,7 @@ def casting_command(args, bundle, config):
             if failed:
                 raise ValueError(
                     f"{len(failed)} voices failed regeneration and have no active voice: {', '.join(failed)}. "
-                    "Open casting and use G, GG, or G11 to retry them."
+                    "Open casting and use G to retry them."
                 )
             print(f"Regenerated {len(results)} shared character voices.")
         elif action == "edit":
@@ -972,7 +981,7 @@ def casting_command(args, bundle, config):
                   + "\n".join(clip["reference_audio"] for clip in voice_clips(candidate)))
         elif action == "play":
             if row.get("regeneration") and not args.candidate_id:
-                raise ValueError("No active voice after bulk regeneration; use G, GG, or G11 in casting to retry")
+                raise ValueError("No active voice after bulk regeneration; use G in casting to retry")
             candidate = (next((c for c in row["candidates"] if c["candidate_id"] == args.candidate_id), None)
                          if args.candidate_id else row["selected"] or
                          (row["candidates"][-1] if row["candidates"] else None))

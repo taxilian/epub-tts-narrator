@@ -35,8 +35,8 @@ from .render_backlog import BacklogCancelled, BacklogClosed, begin_attempt_ticke
 from .retry_budget import SpeechRetryBudget, generation_attempts, whole_strategy_allowance
 from .run_locks import acquire_briefly, acquire_directory_lock
 from .speech_text import trim_speech_text
-from .voice_bindings import design_voice, designer_identity, require_designer
-from .voice_prompts import default_voice_prompt, designer_prompt, safe_voice_description
+from .voice_bindings import design_voice, designer_identity, make_room_for_designer, require_designer
+from .voice_prompts import default_voice_prompt, designer_prompt, safe_voice_description, wants_strong_accent
 
 
 class RenderBlocked(ValueError):
@@ -79,6 +79,11 @@ class RenderServiceUnavailable(VerificationUnavailable):
 
 class ProviderAccountRefused(RenderBlocked):
     """A hosted voice designer refused the account itself (no credit, a bad key): no other voice can be made either."""
+
+
+class DesignerUnavailable(RenderBlocked):
+    """A local voice designer is not installed, or another speech model is loaded: no other voice can be made
+    with it either. Nothing was changed, and no other designer is used in its place."""
 
 
 class SpeechVerificationFailed(RenderBlocked):
@@ -1700,7 +1705,7 @@ def ensure_voice(store, voice_id, profile, engine, verifier, config, work, *, no
     if regeneration is not None:
         raise RenderBlocked(
             f"Voice {voice_id} regeneration is {regeneration['state']}; no active reference. "
-            "Use G, GG, or G11 in the casting menu to retry before rendering."
+            "Generate it again in cast (G) before rendering."
         )
     draft = store.directory / "casting-drafts" / (digest(voice_id)[:24] + ".json")
     if store.list_candidates(voice_id) or draft.exists() or draft.is_symlink():
@@ -1750,7 +1755,7 @@ def ensure_voice(store, voice_id, profile, engine, verifier, config, work, *, no
         settings = resolve_voice_design(config)
         if designer is None and settings["type"] != "engine":
             from .voice_design import create_designer
-            owned_designer = designer = create_designer(deepcopy(settings))
+            owned_designer = designer = create_designer(deepcopy(settings), config, notify=notify)
         try:
             source = require_designer(engine, designer)
         except ValueError as exc:
@@ -1772,7 +1777,7 @@ def ensure_voice(store, voice_id, profile, engine, verifier, config, work, *, no
             # Designed with the accent its lines will be cued with, so the recording and the cue agree.
             from .speech_traits import accent_cues, with_accent
             prompt = with_accent(prompt, accent_cues(bundle, config, store=store).get(requested_id, ""),
-                                 strong=designer_identity(source).get("engine") == "gemini_voice_design")
+                                 strong=wants_strong_accent(designer_identity(source)))
         prompt = designer_prompt(prompt, designer_identity(source))
         request = {"kind": "create_voice", "engine": engine.identity, "designer": designer_identity(source),
                    "series_id": store.series_id, "voice_id": voice_id, "profile": profile,
@@ -1786,6 +1791,7 @@ def ensure_voice(store, voice_id, profile, engine, verifier, config, work, *, no
             # More clips of the same hosted voice, each kept as its own file (reference_clips).
             request["reference_clips"] = scripts_as_spoken(bundle, extra_scripts)
         notify(f"Creating persistent reference voice {voice_id}")
+        make_room_for_designer(source, engine)
         gemini = request["designer"].get("engine") == "gemini_voice_design"
         if gemini and source_fingerprint:
             request["source_fingerprint"] = source_fingerprint

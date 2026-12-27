@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 from epub_tts_narrator.config_warnings import known_settings
 from epub_tts_narrator.jev import DEFAULTS as JEV_DEFAULTS, validate_settings as validate_jev_settings
 from .drama3_models import DEFAULT_DRAMA3_MODEL, get_drama3_model
+from .local_designers import SPECS as LOCAL_DESIGNERS, check_settings as check_local_designer, resolve_paths
 from .censorship import DEFAULT_POLICY as CENSORSHIP_DEFAULTS, validate_policy as validate_censorship
 from .render_pipeline_config import PIPELINE_RENDER_POOL_DEFAULTS, validate_pipeline_settings
 
@@ -133,6 +134,8 @@ DEFAULTS = {
         "api_key": None, "model": "eleven_ttv_v4", "timeout_seconds": 180.0,
         "guidance_scale": 5.0, "loudness": 0.0,
     },
+    # Voice designers that run on this Mac (local_designers.py), each in its own section.
+    **{name: spec.settings for name, spec in LOCAL_DESIGNERS.items()},
     "jev": deepcopy(JEV_DEFAULTS),
     # Character speech (dialogue, thought, letter segments) may use its own
     # Drama 3 sampling; unset values use the [engine] ones (role_sampling.py).
@@ -635,6 +638,13 @@ def load_config(path=None, *, require_verifier=True, require_engine=True):
         raise ValueError("voice_design.temperature must be positive and at most 2")
     if type(design["max_tokens"]) is not int or not 128 <= design["max_tokens"] <= 4096:
         raise ValueError("voice_design.max_tokens must be an integer from 128 through 4096")
+    for name in LOCAL_DESIGNERS:
+        check_local_designer(name, result[name])
+    # Only those a person chose or placed: a default folder nobody uses never refuses a configuration.
+    chosen_models = [(name, key) for name, spec in LOCAL_DESIGNERS.items() for key in (part.setting for part in spec.parts)
+                     if design["type"] == name or result[name][key] != spec.settings[key]]
+    for name in LOCAL_DESIGNERS:
+        result[name] = resolve_paths(name, result[name], path.parent)
     if design["type"] == "qwen3_mlx" and not design["checkpoint"]:
         raise ValueError("voice_design.checkpoint is required for Qwen3 voice design")
     player = result["casting"]["player"]
@@ -687,15 +697,20 @@ def load_config(path=None, *, require_verifier=True, require_engine=True):
     # Work directories must not contain other writable stores (or vice versa).
     if any(a in b.parents or b in a.parents for i, a in enumerate(stores) for b in stores[i + 1:]):
         raise ValueError("Voice, work, output, and chapter server data directories must not be nested")
-    if any(a in b.parents or b in a.parents for a in model_paths for b in stores):
+    model_paths += [Path(result[name][key]) for name, key in chosen_models]
+    if any(a == b or a in b.parents or b in a.parents for a in model_paths for b in stores):
         raise ValueError("Model directories must not overlap voice, work, output, or chapter server data stores")
     return result
 
 
+#: What a person can choose for one generation (cast ``G``, ``--voice-designer``); "local" is Drama 3 itself.
+VOICE_DESIGNERS = ("local", "gemini", "elevenlabs", *LOCAL_DESIGNERS)
+
+
 def designer_records_several_clips(config):
-    """Whether new voices can record several clips: Gemini and ElevenLabs keep one voice across scripts."""
+    """Whether new voices can record several clips: every designer but Drama 3 keeps one voice across scripts."""
     try:
-        return resolve_voice_design(config)["type"] in {"gemini", "elevenlabs"}
+        return resolve_voice_design(config)["type"] != "engine"
     except ValueError:
         return False
 
@@ -729,6 +744,8 @@ def resolve_voice_design(config):
                 not isinstance(resolved["api_key"], str) or not resolved["api_key"].strip()):
             raise ValueError("ElevenLabs casting requires elevenlabs.api_key in your global TOML configuration")
         return resolved
+    if kind in LOCAL_DESIGNERS and "python" not in settings:  # else already resolved
+        return {"type": kind, **LOCAL_DESIGNERS[kind].settings, **config.get(kind, {})}
     return settings
 
 
@@ -746,6 +763,8 @@ def select_voice_designer(config, choice):
             name = {"gemini": "Gemini", "elevenlabs": "ElevenLabs"}[choice]
             raise ValueError(f"{name} casting requires {choice}.api_key in your global TOML configuration")
         result["voice_design"] = {"type": choice, **settings}
+    elif choice in LOCAL_DESIGNERS:
+        result["voice_design"] = {"type": choice, **LOCAL_DESIGNERS[choice].settings, **result.get(choice, {})}
     else:
-        raise ValueError("Voice designer must be local, gemini, or elevenlabs")
+        raise ValueError("Voice designer must be " + ", ".join(VOICE_DESIGNERS[:-1]) + f", or {VOICE_DESIGNERS[-1]}")
     return result

@@ -44,6 +44,7 @@ from epub_tts_narrator.ui_flows import (Cancelled, Choice, Confirm, Done, FlowSp
                                         Text, Wait, act, registry)
 
 from .cast_tui_model import DESIGNERS, FIELDS, display, label, murmur_choices, murmur_text
+from .local_designers import SPECS, is_local, not_installed
 from .reference_parts import clip_count, clips as clips_of_voice, recording_sha256, scripts
 
 # How a clone's change is sent (``workflow.derived_direction``), for the dialogs that edit one.
@@ -109,10 +110,31 @@ def _not_blocked(ctl, action, directories=None):
         raise _Refusal(reason)
 
 
-def _designers(ctl):
+def _missing_designer(ctl, name):
+    """How to install a local designer that is not on this Mac, or None when it can be used."""
+    if not is_local(name):
+        return None
+    config = getattr(ctl.session, "config", {})
+    return not_installed(name, {**SPECS[name].settings, **config.get(name, {})})
+
+
+def _require_installed(ctl, name):
+    words = _missing_designer(ctl, name)
+    if words:
+        for line in words.splitlines():  # each command whole on its own line, to copy
+            ctl.log(line, "warning")
+        raise _Refusal(f"{SPECS[name].label} is not installed on this Mac; the messages below say how to install it")
+
+
+def _designer(ctl, title):
+    """Which designer makes the voice: the configured one first; one that is not installed says how to install it."""
     default = (getattr(ctl.session, "config", {}).get("voice_design") or {}).get("type")
-    order = ["gemini", "local", "elevenlabs"] if default == "gemini" else ["local", "gemini", "elevenlabs"]
-    return [(name, f"Generate {DESIGNERS[name]}") for name in order]
+    order = sorted(DESIGNERS, key=lambda name: name != default)
+    chosen = yield Choice(title, [
+        (name, f"Generate {DESIGNERS[name]}" + (" (not installed)" if _missing_designer(ctl, name) else ""))
+        for name in order], filterable=False)
+    _require_installed(ctl, chosen)
+    return chosen
 
 
 def _review(ctl, wait, instructions):
@@ -188,7 +210,7 @@ def generate(ctl, target):
                   "recording before cloning: negative is lower (-4 to -6 turns a woman's voice boyish), positive "
                   "higher, 0 keeps the base voice's pitch. The formants move a third as far and a lowered voice's "
                   "intonation flattens. Ctrl+S saves and clones · Escape cancels"))
-    designer = yield Choice(f"Generate a new voice for {label(row)}", _designers(ctl), filterable=False)
+    designer = yield from _designer(ctl, f"Generate a new voice for {label(row)}")
     warning = ctl.regenerate_warning(row)
     if warning:
         yield Confirm(warning, title=f"Generate {label(row)} {DESIGNERS[designer]}?")
@@ -885,10 +907,11 @@ def bulk(ctl, target=None):
                 f"no accent yet. Press {act('v')} to review the accent plan, then generate.", "warning")
         return Refused(f"Decide accents first ({len(undecided)} without one): press {act('v')}")
     if scope == "untaken":
+        _require_installed(ctl, (getattr(ctl.session, "config", {}).get("voice_design") or {}).get("type"))
         yield Confirm(f"Prepare {len(rows)} voice(s) without an accepted take? Saved verified takes are used "
                       "first; the rest are generated with the default designer.", title="Generate many voices?")
         return Run(lambda: ctl.bulk_generate(scope))
-    designer = yield Choice(f"Generate {len(rows)} voice(s) with", _designers(ctl), filterable=False)
+    designer = yield from _designer(ctl, f"Generate {len(rows)} voice(s) with")
     replaced = [label(row) for row in rows if row.get("selected") is not None]
     warning = (f" The accepted take of {len(replaced)} of them ({', '.join(replaced[:4])}"
                f"{'…' if len(replaced) > 4 else ''}) is replaced by the new one; old takes stay." if replaced else "")

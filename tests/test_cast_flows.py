@@ -33,7 +33,8 @@ class CastFlowTests(unittest.TestCase):
         flow, ask = self.begin("generate", voice_id="v-ben")
         self.assertIsInstance(ask, ui_flows.Choice)
         self.assertEqual(ask.title, "Generate a new voice for Ben")
-        self.assertEqual([option.value for option in ask.choices], ["gemini", "local", "elevenlabs"],
+        self.assertEqual([option.value for option in ask.choices],
+                         ["gemini", "local", "elevenlabs", "qwen3", "fireredtts3", "moss", "zonos3"],
                          "the configured designer first")
         ending = flow.answer("local")
         self.assertIsInstance(ending, ui_flows.Run)
@@ -41,6 +42,24 @@ class CastFlowTests(unittest.TestCase):
         ending.work()
         self.controller.jobs.wait_idle(5)
         self.assertEqual(self.session.calls, [("regenerate", ("v-ben",), {"voice_designer": "local"})])
+
+    def test_a_designer_that_is_not_installed_says_how_to_install_it_and_generates_nothing(self):
+        self.session.config["moss"] = {"checkpoint": "/nowhere/moss", "audio_tokenizer": "/nowhere/codec",
+                                       "python": "/nowhere/bin/python"}
+        for name in ("generate", "bulk"):
+            with self.subTest(name):
+                flow, ask = self.begin(name, voice_id="v-ben")
+                while "locally with MOSS" not in "".join(str(option.label) for option in ask.choices):
+                    ask = flow.answer(ask.choices[0].value)
+                option = next(option for option in ask.choices if option.value == "moss")
+                self.assertEqual(option.label, "Generate locally with MOSS-VoiceGenerator (not installed)")
+                ending = flow.answer("moss")
+                self.assertIsInstance(ending, ui_flows.Refused)
+                self.assertIn("MOSS-VoiceGenerator is not installed on this Mac", ending.reason)
+                messages = [text for _when, _severity, text in self.controller.messages]
+                self.assertTrue(any(text.startswith("uv venv") for text in messages))
+                self.assertTrue(any("hf download OpenMOSS-Team/MOSS-VoiceGenerator" in text for text in messages))
+        self.assertEqual(self.session.calls, [])
 
     def test_generating_a_voice_with_an_accepted_take_is_confirmed(self):
         flow, ask = self.begin("generate", voice_id="v-ava")

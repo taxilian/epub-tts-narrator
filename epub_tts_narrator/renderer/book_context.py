@@ -116,6 +116,11 @@ def validate_book_paths(bundle, config):
                          ("render", "epub"), ("chapter_server", "data_dir")):
         if config.get(section, {}).get(key):
             protected.append(Path(config[section][key]).resolve())
+    from .local_designers import SPECS
+    designer = SPECS.get(config.get("voice_design", {}).get("type"))
+    if designer is not None:
+        placed = {**config.get(designer.name, {}), **config["voice_design"]}
+        protected.extend(Path(placed[part.setting]).resolve() for part in designer.parts if placed.get(part.setting))
     for store in stores:
         if store == directory or store in directory.parents or any(overlaps(store, path) for path in protected):
             raise ValueError("Voice/work/output directories must not overlap source, ancestor books, model inputs, or chapter server data")

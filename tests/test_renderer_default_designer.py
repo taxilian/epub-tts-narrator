@@ -162,7 +162,8 @@ class DefaultDesignerIntegrationTests(unittest.TestCase):
                 session.store, "voice_mara", profile, self.engine, self.verifier,
                 config, config["render"]["work_dir"], bundle=self.bundle, notify=lambda _: None,
             )
-        factory.assert_called_once_with({"type": "gemini", **self.config["gemini"]})
+        factory.assert_called_once()
+        self.assertEqual(factory.call_args.args[0], {"type": "gemini", **self.config["gemini"]})
         self.assertEqual(selected["created_with"], self.engine.identity)
         self.assertEqual(selected["creation"]["designer"], self.designer.identity)
         with patch("epub_tts_narrator.renderer.voice_design.create_designer", side_effect=AssertionError("Must reuse saved voice")):

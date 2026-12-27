@@ -517,11 +517,15 @@ class Drama3MLXEngine(HistorySynthesis):
             try:
                 import mlx.core as mx
             except ImportError:
-                return
-            self._mlx(mx.clear_cache)
+                mx = None
+            if mx is not None:
+                self._mlx(mx.clear_cache)
         if self._mlx_runtime is not None:
             self._mlx_runtime.close()
             self._mlx_runtime = None
+        hold, self._memory_hold = getattr(self, "_memory_hold", None), None
+        if hold is not None:
+            hold.release()
 
     def warmup(self) -> None:
         """Load the model before a server begins accepting rendering jobs."""
@@ -532,12 +536,20 @@ class Drama3MLXEngine(HistorySynthesis):
             return self._model
         with self._load_lock:
             if self._model is None:
-                model = self._mlx(self._load_model)
-                if self.batch_rows > 1:
-                    from .drama3_batch_scheduler import Drama3BatchScheduler
-                    from .mlx_drama3_batch import BatchedMLXBackend
-                    backend = BatchedMLXBackend(model.model, rows=self.batch_rows, run=self._mlx)
-                    self._scheduler = Drama3BatchScheduler(backend)
+                # Never beside a local voice designer's model (speech_memory): waits for its voice.
+                from .speech_memory import hold_for_drama3
+                hold = hold_for_drama3()
+                try:
+                    model = self._mlx(self._load_model)
+                    if self.batch_rows > 1:
+                        from .drama3_batch_scheduler import Drama3BatchScheduler
+                        from .mlx_drama3_batch import BatchedMLXBackend
+                        backend = BatchedMLXBackend(model.model, rows=self.batch_rows, run=self._mlx)
+                        self._scheduler = Drama3BatchScheduler(backend)
+                except BaseException:
+                    hold.release()
+                    raise
+                self._memory_hold = hold
                 self._model = model
         return self._model
 

@@ -21,9 +21,11 @@ from epub_tts_narrator.tui_jobs import RUNNING, LoggedJobs, described, error_hea
 from epub_tts_narrator.ui_flows import act
 
 from .audition import _label, display
+from .local_designers import SPECS as LOCAL_DESIGNERS
 
 
-DESIGNERS = {"local": "locally", "gemini": "with Gemini", "elevenlabs": "with ElevenLabs"}
+DESIGNERS = {"local": "locally with Drama 3", "gemini": "with Gemini", "elevenlabs": "with ElevenLabs",
+             **{name: f"locally with {spec.label}" for name, spec in LOCAL_DESIGNERS.items()}}
 SAVE_LANE, GENERATE_LANE, ASK_LANE = "save", "generate", "ask"
 # Playback copies are warmed on their own lane: nothing waits for them, and quitting does not either.
 PLAYBACK_LANE = "playback"
@@ -1004,15 +1006,18 @@ class CastController(LoggedJobs):
         self.generation_errors[voice] = error_headline(self._describe_error(error)) or type(error).__name__
 
     def _job_failed(self, job):
-        """A designer that refused the account refuses every voice: its queued ones wait for the person instead."""
-        if job.error_type != "ProviderAccountRefused":
+        """A designer that refused the account, or a local one that cannot be loaded, makes no other voice either:
+        its queued ones wait for the person instead."""
+        why = {"ProviderAccountRefused": "the service refused the account",
+               "DesignerUnavailable": "it cannot be used now"}.get(job.error_type)
+        if why is None:
             return
         designer = job.scope.get("designer")
         waiting = self.jobs.cancel_queued(
             lambda queued: designer is not None and queued.scope.get("designer") == designer)
         if waiting:
-            self.log(f"Stopped: {len(waiting)} queued voice(s) {DESIGNERS[designer]} were not started, because the "
-                     f"service refused the account: {error_headline(job.error).rstrip('. ')}. Once that is put right, B queues "
+            self.log(f"Stopped: {len(waiting)} queued voice(s) {DESIGNERS[designer]} were not started, because "
+                     f"{why}: {error_headline(job.error).rstrip('. ')}. Once that is put right, B queues "
                      "every voice still missing.", "error")
 
     def _open_pool(self, designer):

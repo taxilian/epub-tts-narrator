@@ -6,7 +6,7 @@ for one voice; the choice belongs to the voice's recording, so it is looked up
 by the shared (canonical) voice first, then by the role's own voice ID, nearest
 book first. It applies the next time that voice is generated and never changes
 an existing recording. Only designers that keep one voice across several
-scripts (Gemini) record more than one clip.
+scripts (all but Drama 3) record more than one clip.
 """
 
 from .book_voice_settings import VoiceSetting, any_book_settings, nearest_book_settings, save_book_setting

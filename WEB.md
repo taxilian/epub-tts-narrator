@@ -113,6 +113,10 @@ model and never starts paid work.
 
 **Cast** lists every voice with its state, its recording and its accent. Open one to listen to its takes, use one,
 generate more, and change how it is described and sounds.
+- **Generate** asks which designer makes the voice: Drama 3, Gemini, ElevenLabs, or one of four others that run on this
+  machine ([RENDERER.md](RENDERER.md#local-voice-designers)). One marked "not installed" says how to install it. A
+  local one is refused while Drama 3 is loaded, since only one speech model fits in memory; the message says what to
+  stop.
 - A voice without a sample script gets one from the analysis model when you generate that voice, not when the page
   opens.
 - **Publish** copies a voice to the shared voices, where any book can use it. **Import a shared voice** gives a

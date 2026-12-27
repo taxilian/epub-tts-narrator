@@ -225,6 +225,8 @@ def _spawn_and_connect(config, port, notify=None):
                "--config", str(config_path), "--host", "127.0.0.1", "--port", str(port),
                "--batch-rows", str(rows),
                "--idle-timeout", str(config["server"].get("idle_timeout_seconds") or 600)]
+    from .speech_memory import wait_for_designer
+    wait_for_designer(notify)  # a local voice designer's model is dropped first; the server checks again as it loads
     if notify is not None:
         notify(f"No local serve worker on port {port}; starting one on loopback (log: {log_path}).")
     try:

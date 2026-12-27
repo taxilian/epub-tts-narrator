@@ -142,6 +142,9 @@ class MLXAudioDrama3Engine(HistorySynthesis):
                     "-r renderer.requirements.txt. "
                     f"Installed mlx-audio version: {version or 'missing'}"
                 )
+            # Never beside a local voice designer's model (speech_memory): waits for its voice.
+            from .speech_memory import hold_for_drama3
+            hold = hold_for_drama3()
             try:
                 from mlx_audio.tts.utils import load_model
                 model = load_model(str(self.checkpoint))
@@ -149,11 +152,14 @@ class MLXAudioDrama3Engine(HistorySynthesis):
                     raise EngineError("Loaded MLX-Audio model is not a fish_drama3 checkpoint")
                 if type(model.sample_rate) is not int or model.sample_rate <= 0:
                     raise EngineError("MLX-Audio Drama 3 returned an invalid sample rate")
-                self._model = model
+                self._model, self._memory_hold, hold = model, hold, None
             except EngineError:
                 raise
             except Exception as exc:
                 raise EngineError(f"Could not load local MLX-Audio Drama 3: {exc}") from exc
+            finally:
+                if hold is not None:
+                    hold.release()
         return self._model
 
     def warmup(self) -> None:
@@ -167,9 +173,13 @@ class MLXAudioDrama3Engine(HistorySynthesis):
             try:
                 import mlx.core as mx
             except ImportError:
-                return
-            mx.synchronize()
-            mx.clear_cache()
+                mx = None
+            if mx is not None:
+                mx.synchronize()
+                mx.clear_cache()
+        hold, self._memory_hold = getattr(self, "_memory_hold", None), None
+        if hold is not None:
+            hold.release()
 
     def create_voice(self, description, text, output_path, *, seed):
         raise EngineError(

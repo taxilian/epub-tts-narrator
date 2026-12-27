@@ -544,6 +544,14 @@ class CastingTerminalTests(unittest.TestCase):
         self.assertEqual([event for event in self.session.events if event[0] == "designer"],
                          [("designer", "elevenlabs"), ("designer", "gemini"), ("designer", "local")])
 
+    def test_each_local_designer_has_its_own_command(self):
+        self.ready()
+        edits = ("", "", "", "")
+        self.run_ui("gq1", *edits, "GF 1", *edits, "gm1", *edits, "GZ 1", *edits, "q")
+        self.assertEqual([event[1] for event in self.session.events if event[0] == "designer"],
+                         ["qwen3", "fireredtts3", "moss", "zonos3"])
+        self.assertTrue(any("GQ [number]: with Qwen3-TTS" in line for line in self.output))
+
     def test_local_voice_eleven_uses_space_and_invalid_g11_number_never_generates(self):
         self.ready()
         for number in range(3, 12):

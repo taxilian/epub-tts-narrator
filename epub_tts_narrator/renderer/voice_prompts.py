@@ -140,6 +140,15 @@ def designer_prompt(prompt, designer):
     return prefix + safe_voice_description(description)
 
 
+def wants_strong_accent(designer):
+    """Whether this designer is asked for a strong accent: a subtle one is lost when Drama 3 clones the voice.
+
+    ElevenLabs is asked for the accent as it is; a voice made by Drama 3 itself is not cloned by another model.
+    """
+    from .local_designers import SPECS
+    return (designer or {}).get("engine") in {"gemini_voice_design", *(spec.engine for spec in SPECS.values())}
+
+
 def default_voice_prompt(profile):
     """Use the complete prose design; trait records remain evidence metadata."""
     # Never silently trim a distinctive quality out of an overlong default.

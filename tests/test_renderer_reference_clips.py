@@ -92,7 +92,7 @@ class PlanTests(unittest.TestCase):
     def test_no_extra_scripts_for_one_clip_another_designer_or_too_little_speech(self):
         data = speech_bundle()
         cases = (({"casting": {"reference_clips": 1}}, GEMINI, data),
-                 ({"casting": {"reference_clips": 3}}, {"engine": "qwen3_mlx_voice_design"}, data),
+                 ({"casting": {"reference_clips": 3}}, {"engine": "drama3_mlx"}, data),
                  ({"casting": {"reference_clips": 3}}, GEMINI, speech_bundle(lines=1)),
                  ({"casting": {"reference_clips": 3}}, GEMINI, {"manifest": {}}))
         for config, designer, bundle in cases:
