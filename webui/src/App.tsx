@@ -9,10 +9,13 @@ import { Commands } from "./Commands";
 import { useServerEvents } from "./events";
 import { Library } from "./Library";
 import { NoticeProvider, useNotify } from "./notices";
+import { OpenView } from "./OpenView";
 import { PlayerProvider } from "./player";
 import { Problem } from "./Problem";
 import { lastBook, lastView, rememberBook } from "./remembered";
-import { activityHref, commandHref, followLinks, navigate, oldAddress, useAddress, viewHref, type Route } from "./route";
+import {
+  activityHref, commandHref, followLinks, navigate, oldAddress, SHARED_BOOK, SHARED_VOICES, useAddress, viewHref, type Route,
+} from "./route";
 import { BookShell } from "./Shell";
 
 export function App() {
@@ -38,6 +41,9 @@ function Page() {
   const books = library.data.books;
   if (oldHash !== null) return <Forward hash={oldHash} books={books} />;
   if (route.page === "home") return <Home books={books} />;
+  if (route.page === "view" && route.book === SHARED_VOICES) {
+    return <Outside route={route}><OpenView view="cast" item={route.view === "cast" ? route.item : null} book={SHARED_BOOK} /></Outside>;
+  }
   if ((route.page === "view" || route.page === "commands" || route.page === "activity") && route.book !== null) {
     const slug = route.book;
     const book = books.find((item) => item.slug === slug)
@@ -93,7 +99,8 @@ function Missing({ name }: { name: string }) {
 /** What belongs to no single book, with the way back to the last one. */
 function Outside({ route, children }: { route: Route; children: ReactNode }) {
   const slug = lastBook();
-  useEffect(() => { document.title = "Audiobook studio"; }, []);
+  const shared = route.page === "view" && route.book === SHARED_VOICES;
+  useEffect(() => { document.title = shared ? "Shared voices" : "Audiobook studio"; }, [shared]);
   return (
     <div className="app">
       <header className="top">
@@ -103,6 +110,7 @@ function Outside({ route, children }: { route: Route; children: ReactNode }) {
         <span className="spacer" />
         <nav className="top-nav" aria-label="Everything">
           <a href="/books" className={route.page === "books" ? "chosen" : undefined}>Books</a>
+          <a href={viewHref(SHARED_VOICES, "cast")} className={shared ? "chosen" : undefined}>Shared voices</a>
           <a href={commandHref(null)} className={route.page === "commands" ? "chosen" : undefined}>Commands</a>
           <a href={activityHref(null)} className={route.page === "activity" ? "chosen" : undefined}>Activity</a>
         </nav>

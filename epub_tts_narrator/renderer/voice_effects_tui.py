@@ -66,17 +66,17 @@ class EffectsScreen(Dialog):
 
     @property
     def field(self):
-        return EffectsDraft.FIELDS[self.current]
+        return self.draft.FIELDS[self.current]
 
     def redraw(self):
         rows = Text()
-        for index, field in enumerate(EffectsDraft.FIELDS):
+        for index, field in enumerate(self.draft.FIELDS):
             marker = "›" if index == self.current else " "
             style = "bold" if index == self.current else ""
             if not self.draft.editable(field):
                 style = "dim"
             line = f"{marker} {EffectsDraft.LABELS[field]:<9} ‹ {self.draft.value_text(field)} ›"
-            rows.append(line + ("\n" if index + 1 < len(EffectsDraft.FIELDS) else ""), style=style)
+            rows.append(line + ("\n" if index + 1 < len(self.draft.FIELDS) else ""), style=style)
         self.query_one("#effect-rows", Static).update(rows)
         self.query_one("#effect-help", Static).update(Text(self.draft.help_text(self.field)))
         self.query_one("#effect-summary", Static).update(Text("\n".join(self.draft.summary())))
@@ -84,7 +84,7 @@ class EffectsScreen(Dialog):
         self.query_one("#effect-keys", Static).update(Text(words.EFFECTS_KEYS.format(speed=speed_help())))
 
     def action_move(self, step):
-        self.current = max(0, min(len(EffectsDraft.FIELDS) - 1, self.current + step))
+        self.current = max(0, min(len(self.draft.FIELDS) - 1, self.current + step))
         self.redraw()
 
     def action_change(self, step):

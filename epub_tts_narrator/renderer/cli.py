@@ -701,6 +701,10 @@ def _main(argv=None, *, in_shell=False):
         if args.command == "render" and (len(bundle_paths) > 1 or getattr(args, "remote", False) or in_shell):
             from .render_queue import render_queue_command
             return render_queue_command(args, config_path)
+        if args.command == "cast":
+            from .shared_casting import command as shared_casting_command, names_library
+            if names_library(bundle_paths[0], config):
+                return shared_casting_command(args, select_voice_designer(config, args.voice_designer))[0]
         bundle = load_bundle(bundle_paths[0])
         global_config = config
         config = resolve_book_config(bundle, config, output=args.output,

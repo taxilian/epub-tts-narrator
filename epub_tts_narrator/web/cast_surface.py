@@ -15,12 +15,8 @@ from contextlib import contextmanager
 
 from .audio import references
 from .flows import ending_result
+from .library import SHARED_VOICES
 from .surfaces import Surface
-
-
-def _cast_flows():
-    from ..renderer import cast_flows
-    return cast_flows.FLOWS
 
 
 def work_result(ending, value):
@@ -68,7 +64,7 @@ class CastSurface(Surface):
         self.audio_ref = audio_ref        # a take's path as the server turns it into a token
         self.opener_of = open_sub         # open_sub(ask, sessions, web_flow) for the flows' editors
         self.closed = threading.Event()
-        self.flows = _cast_flows()
+        self.flows = controller.flows     # a book's actions, or the shared voices'
         self.files = None                 # what the book's voice files looked like when last read (``outside``)
         self.undecided = []               # the voices whose accent nobody has decided, by name
 
@@ -107,6 +103,8 @@ class CastSurface(Surface):
         """The book-local files that decide how its voices sound, as they are now (``voice-*.json``, the notes)."""
         from pathlib import Path
         from .watch import signature
+        if not self.ctl.in_book:
+            return signature(self.ctl.watched_files())
         directory = (getattr(self.ctl.session, "bundle", None) or {}).get("directory")
         if not directory:
             return None
@@ -121,6 +119,9 @@ class CastSurface(Surface):
             return False
         self.files = now
         self.ctl.voice_changes += 1
+        if not self.ctl.in_book:
+            self.ctl.changed_elsewhere()  # a book published a voice, or another program changed one
+            self.files = self._files()
         return True
 
     def accents_saved(self):
@@ -138,7 +139,11 @@ class CastSurface(Surface):
                 "audio": references(self._sample(row), self.audio_ref)}
 
     def result(self, flow_id, ending, value):
-        return work_result(ending, value)
+        from ..ui_flows import Done
+        result = work_result(ending, value)
+        if isinstance(ending, Done) and isinstance(ending.value, dict) and ending.value.get("cast") == "shared":
+            result.update(value=None, page=SHARED_VOICES)   # the page goes there; this cast stays open
+        return result
 
     def open_sub(self, ask, sessions, web_flow):
         if self.opener_of is None:
@@ -203,7 +208,7 @@ class CastSurface(Surface):
                     "empty": None if rows else {"text": ctl.empty_words(), "filtered": ctl.hidden() > 0},
                     "log": log_rows(ctl),
                     "busy": [job["label"] for job in jobs if job["lane"] == "ask" and job["state"] in ("queued", "running")],
-                    "undecided": self.undecided, "accents_unsaved": bool(ctl.accents_unsaved()),
+                    "in_book": ctl.in_book, "undecided": self.undecided, "accents_unsaved": bool(ctl.accents_unsaved()),
                     "compare": list(ctl.compare) if ctl.compare else None,
                     "flows": self.flow_rows(ctl)}
 

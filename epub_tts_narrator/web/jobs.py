@@ -39,6 +39,7 @@ from collections import deque
 from pathlib import Path
 
 from . import catalog as forms
+from .library import SHARED_VOICES
 from .wire import Connection
 
 LOG_LIMIT = 5000
@@ -277,6 +278,9 @@ class Jobs:
             fields = self._prepare_new_book(spec, dict(fields), reserved)
 
             def resolve(kind, value):
+                if key == "renderer:cast" and kind == "book" and value == SHARED_VOICES:
+                    books.append((SHARED_VOICES, self._shared_voices()))
+                    return books[-1][1]
                 return self._resolve(kind, value, folder, books, reserved)
             config = self.settings.config_path
             argv, expected = forms.build_argv(spec, fields, resolve, config)
@@ -330,6 +334,13 @@ class Jobs:
         except LookupError:
             raise forms.FormError("Choose a book from the library") from None
         return value, path
+
+    def _shared_voices(self):
+        """The shared voices' folder: their cast opens like a book's (``renderer/shared_casting``)."""
+        if self.settings.shared_voices is None:
+            raise forms.FormError("This studio keeps no shared voices: [voices] shared_directory is empty in its "
+                                  "configuration")
+        return Path(self.settings.shared_voices)
 
     def _new_book_path(self, value):
         value = str(value or "").strip()
@@ -547,7 +558,7 @@ class Jobs:
         if view not in VIEWS:
             raise LookupError("No such view")
         key, field = VIEWS[view]
-        _, path = self._book(book_id)
+        path = self._shared_voices() if view == "cast" and book_id == SHARED_VOICES else self._book(book_id)[1]
         with self.lock:
             opening = self.opening.setdefault((key, book_id), threading.Lock())
         with opening:

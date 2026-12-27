@@ -202,6 +202,23 @@ def _change_voice(ctl, row):
 
     A designer that only makes voices from a description (Gemini, ElevenLabs) is no way to change one.
     """
+    made = yield from change_settings(ctl, row)
+    if made is None:
+        return Cancelled()
+    way, settings = made
+    warning = ctl.regenerate_warning(row)
+    if warning:
+        yield Confirm(warning, title=f"Make {label(row)} with {way}?")
+    # The settings are saved by the job that makes the voice, just before it does.
+    return Run(lambda: ctl.regenerate(row, "local", **settings))
+
+
+def change_settings(ctl, row):
+    """Asks how to make the changed voice ``row`` from its main voice, and that way's settings.
+
+    ``(the way's name, regenerate's settings)``, or None when left. ``row`` may be a voice not
+    added yet (``shared_cast_flows``).
+    """
     from .zonos_voice import MINI, NAMES, SMALL
     base = ctl.base_label(row)
     details = {
@@ -217,20 +234,15 @@ def _change_voice(ctl, row):
         Option(way, names[way], f"Not available: {refused[way]}" if refused.get(way) else details[way],
                disabled=bool(refused.get(way))) for way in ways], filterable=False)
     settings = yield from {"drama3": _clone_settings, MINI: _mini_settings, SMALL: _small_settings}[way](ctl, row)
-    if settings is None:
-        return Cancelled()
-    warning = ctl.regenerate_warning(row)
-    if warning:
-        yield Confirm(warning, title=f"Make {label(row)} with {names[way]}?")
-    # The settings are saved by the job that makes the voice, just before it does.
-    return Run(lambda: ctl.regenerate(row, "local", **settings))
+    return None if settings is None else (names[way], settings)
 
 
 def _clone_settings(ctl, row):
     title = f"{label(row)}, cloned by Drama 3"
     direction = yield Text(f"Clone direction — {title}", row.get("prompt") or "",
                            validate=lambda value: ctl.validate_field(row, "prompt", value),
-                           help=CLONE_HELP + " Every line in the book is directed with it too. Ctrl+S goes on · Escape cancels")
+                           help=CLONE_HELP + (" Every line in the book is directed with it too." if ctl.in_book else "")
+                                + " Ctrl+S goes on · Escape cancels")
     pitch = yield Text(f"{FIELDS['pitch']} — {title}", ctl.field_value(row, "pitch"), single_line=True,
                        validate=lambda value: ctl.validate_field(row, "pitch", value),
                        help=PITCH_HELP + "Ctrl+S saves and clones · Escape cancels")
@@ -251,7 +263,7 @@ def _small_settings(ctl, row):
         f"Instruction for ZONOS3-Small — {label(row)}", last.get("instruction") or row.get("prompt") or "",
         validate=lambda value: make_tuning({"instruction": value}, SMALL),
         help=SMALL_HELP + (f"In the book, every line of this voice is still directed: {row['prompt']}. "
-                           if row.get("prompt") else "") + "Ctrl+S goes on · Escape cancels")
+                           if row.get("prompt") and ctl.in_book else "") + "Ctrl+S goes on · Escape cancels")
     usual = last.get("variation", VARIATION_DEFAULT)
     variation = yield Choice(f"How freely should it read? — {label(row)}",
                              sorted(VARIATION_WORDS, key=lambda pair: pair[0] != usual), filterable=False)
@@ -535,6 +547,7 @@ def from_book(ctl, target):
 
 
 SHARED_NONE = "There are no shared voices yet. Publish, on a voice of any book, copies it there."
+OPEN_SHARED = "Open the shared voices in cast: make new ones, new takes, accents…"
 DESCRIBE_HELP = "Shown to whoever chooses a voice for another book: say how it sounds and what it suits."
 
 
@@ -564,7 +577,7 @@ def _shared_help(voice):
     if voice["problem"]:
         return f"This voice cannot be used: {voice['problem']}."
     return (f"{display(voice['description'])}\n\nAccent: {display(voice['accent']) or 'none'} · "
-            f"{clips_words(clip_count(voice))} · from {display(source_words(voice))}"
+            f"{clips_words(clip_count(voice))} · {display(source_words(voice))}"
             " · Space stops a playing clip")
 
 
@@ -679,12 +692,12 @@ def import_voice(ctl, target):
 def shared_library(ctl, target):
     from .shared_voices import check_description, check_name
     voices = yield from _shared(ctl)
-    if not voices:
-        return Refused(SHARED_NONE)
     while True:
-        chosen = yield Choice("Shared voices", [(voice["id"], _shared_label(voice)) for voice in voices],
-                              help="Voices any book can use: Import, on a voice of a book, gives it one · type to filter · "
+        chosen = yield Choice("Shared voices", [("", OPEN_SHARED)] + [(voice["id"], _shared_label(voice)) for voice in voices],
+                              help=("" if voices else SHARED_NONE + " ") + "Voices any book can use: Import, on a voice of a book, gives it one · type to filter · "
                                    "Enter opens · Escape closes")
+        if chosen == "":
+            return Done(value={"cast": "shared"})  # each front end opens it its own way
         voice = next(voice for voice in voices if voice["id"] == chosen)
         name = display(voice["name"])
         while True:
@@ -1090,7 +1103,8 @@ FLOWS = registry(
              help="Give this character one of the shared voices: listen to its clips, then copy it into this book",
              available=_in_book),
     FlowSpec("shared_library", "Shared voices", shared_library, scope="cast", keys="V", show=False,
-             help="The voices published for any book to use: listen, change a name or description, or remove one"),
+             help="The voices published for any book to use: listen, change a name or description, remove one, or open "
+                  "them in cast to work on them and make new ones"),
     FlowSpec("clone", "Derive from", clone, button="Derive from a voice", scope="voice", keys="K", show=False,
              help="Derive this voice from another: clone that voice's recording with your direction "
                   "(e.g. older and rougher); choose it again to change or stop it", available=_in_book),

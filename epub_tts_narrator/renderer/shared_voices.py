@@ -15,15 +15,19 @@ file) holds one folder per voice, named by its random ID::
 Each clip is its own file, kept as exact FLAC (``stored_audio``: ``file`` is
 its logical ``.wav`` name), with the script it read, never a transcript.
 ``source`` says who the voice comes from, for people to read; its ``kind`` is
-``"book"`` (``{"kind", "book", "character"}``). Another kind of voice, such as
-clips a person records themselves, is another ``kind`` with its own fields in
-the same record; a kind this program does not know is listed but not used.
+``"book"`` (``{"kind", "book", "character"}``), ``"made"`` (``{"kind"}``: made
+here from a description) or ``"changed"`` (``{"kind", "voice"}``: made here from
+the shared voice of that name). Another kind of voice, such as clips a person
+records themselves, is another ``kind`` with its own fields in the same record;
+a kind this program does not know is listed but not used.
 
 A shared voice stands alone. Publishing copies the bytes out of the book and
 importing copies them into one (``CastingSession.publish_shared_voice``,
 ``import_shared_voice``), so changing or deleting a book never changes a shared
 voice, nor the other way round. Names are unique (any case), and a taken one is
-replaced only when the caller names the voice it replaces. A voice that cannot
+replaced only when the caller names the voice it replaces. The cast opened on the
+shared voices (``shared_casting``) changes one in place (``update``), under its
+own ID; its takes live in ``.casting`` beside the voices. A voice that cannot
 be read or has a missing or damaged clip is listed with its ``problem`` beside
 the others, and can still be removed.
 """
@@ -47,7 +51,7 @@ VERSION = 1
 RECORD = "voice.json"
 MAX_NAME_CHARACTERS = 80
 MAX_CLIPS = 3
-SOURCE_FIELDS = {"book": ("book", "character")}
+SOURCE_FIELDS = {"book": ("book", "character"), "made": (), "changed": ("voice",)}
 _FIELDS = {"format", "version", "id", "name", "description", "accent", "speech_traits", "source", "clips",
            "created_with", "verification", "creation", "published_at", "updated_at", "sha256"}
 # What of a recording's creation record means the same in any book. Everything else names files, takes
@@ -105,9 +109,13 @@ def clips_words(count):
 
 
 def source_words(voice):
-    """Where a shared voice comes from, in words: ``"Mara in The Harbor"``."""
+    """Where a shared voice comes from, in words: ``"from Mara in The Harbor"``; "" when its record does not say."""
     source = voice.get("source") or {}
-    return f"{source['character']} in {source['book']}" if source.get("kind") == "book" else ""
+    if source.get("kind") == "book":
+        return f"from {source['character']} in {source['book']}"
+    if source.get("kind") == "changed":
+        return f"made from “{source['voice']}”"
+    return "made among the shared voices" if source.get("kind") == "made" else ""
 
 
 def portable_creation(creation):
@@ -267,6 +275,20 @@ class SharedVoices:
             if voice["id"] != besides and voice["name"].casefold() == name.casefold():
                 raise ValueError(f"There is already a shared voice named “{voice['name']}”")
 
+    def _copy_clips(self, recording, folder, temporary, name, *, mark=""):
+        """Copy ``recording``'s clips into ``folder`` as FLAC, one file each; the record's ``clips``."""
+        from .audio_naming import descriptive_audio_filename
+        from .stored_audio import copy_audio, store
+        clips = []
+        for number, clip in enumerate(recording, 1):
+            file = descriptive_audio_filename(
+                f"shared-reference-clip-{number}-of-{len(recording)}{mark}", name, suffix=".wav")
+            copy_audio(clip["audio"], folder / file, expected_sha256=clip["sha256"], staging=temporary)
+            if store(folder / file, expected_sha256=clip["sha256"]) is None:
+                raise ValueError(f"Clip {number} cannot be kept as FLAC, so it cannot be shared")
+            clips.append({"file": file, "sha256": clip["sha256"], "text": clip["text"]})
+        return clips
+
     def _write(self, folder, record):
         payload = {key: value for key, value in record.items() if key != "sha256"}
         record = {**payload, "sha256": digest(payload)}
@@ -274,33 +296,27 @@ class SharedVoices:
         write_json(folder / RECORD, record)
 
     def publish(self, recording, *, name, description, accent, speech_traits, source, created_with, verification,
-                creation, replace=None):
+                creation, replace=None, voice_id=None):
         """Copy a voice's clips in as a new shared voice; returns it loaded.
 
         ``recording``: ``[{"audio", "text", "sha256"}]``, one per clip. ``replace``:
         the ID of the shared voice this one takes the place of. The new voice is
         complete before the old one is removed, and a taken name is refused otherwise.
+        ``voice_id``: the unused ID a voice made in ``shared_casting`` already has.
         """
-        from .audio_naming import descriptive_audio_filename
-        from .stored_audio import copy_audio, store
         name, description = check_name(name), check_description(description)
         with self._locked():
             self._sweep()
             if replace is not None and not self._folder(replace).is_dir():
                 raise ValueError("The shared voice to replace is no longer there; publish it again")
             self._require_free(name, besides=replace)
-            voice_id, now = uuid.uuid4().hex, _now()
+            voice_id, now = voice_id or uuid.uuid4().hex, _now()
+            if self._folder(voice_id).exists():
+                raise ValueError("That shared voice is already there")
             with tempfile.TemporaryDirectory(prefix=".publishing-", dir=self.directory) as temporary:
                 staged = Path(temporary) / voice_id
                 staged.mkdir()
-                clips = []
-                for number, clip in enumerate(recording, 1):
-                    file = descriptive_audio_filename(
-                        f"shared-reference-clip-{number}-of-{len(recording)}", name, suffix=".wav")
-                    copy_audio(clip["audio"], staged / file, expected_sha256=clip["sha256"], staging=temporary)
-                    if store(staged / file, expected_sha256=clip["sha256"]) is None:
-                        raise ValueError(f"Clip {number} cannot be kept as FLAC, so it cannot be shared")
-                    clips.append({"file": file, "sha256": clip["sha256"], "text": clip["text"]})
+                clips = self._copy_clips(recording, staged, temporary, name)
                 self._write(staged, {
                     "format": FORMAT, "version": VERSION, "id": voice_id, "name": name, "description": description,
                     "accent": accent or "", "speech_traits": speech_traits or "", "source": dict(source),
@@ -326,6 +342,44 @@ class SharedVoices:
             record["updated_at"] = _now()
             self._write(self._folder(voice_id), record)
         return self._read(voice_id)
+
+    def update(self, voice_id, recording, *, description, accent, speech_traits, created_with, verification, creation,
+               expected=None):
+        """Give a shared voice another recording, accent or description in place: its ID, name and source stay.
+
+        ``recording`` as ``publish`` takes it. New clip files are written beside
+        the old ones, the record then names them, and only then are the old
+        files deleted, so an interruption leaves one whole voice. ``expected``:
+        the record's ``sha256`` the change was made from; one changed since is refused.
+        """
+        description = check_description(description)
+        folder = self._folder(voice_id)
+        with self._locked():
+            self._sweep()
+            voice = self._read(voice_id)
+            if expected is not None and voice["sha256"] != expected:
+                raise ValueError(f"The shared voice “{voice['name']}” was changed meanwhile")
+            record = read_json(folder / RECORD)
+            before = record["clips"]
+            with tempfile.TemporaryDirectory(prefix=".publishing-", dir=self.directory) as temporary:
+                staged = Path(temporary) / voice_id
+                staged.mkdir()
+                # The recording is part of the names, so new files never meet the ones still in use.
+                mark = "-recording-" + digest([clip["sha256"] for clip in recording])[:8]
+                clips = self._copy_clips(recording, staged, temporary, voice["name"], mark=mark)
+                for path in staged.iterdir():
+                    path.replace(folder / path.name)
+            record.update(clips=clips, description=description, accent=accent or "", speech_traits=speech_traits or "",
+                          created_with=deepcopy(created_with), verification=deepcopy(verification),
+                          creation=portable_creation(creation), updated_at=_now())
+            self._write(folder, record)
+            kept = {Path(clip["file"]).stem for clip in clips}
+            for clip in before:
+                if Path(clip["file"]).stem not in kept:
+                    for path in folder.glob("*"):
+                        if path.stem == Path(clip["file"]).stem:
+                            path.unlink(missing_ok=True)
+        return self.load(voice_id)
 
     def remove(self, voice_id):
         """Delete a shared voice, a damaged one too. Books that imported it keep their own copy."""

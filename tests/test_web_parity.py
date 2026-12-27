@@ -20,12 +20,14 @@ from textual.binding import Binding
 from textual.screen import Screen
 
 from epub_tts_narrator import finding_flows, notes_flows, review_flows, run_flows, take_flows
-from epub_tts_narrator.renderer import accent_flows, cast_flows, pronounce_words
+from epub_tts_narrator.renderer import accent_flows, cast_flows, pronounce_words, shared_cast_flows
+from epub_tts_narrator.renderer.cast_tui_model import CastController
+from epub_tts_narrator.renderer.shared_casting import SharedCastController
 from epub_tts_narrator.rerun_questions import CHOICES
 from epub_tts_narrator.speaker_decisions import SPEAKER_ACTIONS
 from epub_tts_narrator.web import editor_surfaces, run_surface
 from epub_tts_narrator.web.accent_surface import AccentSurface
-from epub_tts_narrator.web.cast_surface import _cast_flows
+from epub_tts_narrator.web.cast_surface import CastSurface
 from epub_tts_narrator.web.findings_surface import FindingsSurface
 from epub_tts_narrator.web.notes_surface import NotesSurface
 from epub_tts_narrator.web.review_surface import ReviewSurface
@@ -48,7 +50,7 @@ def _web_run_flows():
 # The screens whose actions are flows: ``flow('id')`` bindings, and actions named as a flow of the registry.
 FLOW_SCREENS = {
     "ReviewTuiApp": review_flows.FLOWS, "FindingsScreen": finding_flows.FLOWS, "NotesApp": notes_flows.FLOWS,
-    "CastApp": cast_flows.FLOWS, "AccentScreen": accent_flows.FLOWS, "CastAccentScreen": accent_flows.FLOWS,
+    "CastApp": cast_flows.FLOWS, "SharedCastApp": shared_cast_flows.FLOWS, "AccentScreen": accent_flows.FLOWS, "CastAccentScreen": accent_flows.FLOWS,
     "AccentApp": accent_flows.FLOWS, "RunApp": _web_run_flows(), "TaskApp": _web_run_flows(),
 }
 # An action standing for flows of another name: the one key that picks by focus, the stop key.
@@ -165,6 +167,7 @@ class BindingParityTests(unittest.TestCase):
                     bound.setdefault(cls.__name__, set()).update(ALIASES.get((cls.__name__, name), (name,)))
         for screens, flows in ((("ReviewTuiApp",), review_flows.FLOWS), (("FindingsScreen",), finding_flows.FLOWS),
                                (("NotesApp",), notes_flows.FLOWS), (("CastApp",), cast_flows.FLOWS),
+                               (("SharedCastApp", "CastApp"), shared_cast_flows.FLOWS),   # on top of the cast's own keys
                                (("AccentScreen", "CastAccentScreen", "AccentApp"), accent_flows.FLOWS),
                                (("RunApp",), run_flows.RUN_FLOWS)):
             reached = set().union(*(bound.get(screen, set()) for screen in screens))
@@ -184,7 +187,10 @@ class FlowWebPathTests(unittest.TestCase):
         with mock.patch("epub_tts_narrator.renderer.accent_review.opening", return_value=None):
             accents = AccentSurface("a", 1, mock.Mock())
         self.assertIs(accents.flows, accent_flows.FLOWS)
-        self.assertIs(_cast_flows(), cast_flows.FLOWS)   # CastSurface.flows
+        for controller, flows in ((CastController, cast_flows.FLOWS), (SharedCastController, shared_cast_flows.FLOWS)):
+            shown = controller.__new__(controller)
+            shown.book = "The Book"
+            self.assertIs(CastSurface("c", 1, shown).flows, flows)
         self.assertLessEqual(set(run_flows.RUN_FLOWS), set(_web_run_flows()))
         self.assertEqual(set(TakesSurface.flows), {"mark", "use"})
 

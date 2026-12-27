@@ -758,6 +758,9 @@ class EffectsDraft:
 class CastController(LoggedJobs):
     """Casting state for a screen: rows, statuses, filtering, and job-backed actions."""
 
+    in_book = True     # the shared voices' cast (``shared_casting``) has no book: no lines, no accent plan
+    open_next = None   # the cast to open once this one closes ("shared", or "book" from there)
+
     def __init__(self, session, player, *, config_path=None, jobs=None, on_change=None,
                  clock=time.monotonic, describe_error=None):
         self.session = session
@@ -2107,6 +2110,25 @@ class CastController(LoggedJobs):
 
     def failures(self):
         return self.jobs.failures()
+
+    @property
+    def flows(self):
+        """The registry of this cast's actions (``cast_flows.FLOWS``)."""
+        from .cast_flows import FLOWS
+        return FLOWS
+
+    def open_cast(self, which):
+        """Close this cast for another (``"shared"``: the shared voices, ``"book"``: back from there), or say why not."""
+        if any(job.active and job.lane != PLAYBACK_LANE for job in self.jobs.jobs()):
+            raise ValueError("Wait for the running and queued jobs to finish before opening another cast")
+        if self.accents_unsaved():
+            raise ValueError(f"The accent plan has changes that are not saved: save or discard them ({act('v')}) first")
+        if which == "shared":
+            from .shared_casting import Workspace
+            in_use = Workspace(self.session.config).in_use()
+            if in_use:
+                raise ValueError(in_use)
+        self.open_next, self.reopen = which, True
 
     def ready_to_reopen(self):
         """A saved change altered the cast itself (``reopen``) and no job still needs this session."""

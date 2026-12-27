@@ -377,6 +377,7 @@ class FlowResult(TypedDict):
     detail_title: str
     value: TakeChoice | None
     then: str | None                   # a flow of the same surface to start next (notes: check again after a change)
+    page: str | None                   # the name of another cast in the page's addresses, to go to (the shared voices)
 
 
 class FlowResponse(TypedDict):
@@ -919,6 +920,7 @@ class CastEmpty(TypedDict):
 
 class CastSnapshot(TypedDict):
     """A book's cast on the web (``web/cast_surface.CastSurface``): the list, its jobs and log, its actions."""
+    in_book: bool             # false: the shared voices, which have no book (no accent plan, no series)
     undecided: list[str]      # the voices whose accent nobody has decided, by name
     accents_unsaved: bool     # the accent plan beside this cast has unsaved changes
     surface_id: str
