@@ -168,9 +168,20 @@ class CastFlowTests(unittest.TestCase):
         _, ending = self.begin("accept", voice_id="v-ava")
         self.assertEqual(ending.reason, "Highlight a take in the takes table (Tab) to accept it")
 
+    def test_a_take_kept_again_as_a_choice_is_listed_once(self):
+        kept = take("c-cole-kept")
+        kept["creation"] = {**kept.get("creation", {}), "manual_acceptance": {"candidate_id": "c-cole-1"}}
+        row = self.controller.row("v-cole")
+        before = [item["candidate_id"] for item in cast_flows.candidate_rows(row)]
+        row = dict(row, candidates=[*row["candidates"], kept])
+        after = [item["candidate_id"] for item in cast_flows.candidate_rows(row)]
+        self.assertIn("c-cole-1", before)
+        self.assertEqual(sorted(after), sorted({*before, "c-cole-kept"} - {"c-cole-1"}))
+
     def test_accept_confirms_then_accepts(self):
         flow, ask = self.begin("accept", voice_id="v-cole", take="c-cole-1")
-        self.assertEqual(ask.message, "Accept take c-cole-1 as the voice of Cole?")
+        self.assertTrue(ask.message.startswith("Accept take c-cole-1 as the voice of Cole?"))
+        self.assertIn("kept as your choice", ask.message)
         flow.answer(True).work()
         self.controller.jobs.wait_idle(5)
         self.assertEqual(self.session.calls, [("accept", ("v-cole", "c-cole-1"), {})])

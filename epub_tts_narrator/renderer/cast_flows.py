@@ -356,7 +356,8 @@ def accept(ctl, target):
                       "It is checked again under the current rules first; if it still fails, it is kept as your "
                       "choice and never rechecked.", title="Accept a failed take?")
     else:
-        yield Confirm(f"Accept take {take} as the voice of {label(row)}?")
+        yield Confirm(f"Accept take {take} as the voice of {label(row)}?\n\nIf the checks have changed since it was made "
+                      "and now refuse it, it is kept as your choice.")
     return Run(lambda: ctl.accept(row, take))
 
 

@@ -183,7 +183,8 @@ def check_binding(binding):
 
 
 def kept_noise(binding):
-    """True when a person listened to this sample's noise failure and accepted it anyway (casting ``accept_rejected``),
+    """True when a person listened to this sample's noise failure and accepted it anyway (casting ``accept``,
+    ``accept_rejected``),
     or recorded it themselves and was told of the noise before saving (``recorded_voices``)."""
     from .recorded_voices import is_recorded
     verification = binding.get("verification") or {}
@@ -191,8 +192,30 @@ def kept_noise(binding):
         return True
     if verification.get("text_confirmation_method") != "manual_casting_acceptance":
         return False
-    return any(REASON in ((verification.get(key) or {}).get("reasons") or [])
-               for key in ("current_failed_report", "original_failed_report"))
+    return any(REASON in str(reason) for key in ("current_failed_report", "original_failed_report")
+               for reason in (verification.get(key) or {}).get("reasons") or [])
+
+
+def noise_report(binding):
+    """A failed report for a saved voice with a noisy clip that no person has accepted yet, else None.
+
+    Its reasons are ``background_noise``, or ``clip N: background_noise`` for a voice of several clips.
+    """
+    if kept_noise(binding):
+        return None
+    try:
+        found = check_binding(binding)
+    except (OSError, ValueError, EOFError, wave.Error):
+        return None  # The ordinary checks say what is wrong with it.
+    reasons = [f"clip {number}: {REASON}" if found["split"] else REASON
+               for number, measured in enumerate(found["clips"], 1) if noisy(measured)]
+    return {"passed": False, "purpose": "reference", "reasons": reasons, "noise": found["clips"]} if reasons else None
+
+
+def describe_worst(binding):
+    """``describe`` of a saved voice's noisiest clip."""
+    return describe(min((item for item in check_binding(binding)["clips"] if item),
+                        key=lambda item: item["noise_margin_db"]))
 
 
 def plan_repair(binding, found):
@@ -329,7 +352,8 @@ def review_book(bundle, config, *, store=None, notify=print):
                 store.invalidate(voice_id)
                 done["invalidated"].append(voice_id)
                 result["outcome"] = "invalidated"
-                notify(f"Voice check: {_owner(bundle, voice_id)} needs recasting: {plan['invalidate']}.")
+                notify(f"Voice check: {_owner(bundle, voice_id)} needs recasting: {plan['invalidate']}. "
+                       "If it sounds right to you, accept that take again in cast: it is then kept as your choice.")
                 continue
             found = check_binding(binding)
             candidate, problem = _repaired(store, voice_id, binding, found, plan)

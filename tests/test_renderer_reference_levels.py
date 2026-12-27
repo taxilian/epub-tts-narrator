@@ -156,6 +156,19 @@ class ReviewBookTests(unittest.TestCase):
         self.assertEqual(self.review()["invalidated"], [])
         self.assertIsNotNone(self.store.load("v1"))
 
+    def test_a_noisy_clip_of_several_is_the_persons_choice_once_accepted(self):
+        noisy = self.publish("v1", [clip(speech=6000), clip(speech=6000, noise=900, seed=2)])
+        report = reference_levels.noise_report(noisy)
+        self.assertEqual(report["reasons"], [f"clip 2: {reference_levels.REASON}"])
+        self.assertIn("dB below its speech", reference_levels.describe_worst(noisy))
+        accepted = {**noisy, "verification": {
+            **noisy["verification"], "text_confirmation_method": "manual_casting_acceptance",
+            "ordinary_verification_passed": False, "current_failed_report": report}}
+        self.assertTrue(reference_levels.kept_noise(accepted))
+        self.assertIsNone(reference_levels.noise_report(accepted))
+        self.assertIsNone(reference_levels.plan_repair(accepted, reference_levels.check_binding(accepted)))
+        self.assertIsNone(reference_levels.noise_report(self.publish("v2", [clip()])), "a clean voice")
+
     def test_a_noisy_voice_sample_fails_before_it_is_transcribed_and_a_chapter_take_is_not_judged_by_it(self):
         from epub_tts_narrator.renderer import quality
 

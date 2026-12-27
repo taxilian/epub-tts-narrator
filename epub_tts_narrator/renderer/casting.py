@@ -41,6 +41,16 @@ MAX_PENDING_AUDIO_BYTES = 128 * 1024 * 1024
 
 # A sample a person listened to and chose although it failed verification (``accept_rejected``).
 MANUAL_ACCEPTANCE = "manual_casting_acceptance"
+
+
+class CandidateRefused(RenderBlocked):
+    """A saved take today's checks refuse; ``report`` says why, for a person who listened and wants it (``accept``)."""
+
+    def __init__(self, message, report):
+        super().__init__(message)
+        self.report = report
+
+
 # Failures no listening can overrule: there is no usable voice in the audio.
 UNUSABLE_REASONS = frozenset({"invalid_audio", "silent_audio", "audio_too_short", "audio_too_quiet",
                               "generation_or_verification_error"})
@@ -48,7 +58,8 @@ UNUSABLE_REASONS = frozenset({"invalid_audio", "silent_audio", "audio_too_short"
 
 def _unusable(report):
     """Whether a report says the audio itself is unusable ("invalid_audio: …" counts by its name)."""
-    return any(str(reason).split(":")[0] in UNUSABLE_REASONS for reason in report.get("reasons") or [])
+    return any(part.strip() in UNUSABLE_REASONS for reason in report.get("reasons") or []
+               for part in str(reason).split(":"))  # "clip 2: silent_audio" too
 
 
 def is_manual_acceptance(candidate):
@@ -57,6 +68,12 @@ def is_manual_acceptance(candidate):
     return (report.get("text_confirmation_method") == MANUAL_ACCEPTANCE
             and report.get("ordinary_verification_passed") is False
             and isinstance(((candidate or {}).get("creation") or {}).get("manual_acceptance"), dict))
+
+
+def superseded_takes(candidates):
+    """IDs of takes kept again as a person's choice (``CastingSession._as_chosen``): the same recording twice."""
+    return {((item.get("creation") or {}).get("manual_acceptance") or {}).get("candidate_id")
+            for item in candidates} - {None}
 
 
 def is_persons_choice(candidate):
@@ -1257,7 +1274,7 @@ class CastingSession:
             if selected is not None and recording_sha256(selected) == recording_sha256(binding):
                 raise ValueError(same)
             candidate = self._copy_recording(voice_id, deepcopy(profile), binding, creation)
-            accepted = self._accept_locked(voice_id, candidate["candidate_id"])
+            accepted = self._accept_chosen(voice_id, candidate["candidate_id"])
             from .speech_traits import earlier_book
             if earlier_book(self.bundle, self.config, voice_id, store=self.store) is None:  # else it keeps its earlier book's accent
                 save_accent(self.bundle, self.config, voice_id, source["accent"])
@@ -1413,7 +1430,7 @@ class CastingSession:
                     self.store.withdraw(voice_id, selected["asset_hash"],
                                         recording_sha256=recording_sha256(source))
                 else:
-                    self._accept_locked(voice_id, source["candidate_id"])
+                    self._accept_chosen(voice_id, source["candidate_id"])
                 self._samples.clear()
                 return {"voice_id": voice_id, "pitch": 0}
             # An earlier book's voice becomes this book's own: it keeps the accent it has now.
@@ -1661,7 +1678,7 @@ class CastingSession:
             self.notify(f"Copying {source['label']}'s voice from {source['book']}")
             candidate = self._copy_recording(voice_id, deepcopy(binding.get("profile")), binding,
                                              copied_creation(source, directory, voice_id))
-            return self._accept_locked(voice_id, candidate["candidate_id"])
+            return self._accept_chosen(voice_id, candidate["candidate_id"])
 
     def set_reference_clips(self, voice_id, count):
         """Choose how many clips this voice records next time; ``None`` uses the default."""
@@ -3266,10 +3283,60 @@ class CastingSession:
 
     @_about_voice
     def accept(self, voice_id, candidate_id):
-        """Select a saved candidate after checking engine and verification policy."""
+        """Use a saved take because a person chose it, checked again first when the checks have changed since it was made.
+
+        Today's checks never overrule a person who listened: a take they refuse is kept as the
+        person's choice (``manual_acceptance``), with what they found, as ``accept_rejected`` keeps
+        a failed one. Only audio that cannot be used at all (empty, silent, corrupt) is refused.
+        """
         self._profile(voice_id)
         with self._locked():
-            return self._accept_locked(voice_id, candidate_id)
+            return self._accept_chosen(voice_id, candidate_id)
+
+    def _accept_chosen(self, voice_id, candidate_id):
+        """``_accept_locked`` for a take a person chose (``accept``)."""
+        from .reference_levels import noise_report
+        candidate = self.store.load_candidate(voice_id, candidate_id)
+        # Asked before the ordinary check, which measures only a voice of one clip: the review of a
+        # book's voices (``reference_levels.review_book``) would set this one aside again.
+        report = noise_report(candidate) if candidate is not None else None
+        if report is None:
+            try:
+                return self._accept_locked(voice_id, candidate_id)
+            except CandidateRefused as refused:
+                report = refused.report
+                if _unusable(report):
+                    raise
+        return self._accept_locked(voice_id, self._as_chosen(voice_id, candidate, report)["candidate_id"])
+
+    def _as_chosen(self, voice_id, candidate, report):
+        """A saved take again as a person's choice although today's checks refuse it (once per take).
+
+        Saved takes never change, so it is a copy; the original stays, and lists leave it out
+        (``superseded_takes``).
+        """
+        from .reference_levels import REASON, describe_worst
+        engine = self._get_engine()
+        self._check_engine(candidate.get("created_with", {}),
+                           getattr(engine, "voice_binding_identity", engine.identity))
+        chosen_id = digest({"manual_acceptance_of": candidate["asset_hash"], "reasons": report["reasons"]})[:32]
+        chosen = next((item for item in self.store.list_candidates(voice_id)
+                       if item["candidate_id"] == chosen_id), None)
+        if chosen is None:
+            verification = {
+                **deepcopy(candidate["verification"]), "passed": True, "reasons": [], "purpose": "reference",
+                "text_confirmation_method": MANUAL_ACCEPTANCE, "ordinary_verification_passed": False,
+                "current_failed_report": deepcopy(report)}
+            creation = {**deepcopy(candidate.get("creation") or {}), "manual_acceptance": {
+                "version": 1, "reasons": list(report["reasons"]), "candidate_id": candidate["candidate_id"],
+                "asset_hash": candidate["asset_hash"], "at": datetime.now(timezone.utc).isoformat()}}
+            chosen = self.store.publish_candidate(
+                voice_id, deepcopy(candidate.get("profile")), stored_recording(candidate), None,
+                deepcopy(candidate["created_with"]), verification, creation, candidate_id=chosen_id)
+        noisy = any(REASON in reason for reason in report["reasons"])
+        self.notify("Accepted as your choice, although today's checks refuse it: "
+                    + (describe_worst(candidate) if noisy else ", ".join(report["reasons"])))
+        return chosen
 
     @_about_voice
     def discard_takes(self, voice_id, take_ids):
@@ -3285,6 +3352,9 @@ class CastingSession:
             candidates = {item["candidate_id"]: item for item in self.store.list_candidates(own)}
             failed = {item["take_id"]: Path(item["attempt_file"]) for item in self.rejected_takes(voice_id)}
             wanted = list(dict.fromkeys(take_ids))
+            # A take kept again as a person's choice goes with its original, which no list shows.
+            wanted += [item for item in superseded_takes(candidates[take] for take in wanted if take in candidates)
+                       if item in candidates and item not in wanted]
             if any(take not in candidates and take not in failed for take in wanted):
                 raise ValueError("That take is no longer there")
             if any((candidates.get(take) or {}).get("selected") for take in wanted):
@@ -3319,7 +3389,7 @@ class CastingSession:
                 # Its unfinished-looking folder would otherwise be made into the same take again.
                 if folder.is_dir() and not folder.is_symlink():
                     shutil.rmtree(folder)
-        return len(wanted)
+        return len(set(take_ids))
 
     @staticmethod
     def _discard_attempt(path):
@@ -3362,7 +3432,8 @@ class CastingSession:
             report = recheck_voice(candidate, verifier, self.config["quality"])
             if not report.get("passed"):
                 _require_available_confirmation(report)
-                raise RenderBlocked("Voice candidate failed current verification: " + ", ".join(report["reasons"]))
+                raise CandidateRefused(
+                    "Voice candidate failed current verification: " + ", ".join(report["reasons"]), report)
             # What the recognizer heard is only the check's record; the sample keeps the words it read.
         # Store the decision's evidence independently of the immutable take.
         audit = {

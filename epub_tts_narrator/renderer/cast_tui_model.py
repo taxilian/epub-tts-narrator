@@ -117,7 +117,7 @@ def _voice_status(row, active):
     status, note = _status_of(row, active)
     if row.get("tries") and status in ("accepted", "derived"):
         # A person compares tries here; nothing they made is put in use or thrown away by itself.
-        others = len(row.get("candidates") or []) + len(row.get("rejected") or []) - 1
+        others = len(listed_takes(row)) + len(row.get("rejected") or []) - 1
         if others > 0:
             note = "; ".join(part for part in (note, takes_word(others, "other ") + " to compare or discard") if part)
     return status, note
@@ -142,9 +142,9 @@ def _status_of(row, active):
     if selected is None:
         if row.get("candidates"):
             if row.get("tries"):
-                return "pending", (f"{takes_word(len(row['candidates']))}, none kept yet: listen, then {act('a')} "
+                return "pending", (f"{takes_word(len(listed_takes(row)))}, none kept yet: listen, then {act('a')} "
                                    f"keeps one, or {act('g')} tries again")
-            return "pending", f"{len(row['candidates'])} take(s), none accepted"
+            return "pending", f"{len(listed_takes(row))} take(s), none accepted"
         if row.get("rejected"):
             count = len(row["rejected"])
             return "missing", (f"{count} take(s) failed verification; {act('Tab to listen')}, {act('a')} accepts one that "
@@ -296,6 +296,14 @@ def clip_paths(voice):
     return paths[0] if len(paths) == 1 else paths
 
 
+def listed_takes(row):
+    """The voice's saved takes a person sees: one kept again as their choice is listed once, as that choice."""
+    from .casting import superseded_takes
+    takes = row.get("candidates") or []
+    hidden = superseded_takes(takes)
+    return [take for take in takes if take["candidate_id"] not in hidden]
+
+
 def candidate_rows(row):
     """The voice's takes for the comparison table, newest last, with the accepted one marked.
 
@@ -305,7 +313,7 @@ def candidate_rows(row):
     from .recorded_voices import is_recorded
     selected = row.get("selected") or {}
     result, by_id = [], {take["candidate_id"]: take for take in row.get("candidates", [])}
-    for candidate in row.get("candidates", []):
+    for candidate in listed_takes(row):
         creation = candidate.get("creation", {})
         designer = creation.get("designer") or candidate.get("created_with") or {}
         result.append({

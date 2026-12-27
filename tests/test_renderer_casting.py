@@ -229,6 +229,75 @@ class CastingTests(unittest.TestCase):
         self.session.accept(self.voice_id, selected["candidate_id"])
         self.assertEqual(len(self.verifier.calls), before + 1)
 
+    def _older_take(self):
+        """A take saved and passed before a check existed, no longer in use, as the noise review leaves one."""
+        saved = self.session.generate(self.voice_id)
+        quality = self.session.config["quality"]
+        quality["max_duration_seconds"] = quality["max_duration_seconds"] + 1  # any change of the checks
+        return saved
+
+    def test_a_take_todays_checks_refuse_is_kept_as_the_choice_of_the_person_who_accepts_it(self):
+        from epub_tts_narrator.renderer import reference_levels
+        from epub_tts_narrator.renderer.casting import is_manual_acceptance, superseded_takes
+        saved = self._older_take()
+        said = []
+        self.session.notify = said.append
+        noisy = {"speech_dbfs": -21.0, "floor_dbfs": -55.0, "noise_margin_db": 34.0}
+        with patch.object(reference_levels, "measure", return_value=noisy):
+            selected = self.session.accept(self.voice_id, saved["candidate_id"])
+            self.assertTrue(is_manual_acceptance(selected))
+            self.assertEqual(selected["reference_sha256"], saved["reference_sha256"])  # the very same recording
+            self.assertEqual(selected["reference_text"], saved["reference_text"])
+            self.assertIs(selected["verification"]["ordinary_verification_passed"], False)
+            self.assertEqual(selected["creation"]["manual_acceptance"]["reasons"], ["background_noise"])
+            self.assertTrue(any("Accepted as your choice" in line and "34 dB" in line for line in said), said)
+            # The review every cast and render starts with leaves it alone, and accepting it again adds nothing.
+            self.assertTrue(reference_levels.kept_noise(selected))
+            again = self.session.accept(self.voice_id, saved["candidate_id"])
+            self.assertEqual(again["candidate_id"], selected["candidate_id"])
+        candidates = self.session.store.list_candidates(self.voice_id)
+        self.assertEqual(len(candidates), 2)
+        self.assertEqual(superseded_takes(candidates), {saved["candidate_id"]})
+        audits = [read_json(path) for path in (self.session.store.directory / "casting-acceptance").glob("*.json")]
+        self.assertTrue(all(audit["basis"] == "manual_casting_acceptance" for audit in audits))
+
+    def test_a_take_heard_as_other_words_today_is_still_the_persons_to_choose(self):
+        from epub_tts_narrator.renderer.casting import is_manual_acceptance
+        saved = self._older_take()
+        self.verifier.wrong = True
+        selected = self.session.accept(self.voice_id, saved["candidate_id"])
+        self.assertTrue(is_manual_acceptance(selected))
+        self.assertEqual(selected["creation"]["manual_acceptance"]["reasons"], ["text_mismatch"])
+
+    def test_the_program_itself_never_uses_a_take_todays_checks_refuse(self):
+        from epub_tts_narrator.renderer.workflow import RenderBlocked
+        saved = self._older_take()
+        self.verifier.wrong = True
+        with self.assertRaisesRegex(RenderBlocked, "text_mismatch"):
+            with self.session._locked():
+                self.session._accept_locked(self.voice_id, saved["candidate_id"])
+        self.assertIsNone(self.session.store.load(self.voice_id))
+
+    def test_unusable_audio_is_refused_whoever_chooses_it(self):
+        from epub_tts_narrator.renderer import casting
+        saved = self._older_take()
+        for reason in ("silent_audio", "clip 2: silent_audio", "invalid_audio: truncated"):
+            with patch.object(casting.CastingSession, "_accept_locked", side_effect=casting.CandidateRefused(
+                    "refused", {"passed": False, "reasons": [reason]})):
+                with self.assertRaises(casting.CandidateRefused):
+                    self.session.accept(self.voice_id, saved["candidate_id"])
+        self.assertEqual(len(self.session.store.list_candidates(self.voice_id)), 1)
+
+    def test_discarding_a_take_kept_as_a_choice_takes_its_original_too(self):
+        saved = self._older_take()
+        self.verifier.wrong = True
+        chosen = self.session.accept(self.voice_id, saved["candidate_id"])
+        self.verifier.wrong = False
+        other = self.session.regenerate(self.voice_id)
+        self.assertEqual(self.session.discard_takes(self.voice_id, [chosen["candidate_id"]]), 1)
+        self.assertEqual([item["candidate_id"] for item in self.session.store.list_candidates(self.voice_id)],
+                         [other["candidate_id"]])
+
     def test_a_failed_sample_that_passes_today_is_saved_as_an_ordinary_take(self):
         from epub_tts_narrator.renderer.casting import is_manual_acceptance
         from epub_tts_narrator.renderer.workflow import SpeechVerificationFailed
@@ -725,8 +794,9 @@ class CastingTests(unittest.TestCase):
         alternative = self.session.generate(self.voice_id)
         self.verifier.identity = {"backend": "fixture-asr", "version": 2}
         self.verifier.wrong = True
-        with self.assertRaisesRegex(RenderBlocked, "current verification"):
-            self.session.accept(self.voice_id, alternative["candidate_id"])
+        # The program's own pick; a person's is kept as their choice (``accept``).
+        with self.assertRaisesRegex(RenderBlocked, "current verification"), self.session._locked():
+            self.session._accept_locked(self.voice_id, alternative["candidate_id"])
         self.assertEqual(self.session.store.load(self.voice_id)["asset_hash"], first["asset_hash"])
         self.assertFalse((self.session.store.directory / ".lock").exists())
 
