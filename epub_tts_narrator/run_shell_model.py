@@ -1362,9 +1362,16 @@ class RunModel:
 
     @staticmethod
     def node_states(nodes):
-        """``{node: state}`` for speech nodes that are not simply on (off, turning off, away, ...)."""
-        return {node["name"]: node["state"] for node in nodes or []
-                if node["role"] == "speech" and node.get("state", "on") != "on"}
+        """``{node: state}`` for speech nodes that are not simply on (off, turning off, away, ...), or that say
+        which speech model they have loaded (``renderer/model_seat.py``)."""
+        states = {}
+        for node in nodes or []:
+            if node["role"] != "speech":
+                continue
+            state, model = node.get("state", "on"), (node.get("work") or {}).get("model")
+            if state != "on" or model:
+                states[node["name"]] = state if state != "on" else model
+        return states
 
     @staticmethod
     def node_switch_choices(nodes):

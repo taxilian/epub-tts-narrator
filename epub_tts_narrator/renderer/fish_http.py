@@ -390,7 +390,13 @@ class FishHTTPEngine(HistorySynthesis):
         except FishHTTPError:
             return None
         work = health.get("work")
-        return work if isinstance(work, dict) else None
+        if not isinstance(work, dict):
+            return None
+        models = health.get("models")
+        if isinstance(models, dict) and isinstance(models.get("words"), str):
+            # Which speech model the server has loaded (model_seat): this render may be waiting for its own.
+            work = {**work, "model": models["words"]}
+        return work
 
     def close(self) -> None:
         pass

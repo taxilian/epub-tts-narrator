@@ -8,6 +8,12 @@ With a ``[verification]`` model configured the server is also a recognition
 worker: ``POST /v1/recognize`` transcribes one WAV on its own model thread,
 beside synthesis, and ``/health`` reports the recognizers' identity so the
 controller can require exactly its own models before using them.
+
+The server owns the speech models of its machine: nothing is loaded before it is
+asked for, one is loaded at a time, and it is unloaded once unused for
+``server.model_idle_seconds`` or when asked (``model_seat``). Voice designers are
+asked for as jobs (``server_models``). On a rented GPU (``fish_speech_cuda``) the
+one model is loaded before the first request and kept.
 """
 
 from __future__ import annotations
@@ -41,11 +47,13 @@ from .fish_http import (
     MAX_AUDIO_BYTES, MAX_REFERENCES_PER_SPEAKER, PROTOCOL, SPEAKER_TAG, inspect_wav, redact, validate_wire_text,
 )
 from .local_runtime import LocalRuntime, requires_mlx
+from .model_seat import AskerGone, ModelSeat, SeatClosed, SeatModel
 from .recognition_workers import (
     RECOGNITION_CALLS, RECOGNITION_PROTOCOL, build_recognizers, identity_digest, plain_transcript,
     recognition_identity,
 )
 from .reference_cache import UNKNOWN_REFERENCE_MESSAGE, ReferenceCache
+from .server_models import JobRoutes, Models, HEARTBEAT_SECONDS, client_gone
 
 
 _FINISH_REASONS = {
@@ -104,6 +112,8 @@ def batch_summary(batch):
             f"(peak {batch.get('peak_rows', 0)}) over {batch['steps']} steps, prompt {batch.get('prompt_rows', '?')} rows"
             + (f" ({cached} cached)" if cached else "")
             + f", prefill {batch.get('prefill_seconds', 0):.2f}s")
+
+MAX_BESIDE_QUEUE = 48   # connections handled without a place in the queue: jobs, their recordings, status checks
 
 
 class RequestError(ValueError):
@@ -269,6 +279,7 @@ def _sampling(body, headers):
 
 class _RenderServer(ThreadingHTTPServer):
     allow_reuse_address = True
+    request_queue_size = 64  # connections not yet accepted: renders and waiting designers may all come at once
     daemon_threads = False
 
     def __init__(self, address, config, engine, *, recognizers=None, notify=_print_activity):
@@ -287,12 +298,27 @@ class _RenderServer(ThreadingHTTPServer):
         self._activity_lock = threading.Lock()
         self._last_activity = time.monotonic()
         self._inflight_requests = 0
+        self._outside_queue = 0         # connections that hold no place in the queue
+        self._beside_queue = set()      # those accepted while the queue was full, until their thread starts
+        self._job_connections = 0
         self._request_sequence = 0
         self.model_id = get_drama3_model(
             config["engine"].get("model", DEFAULT_DRAMA3_MODEL)).repo
         self.accepted_models = ({"drama-3", DEFAULT_DRAMA3_MODEL}
                                 if self.model_id == DEFAULT_DRAMA3_MODEL else {self.model_id})
         self.inference_runtime = LocalRuntime(name="drama3-inference")
+        # A rented GPU runs this one model and is itself stopped when idle.
+        self.keeps_model = config["engine"].get("type") == "fish_speech_cuda"
+        idle = 0 if self.keeps_model else self.settings.get("model_idle_seconds", 60.0)
+        self.seat = ModelSeat(idle_seconds=idle, notify=self._model_activity)
+        self.drama3 = SeatModel("drama-3", "Drama 3", self._load_drama3, self._unload_drama3, shared=True)
+        # The recognizer is small and runs beside a speech model, so it has a seat of its own.
+        self.recognition_seat = ModelSeat(idle_seconds=idle, notify=self._model_activity)
+        self.recognition_model = SeatModel("recognition", "The speech recognizer", lambda: None,
+                                           self._unload_recognizers, shared=True)
+        self.models = Models(config)
+        self.jobs = {}
+        self._handling = threading.local()
         self._inference_closed = False
         self._close_lock = threading.Lock()
         self.admission = threading.BoundedSemaphore(
@@ -332,6 +358,35 @@ class _RenderServer(ThreadingHTTPServer):
                 # A closed terminal/pipe must not fail synthesis or prevent the
                 # request handler from releasing its admission slot.
                 pass
+
+    def _model_activity(self, message):
+        """A model loaded or unloaded; it does not count as the server being used."""
+        try:
+            self.notify(f"[{datetime.now().astimezone().isoformat(timespec='seconds')}] {message}")
+        except (OSError, ValueError):
+            pass
+
+    def _load_drama3(self):
+        self.inference_runtime.run(self._warmup, initialize_mlx=requires_mlx(self.engine))
+
+    def _unload_drama3(self):
+        close = getattr(self.engine, "close", None)
+        if close:
+            self.inference_runtime.run(close)
+
+    def _unload_recognizers(self):
+        for recognizer in self.recognizers or ():
+            release = getattr(recognizer, "release_model", None) or getattr(recognizer, "close", None)
+            if callable(release):
+                self.recognition_runtime.run(release)
+
+    def model_status(self):
+        """``/health`` ``models``: what is loaded, whether it is in use, what waits (``ModelSeat.status``).
+
+        Its presence is how a client knows this server switches models at all.
+        """
+        return {**self.seat.status(), "available": ["drama-3", *self.models.installed()],
+                "idle_seconds": self.seat.idle_seconds}
 
     def note_activity(self):
         """Mark the server as used right now (the idle watchdog's reset point)."""
@@ -405,15 +460,43 @@ class _RenderServer(ThreadingHTTPServer):
                     self.activity(request_id, "client disconnected; its batched decode was stopped")
             return
 
-    def synthesize(self, text, voices, output, seed, sampling, *, history=(), layout="directing",
-                   request_id=None, queued_at=None, connection=None, main_token=None):
+    def _drama3(self, request_id, connection):
+        """Drama 3, loaded and kept for one request; it waits its turn while a designer makes a voice.
+
+        Meanwhile the client is sent ``100 Continue`` now and then, which every HTTP client reads past: its time
+        limit is for its take, not for the wait, and giving up would cost it its place."""
+        said = time.monotonic()
+
+        def gone():
+            nonlocal said
+            if client_gone(connection):
+                return True
+            if time.monotonic() - said >= HEARTBEAT_SECONDS:
+                said = time.monotonic()
+                try:
+                    connection.sendall(b"HTTP/1.1 100 Continue\r\n\r\n")
+                except OSError:
+                    return True
+            return False
+        def tell(words):
+            if request_id:
+                self.activity(request_id, words)
+        return self.seat.use(self.drama3, tell=tell,
+                             gone=gone if connection is not None else None)
+
+    def synthesize(self, *args, request_id=None, connection=None, **options):
+        with self._drama3(request_id, connection):
+            return self._synthesize(*args, request_id=request_id, connection=connection, **options)
+
+    def _synthesize(self, text, voices, output, seed, sampling, *, history=(), layout="directing",
+                    request_id=None, queued_at=None, connection=None, main_token=None):
         if main_token is not None:
             # The engine reads the rule from request_sampling (main_token.requested);
             # the inference thread runs in a copy of this context.
             from .request_sampling import request_sampling
             with request_sampling({"main_token": main_token}):
-                return self.synthesize(text, voices, output, seed, sampling, history=history, layout=layout,
-                                       request_id=request_id, queued_at=queued_at, connection=connection)
+                return self._synthesize(text, voices, output, seed, sampling, history=history, layout=layout,
+                                         request_id=request_id, queued_at=queued_at, connection=connection)
         if getattr(self.engine, "concurrent_requests", 1) > 1:
             return self._infer_concurrent(text, voices, list(history), output, seed, sampling,
                                           request_id, queued_at, layout, connection=connection)
@@ -436,7 +519,7 @@ class _RenderServer(ThreadingHTTPServer):
                 "voice_binding_identity": deepcopy(getattr(engine, "voice_binding_identity", identity)),
                 "capabilities": dict(getattr(engine, "capabilities", {}))}
 
-    def design(self, description, text, output, seed, *, request_id=None, queued_at=None):
+    def design(self, description, text, output, seed, *, request_id=None, queued_at=None, connection=None):
         """Design a voice from ``description`` saying ``text`` (``engine.create_voice``), on the model's thread.
 
         Unbatched, it waits its turn on the inference thread like a take; a
@@ -446,9 +529,10 @@ class _RenderServer(ThreadingHTTPServer):
             if request_id:
                 self.activity(request_id, f"voice design started (queued {time.monotonic() - queued_at:.2f}s)")
             return self.engine.create_voice(description, text, output, seed=seed)
-        if getattr(self.engine, "concurrent_requests", 1) > 1:
-            return run()
-        return self.inference_runtime.run(run, initialize_mlx=requires_mlx(self.engine))
+        with self._drama3(request_id, connection):
+            if getattr(self.engine, "concurrent_requests", 1) > 1:
+                return run()
+            return self.inference_runtime.run(run, initialize_mlx=requires_mlx(self.engine))
 
     def recognize(self, call, path, *, request_id=None):
         part, method = RECOGNITION_CALLS[call]
@@ -457,8 +541,9 @@ class _RenderServer(ThreadingHTTPServer):
             raise RequestError("This server has no reference recognizer; set verification.reference_model")
         if request_id:
             self.activity(request_id, f"recognition started ({call})")
-        result = self.recognition_runtime.run(getattr(recognizer, method), path,
-                                              initialize_mlx=requires_mlx(recognizer))
+        with self.recognition_seat.use(self.recognition_model):
+            result = self.recognition_runtime.run(getattr(recognizer, method), path,
+                                                  initialize_mlx=requires_mlx(recognizer))
         return plain_transcript(result)
 
     def _warmup(self):
@@ -467,7 +552,28 @@ class _RenderServer(ThreadingHTTPServer):
             warmup()
 
     def warmup(self):
-        self.inference_runtime.run(self._warmup, initialize_mlx=requires_mlx(self.engine))
+        """Load Drama 3 now rather than with the first request."""
+        with self.seat.use(self.drama3):
+            pass
+
+    def free_admission(self, most):
+        """This request is a job, which needs no place in the queue; False when ``most`` jobs are open or waiting."""
+        with self._activity_lock:
+            if self._job_connections >= most:
+                return False
+            self._job_connections += 1
+            self._handling.job = True
+            if self._handling.outside:
+                return True
+            self._outside_queue += 1
+            self._handling.outside = True
+        self.admission.release()
+        return True
+
+    @property
+    def queue_was_full(self):
+        """Whether this request was accepted without a place in the queue: speech and recognition are turned away."""
+        return self._handling.outside
 
     def get_request(self):
         request, address = super().get_request()
@@ -475,7 +581,16 @@ class _RenderServer(ThreadingHTTPServer):
         return request, address
 
     def process_request(self, request, client_address):
-        if not self.admission.acquire(blocking=False):
+        # The queue is for speech and recognition. What a request wants is known only once it is read, so with the
+        # queue full some are still let in: a status check, or the next recording of the voice being made.
+        beside = not self.admission.acquire(blocking=False)
+        if beside:
+            with self._activity_lock:
+                refused = self._outside_queue >= MAX_BESIDE_QUEUE
+                if not refused:
+                    self._outside_queue += 1
+                    self._beside_queue.add(request)
+        if beside and refused:
             self.activity(self.next_request_id(), "rejected: renderer queue is full (HTTP 503)")
             data = b'{"error":{"message":"Renderer queue is full; retry later"}}'
             try:
@@ -507,18 +622,29 @@ class _RenderServer(ThreadingHTTPServer):
         except BaseException:
             with self._activity_lock:
                 self._inflight_requests -= 1
-            self.admission.release()
+                self._outside_queue -= beside
+                self._beside_queue.discard(request)
+            if not beside:
+                self.admission.release()
             raise
 
     def process_request_thread(self, request, client_address):
+        with self._activity_lock:
+            self._handling.outside, self._handling.job = request in self._beside_queue, False
+            self._beside_queue.discard(request)
         try:
             super().process_request_thread(request, client_address)
         finally:
-            self.admission.release()
+            if not self._handling.outside:
+                self.admission.release()
             with self._activity_lock:
                 self._inflight_requests -= 1
+                self._outside_queue -= self._handling.outside
+                self._job_connections -= self._handling.job
 
     def server_close(self):
+        # Jobs end and nothing more is loaded; requests that have their model still finish.
+        self.seat.stop()
         try:
             if hasattr(self, "socket"):
                 # Non-daemon HTTP threads finish their submitted inference
@@ -529,9 +655,10 @@ class _RenderServer(ThreadingHTTPServer):
                 if not self._inference_closed:
                     self._inference_closed = True
                     try:
-                        close = getattr(self.engine, "close", None)
-                        if close:
-                            self.inference_runtime.run(close)
+                        try:
+                            self.seat.close()
+                        finally:
+                            self._unload_drama3()
                     finally:
                         try:
                             self.inference_runtime.close()
@@ -543,14 +670,14 @@ class _RenderServer(ThreadingHTTPServer):
                             self.recognition_runtime.close()
 
 
-class _Handler(BaseHTTPRequestHandler):
+class _Handler(JobRoutes, BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     def log_message(self, format, *args):
         # Book text, reference transcripts, and credentials never enter access logs.
         pass
 
-    def _json(self, status, body):
+    def _json(self, status, body, headers=None):
         if 400 <= status < 500 and getattr(self, "request_id", None):
             self.server.activity(self.request_id, f"rejected (HTTP {status})")
         payload = json.dumps(body, ensure_ascii=False).encode()
@@ -558,6 +685,8 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(payload)))
         self.send_header("Connection", "close")
+        for name, value in (headers or {}).items():
+            self.send_header(name, value)
         self.end_headers()
         self.close_connection = True
         self.wfile.write(payload)
@@ -600,6 +729,8 @@ class _Handler(BaseHTTPRequestHandler):
                   # What this worker is doing now (all clients): requests it has
                   # accepted, and for a batching engine its rows' live state.
                   "work": self.server.work_status(asking=1),
+                  # The speech model in memory now, whether it is in use, and what this server can load.
+                  "models": self.server.model_status(),
                   # Which process this is and whether its code is still the checkout's:
                   # renderer source files it loaded that changed on disk after it started.
                   "pid": os.getpid(),
@@ -638,6 +769,9 @@ class _Handler(BaseHTTPRequestHandler):
     def _post(self):
         if not self._authorized():
             return
+        if self.path in ("/v1/tts", "/v1/design", "/v1/recognize") and self.server.queue_was_full:
+            self._turn_away()
+            return
         if self.path == "/v1/recognize":
             self._recognize()
             return
@@ -647,9 +781,18 @@ class _Handler(BaseHTTPRequestHandler):
         if self.path == "/v1/design":
             self._design()
             return
+        if self.path == "/v1/jobs":
+            self._open_job()
+            return
+        if self.path.startswith("/v1/jobs/"):
+            self._job_request(self.path[len("/v1/jobs/"):])
+            return
+        if self.path == "/v1/models/unload":
+            self._unload()
+            return
         if self.path != "/v1/tts":
-            self._json(404, {"error": {"message": "Use POST /v1/tts, POST /v1/design, POST /v1/recognize "
-                                                  "or POST /v1/shutdown"}})
+            self._json(404, {"error": {"message": "Use POST /v1/tts, POST /v1/design, POST /v1/recognize, "
+                                                  "POST /v1/jobs, POST /v1/models/unload or POST /v1/shutdown"}})
             return
         try:
             if self.headers.get("Transfer-Encoding"):
@@ -752,6 +895,10 @@ class _Handler(BaseHTTPRequestHandler):
                 )
         except (BrokenPipeError, ConnectionResetError, TimeoutError):
             raise
+        except AskerGone:
+            raise BrokenPipeError() from None  # it stopped waiting for the model
+        except SeatClosed as exc:
+            self._json(503, {"error": {"message": str(exc)}})
         except Exception as exc:
             self.server.activity(self.request_id, f"failed ({failure_summary(exc)}); returning HTTP 500")
             self._json(500, {"error": {"message": redact(f"{type(exc).__name__}: {exc}", self.server.settings.get("api_key", ""))}})
@@ -794,7 +941,8 @@ class _Handler(BaseHTTPRequestHandler):
                 queued_at = time.monotonic()
                 self.server.activity(self.request_id, f"voice design queued: {len(body['text'])} characters")
                 metadata = self.server.design(body["description"], body["text"], output, body["seed"],
-                                              request_id=self.request_id, queued_at=queued_at)
+                                              request_id=self.request_id, queued_at=queued_at,
+                                              connection=self.connection)
                 audio = inspect_wav(output)
                 if output.stat().st_size > MAX_AUDIO_BYTES:
                     raise EngineError("Designed WAV exceeds the 100 MiB response limit")
@@ -813,10 +961,27 @@ class _Handler(BaseHTTPRequestHandler):
                                      f"{audio['duration_seconds']:.2f}s audio")
         except (BrokenPipeError, ConnectionResetError, TimeoutError):
             raise
+        except AskerGone:
+            raise BrokenPipeError() from None  # it stopped waiting for the model
+        except SeatClosed as exc:
+            self._json(503, {"error": {"message": str(exc)}})
         except Exception as exc:
             self.server.activity(self.request_id, f"voice design failed ({failure_summary(exc)}); returning HTTP 500")
             self._json(500, {"error": {"message": redact(f"{type(exc).__name__}: {exc}",
                                                          self.server.settings.get("api_key", ""))}})
+
+    def _turn_away(self):
+        self.server.activity(self.request_id, "rejected: renderer queue is full (HTTP 503)")
+        # Read what was sent first, or a client still uploading never sees the answer.
+        length = self.headers.get("Content-Length", "")
+        left = min(int(length) if length.isdigit() else 0,
+                   self.server.settings.get("max_request_bytes", MAX_AUDIO_BYTES) + 65536)
+        while left > 0:
+            chunk = self.rfile.read(min(65536, left))
+            if not chunk:
+                break
+            left -= len(chunk)
+        self._json(503, {"error": {"message": "Renderer queue is full; retry later"}}, {"Retry-After": "2"})
 
     def _body(self):
         if self.headers.get("Transfer-Encoding"):
@@ -883,6 +1048,10 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(400, {"error": {"message": str(exc)}})
         except (BrokenPipeError, ConnectionResetError, TimeoutError):
             raise
+        except AskerGone:
+            raise BrokenPipeError() from None  # it stopped waiting for the model
+        except SeatClosed as exc:
+            self._json(503, {"error": {"message": str(exc)}})
         except Exception as exc:
             # Recognizer errors may quote audio-derived text; log only the type.
             self.server.activity(self.request_id, f"recognition failed ({failure_summary(exc)}); returning HTTP 500")
@@ -952,8 +1121,9 @@ def serve(config, notify=_print_activity):
     idle_timeout = (config.get("server") or {}).get("idle_timeout_seconds", 0.0) or 0.0
     watchdog = None
     try:
-        notify("Loading Drama 3 before accepting rendering requests…")
-        server.warmup()
+        if server.keeps_model:
+            notify("Loading Drama 3 before accepting rendering requests…")
+            server.warmup()
         if idle_timeout > 0:
             # Warmup (the model load) counts as activity, not idle time.
             server.note_activity()
@@ -962,7 +1132,10 @@ def serve(config, notify=_print_activity):
             watchdog.start()
             notify(f"Idle exit enabled: the server stops after {idle_timeout:g}s without a request.")
         notify(f"Drama 3 renderer listening at http://{rendered_host}:{port}/v1/tts")
-        notify("One inference request runs at a time; the model stays loaded between requests.")
+        if not server.keeps_model:
+            kept = server.seat.idle_seconds
+            notify("No speech model is loaded until one is asked for; one is loaded at a time"
+                   + (f", and unloaded after {kept:g}s without use." if kept else "."))
         if server.recognizers is not None:
             notify(f"Speech recognition offered at http://{rendered_host}:{port}/v1/recognize, "
                    "on its own model thread beside synthesis.")

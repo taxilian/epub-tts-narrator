@@ -1381,6 +1381,19 @@ class MlxWhisperVerifier:
             "reference_options": dict(_REFERENCE_ASR_OPTIONS),
         }
 
+    @staticmethod
+    def release_model():
+        """Give the weights' memory back; the next recognition loads them. mlx-whisper keeps one model a process."""
+        import sys
+        holder = getattr(sys.modules.get("mlx_whisper.transcribe"), "ModelHolder", None)
+        if holder is None or holder.model is None:
+            return
+        import gc
+        holder.model = holder.model_path = None
+        gc.collect()
+        import mlx.core as mx
+        mx.clear_cache()
+
     def transcribe(self, path) -> dict:
         return self._transcribe(path, _ASR_OPTIONS)
 

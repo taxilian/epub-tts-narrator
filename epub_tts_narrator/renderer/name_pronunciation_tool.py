@@ -535,7 +535,10 @@ class NameTool:
                     self._verifier = self._verifier_factory()
                 else:
                     from .verification import create_verifier
-                    self._verifier = create_verifier(self.config["verification"])
+                    from epub_tts_narrator.tui_support import shares_speech_server
+                    from .served_design import uses_served_engine
+                    with shares_speech_server(uses_served_engine(self.config)):
+                        self._verifier = create_verifier(self.config["verification"])
             result = self._verifier.transcribe(Path(preview["path"]))
             transcript = result.get("text") if isinstance(result, dict) else None
             if not isinstance(transcript, str) or not transcript.strip():

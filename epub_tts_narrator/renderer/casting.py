@@ -1675,12 +1675,19 @@ class CastingSession:
     def prepare_models(self, *, generation=False):
         """CLI-only setup happens before changing selections or calling a designer."""
         from epub_tts_narrator.tui_support import claim_speech_model
-        claim_speech_model()
+        with self._sharing():
+            claim_speech_model()
         if self._model_setup is not None:
             self._model_setup.ensure("engine")
             self._model_setup.ensure("verification")
             if generation:
                 self._model_setup.ensure("voice_design")
+
+    def _sharing(self):
+        """Whether this cast's speech is made on the shared speech server, so it claims no model place of its own."""
+        from epub_tts_narrator.tui_support import shares_speech_server
+        from .served_design import uses_served_engine
+        return shares_speech_server(self._engine_factory is None and uses_served_engine(self.config))
 
     def _get_engine(self):
         if self._engine is None:
@@ -1691,7 +1698,8 @@ class CastingSession:
                 from .served_design import served_engine, uses_served_engine
                 if uses_served_engine(self.config):
                     # The shared local worker (started if none runs), never a second copy of the model.
-                    self._engine = served_engine(self.config, notify=self.notify)
+                    with self._sharing():
+                        self._engine = served_engine(self.config, notify=self.notify)
                     return self._engine
                 from .engines import create_engine
                 factory = create_engine
@@ -1701,8 +1709,9 @@ class CastingSession:
     def _create_verifier(self):
         if self._verifier_factory is None:
             from .verification import create_verifier
-            return create_verifier(
-                self.config["verification"], self.config.get("jev"), self.config.get("provider"))
+            with self._sharing():
+                return create_verifier(
+                    self.config["verification"], self.config.get("jev"), self.config.get("provider"))
         return self._verifier_factory(
             self.config["verification"]["model"], language=self.config["verification"]["language"])
 
@@ -1755,7 +1764,7 @@ class CastingSession:
             raise RenderBlocked(str(exc)) from exc
 
     def _check_designer(self):
-        """Refuse before any selection changes when a local designer is not installed or another model is loaded."""
+        """Refuse before any selection changes when a local designer cannot be used at all."""
         from .local_designers import is_local
         if not is_local(self.config.get("voice_design", {}).get("type")):
             return

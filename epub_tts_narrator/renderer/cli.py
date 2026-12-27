@@ -295,8 +295,8 @@ def parser():
     serve.add_argument("--batch-rows", type=int, help="Concurrent decode rows for this server invocation")
     serve.add_argument("--idle-timeout", type=float, help="Idle seconds before this server invocation exits")
     local_server = commands.add_parser(
-        "local-server", help="Show, stop or restart the local speech server that render and pronounce share")
-    local_server.add_argument("action", nargs="?", choices=("status", "stop", "restart"), default="status")
+        "local-server", help="Show, unload, stop or restart the local speech server that render, cast and pronounce share")
+    local_server.add_argument("action", nargs="?", choices=("status", "unload", "stop", "restart"), default="status")
     local_server.add_argument("--force", action="store_true", help="Stop it even while it is working")
     local_server.add_argument("--config", type=Path, help="Global TOML file (default: ./epub-tts-narrator.toml; legacy fallback: ./epub-audiobook.toml)")
     chapters = commands.add_parser("serve-chapters", help="Serve resumable chapter jobs with compressed audio artifacts")

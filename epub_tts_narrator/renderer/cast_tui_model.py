@@ -17,7 +17,7 @@ import threading
 import time
 
 from epub_tts_narrator.ensembles import MODE_WORDS  # noqa: F401 - shown in the cast and review-ui alike
-from epub_tts_narrator.tui_jobs import RUNNING, LoggedJobs, described, error_headline
+from epub_tts_narrator.tui_jobs import RUNNING, JobCancelled, LoggedJobs, described, error_headline
 from epub_tts_narrator.ui_flows import act
 
 from .audition import _label, display
@@ -772,6 +772,38 @@ class CastController(LoggedJobs):
         self.accents_unsaved = lambda: False  # whether the accent plan shown beside this cast has unsaved changes
         self.voice_changes = 0  # finished jobs that changed a voice: an unedited accent plan is read again
         session.notify = lambda message: self.log(str(message))
+        self._model_watch = None
+
+    # The local speech server's model ------------------------------------------
+
+    def watch_speech_model(self):
+        """Keep ``speech_model`` current while a screen is open; a cast that uses no speech server has none."""
+        from .served_designers import ModelWatch, uses_speech_server
+        config = getattr(self.session, "config", None)
+        if self._model_watch is None and uses_speech_server(config):
+            self._model_watch = ModelWatch(config, self._on_change)
+
+    def stop_watching(self):
+        if self._model_watch is not None:
+            self._model_watch.stop()
+
+    def unload_speech_model(self):
+        """Free the speech server's model memory now; refused, with the reason, while something uses it."""
+        from .auto_serve import unload_models
+        from .served_designers import uses_speech_server
+        config = getattr(self.session, "config", None)
+        if not uses_speech_server(config):
+            raise ValueError("This cast does not use the shared speech server, so there is no model of it to unload")
+
+        def unload():
+            unloaded = unload_models(config)
+            self.log(f"Unloaded: {', '.join(unloaded)}" if unloaded else "No speech model was loaded")
+        return self.jobs.submit("Unload the speech model", unload, lane=SAVE_LANE)
+
+    @property
+    def speech_model(self):
+        """What the local speech server has loaded, in plain words, or None."""
+        return self._model_watch.words if self._model_watch is not None else None
 
     # Reading -----------------------------------------------------------------
 
@@ -990,6 +1022,8 @@ class CastController(LoggedJobs):
             try:
                 self._write_missing_script(row["voice_id"])
                 result = run()
+            except JobCancelled:
+                raise
             except Exception as error:
                 self._generation_failed(voice, error)
                 raise
@@ -2011,7 +2045,8 @@ class CastController(LoggedJobs):
         return wait
 
     def cancel(self, *, job_id=None, row=None):
-        """Cancel a queued job (``job_id``), or every queued job for ``row``'s voice; a running job finishes.
+        """Cancel a queued job (``job_id``), or every queued job for ``row``'s voice; a running job finishes,
+        unless it only waits for the speech model.
 
         Returns the cancelled jobs; raises ``ValueError`` saying why when there is nothing queued to cancel.
         """
@@ -2021,11 +2056,17 @@ class CastController(LoggedJobs):
             if job is None or job.state not in ("queued", RUNNING):
                 raise ValueError("That job is not waiting to run, so there is nothing to cancel")
             if job.state == RUNNING:
+                waiting = self.jobs.cancel_waiting(lambda running: running.job_id == job_id)
+                if waiting:
+                    return waiting
                 raise ValueError("That job is already running; it finishes on its own")
             cancelled = self.jobs.cancel_queued(lambda queued: queued.job_id == job_id)
         elif row is not None:
             voice = canonical(row)
             cancelled = self.jobs.cancel_queued(lambda queued: voice in _scope_list(queued.scope.get("voice")))
+            waiting = self.jobs.cancel_waiting(lambda job: voice in _scope_list(job.scope.get("voice")))
+            if waiting and not cancelled:
+                return waiting
             if not cancelled:
                 running = any(job.state == RUNNING and voice in _scope_list(job.scope.get("voice"))
                               for job in jobs.values())
@@ -2045,6 +2086,7 @@ class CastController(LoggedJobs):
         return self.reopen and not any(job.active for job in self.jobs.jobs())
 
     def close(self):
+        self.stop_watching()
         self._warming_stopped.set()
         self.jobs.close()
 

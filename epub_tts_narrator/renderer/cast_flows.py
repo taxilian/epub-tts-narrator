@@ -968,8 +968,18 @@ def cancel_job(ctl, target):
 
     def run():
         cancelled = cancel()
-        return Done(f"Cancelled {len(cancelled)} queued job(s)") if cancelled else None
+        return Done(f"Cancelled {len(cancelled)} job(s)") if cancelled else None
     return Run(run)
+
+
+@_refusing
+def unload_model(ctl, target):
+    """Free the speech model's memory now; it loads again when a voice, a render or a preview next asks for it."""
+    return Run(ctl.unload_speech_model)
+
+
+def _has_model(ctl, target=None):
+    return not target or ctl.speech_model is not None
 
 
 # The registry -------------------------------------------------------------------------------------
@@ -1077,6 +1087,9 @@ FLOWS = registry(
     FlowSpec("retry", "Retry", retry, scope="job", keys="R",
              help="Retry a failed job (highlighted in Jobs, else this voice's last)",
              available=lambda ctl, target=None: bool(ctl.failures())),
+    FlowSpec("unload_model", "Unload", unload_model, button="Unload the speech model", scope="cast", keys="U",
+             show=False, available=_has_model, help="Free the local speech model's memory now, when nothing uses it "
+                                                    "(it unloads by itself after a minute without use)"),
     FlowSpec("cancel_job", "Cancel", cancel_job, scope="job", keys="X",
-             help="Cancel a queued job (highlighted in Jobs, else this voice's queued jobs)"),
+             help="Cancel a job that is queued or waits for the speech model (highlighted in Jobs, else this voice's)"),
 )

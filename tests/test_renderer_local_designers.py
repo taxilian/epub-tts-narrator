@@ -58,7 +58,7 @@ class FakeModel(unittest.TestCase):
         part = Part("checkpoint", "example/voice-designer", "abc123", "model", ("config.json",), "1 GB")
         specs = {name: replace(spec, parts=(part,), modules=(), needs_gb=0.1,
                                runner="tests.fake_voice_designer:Fake") for name, spec in SPECS.items()}
-        for patcher in (patch.dict(SPECS, specs), patch.object(speech_memory, "_server", return_value=(None, None)),
+        for patcher in (patch.dict(SPECS, specs), patch.object(speech_memory, "_server", return_value=None),
                         patch.object(speech_memory, "available_memory_gb", return_value=100.0)):
             patcher.start()
             self.addCleanup(patcher.stop)

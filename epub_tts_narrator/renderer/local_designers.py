@@ -261,7 +261,8 @@ class LocalDesigner:
 
     capabilities = {"voice_design": True}
 
-    def __init__(self, name, settings, *, program=None, notify=None):
+    def __init__(self, name, settings, *, program=None, notify=None, settle=0):
+        self._settle = settle     # seconds a model unloaded just now may take to give its memory back
         self.spec = SPECS[name]
         unknown = set(settings) - set(self.spec.settings)
         if unknown:
@@ -305,7 +306,8 @@ class LocalDesigner:
     def _hold(self):
         from .speech_memory import ModelInUse, hold_for_designer
         try:
-            return hold_for_designer(self.spec.label, needs_gb=self.spec.needs_gb, config=self._program)
+            return hold_for_designer(self.spec.label, needs_gb=self.spec.needs_gb, config=self._program,
+                                     settle=self._settle)
         except ModelInUse as exc:
             raise _unavailable(str(exc)) from None
 
@@ -347,6 +349,13 @@ class LocalDesigner:
                 "generation_seconds": reply.get("seconds"), "peak_memory_gb": reply.get("peak_memory_gb")}
 
     # The model's process ------------------------------------------------------
+
+    def load(self):
+        """Start the model's process, unless it runs."""
+        if self._process is not None and self._process.poll() is not None:
+            self._kill()
+        if self._process is None:
+            self._start()
 
     def _start(self):
         words = not_installed(self.spec.name, self.settings)
@@ -433,10 +442,7 @@ class LocalDesigner:
         return f"{self.spec.label} ended before it could {doing}" + (f": {last[:400]}" if last else "")
 
     def _ask(self, request, seconds):
-        if self._process is not None and self._process.poll() is not None:
-            self._kill()
-        if self._process is None:
-            self._start()
+        self.load()
         self._send(request)
         return self._reply(seconds, "make the recording")
 

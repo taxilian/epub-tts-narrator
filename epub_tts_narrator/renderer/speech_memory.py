@@ -5,6 +5,11 @@ speech model beside it has crashed the Mac. The web page's one model place
 (``tui_support.claim_speech_model``) covers only its own jobs, so the rule lives
 here, on a lock file every process of ours sees:
 
+On an ordinary machine one program loads them all, the local ``serve`` process,
+and it decides which one is loaded (``model_seat``). The lock is the net under
+that, for whatever still loads a model itself (an engine in a program's own
+process, an experiment script, a server started before the last update):
+
 * Drama 3 holds the lock *shared* from just before it loads until it is closed
   (its own rules about a second Drama 3 are ``auto_serve``'s, and unchanged);
 * a local voice designer (``local_designers``) holds it *exclusively* while its
@@ -122,20 +127,26 @@ def hold_for_drama3(notify=None, *, wait=None):
     return Hold(handle)
 
 
-def wait_for_designer(notify=None):
-    """Before another process is started to load Drama 3 (the shared server), so its time limit covers only itself."""
-    hold_for_drama3(notify).release()
+def hold_for_designer(label, *, needs_gb=None, config=None, settle=0):
+    """The exclusive lock a voice designer's process runs under, or ``ModelInUse`` saying what is in the way.
 
-
-def hold_for_designer(label, *, needs_gb=None, config=None):
-    """The exclusive lock a voice designer's process runs under, or ``ModelInUse`` saying what is in the way."""
+    ``settle``: seconds the memory of a model unloaded just now may take to show as free (``server``).
+    """
     handle = _open()
     try:
         if not _try(handle, fcntl.LOCK_EX):
             designer = not _try(handle, fcntl.LOCK_SH)  # free to share: Drama 3 has it, not a designer
             words = _designer_words(handle) if designer else _drama3_words(config)
             raise ModelInUse(f"{label} was not started: {words}")
-        refuse_unless_free(label, needs_gb=needs_gb, config=config)
+        deadline = time.monotonic() + settle
+        while True:
+            try:
+                refuse_unless_free(label, needs_gb=needs_gb, config=config)
+                break
+            except ModelInUse:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(POLL_SECONDS)
         handle.seek(0)
         handle.truncate()
         handle.write(json.dumps({"pid": os.getpid(), "model": label}))
@@ -148,33 +159,31 @@ def hold_for_designer(label, *, needs_gb=None, config=None):
 
 def _drama3_words(config):
     """Drama 3 is loaded: by the shared local server, if its port answers, or by some other command."""
-    port, minutes = _server(config)
+    port = _server(config)
     if port is None:
-        return ("Drama 3 is loaded by another command (a render, a cast or an experiment), and only one speech model "
-                "may be loaded at a time. Try again once it has ended.")
-    return (f"the local Drama 3 server is running on port {port}, and only one speech model may be loaded at a time. "
-            "Stop it with: just server stop"
-            + (f". Otherwise it closes by itself once unused for {minutes:g} minutes" if minutes else "")
-            + ", and a render starts it again when it needs it.")
+        return ("Drama 3 is loaded by another command that loads it itself (an experiment, or a program started "
+                "before the last update), and only one speech model may be loaded at a time. Try again once it has "
+                "ended.")
+    return (f"the local speech server on port {port} may have Drama 3 loaded, and this program was set to load the "
+            "model itself (server.auto_start is off), so the two cannot take turns. Turn server.auto_start on, and "
+            "the server switches models when the one it has is not in use.")
 
 
 def _server(config):
-    """``(port, idle minutes)`` of the local speech server while it is loaded or loading, else ``(None, None)``."""
+    """The port of the local speech server while it runs or starts, else ``None``."""
     if not config:
-        return None, None
+        return None
     from .auto_serve import AutoServeError, server_status
     try:
         status = server_status(config)
     except AutoServeError:
-        return None, None  # some other program has the port: not a speech model of ours
-    if status["state"] == "absent":
-        return None, None
-    return status["port"], status["idle_timeout_seconds"] / 60
+        return None  # some other program has the port: not a speech model of ours
+    return None if status["state"] == "absent" else status["port"]
 
 
 def refuse_unless_free(label, *, needs_gb=None, config=None):
     """Refuse while an older speech server is loaded, or the machine has too little memory free for this model."""
-    if _server(config)[0] is not None:
+    if _server(config) is not None:
         raise ModelInUse(f"{label} was not started: {_drama3_words(config)}")
     free = available_memory_gb() if needs_gb else None
     if free is not None and free < needs_gb + MEMORY_MARGIN_GB:

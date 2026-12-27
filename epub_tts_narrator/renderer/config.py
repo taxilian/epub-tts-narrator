@@ -161,6 +161,9 @@ DEFAULTS = {
         # serve exits after this many idle seconds (0 = keep running until
         # interrupted); small jobs may start serve themselves (auto_serve).
         "idle_timeout_seconds": 0.0,
+        # A model is loaded when it is first asked for and unloaded once unused this
+        # long, while serve goes on running (0 = kept until another model is asked for).
+        "model_idle_seconds": 60.0,
         "auto_start": True,
     },
     "remote_chapters": {
@@ -447,6 +450,9 @@ def validate_distributed_settings(config):
     idle = server["idle_timeout_seconds"]
     if type(idle) not in (int, float) or not math.isfinite(idle) or not (idle == 0 or 1 <= idle <= 86400):
         raise ValueError("server.idle_timeout_seconds must be 0 (disabled) or from 1 through 86400")
+    idle = server["model_idle_seconds"]
+    if type(idle) not in (int, float) or not math.isfinite(idle) or not (idle == 0 or 1 <= idle <= 86400):
+        raise ValueError("server.model_idle_seconds must be 0 (keep the model) or from 1 through 86400")
     if type(server["auto_start"]) is not bool:
         raise ValueError("server.auto_start must be boolean")
 

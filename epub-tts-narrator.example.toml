@@ -134,6 +134,7 @@ bracketed_text = "Give this bracketed text a slight, audible change in delivery 
 # port = 8080
 # auto_start = true
 # idle_timeout_seconds = 600  # 0 keeps the spawned server until interrupted
+# model_idle_seconds = 60     # a speech model unused this long is unloaded; the server goes on (0 keeps it)
 
 # Who designs new voices: auto (Gemini when its key is set, else Drama 3), engine
 # (Drama 3), gemini, elevenlabs, or one that runs on this Mac: qwen3, fireredtts3,

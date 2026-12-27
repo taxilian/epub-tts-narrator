@@ -36,8 +36,8 @@ MAX_RESPONSE_BYTES = 101 * 1024 * 1024
 # What must agree between the configured engine and the worker's.
 SAME_ENGINE = ("engine", "model", "checkpoint_files_sha256")
 
-OLDER_SERVER = ("The local Drama 3 server is running older code that cannot design voices; "
-                "restart it (just server restart) when it is idle, then cast again")
+OLDER_SERVER = ("The local speech server runs older code that cannot design voices, and it is in use. It is replaced "
+                "by itself once nothing has used it for a minute; cast again then")
 
 
 class ServedDrama3:

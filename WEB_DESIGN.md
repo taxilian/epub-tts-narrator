@@ -45,7 +45,8 @@ So the server counts a view only for what it is doing:
 - opening one is never refused
 - a command that changes the series is refused only while something in a view *runs*, naming it
 - before a view's work loads a speech model it claims the one model place (`tui_support.claim_speech_model` →
-  `Worker.claim_model` → `Jobs._claim`), and is told what holds it
+  `Worker.claim_model` → `Jobs._claim`), and is told what holds it. Work on the shared speech server claims nothing
+  (`tui_support.shares_speech_server`): the server gives its one model to each in turn, so it waits instead
 - a render that needs the place closes a view that holds it, when that view is idle with nothing unsaved. Its page
   opens again on the next visit
 - a render held open after its end is not in the way, and claims again before it goes on

@@ -98,8 +98,8 @@ You pick a book once. Everything after that is a page of that book, with its own
 
 Any page opens at any time. Going to Cast opens it, or returns to the open one with whatever you left unfinished.
 An open page that is doing nothing is in nobody's way. When something is, the page says what and takes you there:
-for example, a voice cannot be generated while a render uses the speech model. Opening a page never loads a speech
-model and never starts paid work.
+for example, two renders cannot run at once. A voice or preview that needs the speech model while a render uses it
+waits its turn, says so, and can be cancelled. Opening a page never loads a speech model and never starts paid work.
 
 **Read** is the book, coloured as in the terminal: the most-heard voices get the most distinct colours.
 - Point at a passage to see who reads it, its direction and its render state. Click or tap it for every review-ui
@@ -114,9 +114,10 @@ model and never starts paid work.
 **Cast** lists every voice with its state, its recording and its accent. Open one to listen to its takes, use one,
 generate more, and change how it is described and sounds.
 - **Generate** asks which designer makes the voice: Drama 3, Gemini, ElevenLabs, or one of four others that run on this
-  machine ([RENDERER.md](RENDERER.md#local-voice-designers)). One marked "not installed" says how to install it. A
-  local one is refused while Drama 3 is loaded, since only one speech model fits in memory; the message says what to
-  stop.
+  machine ([RENDERER.md](RENDERER.md#local-voice-designers)). One marked "not installed" says how to install it. Only
+  one speech model fits in memory, so one of those waits until Drama 3 has not been used for a minute; the voice says
+  what it waits for, and **Cancel** ends the wait. The top of the page says which model is loaded, and **Unload the
+  speech model** frees its memory at once when nothing uses it.
 - A voice without a sample script gets one from the analysis model when you generate that voice, not when the page
   opens.
 - **Publish** copies a voice to the shared voices, where any book can use it. **Import a shared voice** gives a
@@ -169,5 +170,6 @@ refuses to start a sound by itself, the page shows a Play button.
   its own folder's name. Audio plays through
   short-lived tokens.
 - A job's command line is built by the server from the form, and the server's own TOML is the only config.
-- At most one job loads a speech model at a time, and at most one command changes a series at a time. An open page
+- At most one job loads a speech model of its own at a time, and at most one command changes a series at a time. Cast
+  and pronunciation use the shared speech server beside a render, which gives its one model to each in turn. An open page
   counts only while something in it runs; one left with a loaded model gives it up to a render when it is idle.

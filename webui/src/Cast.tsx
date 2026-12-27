@@ -192,7 +192,8 @@ function CastPage({ surface, item, book, data, onClosed }: CastProps & { data: C
           Asking the model: {data.busy.join("; ")}. Its answer appears here when it arrives; other work goes on meanwhile.
         </div>
       )}
-      <Working jobs={data.jobs} />
+      <Working jobs={data.jobs} onCancel={jobFlows.some((flow) => flow.id === "cancel_job")
+        ? (job) => start("cancel_job", target({ take: null, job })) : null} />
       {book && data.accents_unsaved ? (
         <div className="banner strip" role="status">
           <span>The accent plan has changes that are not saved: the voices still use the saved accents.</span>
@@ -288,15 +289,23 @@ function takeName(take: CastTake): string {
   return take.created ? `take of ${take.created}` : `take ${take.take}`;
 }
 
-/** What runs now, in one line; everything done is under "What was done here". */
-function Working({ jobs }: { jobs: readonly CastJob[] }) {
+/** What runs now, in one line, and what a voice waits for (the speech model is in use); everything done is under
+ *  "What was done here". */
+function Working({ jobs, onCancel }: { jobs: readonly CastJob[]; onCancel: ((job: string) => void) | null }) {
   const running = jobs.filter((job) => job.state === "running" && job.lane !== "ask" && job.lane !== "playback");
   const queued = jobs.filter((job) => job.state === "queued" && job.lane !== "playback").length;
+  const waiting = running.filter((job) => job.error !== "");
   if (running.length === 0 && queued === 0) return null;
   return (
     <div className="banner working" role="status">
       <span className="spinner" aria-hidden="true" />
       <span>{running.map((job) => job.label).join("; ")}{queued > 0 && ` · ${queued} waiting`}</span>
+      {waiting.map((job) => (
+        <span key={job.job_id}>
+          {job.error}{" "}
+          {onCancel && <button type="button" className="small" onClick={() => onCancel(job.job_id)}>Cancel</button>}
+        </span>
+      ))}
     </div>
   );
 }

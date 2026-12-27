@@ -696,13 +696,42 @@ the same design an in-process engine makes; `GET /v1/engine` describes the
 worker's engine). It reaches the worker only when it makes audio: choosing a
 hosted designer (Gemini, ElevenLabs) or browsing the cast starts nothing. A
 worker running different model weights than the configuration is refused, and
-one running older code without voice design is replaced when idle or asked to
-be restarted (`just server restart`).
+one running older code is replaced once nothing has used it for a minute.
+
+**The server owns this machine's speech models.** It can run Drama 3 and every
+[local voice designer](#local-voice-designers) installed, one at a time:
+
+- It starts with nothing loaded. Each model loads when it is first asked for.
+- A model unused for `server.model_idle_seconds` (60; 0 keeps it) is unloaded,
+  and the server goes on running. The speech recognizer in a `serve` that
+  offers recognition does the same on its own; it is small enough to sit beside
+  a speech model.
+- It switches models only when the loaded one is not in use. In use means: a
+  request for it runs, a voice is being made with it, or less than
+  `model_idle_seconds` passed since its last request, because a render or a
+  cast is probably between two of them. The old model is out of memory before
+  the next one loads.
+- Whoever needs another model waits its turn, in the order asked, and sees what
+  it waits for: in cast (cancel it with `X`), in the render's Nodes view, and in
+  the log. Nothing under way is cut off. A render that never pauses for a
+  minute therefore keeps a designer waiting until it ends. The other way round
+  a waiting render goes next after the voice being made, however many voices
+  are still listed.
+- `just server unload` (cast `U`) unloads it at once. It is refused only while
+  a request runs, a voice is being made or something waits.
+- `/health` `models` says which model is loaded, whether it is in use, who
+  waits and what is installed. A server without it is too old to switch.
+
+A `serve` you start yourself, on this Mac or a second one, works the same way
+with the models installed there. Casting asks only this Mac's server for the
+local designers. Rented GPU servers (`fish_speech_cuda`) load their model at
+the start and keep it, because the machine itself stops when idle.
 
 `just server` (`audiobook-render local-server`) says whether that server is
-running: its process, when it started, its batch rows, what it is working on
+running: its process, when it started, its batch rows, which speech model it
+has loaded, what it is working on
 or how long it has been idle, whether its code is still this checkout's, and
-its log. `just server stop` stops it (refused while it is working; `--force`
+its log. `just server unload` frees its model's memory. `just server stop` stops it (refused while it is working; `--force`
 stops it anyway, and a running render starts it again) and `just server
 restart` replaces it. The server outlives the commands that start it, so a
 code change does not reach it until it restarts: its `/health` lists the
@@ -718,7 +747,7 @@ they say so.
 - When nothing is listening, the job starts `audiobook-render serve` itself as
   a detached child (under an exclusive lock, so concurrent jobs spawn one
   worker), waits up to 300 seconds for readiness, and connects. A worker that
-  is still loading its model is waited for, never duplicated.
+  is still starting is waited for, never duplicated.
 - The spawned worker binds loopback and uses the local worker's configured
   batch width. It exits after `server.idle_timeout_seconds` without requests,
   using 600 seconds when that setting is zero. Explicit `serve` invocations
@@ -1411,12 +1440,11 @@ temperature = 0.75   # how freely it reads; above 0, at most 2
 The older `type = "qwen3_mlx"` with its settings in `[voice_design]` still works and is the same designer as `qwen3`.
 
 **One speech model at a time.** Two large speech models in memory have crashed a Mac, so a local designer never loads
-beside Drama 3 or another designer, whichever program has it (`renderer/speech_memory.py`, a lock every program of
-ours shares). A designer never waits and never stops anything: while a render, a cast or the local Drama 3 server has
-Drama 3 loaded, the generation is refused, nothing changes, and the message says what is in the way (`just server stop`
-for an idle server). It is refused too when the Mac has less free memory than the model needs and 6 GB to spare. The
-other way round, Drama 3 waits for a designer, which is loaded only while one voice's clips are made. Programs started
-before this rule existed hold no lock; the local server is still seen on its port, but restart the others once.
+beside Drama 3 or another designer. The local speech server runs them all and switches between them when the loaded one
+is not in use (see "The server owns this machine's speech models" above), so a voice may first wait for a render or
+another cast; cancel it with `X`. Behind that is a lock every program of ours shares (`renderer/speech_memory.py`): a
+program that loads its models itself (`server.auto_start = false`) is refused, with the reason, while another has one.
+A designer is refused too when the Mac has less free memory than the model needs and 6 GB to spare.
 
 **The same voice in every clip.** The first clip is designed from the description. Qwen3-TTS and MOSS-VoiceGenerator
 carry on from that clip to speak the others; FireRedTTS3 and ZONOS3-Small use it as their voice reference. FireRed's

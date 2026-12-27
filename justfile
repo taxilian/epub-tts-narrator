@@ -63,7 +63,7 @@ web-build:
 web-check:
     cd webui && npm run check
 
-# Local speech server shared by render and pronounce: status (default), stop or restart
+# Local speech server shared by render, cast and pronounce: status (default), unload, stop or restart
 server *args:
     @"{{ python }}" -m epub_tts_narrator.renderer local-server "$@"
 
