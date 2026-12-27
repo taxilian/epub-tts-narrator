@@ -163,7 +163,8 @@ export function useFlowRunner(surface: string, version: Version | null, options:
                  onClose: close })
       : <Takes surface={ask.surface_id} title={ask.title} onClose={close} />;
   } else if (ask && running) {
-    element = <FlowDialog ask={ask} colour={colour} onAnswer={(value) => answer(running.flowId, ask.ask_id, value)}
+    // Each question starts with its own words; one asked again after a mistake keeps its ID, and what was typed.
+    element = <FlowDialog key={ask.ask_id} ask={ask} colour={colour} onAnswer={(value) => answer(running.flowId, ask.ask_id, value)}
                           onCancel={cancel} />;
   } else if (running?.busy) {
     element = <div className="busy-note" role="status">{running.busy}</div>;
