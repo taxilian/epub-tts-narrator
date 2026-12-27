@@ -11,7 +11,7 @@ from epub_tts_narrator.ui_flows import (Cancelled, Choice, Confirm, Done, FlowSp
 
 from . import cast_flows
 from .cast_flows import DESCRIBE_HELP, _installed, _refusing, _row, _with, change_settings, designer_options
-from .cast_tui_model import FIELDS, display, label
+from .cast_tui_model import FIELDS, display, label, shifts_recording
 
 SAVES = "Ctrl+S goes on · Escape cancels"
 SCRIPTS = 3
@@ -180,6 +180,11 @@ def to_book(ctl, target=None):
     return Done(value={"cast": "book"})
 
 
+def _own_recording(ctl, target=None):
+    """A voice whose finished recording is what ``E`` shifts (a Drama 3 clone's base is: ``P``)."""
+    return _with()(ctl, target) and (not target or shifts_recording(ctl.row(target.get("voice_id") or "")))
+
+
 def _kept(flow_id, **changes):
     return replace(cast_flows.FLOWS[flow_id], **changes)
 
@@ -192,7 +197,7 @@ FLOWS = registry(
     _kept("description", label="Next take", button="What the next take is made from",
           help="Edit the description the next take is designed from (a changed voice: how it differs)"),
     _kept("script"), _kept("sample_text"), _kept("pitch"),
-    _kept("effects", label="Pitch", button="Recording pitch", show=False, available=_with(derived_from=False),
+    _kept("effects", label="Pitch", button="Recording pitch", show=False, available=_own_recording,
           help="Shift this voice's recording lower or higher; listen before saving"),
     _kept("traits", show=False),   # the footer needs the room for making a new voice
     _kept("accent", help="Edit the accent cue a book says before every line in this voice (empty means none)"),

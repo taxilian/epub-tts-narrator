@@ -553,10 +553,18 @@ def tuning_words(tuning):
 
 
 def tuned_pitch(row):
-    """Why a changed voice made with ZONOS3 has no pitch shift of its own, or None."""
+    """Why a changed voice made with ZONOS3 has no pitch shift before cloning, or None."""
     from .zonos_voice import maker_name
-    return (f"{maker_name(row['tuning'])} makes this voice, and its pitch is set there ({act('g')})"
+    return (f"{maker_name(row['tuning'])} makes this voice, so no recording is shifted before cloning: {act('g')} "
+            f"changes how it is made, and {act('E')} shifts the recording it made"
             if row.get("tuning") else None)
+
+
+def shifts_recording(row):
+    """Whether ``row``'s pitch is moved in its finished recording (``CastingSession.shift_pitch``): every voice but a
+    Drama 3 clone, which is cloned again from its shifted base."""
+    return bool(not row.get("derived_from") or row.get("tuning") or row.get("recording_pitch")
+                or made_tuning(row.get("selected")))
 
 
 class SampleTextDraft:
@@ -617,8 +625,8 @@ class SampleTextDraft:
 class EffectsDraft:
     """One voice's pitch and sound as the effects dialog (cast ``E``) edits them, before anything is saved.
 
-    ``pitch`` is semitones: a changed voice's clone pitch (``derived_from.pitch``,
-    cloned again on save), else how far its own recording is shifted
+    ``pitch`` is semitones: a Drama 3 clone's pitch (``derived_from.pitch``,
+    cloned again on save), else how far its finished recording is shifted
     (``CastingSession.shift_pitch``); both need new takes of every line. The
     sound (``voice_sound``: effect, strength, space) only puts chapters together
     again. ``pitch_reason`` says why pitch cannot be changed here, else None.
@@ -631,8 +639,8 @@ class EffectsDraft:
         from .voice_sound import DEFAULT_STRENGTH, normalized
         self.row = row
         sound = normalized(row.get("sound") or {})
-        self.derived = bool(row.get("derived_from"))
-        self.original_pitch = (row.get("pitch") or 0) if self.derived else (row.get("recording_pitch") or 0)
+        self.recloned = not shifts_recording(row)
+        self.original_pitch = (row.get("pitch") or 0) if self.recloned else (row.get("recording_pitch") or 0)
         self.original_sound = sound
         self.pitch = self.original_pitch
         self.effect = sound.get("effect")
@@ -642,8 +650,8 @@ class EffectsDraft:
 
     @staticmethod
     def _pitch_reason(row):
-        if row.get("derived_from"):
-            return tuned_pitch(row)
+        if not shifts_recording(row):
+            return None
         if row.get("canonical_voice_id") not in (None, row["voice_id"]):
             return (f"it uses {row.get('canonical_label') or 'another voice'}'s recording: give it its own "
                     "recording first (D)")
@@ -706,7 +714,7 @@ class EffectsDraft:
         if field == "pitch":
             return ("Drama 3 copies pitch from the recording, so "
                     + ("this changed voice is cloned again from its base recording shifted this far"
-                       if self.derived else "this voice's recording is shifted this far and becomes its "
+                       if self.recloned else "this voice's recording is shifted this far and becomes its "
                        "accepted take") + "; the formants move a third as far and a lowered voice's intonation "
                     "flattens. Every line of the voice is rendered again (new takes).")
         if field == "effect":
@@ -752,7 +760,7 @@ class EffectsDraft:
                          "rendered again. Later books of the series inherit it.")
         if self.pitch_changed:
             lines.append(f"Pitch: {pitch_words(self.original_pitch)} → {pitch_words(self.pitch)}. "
-                         + ("The changed voice is cloned again (a job, as g does)" if self.derived else
+                         + ("The changed voice is cloned again (a job, as g does)" if self.recloned else
                             "Its recording is shifted, checked and accepted (a job)")
                          + ": every line of this voice gets new takes at the next render.")
         return lines or ["Nothing changed."]
@@ -1283,7 +1291,7 @@ class CastController(LoggedJobs):
         if draft.pitch_changed:
             if draft.pitch_reason is not None:
                 raise ValueError(f"Its pitch cannot be changed: {draft.pitch_reason}")
-            if draft.derived:
+            if draft.recloned:
                 jobs.append(self.regenerate(row, "local", pitch=str(draft.pitch)))
             else:
                 semitones = draft.pitch
