@@ -777,30 +777,33 @@ def _revise_directories(revisions, *, directories=None, expected_manifest_hashes
                 from .ensembles import validate_ensemble_revision
                 validate_ensemble_revision(document, candidate, registry)
                 removed = _removed_voices(document, candidate)
-                if candidate["cast"] != document["cast"]:
-                    # The analysis's own audition records follow the cast too: removed pool voices' scripts
-                    # leave, and they are bound to the new cast; added pool voices get theirs at casting.
-                    candidate = _bind_voice_samples(candidate, removed)
-                    revisions[path] = candidate
                 _rebind_auditions(path, document, candidate, [], sidecars, names, original_hashes, removed)
             elif candidate != document:
                 raise ValueError("Ensemble revisions may change only the selected book")
         elif scope == "voice-profiles":
-            if path in revisions and candidate["cast"] != document["cast"]:
-                # The analysis's audition records are bound to the cast (as the sidecar is, below).
-                candidate = _bind_voice_samples(candidate, [])
-                revisions[path] = candidate
-            differences = profile_revision_differences(document, candidate)
-            if differences:
-                raise ValueError("Voice-profile revisions may change only cast voice description, traits, "
-                                 "and speechTraits with their provenance bindings; rejected: "
-                                 + "; ".join(differences[:6]))
-            _rebind_auditions(path, document, candidate, [], sidecars, names, original_hashes)
+            if path in revisions:
+                if candidate["cast"] != document["cast"]:
+                    # Bound before the check, which refuses a record that does not name the candidate's cast.
+                    candidate = _bind_voice_samples(candidate, [])
+                    revisions[path] = candidate
+                differences = profile_revision_differences(document, candidate)
+                if differences:
+                    raise ValueError("Voice-profile revisions may change only cast voice description, traits, "
+                                     "and speechTraits with their provenance bindings; rejected: "
+                                     + "; ".join(differences[:6]))
+                _rebind_auditions(path, document, candidate, [], sidecars, names, original_hashes)
+            elif candidate != document:
+                raise ValueError("Voice-profile revisions may change only the selected book")
         elif path in revisions:
             from .manual_speaker_revision import validate_manual_speaker_revision
             added_voices = validate_manual_speaker_revision(
                 document, speaker_decision_inputs[path], candidate, registry)
             _rebind_auditions(path, document, candidate, added_voices, sidecars, names, original_hashes)
+        if path in revisions and revisions[path]["cast"] != document["cast"]:
+            # The analysis's own audition records follow every cast change, whichever check made it (as the
+            # sidecar does, ``_rebind_auditions``): removed voices' scripts leave, and the record names the
+            # new cast; added voices get theirs at casting.
+            revisions[path] = _bind_voice_samples(revisions[path], _removed_voices(document, revisions[path]))
         if path in revisions:
             # Who reads narration is the narration rules' decision (the narration spans), whatever else this
             # change is: narration it touched goes back to that reader (``narrator_review.keep_span_readers``).

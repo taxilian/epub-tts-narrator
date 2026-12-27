@@ -223,6 +223,53 @@ class VoiceProfileRefreshTests(unittest.TestCase):
         self.assertEqual((backup / FILENAME).read_bytes(), before[self.paths[0]][FILENAME])
         self.assertEqual((backup / "analysis.json").read_bytes(), before[self.paths[0]]["analysis.json"])
 
+    def later_book_out_of_step(self):
+        """A fourth book whose saved audition record names an earlier cast of it (as older programs left some)."""
+        path = self.root / "book-4"
+        document = fixture(sequel=True)
+        document["source"]["book"]["id"] = "profile-book-4"
+        registry = continuation_registry(self.paths[-1], document["source"])
+        propose(document, self.documents[0]["cast"]["characters"][0]["id"])
+        linked = link_analysis(document, registry)
+        linked["provenance"]["voice_samples"] = {
+            "version": 1, "source_fingerprint": fingerprint(linked["source"]), "cast_fingerprint": "0" * 64,
+            "scripts": {}, "samples": {}}
+        publish_directory(linked, registry, path, export_bundle, continue_from=self.paths[-1])
+        return path
+
+    def test_a_later_book_with_an_outdated_audition_record_does_not_block_an_earlier_book(self):
+        later = self.later_book_out_of_step()
+        before = _completed_directory(later)[0]
+        revise_directories({self.paths[0]: self.revised()}, scope="voice-profiles", progress=lambda _: None)
+        self.assertEqual(_completed_directory(self.paths[0])[0]["cast"]["voices"][0]["description"], DESCRIPTION)
+        after, registry, _ = _completed_directory(later)
+        self.assertEqual((after["cast"], after["provenance"]["voice_samples"]),
+                         (before["cast"], before["provenance"]["voice_samples"]))
+        self.assertEqual(registry["books"][0]["cast"], _completed_directory(self.paths[0])[0]["cast"])
+
+    def test_a_book_with_an_outdated_audition_record_can_have_its_own_description_corrected(self):
+        later = self.later_book_out_of_step()
+        document = _completed_directory(later)[0]
+        document["cast"]["voices"][0]["description"] = DESCRIPTION
+        revise_directories({later: document}, scope="voice-profiles", progress=lambda _: None)
+        saved = _completed_directory(later)[0]
+        self.assertEqual(saved["cast"]["voices"][0]["description"], DESCRIPTION)
+        self.assertEqual(saved["provenance"]["voice_samples"]["cast_fingerprint"], fingerprint(saved["cast"]))
+
+    def test_every_change_to_the_cast_keeps_the_audition_record_in_step(self):
+        # A scope whose own check knows nothing of the record: analysis proposing that a character is a group.
+        document = _completed_directory(self.paths[0])[0]
+        scripts = deepcopy(document["provenance"]["voice_samples"]["scripts"])
+        block = document["source"]["blocks"][0]
+        document["cast"]["characters"][0]["group"] = {
+            "size": 3, "scale": "few", "proposed_voices": 3, "proposed_mode": "alternate", "basis": "analysis",
+            "evidence": [{"block_id": block["id"], "quote": block["text"][:20]}]}
+        revise_directories({self.paths[0]: document}, scope="group-proposals", progress=lambda _: None)
+        saved = _completed_directory(self.paths[0])[0]
+        self.assertIn("group", saved["cast"]["characters"][0])
+        self.assertEqual(saved["provenance"]["voice_samples"]["cast_fingerprint"], fingerprint(saved["cast"]))
+        self.assertEqual(saved["provenance"]["voice_samples"]["scripts"], scripts)
+
     def test_default_scope_and_bad_scope_still_guard_their_contracts(self):
         before = self.managed()
         with self.assertRaisesRegex(ValueError, "preserve source, cast"):
