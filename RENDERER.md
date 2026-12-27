@@ -1740,7 +1740,16 @@ just cast shared-voices
 
 (`audiobook-render cast shared-voices`; the folder's own path works too, wherever `shared_directory` puts it.) From a book's cast, `V` and its first entry closes that cast and opens this one; `V` here goes back to the book. On the web page it is **Shared voices** at the top, or `/shared-voices/cast`. It needs the full screen: `--plain` offers only `--action list`, and the bulk actions of a book's cast are inside (`B`).
 
-Everything about a voice works as in a book's cast: listen and compare takes, make new ones (`g`), accept (`a`), the description the next take is made from (`e`), its scripts (`s`), the words its clips read (`T`), accent (`A`), speech traits (`t`), pitch (`P`, `E`) and the number of clips (`c`). `D` edits the description people read when they choose a voice, `N` renames a voice and `d` removes one. What needs a book's text or characters is not there: a character's lines, notes, merging, groups, the accent plan, and an effect or space (those belong to the book that uses the voice).
+Everything about a voice works as in a book's cast: listen and compare takes, make new ones (`g`), use one (`a`), the description the next take is made from (`e`), its scripts (`s`), the words its clips read (`T`), accent (`A`), speech traits (`t`), pitch (`P`, `E`) and the number of clips (`c`). `D` edits the description people read when they choose a voice, `N` renames a voice and `d` removes one. What needs a book's text or characters is not there: a character's lines, notes, merging, groups, the accent plan, and an effect or space (those belong to the book that uses the voice).
+
+**Every take made here is a try.** (In a book's cast a new take is used at once.) `g` as often as you like: each take joins the voice's list, which says how it was made, and nothing you made before is replaced. The shared voice changes only when you choose.
+
+- **Listen**: `Enter` plays a take, `m` and `x` compare two, and `O` plays the voice a changed voice is made from.
+- **Try again**: `g` on a changed voice always starts from the original's own recording, never from an earlier try. `u` on a take does the same, with that take's settings filled in for you to change.
+- **Use one**: `a` on the take you want. When there are others it asks whether to keep them or discard them with it. For a changed voice, the next try then starts from its settings.
+- **Discard**: `z` deletes the highlighted take, a failed one too, and `Z` every take but the one in use. The take in use cannot be discarded, and neither can one that a kept take was pitch-shifted from. `d` removes the whole voice. None of these can be undone.
+
+`u`, `z`, `Z` and `O` work in a book's cast as well.
 
 **A new voice** (`n`) belongs to no book. It is made in one of three ways:
 
@@ -1750,7 +1759,7 @@ Everything about a voice works as in a book's cast: listen and compare takes, ma
 
 The first two use the local speech server as a book's cast does: a voice waits its turn while another model is in use (`X` cancels it) and `U` unloads the model. Choosing a model that is not installed lists the install commands and asks again, so nothing you typed is lost.
 
-A voice becomes a shared voice, which books can import, once it has an accepted take. From then on every accepted take and every saved change here updates it at once, under the same name. **A book that already uses the voice keeps its own copy**: import it again to take the change over. Removing a voice also deletes its takes here; voices made from it keep their recordings, and their next takes are designed from their descriptions.
+A voice becomes a shared voice, which books can import, once you use one of its takes (`a`). From then on using another take, and every saved change here, updates it at once, under the same name. **A book that already uses the voice keeps its own copy**: import it again to take the change over. Removing a voice also deletes its takes here; voices made from it keep their recordings, and their next takes are designed from their descriptions.
 
 The takes and drafts are kept in `.casting` inside the shared voices' folder. One program at a time opens it: a second one says it is open elsewhere. Books can publish and import meanwhile, and a voice published from a book appears here after the next change you make, or within seconds on the web page.
 

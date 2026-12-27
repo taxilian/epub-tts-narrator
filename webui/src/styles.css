@@ -344,6 +344,7 @@ button.play:disabled { opacity: 0.25; }
 .take-card.accepted { border-color: var(--good); }
 .take-card.chosen { background: var(--chosen); }
 .take-facts { flex: 1 1 10rem; min-width: 0; display: flex; flex-direction: column; overflow-wrap: anywhere; }
+.voice-takes > header { display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; }
 .take-actions { display: flex; flex-wrap: wrap; gap: 0.3rem; }
 .badge.busy { color: var(--busy); border-color: var(--busy); }
 .badge.ok { color: var(--good); border-color: var(--good); }
@@ -541,7 +542,7 @@ button.play:disabled { opacity: 0.25; }
   .cast-bottom .log { max-height: 40dvh; }
   .cast-bottom .cast-jobs { max-height: none; }
   .voice-row { padding: 0.15rem 0; }
-  .voice-actions button { flex: 1; min-height: 3rem; }
+  .voice-actions button { flex: 1 1 40%; min-height: 3rem; }
   .take-actions { flex-basis: 100%; }
   .take-actions button { flex: 1; }
   .action-list li { grid-template-columns: 1fr; gap: 0.2rem; }

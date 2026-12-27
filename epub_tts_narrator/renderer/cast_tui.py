@@ -165,7 +165,8 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
                 tooltip="Play at 2x or 1x (pitch unchanged); also in every other listening screen"),
         *flow_bindings(FLOWS, "generate", "accept"),
         # Every other key is a flow (cast_flows): the same actions, words and refusals the web page offers.
-        *flow_bindings(FLOWS, "mark", "compare", "description", "script", "sample_text", "pitch", "traits", "effects",
+        *flow_bindings(FLOWS, "again", "discard", "discard_others", "original", "mark", "compare", "description",
+                       "script", "sample_text", "pitch", "traits", "effects",
                        "accent", "notes", "accents", "share", "stop_sharing", "from_book", "publish", "import_voice",
                        "shared_library", "clone", "merge", "rename",
                        "lines", "clips", "ensemble", "instruct", "refresh_prompt", "bulk", "pronounce", "retry",
@@ -703,7 +704,7 @@ class SharedCastApp(CastApp):
     """The casting screen over the shared voices (``shared_casting``): its own actions, and none that need a book."""
 
     BINDINGS = flow_bindings(SHARED_FLOWS, "new_voice", "describe", "rename_voice", "remove_voice", "to_book",
-                             "description", "effects", "traits", "accent", "bulk")
+                             "generate", "accept", "discard", "again", "description", "effects", "traits", "accent", "bulk")
 
     def check_action(self, action, parameters):
         return False if action == "show_all" else super().check_action(action, parameters)

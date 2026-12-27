@@ -13,6 +13,9 @@ the two alike after every change:
   updated in place, under the same ID (``SharedVoices.update``);
 - one made here becomes a shared voice once it has an accepted take.
 
+Every take made here is a try (``CastingSession.tries``): it joins the voice's takes, and the shared voice changes
+only when a person keeps one. The rest can be discarded (``discard_takes``).
+
 No book changes: a book keeps its own copy until the voice is imported again.
 A voice made from another (``add_changed``) is a person's clone (``voice_clones``) of
 it, so every way cast changes a voice works; any shared voice can be the start,
@@ -160,6 +163,8 @@ class Workspace:
 class SharedCastingSession(CastingSession):
     """``CastingSession`` over the shared voices. ``workspace`` is held open (``Workspace.opened``) while it lives."""
 
+    tries = True
+
     def __init__(self, workspace, config, **options):
         self.workspace, self.library = workspace, workspace.library
         self.damaged = []           # shared voices that cannot be used, left out of the cast
@@ -215,9 +220,22 @@ class SharedCastingSession(CastingSession):
         rows = super().rows()
         for row in rows:
             item = self.workspace.voices[row["voice_id"]]
+            # The last try's settings may differ from the kept take's: that is what trying is, not an outdated voice.
             row.update(description=item["description"], published=item["published"], notes={}, pronunciations={},
-                       origin=source_words(item))
+                       origin=source_words(item), tries=True, pitch_stale=False)
         return rows
+
+    def _accept_locked(self, voice_id, candidate_id):
+        """Put a take in use; a changed voice's next one then starts from the settings this one was made with."""
+        selected = super()._accept_locked(voice_id, candidate_id)
+        made = (selected.get("creation") or {}).get("derived_from")
+        if self._profile(voice_id).get("derived_from") and isinstance(made, dict) and made.get("instruction"):
+            draft = {**self._draft(voice_id, selected), "prompt": made["instruction"], "pitch": made.get("pitch") or 0}
+            draft.pop("tuning", None)
+            if made.get("tuning"):
+                draft["tuning"] = deepcopy(made["tuning"])
+            self._save_draft(voice_id, draft)
+        return selected
 
     def item(self, voice_id):
         """The workspace's record of one voice it offers."""
@@ -530,6 +548,7 @@ class SharedCastController(CastController):
     """``CastController`` over the shared voices: every finished job brings them up to date (``reconcile``)."""
 
     in_book = False
+    tries = True
 
     def __init__(self, session, player, *, book=None, **options):
         super().__init__(session, player, **options)
@@ -575,8 +594,8 @@ class SharedCastController(CastController):
         self.refresh()
         missing = sum(row.get("selected") is None for row in self._rows)
         if missing:
-            self.log(f"{missing} voice(s) made here have no accepted take yet, so no book can use them: "
-                     f"{act('g')} makes one.")
+            self.log(f"{missing} voice(s) made here have no take in use yet, so no book can use them: "
+                     f"{act('g')} makes one, {act('a')} uses it.")
         if playback_copies:
             self.prepare_playback()
 
@@ -592,7 +611,7 @@ class SharedCastController(CastController):
 
     def details(self, row):
         shared = ("Any book can import it" if row["published"] else
-                  "Not yet: it becomes a shared voice once it has an accepted take")
+                  "Not yet: it becomes a shared voice once you use one of its takes")
         found = []
         for title, text, key in super().details(row):
             if title == "Analysis description":

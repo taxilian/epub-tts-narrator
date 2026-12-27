@@ -70,7 +70,8 @@ function CastPage({ surface, item, book, data, onClosed }: CastProps & { data: C
     }
     // Nothing is called that (any more): the address of the voice that was, else the list.
     const now = kept !== null && lastName === chosen ? slugOf(data, kept) : null;
-    if (now === null) notify(`This cast has no voice called “${chosen}”`, "warning");
+    // One shown here until now was removed by the person looking at it: no news to them.
+    if (now === null && lastName !== chosen) notify(`This cast has no voice called “${chosen}”`, "warning");
     if (book) navigate(viewHref(book.slug, "cast", now), { replace: true });
     else setHere(now);
   }, [chosen, named, lastName, kept, data, book, setLast, notify]);
@@ -340,6 +341,9 @@ interface VoicePageProps {
   onFlow: (flow: string, over?: Partial<CastTarget>) => void;
 }
 
+/** Actions of a voice that have a button of their own on its page, not under "More to do with this voice". */
+const IN_SIGHT: readonly string[] = ["original", "remove_voice", "discard_others"];
+
 function VoicePage({ voice, flows, take, comparing, accents, onPlay, onPlayTake, onFlow }: VoicePageProps) {
   const byKey = new Map(flows.filter((flow) => flow.menu && flow.available)
     .flatMap((flow) => flow.keys.split(",").map((key): [string, FlowRow] => [key, flow])));
@@ -350,7 +354,12 @@ function VoicePage({ voice, flows, take, comparing, accents, onPlay, onPlayTake,
   const generate = flows.find((flow) => flow.id === "generate");
   // Every other action, with what it does: nothing here is only a key or only a pointer's hint.
   const others = flows.filter((flow) => flow.scope === "voice" && flow.menu && flow.available
-    && flow.id !== "play" && flow.id !== "generate" && !beside.has(flow.id));
+    && flow.id !== "play" && flow.id !== "generate" && !IN_SIGHT.includes(flow.id) && !beside.has(flow.id));
+  const inSight = (ids: readonly string[], look?: string) => flows.filter((flow) => ids.includes(flow.id) && flow.menu && flow.available)
+    .map((flow) => (
+      <button key={flow.id} type="button" className={flow.id === "remove_voice" ? "danger" : look} title={flow.help}
+              onClick={() => onFlow(flow.id)}>{flow.label}</button>
+    ));
   return (
     <article className="voice-page">
       <div className="voice-facts">
@@ -361,6 +370,7 @@ function VoicePage({ voice, flows, take, comparing, accents, onPlay, onPlayTake,
             <button type="button" className={voice.ready ? "primary" : undefined} disabled={!voice.ready} onClick={onPlay}>▶ Play</button>
             {generate && <button type="button" className={voice.ready ? undefined : "primary"} disabled={!generate.available}
                                  title={generate.help} onClick={() => onFlow("generate")}>{generate.label}</button>}
+            {inSight(["original", "remove_voice"])}
           </div>
         </header>
         {main.map((detail, index) => (
@@ -370,7 +380,7 @@ function VoicePage({ voice, flows, take, comparing, accents, onPlay, onPlayTake,
         ))}
       </div>
       <section className="voice-takes" aria-label="Takes">
-        <h3>Takes</h3>
+        <header><h3>Takes</h3>{inSight(["discard_others"], "small")}</header>
         {voice.takes.length === 0 && <p className="quiet">No takes yet.</p>}
         <ul>
           {voice.takes.map((one) => (
@@ -422,7 +432,7 @@ function TakeCard({ take, chosen, comparing, flows, onPlay, onFlow }: {
 }) {
   const facts: ReactNode[] = [take.designer, take.clips > 1 ? `${take.clips} clips` : "", `verified: ${take.verified}`].filter(Boolean);
   const offered = flows.filter((flow) => flow.menu && flow.available
-    && !(flow.id === "accept" && take.accepted) && !(flow.id === "mark" && take.marked)
+    && !((flow.id === "accept" || flow.id === "discard") && take.accepted) && !(flow.id === "mark" && take.marked)
     && !(flow.id === "compare" && (!comparing || take.marked)));
   return (
     <li className={`take-card${chosen ? " chosen" : ""}${take.accepted ? " accepted" : ""}`}>

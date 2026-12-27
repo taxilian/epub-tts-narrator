@@ -47,7 +47,8 @@ from epub_tts_narrator.tui_jobs import described
 from epub_tts_narrator.ui_flows import (Cancelled, Choice, Confirm, Done, FlowSpec, Multi, Open, Option, Play, Refused, Run,
                                         Text, Wait, act, registry)
 
-from .cast_tui_model import DESIGNERS, FIELDS, display, label, murmur_choices, murmur_text, tuned_pitch
+from .cast_tui_model import (DESIGNERS, FIELDS, display, label, murmur_choices, murmur_text, take_words, takes_word,
+                             tuned_pitch)
 from .local_designers import CHANGERS, is_local, not_installed, settings_of, spec_of
 from .reference_parts import clip_count, clips as clips_of_voice, recording_sha256, scripts
 
@@ -296,7 +297,9 @@ def _clone_settings(ctl, row):
     pitch = yield Text(f"{FIELDS['pitch']} — {title}", ctl.field_value(row, "pitch"), single_line=True,
                        validate=lambda value: ctl.validate_field(row, "pitch", value),
                        help=PITCH_HELP + "Ctrl+S saves and clones · Escape cancels")
-    return {"pitch": pitch, "direction": None if direction == (row.get("prompt") or "") else direction,
+    # What the voice is saved with now, not the take's settings this began from (``again``).
+    saved = (ctl.row(row["voice_id"]) or row).get("prompt") or ""
+    return {"pitch": pitch, "direction": None if direction == saved else direction,
             "tuning": "" if row.get("tuning") else None}
 
 
@@ -328,6 +331,17 @@ def accept(ctl, target):
     if row is None or take is None:
         return Refused("Highlight a take in the takes table (Tab) to accept it")
     rejected = ctl.rejected_take(row, take)
+    others = ctl.other_takes(row, take) if ctl.tries else []
+    if others:
+        in_use = any(item["accepted"] for item in others)
+        failed = (f"It failed verification ({rejected['detail'] or ', '.join(rejected['reasons'])}) and is kept as your "
+                  "choice. " if rejected is not None else "")
+        answer = yield Choice(f"Use {take_words(ctl.take(row, take))} as the voice of {label(row)}?", [
+            Option("keep", "Use it, and keep the other takes", f"{takes_word(len(others), 'other ')} to come back to"),
+            Option("discard", f"Use it, and discard the other {takes_word(len(others)) if len(others) > 1 else 'take'}",
+                   ("The one in use until now goes too. " if in_use else "") + "They cannot be brought back"),
+        ], filterable=False, help=failed)
+        return Run(lambda: ctl.keep(row, take, [item["candidate_id"] for item in others] if answer == "discard" else ()))
     if rejected is not None:
         why = rejected["detail"] or ", ".join(rejected["reasons"])
         yield Confirm(f"Take {take} failed verification ({why}).\n\nUse it as the voice of {label(row)} anyway? "
@@ -336,6 +350,49 @@ def accept(ctl, target):
     else:
         yield Confirm(f"Accept take {take} as the voice of {label(row)}?")
     return Run(lambda: ctl.accept(row, take))
+
+
+@_refusing
+def again(ctl, target):
+    """Another try that starts from one take's settings, always from the main voice's own recording."""
+    row, take = _row(ctl, target), (target or {}).get("take")
+    if take is None:
+        return Refused("Highlight a take in the takes table (Tab) to start from its settings")
+    return (yield from _change_voice(ctl, ctl.settings_of(row, take)))
+
+
+@_refusing
+def original(ctl, target):
+    row = _row(ctl, target)
+    yield Play(ctl.original(row), f"{ctl.base_label(row)}, the original")
+    return Done()
+
+
+@_refusing
+def discard(ctl, target):
+    row, take = _row(ctl, target), (target or {}).get("take")
+    item = take is not None and ctl.take(row, take)
+    if not item:
+        return Refused("Highlight a take in the takes table (Tab) to discard it")
+    if item["accepted"]:
+        return Refused("This take is the voice in use. Use another take first, then discard this one"
+                       + (f"; or {act('d')} removes the whole voice" if ctl.tries else ""))
+    yield Confirm(f"Discard {take_words(item)} of {label(row)}? It cannot be brought back.",
+                  title="Discard this take?", yes="Discard", no="Keep it", danger=True)
+    return Run(lambda: ctl.discard(row, [take]))
+
+
+@_refusing
+def discard_others(ctl, target):
+    row = _row(ctl, target)
+    others = ctl.other_takes(row)
+    if row.get("selected") is None:
+        return Refused(f"None of the takes is in use yet: {act('a')} on the one you want first")
+    if not others:
+        return Refused(f"{label(row)} has no other take")
+    yield Confirm(f"Discard {takes_word(len(others), 'other ')} of {label(row)}? The voice in use stays. The others "
+                  "cannot be brought back.", title="Discard the other takes?", yes="Discard", no="Keep them", danger=True)
+    return Run(lambda: ctl.discard(row, [item["candidate_id"] for item in others]))
 
 
 # Editing a voice ---------------------------------------------------------------------------------
@@ -992,8 +1049,9 @@ def bulk(ctl, target=None):
     missing, untaken = ctl.bulk_rows("missing"), ctl.bulk_rows("untaken")
     scope = yield Choice("Generate many voices",
                          [("missing", f"Every voice with no voice yet ({len(missing)})"),
-                          ("untaken", f"Every voice without an accepted take ({len(untaken)}); saved verified takes "
-                                      "are used first"),
+                          *([] if ctl.tries else [
+                              ("untaken", f"Every voice without an accepted take ({len(untaken)}); saved verified takes "
+                                          "are used first")]),
                           ("chosen", "Voices I choose…")], filterable=False)
     voice_ids = ()
     if scope == "chosen":
@@ -1019,7 +1077,8 @@ def bulk(ctl, target=None):
     designer = yield from _designer(ctl, f"Generate {len(rows)} voice(s) with")
     replaced = [label(row) for row in rows if row.get("selected") is not None]
     warning = (f" The accepted take of {len(replaced)} of them ({', '.join(replaced[:4])}"
-               f"{'…' if len(replaced) > 4 else ''}) is replaced by the new one; old takes stay." if replaced else "")
+               f"{'…' if len(replaced) > 4 else ''}) is replaced by the new one; old takes stay."
+               if replaced and not ctl.tries else "")
     yield Confirm(f"Generate {len(rows)} voice(s) {DESIGNERS[designer]}?{warning}", title="Generate many voices?")
     return Run(lambda: ctl.bulk_generate(scope, voice_ids, designer))
 
@@ -1102,6 +1161,28 @@ def _has_take(ctl, target=None):
     return not target or (target.get("take") is not None and _in_book(ctl, target))
 
 
+def _made_again(ctl, target):
+    """What generating is called on a voice's own page: a changed voice says what it starts from."""
+    row = ctl.row(target.get("voice_id") or "")
+    if row is None or row.get("earlier_book"):
+        return None
+    tried = row.get("selected") is not None or row.get("candidates")
+    if row.get("derived_from"):
+        return f"{'Try again' if tried else 'Make it'} from {ctl.base_label(row)}"
+    return "Make another take" if tried and ctl.tries else None
+
+
+def _with_changed_take(ctl, target=None):
+    return _has_take(ctl, target) and _with(derived_from=True)(ctl, target)
+
+
+def _with_others(ctl, target=None):
+    if not target:
+        return True
+    row = ctl.row(target.get("voice_id") or "")
+    return row is not None and not row.get("earlier_book") and row.get("selected") is not None and bool(ctl.other_takes(row))
+
+
 def _with(**fixed):
     def available(ctl, target=None):
         if not target:
@@ -1117,9 +1198,19 @@ FLOWS = registry(
              help="Play the highlighted take in Takes, else the accepted take"),
     FlowSpec("generate", "Generate", generate, scope="voice", keys="g",
              help="Generate a new voice; choose the designer (a changed voice: make it from its main "
-                  "voice with Drama 3, ZONOS3-Mini's dials or an instruction to ZONOS3-Small)", available=_in_book),
+                  "voice with Drama 3, ZONOS3-Mini's dials or an instruction to ZONOS3-Small)", available=_in_book,
+             label_on=_made_again),
     FlowSpec("accept", "Accept", accept, scope="take", keys="a",
              help="Accept the highlighted take, a failed one too (Verified \"no\")", available=_has_take),
+    FlowSpec("again", "Try from this", again, button="Change and try again", scope="take", keys="u", show=False,
+             help="Make another take of a changed voice starting from this take's settings; it is made from the main "
+                  "voice's own recording again, never from this take", available=_with_changed_take),
+    FlowSpec("discard", "Discard", discard, scope="take", keys="z", show=False,
+             help="Delete this take for good (never the one in use)", available=_has_take),
+    FlowSpec("discard_others", "Discard others", discard_others, button="Discard the other takes", scope="voice",
+             keys="Z", show=False, help="Delete every take of this voice except the one in use", available=_with_others),
+    FlowSpec("original", "Original", original, button="▶ The original", scope="voice", keys="O", show=False,
+             help="Listen to the voice a changed voice is made from, to compare", available=_with(derived_from=True)),
     FlowSpec("mark", "Mark A", mark, scope="take", keys="m", show=False,
              help="Mark the highlighted take as A for comparison",
              available=lambda ctl, target=None: not target or target.get("take") is not None),

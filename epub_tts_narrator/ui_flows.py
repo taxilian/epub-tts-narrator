@@ -332,6 +332,8 @@ class FlowSpec:
     show: bool = True                  # shown in the terminal's footer
     menu: bool = True                  # offered in a passage's or chapter's menu
     label_for: Callable | None = None  # the label as it reads now (``label_for(model)``), e.g. "Restore this line"
+    # Its name for what it would act on (``label_on(model, target)``), or None for the usual one.
+    label_on: Callable | None = None
     available: Callable | None = None  # whether a menu offers it now (``available(model)``)
     button: str = ""                   # its name where there is room and no key to know it by (a web page)
 

@@ -243,6 +243,7 @@ class CastSurface(Surface):
         with self.focused({"voice_id": voice_id}) as ctl:
             row = ctl.row(voice_id)
             status, note = ctl.status(row)
+            takes = candidate_rows(row)
             return {"voice_id": voice_id, "label": label(row), "earlier_book": row.get("earlier_book") or None,
                     "status": status, "note": note, "ready": bool(self._sample(row)),
                     "details": [{"title": title, "text": str(value), "key": key or "",
@@ -252,8 +253,12 @@ class CastSurface(Surface):
                                "designer": item["designer"], "clips": item["clips"], "verified": item["verified"],
                                "audio": references(item.get("audio"), self.audio_ref),
                                "marked": ctl.compare == (voice_id, item["candidate_id"])}
-                              for item in candidate_rows(row)],
-                    "flows": self.flow_rows(ctl, target={"scope": "voice", "voice_id": voice_id})}
+                              for item in takes],
+                    "flows": [*(flow for flow in self.flow_rows(ctl, target={"scope": "voice", "voice_id": voice_id})
+                                if flow["scope"] != "take"),
+                              *self.flow_rows(ctl, scope="take", target={
+                                  "scope": "take", "voice_id": voice_id,
+                                  "take": takes[0]["candidate_id"] if takes else None})]}
 
     def view(self, change):
         """A list setting (not saved): status filter, text filter, sort by status, show every series voice."""

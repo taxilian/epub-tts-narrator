@@ -550,6 +550,19 @@ class VoiceStore:
         self._write_selection(voice_id, pointer)
         return self.load(voice_id)
 
+    def discard_candidate(self, voice_id, candidate_id):
+        """Delete one local take a person no longer wants, never the active one, under the caller's lock."""
+        voice_id = self.canonical_id(voice_id)
+        self.load_candidate(voice_id, candidate_id)       # this voice's own, and intact enough to name
+        pointer = self._read_selection(voice_id)
+        active = self.load(voice_id)
+        if (pointer or {}).get("candidate_id") == candidate_id or (
+                active is not None and not active["inherited"] and active["candidate_id"] == candidate_id):
+            raise ValueError("This take is the voice in use")
+        # Moved away whole first: a take half deleted would make the voice unreadable.
+        with tempfile.TemporaryDirectory(prefix=".discarded-", dir=self.directory) as gone:
+            self._candidate_folder(voice_id, candidate_id).rename(Path(gone) / "take")
+
     def withdraw(self, voice_id, expected_asset_hash, *, recording_sha256=None):
         """Give up this book's own choice so the nearest earlier book's applies again, under the caller's lock.
 

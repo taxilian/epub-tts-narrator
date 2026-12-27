@@ -114,6 +114,16 @@ def voice_status(row, active=None, errors=None):
 
 
 def _voice_status(row, active):
+    status, note = _status_of(row, active)
+    if row.get("tries") and status in ("accepted", "derived"):
+        # A person compares tries here; nothing they made is put in use or thrown away by itself.
+        others = len(row.get("candidates") or []) + len(row.get("rejected") or []) - 1
+        if others > 0:
+            note = "; ".join(part for part in (note, takes_word(others, "other ") + " to compare or discard") if part)
+    return status, note
+
+
+def _status_of(row, active):
     state = (active or {}).get(canonical(row))
     if state == RUNNING:
         return "generating", ""
@@ -131,6 +141,9 @@ def _voice_status(row, active):
         return "group", f"heard as its {members} voices; its own voice is not heard, so it needs no recording"
     if selected is None:
         if row.get("candidates"):
+            if row.get("tries"):
+                return "pending", (f"{takes_word(len(row['candidates']))}, none kept yet: listen, then {act('a')} "
+                                   f"keeps one, or {act('g')} tries again")
             return "pending", f"{len(row['candidates'])} take(s), none accepted"
         if row.get("rejected"):
             count = len(row["rejected"])
@@ -165,6 +178,26 @@ def made_tuning(take):
     made = ((take or {}).get("creation") or {}).get("derived_from")
     tuning = made.get("tuning") if isinstance(made, dict) else None
     return tuning_words(tuning) if valid_tuning(tuning) else ""
+
+
+def made_clone(take):
+    """How Drama 3 cloned a changed voice's take ("Drama 3: older, rougher, 2 semitones lower"), or ""."""
+    from .pitch_shift import pitch_words
+    creation = (take or {}).get("creation") or {}
+    made = creation.get("derived_from")
+    if creation.get("method") != "derived_clone" or not isinstance(made, dict):
+        return ""
+    pitch = [pitch_words(made["pitch"])] if made.get("pitch") else []
+    return "Drama 3: " + ", ".join([_short(made.get("instruction"), 80), *pitch])
+
+
+def take_words(item):
+    """One of ``candidate_rows`` as a sentence names it: when it was made, and how."""
+    return f"the take of {item['created'] or item['candidate_id']}" + (f" ({item['designer']})" if item["designer"] else "")
+
+
+def takes_word(count, before=""):
+    return f"{count} {before}{'take' if count == 1 else 'takes'}"
 
 
 def unheard_group(row):
@@ -255,8 +288,8 @@ def candidate_rows(row):
             "candidate_id": candidate["candidate_id"],
             "accepted": bool(candidate.get("selected")),
             "created": str(creation.get("created_at") or "")[:16].replace("T", " "),
-            # A changed voice made with ZONOS3 says its settings, to tell one try from another.
-            "designer": ("recorded" if is_recorded(candidate) else made_tuning(candidate)
+            # A changed voice says how it was made, to tell one try from another.
+            "designer": ("recorded" if is_recorded(candidate) else made_tuning(candidate) or made_clone(candidate)
                          or str(designer.get("engine") or "").replace("_voice_design", "")),
             # The clip files it has, never what it was made from (an older joined take is one file).
             "clips": clip_count(candidate),
@@ -986,7 +1019,12 @@ class CastController(LoggedJobs):
 
     # Confirmation text for actions with wide effects --------------------------
 
+    #: A new take is only a try here: it joins the takes, and a person keeps the one they want.
+    tries = False
+
     def regenerate_warning(self, row):
+        if self.tries:
+            return ""
         others = [label(other) for other in self._rows
                   if other["voice_id"] != row["voice_id"] and canonical(other) == canonical(row)]
         warnings = []
@@ -1102,6 +1140,9 @@ class CastController(LoggedJobs):
                 self._generation_failed(voice, error)
                 raise
             self.generation_errors.pop(voice, None)
+            if self.tries:
+                self.log(f"{label(row)} has a new take. Listen to it: {act('a')} keeps it, {act('g')} tries again, "
+                         f"{act('z')} discards it.")
             return result
         return generate
 
@@ -1153,6 +1194,59 @@ class CastController(LoggedJobs):
                                 lambda: self.session.accept_rejected(voice_id, rejected["attempt_file"]), row)
         return self._submit(f"Accept take {candidate_id} for {label(row)}",
                             lambda: self.session.accept(voice_id, candidate_id), row)
+
+    def original(self, row):
+        """The recording a changed voice starts from: its main voice's accepted take, to listen to beside a try."""
+        base = self.row((row.get("derived_from") or {}).get("voice_id") or "")
+        if base is None or base.get("selected") is None:
+            raise ValueError(f"{self.base_label(row)} has no recording to listen to here")
+        return self.sample(base)
+
+    def take(self, row, take_id):
+        """One of ``row``'s takes as the list shows it (``candidate_rows``), or None."""
+        return next((item for item in candidate_rows(row) if item["candidate_id"] == take_id), None)
+
+    def other_takes(self, row, kept=None):
+        """The takes that can go when only ``kept`` (default: the one in use) stays, as the list shows them."""
+        items = candidate_rows(row)
+        kept = kept or next((item["candidate_id"] for item in items if item["accepted"]), None)
+        stays = next((item for item in row.get("candidates", []) if item["candidate_id"] == kept), {})
+        shifted_from = (((stays.get("creation") or {}).get("pitch_shift") or {}).get("source") or {}).get("candidate_id")
+        return [item for item in items if item["candidate_id"] not in (kept, shifted_from)
+                and item["designer"] != "inherited"]
+
+    def settings_of(self, row, take_id):
+        """``row`` as if it had last been made like one of its takes, for ``cast_flows.change_settings``; ValueError
+        when that take was not made from its main voice."""
+        from .zonos_voice import valid_tuning
+        candidate = next((item for item in row.get("candidates", []) if item["candidate_id"] == take_id), {})
+        made = (candidate.get("creation") or {}).get("derived_from")
+        if not row.get("derived_from") or not isinstance(made, dict) or not made.get("instruction"):
+            raise ValueError("This take has no settings to start from: it was not made from another voice")
+        tuning = made["tuning"] if valid_tuning(made.get("tuning")) else None
+        return {**row, "prompt": made["instruction"], "pitch": made.get("pitch") or 0, "tuning": tuning,
+                "last_tunings": {**(row.get("last_tunings") or {}), **({tuning["engine"]: tuning} if tuning else {})}}
+
+    def discard(self, row, take_ids):
+        """Delete takes for good (never the one in use)."""
+        take_ids = list(take_ids)
+        return self._submit_save(f"Discard {takes_word(len(take_ids))} of {label(row)}",
+                                 lambda: self.session.discard_takes(row["voice_id"], take_ids), row)
+
+    def keep(self, row, take_id, discard=()):
+        """Put a take in use and then discard ``discard``; nothing is discarded when it cannot be used."""
+        discard = list(discard)
+        if not discard:
+            return self.accept(row, take_id)
+        voice_id, rejected = row["voice_id"], self.rejected_take(row, take_id)
+
+        def run():
+            if rejected is not None:
+                self.session.accept_rejected(voice_id, rejected["attempt_file"])
+            else:
+                self.session.accept(voice_id, take_id)
+            self.session.discard_takes(voice_id, discard)
+        return self._submit(f"Keep a take of {label(row)} and discard {takes_word(len(discard), 'other ')}", run, row)
 
     def validate_field(self, row, field, value):
         """Raise ``ValueError`` with the session's own message before anything is queued."""

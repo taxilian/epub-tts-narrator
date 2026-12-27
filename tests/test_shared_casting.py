@@ -14,6 +14,7 @@ from epub_tts_narrator.renderer.reference_parts import clips, recording_sha256, 
 from epub_tts_narrator.renderer.shared_casting import (IN_USE, SharedCastController, SharedCastingSession, Workspace,
                                                        cast_id, names_library, shared_id)
 from epub_tts_narrator.renderer.shared_voices import RECORD
+from epub_tts_narrator.renderer.cast_tui_model import candidate_rows
 from cast_tui_fixtures import FakePlayer
 from test_shared_voices import SCRIPTS, SharedVoiceFixture
 
@@ -47,6 +48,12 @@ class SharedCastFixture(SharedVoiceFixture):
                     session.reconcile(check_audio=True)
                 yield session
 
+    @staticmethod
+    def make(session, voice_id):
+        """Make a take and put it in use, as a person does in two steps."""
+        take = session.regenerate(voice_id, voice_designer="local")
+        return session.accept(voice_id, take["candidate_id"])
+
     def shared_voice(self, name):
         return next(voice for voice in self.library.voices() if voice["name"] == name)
 
@@ -78,7 +85,7 @@ class SharedCastSessionTests(SharedCastFixture):
             self.assertEqual(self.shared_voice("Dry contralto")["accent"], "Texan accent")
             self.assertEqual(self.shared_voice("Dry contralto")["description"], self.published["description"],
                              "the next take's description is not the accepted one's")
-            session.regenerate(voice_id, voice_designer="local")
+            self.make(session, voice_id)
             self.assertEqual(session.reconcile(), ["Dry contralto"])
             selected = session.store.load(voice_id)
         now = self.library.load(self.published["id"])
@@ -105,7 +112,7 @@ class SharedCastSessionTests(SharedCastFixture):
             row = next(row for row in session.rows() if row["voice_id"] == voice_id)
             self.assertEqual((row["published"], row["reference_text"]), (False, SCRIPTS[0]))
             self.assertEqual([clip["text"] for clip in session.next_scripts(voice_id)["clips"]], SCRIPTS)
-            session.regenerate(voice_id, voice_designer="local")
+            self.make(session, voice_id)
             self.assertEqual(session.reconcile(), ["Old innkeeper"])
         made = self.shared_voice("Old innkeeper")
         self.assertEqual((made["id"], made["description"], made["accent"], made["speech_traits"], made["source"]),
@@ -119,11 +126,11 @@ class SharedCastSessionTests(SharedCastFixture):
         with self.cast() as session:
             first = session.add_changed(cast_id(self.published["id"]), name="Dry Scot", description="The same, Scottish.",
                                         direction="speaking naturally", accent="Scottish accent")
-            session.regenerate(first, voice_designer="local")
+            self.make(session, first)
             second = session.add_changed(first, name="Old Dry Scot", description="The same, older.",
                                          direction="older, rougher", accent="Scottish accent")
             session.update_prompt(second, pitch=-2)
-            session.regenerate(second, voice_designer="local")
+            self.make(session, second)
             self.assertEqual(sorted(session.reconcile()), ["Dry Scot", "Old Dry Scot"])
             self.assertEqual(session.made_from(first), ["Old Dry Scot"])
         self.assertIn("Scottish accent", self.cloned[0]["direction"])
@@ -216,11 +223,11 @@ class SharedCastFlowTests(SharedCastFixture):
             finally:
                 controller.close()
 
-    def answer(self, controller, flow_id, answers, voice_id=None):
+    def answer(self, controller, flow_id, answers, voice_id=None, take=None, flows=None):
         """Run a flow with ``answers`` (a value, or a function of the question), then wait for its jobs."""
         asked = []
-        flow, item = ui_flows.begin(controller.flows[flow_id].flow, controller,
-                                    {"voice_id": voice_id, "take": None, "job": None})
+        flow, item = ui_flows.begin((flows or controller.flows)[flow_id].flow, controller,
+                                    {"voice_id": voice_id, "take": take, "job": None})
         for answer in answers:
             self.assertIsInstance(item, ui_flows.Ask, getattr(item, "reason", item))
             asked.append(item)
@@ -232,6 +239,79 @@ class SharedCastFlowTests(SharedCastFixture):
             controller.refresh()
         return asked, item
 
+    @staticmethod
+    def row(controller, name):
+        return next(row for row in controller.rows if row["characters"] == [name])
+
+    def use_newest(self, controller, name, *answers):
+        row = self.row(controller, name)
+        return self.answer(controller, "accept", answers or [True], row["voice_id"], row["candidates"][-1]["candidate_id"])
+
+    def test_tries_are_compared_one_is_kept_and_the_rest_discarded(self):
+        base = cast_id(self.published["id"])
+        with self.controller() as controller:
+            self.answer(controller, "new_voice", ["voice", base, "Deep one", "Texan accent", "Deeper.", "drama3",
+                                                  "slower", "-2"])
+            voice_id = self.row(controller, "Deep one")["voice_id"]
+            self.answer(controller, "generate", ["drama3", "older, rougher", "-4"], voice_id)
+            row = self.row(controller, "Deep one")
+            first, second = [take["candidate_id"] for take in row["candidates"]]
+            self.assertIsNone(row["selected"], "a try is not used until a person says so")
+            self.assertEqual([voice["name"] for voice in self.library.voices()], ["Dry contralto"])
+            self.assertEqual(controller.status(row)[0], "pending")
+            self.assertIn("2 takes, none kept yet", controller.status(row)[1])
+            self.assertEqual([take["designer"] for take in candidate_rows(row)],
+                             ["Drama 3: slower, 2 semitones lower", "Drama 3: older, rougher, 4 semitones lower"])
+            # A third starts from the first one's settings, and still from the original recording.
+            asked, _ = self.answer(controller, "again", ["drama3", lambda ask: ask.initial, "-3"], voice_id, first)
+            self.assertEqual((asked[1].initial, asked[2].initial), ("slower", "-2"))
+            row = self.row(controller, "Deep one")
+            made = [take["creation"]["derived_from"] for take in row["candidates"]]
+            self.assertEqual([(item["instruction"], item["pitch"]) for item in made],
+                             [("slower", -2), ("older, rougher", -4), ("slower", -3)])
+            self.assertEqual({item["reference_sha256"] for item in made},
+                             {recording_sha256(controller.row(base)["selected"])})
+            asked, _ = self.answer(controller, "original", [None], voice_id)
+            self.assertEqual(asked[0].audio, controller.sample(controller.row(base)))
+            # One bad try goes at once, with the folder it was made in.
+            third = row["candidates"][-1]["candidate_id"]
+            work = Path(controller.session.config["render"]["work_dir"]) / "casting-candidates"
+            before = {path.name for path in work.iterdir()}
+            asked, _ = self.answer(controller, "discard", [True], voice_id, third)
+            self.assertTrue(asked[0].danger)
+            self.assertEqual(before - {path.name for path in work.iterdir()},
+                             {row["candidates"][-1]["creation"]["request_hash"]})
+            # The first is used, and the next try starts from it; the other goes with it.
+            asked, _ = self.answer(controller, "accept", ["discard"], voice_id, first)
+            row = self.row(controller, "Deep one")
+            self.assertEqual([take["candidate_id"] for take in row["candidates"]], [first])
+            self.assertEqual((row["prompt"], row["pitch"]), ("slower", -2))
+            self.assertNotIn(second, str(asked[0].choices))
+            shared = self.shared_voice("Deep one")
+            self.assertEqual(recording_sha256(shared), recording_sha256(row["selected"]))
+            # Trying on leaves the shared voice alone, and what is in use cannot be discarded.
+            self.answer(controller, "generate", ["drama3", "gruff", "0"], voice_id)
+            self.assertEqual(self.shared_voice("Deep one"), shared)
+            self.assertIn("1 other take to compare or discard", controller.status(self.row(controller, "Deep one"))[1])
+            _, ending = self.answer(controller, "discard", [], voice_id, first)
+            self.assertIn("voice in use", ending.reason)
+            with self.assertRaisesRegex(ValueError, "in use"):
+                controller.session.discard_takes(voice_id, [first])
+            self.answer(controller, "discard_others", [True], voice_id)
+            self.assertEqual(len(self.row(controller, "Deep one")["candidates"]), 1)
+            self.assertEqual(self.shared_voice("Deep one"), shared)
+
+    def test_a_shifted_recording_keeps_the_take_it_was_shifted_from(self):
+        voice_id = cast_id(self.published["id"])
+        with self.controller() as controller:
+            source, = controller.row(voice_id)["candidates"]
+            shifted = controller.session.shift_pitch(voice_id, -2)["candidate_id"]
+            controller.refresh()
+            self.assertEqual(controller.other_takes(controller.row(voice_id)), [])
+            with self.assertRaisesRegex(ValueError, "pitch shifted"):
+                controller.session.discard_takes(voice_id, [source["candidate_id"]])
+            self.assertEqual(controller.row(voice_id)["selected"]["candidate_id"], shifted)
+
     def test_a_new_voice_from_a_description(self):
         with self.controller() as controller:
             asked, ending = self.answer(controller, "new_voice", [
@@ -240,8 +320,9 @@ class SharedCastFlowTests(SharedCastFixture):
             self.assertIsInstance(ending, ui_flows.Run)
             self.assertIn("Welsh accent", asked[3].initial, "the accent the description names is offered")
             self.assertEqual([option.value for option in asked[-1].choices if option.detail], ["local", "later"])
-            row = next(row for row in controller.rows if row["characters"] == ["Old innkeeper"])
-            self.assertTrue(row["published"])
+            self.assertFalse(self.row(controller, "Old innkeeper")["published"])
+            self.use_newest(controller, "Old innkeeper")
+            self.assertTrue(self.row(controller, "Old innkeeper")["published"])
             self.assertIn("“Old innkeeper” is a shared voice now: any book can import it",
                           [text for _, _, text in controller.messages])
         self.assertEqual(self.shared_voice("Old innkeeper")["speech_traits"], "Long pauses.")
@@ -251,7 +332,7 @@ class SharedCastFlowTests(SharedCastFixture):
             self.answer(controller, "new_voice", ["description", "Quiet one", "Soft.", "", "", "own", SCRIPTS[0], "", "later"])
             row = next(row for row in controller.rows if row["characters"] == ["Quiet one"])
             self.assertFalse(row["published"])
-            self.assertIn(("Shared", "Not yet: it becomes a shared voice once it has an accepted take", ""),
+            self.assertIn(("Shared", "Not yet: it becomes a shared voice once you use one of its takes", ""),
                           controller.details(row))
             self.assertEqual(row["reference_clips"]["count"], 1)
             with self.assertRaisesRegex(ValueError, "already a shared voice"):
@@ -275,6 +356,7 @@ class SharedCastFlowTests(SharedCastFixture):
             details = {title: text for title, text, _ in controller.details(row)}
             self.assertEqual(details["Derived from"], "Dry contralto")
             self.assertFalse({"Characters", "Your notes", "Voice ID", "Sharing"} & set(details))
+            self.use_newest(controller, "Dry Texan")
         self.assertEqual(self.shared_voice("Dry Texan")["source"], {"kind": "changed", "voice": "Dry contralto"})
 
     def test_the_zonos3_ways_are_offered_with_the_new_accent_in_the_instruction(self):
@@ -330,6 +412,8 @@ class SharedCastFlowTests(SharedCastFixture):
             self.engine.error = None
             controller.retry(controller.failures()[-1].job_id)
             self.assertTrue(controller.jobs.wait_idle(30))
+            controller.refresh()
+            self.use_newest(controller, "Unlucky")
         self.assertTrue(self.shared_voice("Unlucky"))
 
     def test_names_descriptions_and_removal(self):
@@ -351,6 +435,42 @@ class SharedCastFlowTests(SharedCastFixture):
                           "import_voice", "shared_library", "clone", "merge", "rename", "lines", "ensemble", "pronounce"})
         keys = [key for spec in shared_cast_flows.FLOWS.values() for key in spec.keys.split(",") if key]
         self.assertEqual(len(keys), len(set(keys)), "one action for each key")
+
+    def test_a_book_uses_a_new_take_at_once_and_can_discard_the_others(self):
+        from epub_tts_narrator.renderer.cast_tui_model import CastController
+        with contextlib.closing(self.session(self.first)) as session:
+            controller = CastController(session, FakePlayer(), describe_error=str)
+            controller.startup(playback_copies=False)
+            self.assertTrue(controller.jobs.wait_idle(20))
+            row = next(row for row in controller.rows if row["selected"] is not None and not row["derived_from"])
+            voice_id, first = row["voice_id"], row["selected"]["candidate_id"]
+            session.regenerate(voice_id, voice_designer="local")
+            controller.refresh()
+            row = controller.row(voice_id)
+            newest = row["selected"]["candidate_id"]
+            self.assertNotEqual(newest, first)
+            self.assertNotIn("to compare", controller.status(row)[1])
+            asked, _ = self.answer(controller, "discard_others", [True], voice_id, flows=cast_flows.FLOWS)
+            self.assertIn("1 other take", asked[0].message)
+            self.assertEqual([take["candidate_id"] for take in controller.row(voice_id)["candidates"]], [newest])
+            controller.close()
+
+    def test_a_failed_take_is_discarded_with_its_audio(self):
+        voice_id = cast_id(self.published["id"])
+        with self.controller() as controller:
+            heard = self.verifier.transcribe
+            self.verifier.transcribe = lambda path: {**heard(path), "text": "Invented unrelated words.", "segments": []}
+            with self.assertRaises(Exception):
+                controller.session.regenerate(voice_id, voice_designer="local")
+            self.verifier.transcribe = heard
+            controller.refresh()
+            failed = controller.row(voice_id)["rejected"]
+            self.assertTrue(failed)
+            folder = Path(failed[0]["attempt_file"]).parent
+            self.answer(controller, "discard_others", [True], voice_id)
+            self.assertEqual(controller.row(voice_id)["rejected"], [])
+            self.assertFalse(folder.exists())
+            self.assertEqual(len(controller.row(voice_id)["candidates"]), 1)
 
     def test_a_books_cast_opens_them_and_comes_back(self):
         from epub_tts_narrator.renderer.cast_tui_model import CastController
@@ -397,6 +517,7 @@ class SharedCastScreenTests(SharedCastFixture, unittest.IsolatedAsyncioTestCase)
                 keys = dict(app.screen.rows)
                 self.assertTrue(keys["n"].startswith("New voice"))
                 self.assertTrue(keys["d"].startswith("Remove"))
+                self.assertTrue({"u", "z", "Z", "O"} <= set(keys))
                 self.assertFalse({"J", "K", "H", "w"} & set(keys))
                 await pilot.press("escape")
                 await pilot.press("n")
@@ -492,6 +613,21 @@ class SharedCastWebTests(SharedCastFixture):
             self.assertFalse({"share", "merge", "publish", "import_voice"} & offered)
             voice = surface.voice(snapshot["rows"][0]["voice_id"])
             self.assertEqual(len(voice["takes"][0]["audio"]), 3)
+            labels = {row["id"]: row["label"] for row in voice["flows"] if row["available"]}
+            self.assertEqual((labels["generate"], labels["remove_voice"], labels["discard"]),
+                             ("Make another take", "Remove this voice", "Discard"))
+            self.assertFalse({"original", "again", "discard_others"} & set(labels), "made from no other voice, one take")
+            made = session.add_changed(voice["voice_id"], name="Deep one", description="Deeper.", direction="slower",
+                                       accent="Texan accent")
+            session.regenerate(made)
+            controller.refresh()
+            labels = {row["id"]: row["label"] for row in surface.voice(made)["flows"] if row["available"]}
+            self.assertEqual((labels["generate"], labels["again"], labels["original"], labels["accept"]),
+                             ("Try again from Dry contralto", "Change and try again", "▶ The original", "Use this one"))
+            self.assertNotIn("discard_others", labels, "none is in use yet")
+            controller.session.remove_voice(made)
+            controller.refresh()
+            surface.refreshed()
             self.assertFalse(surface.outside(), "nothing changed elsewhere")
             self.library.edit(self.published["id"], name="Harsh contralto")
             self.assertTrue(surface.outside())

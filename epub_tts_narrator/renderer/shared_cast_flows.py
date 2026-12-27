@@ -166,11 +166,12 @@ def describe(ctl, target):
 def remove_voice(ctl, target):
     row = _row(ctl, target)
     made = [display(name) for name in ctl.session.made_from(row["voice_id"])]
-    yield Confirm(f"Remove {label(row)}? Its clips and every take of it here are deleted and cannot be brought back. "
+    yield Confirm(f"Remove {label(row)}? {'Its clips and every' if row['published'] else 'Every'} take of it here "
+                  f"{'are' if row['published'] else 'is'} deleted and cannot be brought back. "
                   + (f"{', '.join(made)} {'was' if len(made) == 1 else 'were'} made from it and "
                      f"{'keeps its' if len(made) == 1 else 'keep their'} recordings, but the next take of "
                      f"{'it' if len(made) == 1 else 'each'} is designed from its description. " if made else "")
-                  + "Books that already use it keep their own copy.",
+                  + ("Books that already use it keep their own copy." if row["published"] else ""),
                   title="Remove this shared voice?", yes="Remove", no="Keep it", danger=True)
     return Run(lambda: ctl.remove_voice(row))
 
@@ -185,7 +186,14 @@ def _kept(flow_id, **changes):
 
 
 FLOWS = registry(
-    _kept("play"), _kept("generate"), _kept("accept"), _kept("mark"), _kept("compare"),
+    _kept("play"),
+    _kept("generate", label="New take", button="Make a take",
+          help="Make another take, as often as you like: none is used until you keep it (a changed voice is made from "
+               "its original's recording each time)"),
+    _kept("accept", label="Keep", button="Use this one",
+          help="Use this take as the shared voice (a failed one too), and discard the others if you want"),
+    _kept("discard", show=True), _kept("again", show=True), _kept("discard_others"), _kept("original"),
+    _kept("mark"), _kept("compare"),
     FlowSpec("new_voice", "New voice", new_voice, button="Make a new voice", scope="cast", keys="n",
              help="Make a new shared voice: from a description, from another shared voice with another accent, age or "
                   "manner, or from a person's own recordings"),
@@ -200,7 +208,7 @@ FLOWS = registry(
              help="Edit what people read when they choose this voice; its recording stays as it is"),
     FlowSpec("rename_voice", "Rename", rename_voice, scope="voice", keys="N", show=False,
              help="Give this shared voice another name; books that use it are not changed"),
-    FlowSpec("remove_voice", "Remove", remove_voice, scope="voice", keys="d", show=False,
+    FlowSpec("remove_voice", "Remove", remove_voice, button="Remove this voice", scope="voice", keys="d",
              help="Remove this voice from the shared voices; books that use it keep their own copy"),
     FlowSpec("to_book", "Back to the book", to_book, scope="cast", keys="V",
              help="Close the shared voices and open the book's cast again"),

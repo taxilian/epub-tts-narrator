@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 import os
 import re
+import shutil
 import sys
 import threading
 import uuid
@@ -383,6 +384,9 @@ class CastingSession:
         profile = deepcopy(self._profiles.get(canonical, self._profiles[voice_id]))
         profile["id"] = canonical
         return profile
+
+    #: A new take is only a try: ``regenerate`` never puts it in use (the shared voices, ``shared_casting``).
+    tries = False
 
     @contextmanager
     def _locked(self):
@@ -2818,6 +2822,7 @@ class CastingSession:
             notify=self.notify, batch_lease=lease,
         )
         worker._creations_in_progress = self._creations_in_progress
+        worker.tries = self.tries
         return worker
 
     def _batch_representatives(self, voice_ids):
@@ -2931,7 +2936,9 @@ class CastingSession:
                     self.store.invalidate(voice_id)
                 try:
                     candidate = self._generate_locked(voice_id, fresh=True)
-                    selected = self._accept_locked(voice_id, candidate["candidate_id"])
+                    # A try joins the takes and changes nothing else: a person keeps the one they want.
+                    selected = (candidate if self.tries and not regeneration
+                                else self._accept_locked(voice_id, candidate["candidate_id"]))
                 except (Exception, KeyboardInterrupt) as exc:
                     if regeneration and self.store.regeneration_status(voice_id):
                         error = ("Regeneration interrupted." if isinstance(exc, KeyboardInterrupt)
@@ -2940,7 +2947,7 @@ class CastingSession:
                     raise
                 remote_id = selected.get("creation", {}).get("remote_voice_id")
                 if remote_id:
-                    self.notify(f"Selected Gemini voice ID: {remote_id}")
+                    self.notify(f"{'Made' if selected is candidate else 'Selected'} Gemini voice ID: {remote_id}")
                 return selected
 
     def _saved_attempt(self, voice_id, attempt_path):
@@ -3185,6 +3192,66 @@ class CastingSession:
         self._profile(voice_id)
         with self._locked():
             return self._accept_locked(voice_id, candidate_id)
+
+    @_about_voice
+    def discard_takes(self, voice_id, take_ids):
+        """Delete takes of this voice, saved ones and ones that failed verification, with what they were made in.
+
+        All or none: the voice in use is refused, and so is a take another kept one was shifted from
+        (``shift_pitch`` goes back to it) or whose hosted voice is not released yet. Returns how many went.
+        """
+        from .prune import _hosted_voice_pending
+        self._profile(voice_id)
+        with self._locked():
+            own = self.store.canonical_id(voice_id)
+            candidates = {item["candidate_id"]: item for item in self.store.list_candidates(own)}
+            failed = {item["take_id"]: Path(item["attempt_file"]) for item in self.rejected_takes(voice_id)}
+            wanted = list(dict.fromkeys(take_ids))
+            if any(take not in candidates and take not in failed for take in wanted):
+                raise ValueError("That take is no longer there")
+            if any((candidates.get(take) or {}).get("selected") for take in wanted):
+                raise ValueError("The take in use cannot be discarded: use another take first")
+            work = Path(self.config["render"]["work_dir"]) / "casting-candidates"
+
+            def workspaces(candidate):
+                """The casting folders a take's clips were made in."""
+                creation = candidate.get("creation") or {}
+                return {name for name in (creation.get("request_hash"), *(
+                    clip.get("request_hash") for clip in creation.get("reference_clips") or [] if isinstance(clip, dict)))
+                    if isinstance(name, str) and re.fullmatch(r"[0-9a-f]{64}", name)}
+            kept = [item for take, item in candidates.items() if take not in wanted]
+            sources = {((item.get("creation") or {}).get("pitch_shift") or {}).get("source", {}).get("candidate_id")
+                       for item in kept}
+            if sources & set(wanted):
+                raise ValueError("Another take is this one with its pitch shifted, and needs it to be shifted again: "
+                                 "discard that one too, or keep both")
+            in_use = set().union(*map(workspaces, kept)) if kept else set()
+            folders = {work / name for take in wanted if take in candidates
+                       for name in workspaces(candidates[take]) - in_use}
+            if any(_hosted_voice_pending(folder) for folder in {*folders, *(
+                    failed[take].parent for take in wanted if take in failed)}):
+                raise ValueError("A take's copy at the voice service is not deleted yet; try again after the next "
+                                 "voice is made")
+            for take in wanted:
+                if take in candidates:
+                    self.store.discard_candidate(own, take)
+                else:
+                    self._discard_attempt(failed[take])
+            for folder in folders:
+                # Its unfinished-looking folder would otherwise be made into the same take again.
+                if folder.is_dir() and not folder.is_symlink():
+                    shutil.rmtree(folder)
+        return len(wanted)
+
+    @staticmethod
+    def _discard_attempt(path):
+        """Delete one failed attempt and its audio; the folder goes with its last attempt."""
+        folder = path.parent
+        for item in list(folder.iterdir()):
+            if item.is_file() and re.match(re.escape(path.stem) + r"(?!\d)", item.name):
+                item.unlink()
+        if not attempt_paths(folder):
+            shutil.rmtree(folder)
 
     @_about_voice
     def _accept_locked(self, voice_id, candidate_id):

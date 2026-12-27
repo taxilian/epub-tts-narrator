@@ -66,7 +66,10 @@ class Surface:
                 available = spec.available(model, target)
             else:
                 available = spec.available(model)
-            rows.append({"id": spec.id, "label": spec.label_for(model) if spec.label_for else spec.button or spec.label,
+            named = (spec.label_on(model, target) if spec.label_on and target is not None and spec.scope == target["scope"]
+                     else None)
+            rows.append({"id": spec.id, "label": named or (spec.label_for(model) if spec.label_for
+                                                           else spec.button or spec.label),
                          "keys": spec.keys, "help": spec.help, "available": bool(available), "menu": spec.menu,
                          "scope": spec.scope})
         return rows

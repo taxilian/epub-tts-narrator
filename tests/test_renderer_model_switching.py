@@ -738,6 +738,11 @@ class SharedVoicesOnTheServerTests(ServerCase):
                     self.finish(controller)
                     made = self.calls()[before:]
                     self.assertEqual(made[0]["op"], op)
+                    # Each is only a try until a person uses it; then it can also be the voice another starts from.
+                    row = next(row for row in controller.rows if row["characters"] == [answers[2 if op != "design" else 1]])
+                    self.assertFalse(row["published"])
+                    controller.keep(row, row["candidates"][-1]["candidate_id"])
+                    self.finish(controller)
                     self.assertEqual([call["text"] for call in made], list(self.SCRIPTS))
                     self.assertEqual(len({call["pid"] for call in made}), 1, "one model for the whole voice")
                     until(lambda: not alive(made[0]["pid"]))

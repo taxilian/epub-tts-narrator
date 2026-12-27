@@ -129,6 +129,11 @@ generate more, and change how it is described and sounds.
   same page without a book. There you can make a new voice, from a description, from another shared voice or by
   [recording somebody](#record-a-voice), and work on the takes, accent and words of those there are
   ([RENDERER.md](RENDERER.md#working-on-the-shared-voices-in-cast)). "Back to the book" returns to where you were.
+- **Trying until a shared voice is right.** Every take you make there is only a try, listed under **Takes** with how
+  it was made. For a voice made from another, **Try again from Barnes** starts from Barnes's own recording each time,
+  **▶ The original** plays Barnes to compare, and **Change and try again** on a take starts from that take's settings.
+  **Use this one** makes a take the shared voice and offers to discard the others. **Discard** deletes one take,
+  **Discard the other takes** all but the one in use, and **Remove this voice** the whole voice.
 - When a filter hides every voice, the page says which and offers to clear it.
 - After a merge, a rename or another change to the cast itself, the page shows the changed cast by itself.
 

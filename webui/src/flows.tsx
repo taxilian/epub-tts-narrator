@@ -80,6 +80,7 @@ export function useFlowRunner(surface: string, version: Version | null, options:
   }, [notify, refresh]);
 
   const handleRef = useRef<(response: FlowResponse) => void>(() => undefined);
+  const listening = useRef<string | null>(null);   // the flow whose audio plays now: the next action ends it
   const targetRef = useRef<FlowTarget>(null);
   const startedRef = useRef(false);
   const startRef = useRef<(flow: string, target: FlowTarget) => void>(() => undefined);
@@ -100,7 +101,12 @@ export function useFlowRunner(surface: string, version: Version | null, options:
         answer(flowId, ask.ask_id, "stopped");
         return;
       }
-      player.play(tracksOf(ask.audio, ask.title), (how) => answer(flowId, ask.ask_id, how));
+      listening.current = flowId;
+      player.play(tracksOf(ask.audio, ask.title), (how) => {
+        if (listening.current !== flowId) return;
+        listening.current = null;
+        answer(flowId, ask.ask_id, how);
+      });
       return;
     }
     if (ask) {
@@ -134,6 +140,13 @@ export function useFlowRunner(surface: string, version: Version | null, options:
   }, [flowId]);
 
   const start = useCallback((flow: string, target: FlowTarget) => {
+    if (listening.current !== null && current.current?.flowId === listening.current) {
+      // Someone who has heard enough goes straight on to the next action; the sound itself plays on.
+      api.cancelFlow(listening.current).catch(() => undefined);
+      listening.current = null;
+      current.current = null;
+      setRunning(null);
+    }
     if (current.current) return;
     current.current = { flow, flowId: "" };
     targetRef.current = target;
