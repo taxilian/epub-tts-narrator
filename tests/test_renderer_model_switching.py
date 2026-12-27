@@ -372,6 +372,35 @@ class ServerTests(ServerCase):
                     job.ask(op, values, audio, 10)
         self.assertEqual(self.calls(), [])
 
+    def test_a_changed_voice_and_a_take_wait_for_each_other(self):
+        entered, release = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+        self.engine.gate = (entered, release)
+        with patch("epub_tts_narrator.renderer.auto_serve.switching_server", self.found), ThreadPoolExecutor(2) as pool:
+            mini = self.maker(make_tuning({"age": 2}))
+            take = pool.submit(self.drama)
+            self.assertTrue(entered.wait(10))
+            clip = pool.submit(mini.speak_clip, None, "The lantern was lit.", self.root / "older.wav", seed=1)
+            until(lambda: self.health()["models"]["waiting"])
+            self.assertFalse(clip.done())
+            self.assertEqual(self.calls(), [], "ZONOS3-Mini is not started while Drama 3 speaks")
+            self.assertIsNotNone(self.engine.hold)
+            release.set()
+            take.result(20)
+            clip.result(20)
+            self.assertIsNone(self.engine.hold)
+
+            self.engine.gate = None
+            later = pool.submit(self.drama, "later-take")
+            until(lambda: self.health()["models"]["waiting"])
+            self.assertFalse(later.done())
+            self.assertEqual(self.engine.calls.count("LOAD"), 1, "Drama 3 is not loaded while the voice is open")
+            self.assertTrue(alive(self.calls()[0]["pid"]))
+            mini.release_model()
+            later.result(20)
+        self.assertFalse(alive(self.calls()[0]["pid"]))
+        self.assertEqual(self.engine.calls.count("LOAD"), 2)
+
     def test_a_take_waits_for_a_voice_longer_than_its_own_time_limit(self):
         from epub_tts_narrator.renderer import server
         designer = self.designer()
