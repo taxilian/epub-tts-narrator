@@ -1405,6 +1405,7 @@ python = ".venv-voice-designers/bin/python"
 [zonos3]
 checkpoint = "models/zonos3-small-nvfp4"
 python = ".venv-voice-designers/bin/python"
+temperature = 0.75   # how freely it reads; above 0, at most 2
 ```
 
 The older `type = "qwen3_mlx"` with its settings in `[voice_design]` still works and is the same designer as `qwen3`.

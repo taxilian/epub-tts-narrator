@@ -112,6 +112,7 @@ SPECS = {spec.name: spec for spec in (
              "models/zonos3-small-nvfp4", ("config.json", "tokenizer.json", "model.safetensors.index.json",
                                            "codec/config.json", "codec/model.safetensors"), "40.4 GB"),),
          needs_gb=46, modules=("mlx_audio/tts/models/zonos3_small/model.py", "soundfile.py"),
+         options={"temperature": 0.75},
          python=".venv-voice-designers/bin/python", requirements="voice-designers-mlx.requirements.txt",
          runner="epub_tts_narrator.renderer.local_designer_models:Zonos3"),
 )}

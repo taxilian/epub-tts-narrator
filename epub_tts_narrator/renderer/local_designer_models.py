@@ -141,7 +141,8 @@ class Zonos3(_MLX):
     def _generate(self, text, seed, **request):
         # The port's own allowance for a text, given here so that reaching it is seen.
         limit = int(self.FRAMES_A_SECOND * (5 + 0.3 * len(text)))
-        result = self._only(self.model.generate(text, max_tokens=limit, seed=seed, **request))
+        result = self._only(self.model.generate(
+            text, max_tokens=limit, seed=seed, temperature=self.settings["temperature"], **request))
         audio = _samples(result.audio)
         if len(audio) / result.sample_rate * self.FRAMES_A_SECOND >= limit - 1:
             raise CutShort("the recording reached the model's length limit")

@@ -504,10 +504,11 @@ class RunnerTests(unittest.TestCase):
         moss.model.generate.return_value = self.result(seconds=79)
         with self.assertRaisesRegex(ValueError, "length limit"):
             moss.design("Warm.", "First.", 1)
-        zonos = local_designer_models.Zonos3({"checkpoint": "x"})
+        zonos = local_designer_models.Zonos3({"checkpoint": "x", "temperature": 0.9})
         zonos.model = SimpleNamespace(generate=Mock(return_value=self.result()))
         zonos.continue_voice("Warm.", "First.", "first.wav", "Second.", 1)
         call = zonos.model.generate.call_args
+        self.assertEqual(call.kwargs["temperature"], 0.9)
         self.assertEqual((call.args, call.kwargs["instruct"], call.kwargs["ref_audio"], call.kwargs["ref_text"]),
                          (("Second.",), "Warm.", "first.wav", "First."))
         zonos.model.generate.return_value = self.result(seconds=8)
