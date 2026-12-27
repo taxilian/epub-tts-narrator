@@ -187,9 +187,6 @@ def apply_profile_updates(document, updates, *, provider, guidance_fingerprint):
         raise ValueError("Voice profile updates require validated responses, a credential-free provider "
                          "identity, and the guidance fingerprint")
     result = deepcopy(document)
-    samples = document.get("provenance", {}).get("voice_samples")
-    if isinstance(samples, dict) and samples.get("cast_fingerprint") != fingerprint(document["cast"]):
-        raise ValueError("Saved voice_samples does not match the pre-refresh cast; refusing to rebind it")
     voices = result["cast"]["voices"]
     known = [voice["id"] for voice in voices]
     if len(set(known)) != len(known) or set(updates) != set(known):
@@ -202,7 +199,9 @@ def apply_profile_updates(document, updates, *, provider, guidance_fingerprint):
         voice["speechTraits"] = response["speechTraits"]
     provenance = result["provenance"]
     samples = provenance.get("voice_samples")
-    if isinstance(samples, dict) and {"cast_fingerprint", "scripts", "samples"} & set(samples):
+    if isinstance(samples, dict):
+        # Also a record an older program left naming an earlier cast: its scripts are kept by voice ID, so they
+        # stay each voice's own (as casting keeps the sidecar's, ``audition_scripts.ensure_bundle_scripts``).
         samples["cast_fingerprint"] = fingerprint(result["cast"])
     provenance["voice_profile_refresh"] = {
         "version": VERSION,

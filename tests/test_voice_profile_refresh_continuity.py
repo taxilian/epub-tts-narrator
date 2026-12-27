@@ -3,6 +3,7 @@ import unittest
 
 from epub_tts_narrator.voice_profile_refresh import apply_profile_updates, refresh_voice_profiles
 from epub_tts_narrator.analysis_revision import profile_revision_differences
+from epub_tts_narrator.pipeline import fingerprint
 from test_series import fixture
 from test_voice_profile_refresh import RESPONSE, Requests, bundle
 
@@ -17,14 +18,20 @@ class VoiceProfileRefreshContinuityTests(unittest.TestCase):
             with self.subTest(candidate_format=candidate["format"]):
                 self.assertTrue(profile_revision_differences(original, candidate))
 
-    def test_stale_audition_provenance_is_not_silently_rebound(self):
-        document = fixture()
-        document["provenance"]["voice_samples"] = {"cast_fingerprint": "stale", "scripts": {}, "samples": {}}
-        updates = {voice["id"]: deepcopy(RESPONSE) for voice in document["cast"]["voices"]}
-
-        with self.assertRaisesRegex(ValueError, "pre-refresh cast"):
-            apply_profile_updates(document, updates, provider={"model": "test"},
-                                  guidance_fingerprint="a" * 64)
+    def test_an_outdated_audition_record_is_bound_to_the_refreshed_cast_with_its_scripts_kept(self):
+        # Older programs changed a cast without its audition record; the scripts are kept by voice ID.
+        updates = {voice["id"]: deepcopy(RESPONSE) for voice in fixture()["cast"]["voices"]}
+        for record in ({"cast_fingerprint": "stale", "scripts": {"v1": "kept"}, "samples": {"vn": "kept"}},
+                       {"pending": {"v1": {"name": "Mara", "error": "No script yet"}}}):
+            document = fixture()
+            document["provenance"]["voice_samples"] = deepcopy(record)
+            with self.subTest(record=sorted(record)):
+                revised = apply_profile_updates(document, updates, provider={"model": "test"},
+                                                guidance_fingerprint="a" * 64)
+                self.assertEqual(revised["provenance"]["voice_samples"],
+                                 {**record, "cast_fingerprint": fingerprint(revised["cast"])})
+                self.assertEqual(profile_revision_differences(document, revised), [])
+                self.assertEqual(document["provenance"]["voice_samples"], record)
 
     def test_existing_text_supported_traits_survive_profile_refresh(self):
         document = fixture()

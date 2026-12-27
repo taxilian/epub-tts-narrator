@@ -443,7 +443,7 @@ class VoiceProfileRefreshTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "regular"):
                 audition_sidecar_rebind(link, **arguments)
 
-    def invoke_refresh(self, client, *, argv_extra=()):
+    def invoke_refresh(self, client, *, argv_extra=(), path=None):
         config = deepcopy(DEFAULTS)
         config["provider"].update(model="test-model", api_key="test-key")
         config["analysis"]["cache_dir"] = None
@@ -451,7 +451,7 @@ class VoiceProfileRefreshTests(unittest.TestCase):
         with (patch("epub_tts_narrator.config.load_config", return_value=config),
               patch("epub_tts_narrator.provider.OpenAICompatibleClient", return_value=client),
               contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors)):
-            code = main(["refresh-voice-profiles", str(self.paths[0]), "--config", "global.toml",
+            code = main(["refresh-voice-profiles", str(path or self.paths[0]), "--config", "global.toml",
                          *argv_extra])
         return code, output.getvalue(), errors.getvalue()
 
@@ -488,6 +488,31 @@ class VoiceProfileRefreshTests(unittest.TestCase):
         self.assertEqual(len(client.calls), before_calls + 2)
         self.assertEqual(hashlib.sha256((self.paths[0] / "manifest.json").read_bytes()).hexdigest(),
                          manifest_hash)
+
+    def test_the_command_refreshes_a_book_whose_audition_record_names_an_earlier_cast(self):
+        path = self.root / "outdated-book"
+        document = fixture()
+        document["source"]["book"]["id"] = "outdated-profile-book"
+        registry = fresh_registry(path)
+        linked = link_analysis(document, registry)
+        voice = linked["cast"]["characters"][0]["voice_id"]
+        record = {"version": 1, "source_fingerprint": fingerprint(linked["source"]), "cast_fingerprint": "0" * 64,
+                  "scripts": {voice: deepcopy(AUDITION_SCRIPT)}, "samples": {}}
+        linked["provenance"]["voice_samples"] = deepcopy(record)
+        publish_directory(linked, registry, path, export_bundle)
+        (path / FILENAME).write_text(json.dumps(record), encoding="utf-8")
+
+        code, output, errors = self.invoke_refresh(Client(), path=path)
+
+        self.assertEqual((code, errors), (0, ""))
+        self.assertIn("Updated voice profiles in", output)
+        saved = _completed_directory(path)[0]
+        self.assertEqual({row["description"] for row in saved["cast"]["voices"]}, {DESCRIPTION})
+        self.assertEqual(saved["provenance"]["voice_samples"],
+                         {**record, "cast_fingerprint": fingerprint(saved["cast"])})
+        # The book's own file is casting's to recover, script by script (``rebound_auditions``).
+        self.assertEqual(json.loads((path / FILENAME).read_text(encoding="utf-8")), record)
+        self.assertFalse((path / ".voice-profile-refresh.json").exists())
 
     def test_transport_failure_publishes_nothing_and_releases_the_lock(self):
         before = self.managed()
