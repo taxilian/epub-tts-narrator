@@ -12,7 +12,8 @@ controller can require exactly its own models before using them.
 The server owns the speech models of its machine: nothing is loaded before it is
 asked for, one is loaded at a time, and it is unloaded once unused for
 ``server.model_idle_seconds`` or when asked (``model_seat``). Voice designers are
-asked for as jobs (``server_models``). On a rented GPU (``fish_speech_cuda``) the
+asked for as jobs (``server_models``); those not on this Mac yet are downloaded
+in the background (``model_downloads``). On a rented GPU (``fish_speech_cuda``) the
 one model is loaded before the first request and kept.
 """
 
@@ -47,6 +48,7 @@ from .fish_http import (
     MAX_AUDIO_BYTES, MAX_REFERENCES_PER_SPEAKER, PROTOCOL, SPEAKER_TAG, inspect_wav, redact, validate_wire_text,
 )
 from .local_runtime import LocalRuntime, requires_mlx
+from .model_downloads import Downloads
 from .model_seat import AskerGone, ModelSeat, SeatClosed, SeatModel
 from .recognition_workers import (
     RECOGNITION_CALLS, RECOGNITION_PROTOCOL, build_recognizers, identity_digest, plain_transcript,
@@ -317,6 +319,7 @@ class _RenderServer(ThreadingHTTPServer):
         self.recognition_model = SeatModel("recognition", "The speech recognizer", lambda: None,
                                            self._unload_recognizers, shared=True)
         self.models = Models(config)
+        self.downloads = Downloads(config, notify=self._model_activity, finished=self.models.look_again)
         self.jobs = {}
         self._handling = threading.local()
         self._inference_closed = False
@@ -643,6 +646,7 @@ class _RenderServer(ThreadingHTTPServer):
                 self._job_connections -= self._handling.job
 
     def server_close(self):
+        self.downloads.stop()
         # Jobs end and nothing more is loaded; requests that have their model still finish.
         self.seat.stop()
         try:
@@ -731,6 +735,8 @@ class _Handler(JobRoutes, BaseHTTPRequestHandler):
                   "work": self.server.work_status(asking=1),
                   # The speech model in memory now, whether it is in use, and what this server can load.
                   "models": self.server.model_status(),
+                  # Models of this configuration being downloaded, waiting for it, or that failed.
+                  "downloads": self.server.downloads.status(),
                   # Which process this is and whether its code is still the checkout's:
                   # renderer source files it loaded that changed on disk after it started.
                   "pid": os.getpid(),
@@ -1096,7 +1102,7 @@ def _changed_code(started):
 
 
 def _idle_watchdog(server, timeout, notify):
-    """Exit ``serve_forever`` once the server has been idle past ``timeout``.
+    """Exit ``serve_forever`` once the server has been idle past ``timeout``; not while it downloads a model.
 
     Runs as a daemon thread: an interrupted main thread never waits for it,
     and ``shutdown()`` is documented to be called from another thread. A
@@ -1107,7 +1113,7 @@ def _idle_watchdog(server, timeout, notify):
     poll = min(5.0, max(0.01, timeout / 10))
     while True:
         time.sleep(poll)
-        if server.idle_seconds() < timeout:
+        if server.idle_seconds() < timeout or server.downloads.working:
             continue
         notify(f"No requests for {timeout:g}s; stopping the renderer server (server.idle_timeout_seconds).")
         server.shutdown()
@@ -1136,6 +1142,7 @@ def serve(config, notify=_print_activity):
             kept = server.seat.idle_seconds
             notify("No speech model is loaded until one is asked for; one is loaded at a time"
                    + (f", and unloaded after {kept:g}s without use." if kept else "."))
+            server.downloads.start()
         if server.recognizers is not None:
             notify(f"Speech recognition offered at http://{rendered_host}:{port}/v1/recognize, "
                    "on its own model thread beside synthesis.")

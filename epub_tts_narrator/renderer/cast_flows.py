@@ -115,10 +115,15 @@ def _not_blocked(ctl, action, directories=None):
 
 
 def _missing_designer(ctl, name):
-    """How to install a local model that is not on this Mac, or None when it can be used."""
+    """Why a local model cannot be used now and how to install it (``local_designers.not_installed``), or None."""
     if not is_local(name) and name not in CHANGERS:
         return None
     return not_installed(name, settings_of(name, getattr(ctl.session, "config", {})))
+
+
+def _not_ready(words):
+    """For a list: " (not installed)", " (downloading, 12 of 40 GB)", " (turned off in the configuration)", or nothing."""
+    return f" ({getattr(words, 'short', 'not installed')})" if words else ""
 
 
 def _require_installed(ctl, name):
@@ -126,6 +131,8 @@ def _require_installed(ctl, name):
     if words:
         for line in words.splitlines():  # each command whole on its own line, to copy
             ctl.log(line, "warning")
+        if "\n" not in words:              # nothing to run: turned off, or on its way
+            raise _Refusal(words)
         raise _Refusal(f"{spec_of(name).label} is not installed on this Mac; the messages below say how to install it")
 
 
@@ -148,7 +155,7 @@ def designer_options(ctl):
     """``[(designer, words)]``: every designer, the configured one first."""
     default = (getattr(ctl.session, "config", {}).get("voice_design") or {}).get("type")
     order = sorted(DESIGNERS, key=lambda name: name != default)
-    return [(name, f"Generate {DESIGNERS[name]}" + (" (not installed)" if _missing_designer(ctl, name) else ""))
+    return [(name, f"Generate {DESIGNERS[name]}" + _not_ready(_missing_designer(ctl, name)))
             for name in order]
 
 
@@ -267,11 +274,11 @@ def change_settings(ctl, row, *, ask_again=False):
     }
     names = {"drama3": "Drama 3", **NAMES}
     refused = ctl.tuning_refused(row)
-    installed = {way: way == "drama3" or not _missing_designer(ctl, LOCAL_NAMES[way]) for way in names}
+    missing = {way: None if way == "drama3" else _missing_designer(ctl, LOCAL_NAMES[way]) for way in names}
     now = (row.get("tuning") or {}).get("engine") or "drama3"
     ways = sorted(names, key=lambda way: way != now)  # the way it was last made comes first
     way = yield from _installed(ctl, Choice(f"Make {label(row)} from {base} with", [
-        Option(way, names[way] + ("" if installed[way] else " (not installed)"),
+        Option(way, names[way] + _not_ready(missing[way]),
                f"Not available: {refused}" if refused and way != "drama3" else details[way],
                disabled=bool(refused) and way != "drama3") for way in ways], filterable=False),
         LOCAL_NAMES.get, ask_again=ask_again)

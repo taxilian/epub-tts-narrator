@@ -16,6 +16,10 @@ only one large speech model may be loaded on the machine (``speech_memory``):
 the process is started under that rule's exclusive lock, holds the lock until
 it ends, and is ended as soon as one voice's clips are made.
 
+``serve`` installs what is missing by itself, in the background (``model_downloads``,
+``model_install``), except a model whose section says ``enabled = false``: that
+one is turned off, neither installed nor used.
+
 A model that is not installed, or cannot be loaded because another one is, stops
 the generation with ``DesignerUnavailable``, which says what to do. No other
 designer is ever used in its place.
@@ -58,6 +62,8 @@ class Part:
     size: str
     include: tuple = ()   # download only these (empty: the whole repository)
     source: bool = False  # a git repository of code rather than a Hugging Face model
+    remote: str = ""      # the repository's folder its files are taken from, which ours leaves out
+    checksums: dict = field(default_factory=dict)  # only these files are downloaded, with these SHA-256
 
 
 @dataclass(frozen=True)
@@ -79,7 +85,7 @@ class Spec:
 
     @property
     def settings(self):
-        return {"python": self.python, **{part.setting: part.default for part in self.parts}, **self.options}
+        return {"enabled": True, "python": self.python, **{part.setting: part.default for part in self.parts}, **self.options}
 
 
 SPECS = {spec.name: spec for spec in (
@@ -126,7 +132,12 @@ SPECS = {spec.name: spec for spec in (
 CHANGERS = {spec.name: spec for spec in (
     Spec("zonos3_mini", "ZONOS3-Mini", (
         Part("checkpoint", "Zyphra/ZONOS3-Mini", "8843977b1f3340c2bd8d7082692809ad5189e33c", "models/zonos3-mini/models",
-             ("backbone-ptq.gguf", "zac-keep2.gguf", "spk-encoder.gguf", "steer.gguf"), "2.4 GB"),),
+             ("backbone-ptq.gguf", "zac-keep2.gguf", "spk-encoder.gguf", "steer.gguf"), "2.4 GB", remote="gguf",
+             checksums={
+                 "backbone-ptq.gguf": "66fceb6d73a8c30bde80249e4112bb308380ab7f3384fa11c8e4048115e4ceec",
+                 "zac-keep2.gguf": "834e5b70b88294afc3c702a478487e0664dcc6b574c16fc6167d72444aabeafd",
+                 "spk-encoder.gguf": "9539f340b70be246005403b9c254732e180e85e0b3c57fb1973f0d6bc6c59bdc",
+                 "steer.gguf": "6e8e3f86e89a09801ce083b9286f43263ec696acfaff72e25aca537aa9efa90c"}),),
          needs_gb=5, modules=("__editable__.zonos3_mlx-0.1.0.pth", "soundfile.py"),
          python="models/zonos3-mini/env/bin/python", setup="scripts/setup_zonos3_mini.py",
          runner="epub_tts_narrator.renderer.local_designer_models:Zonos3Mini"),
@@ -171,6 +182,8 @@ def resolve_paths(name, settings, base):
 
 def check_settings(name, settings):
     """Validate the settings that are not paths."""
+    if type(settings.get("enabled", True)) is not bool:
+        raise ValueError(f"{name}.enabled must be true or false")
     for key, default in spec_of(name).options.items():
         value = settings.get(key, default)
         if isinstance(default, str):
@@ -201,9 +214,34 @@ def _present(path):
         return False
 
 
+def unfinished(target):
+    """The mark beside a folder or environment that ``model_install`` has begun and not finished."""
+    target = Path(target)
+    return target.with_name(f".{target.name.lstrip('.')}.unfinished")
+
+
+def estimated_gb(spec):
+    """How much of ``spec`` there is to download, in GB, from its parts' sizes."""
+    return sum(float(number) / (1 if unit == "GB" else 1000)
+               for number, unit in (part.size.split() for part in spec.parts))
+
+
+def _environment(settings):
+    return _python(settings).parent.parent
+
+
+def _environment_ready(spec, settings, *, whole=False):
+    """Whether its Python environment has what it needs. ``whole``: although it is still marked as unfinished."""
+    python = _python(settings)
+    return ((whole or not unfinished(_environment(settings)).exists()) and _present(python)
+            and any(all(_present(site / module) for module in spec.modules) for site in _site_packages(python)))
+
+
 def _missing_files(part, folder):
     """The files of ``part`` that are not in ``folder`` yet (an index's shards included)."""
     folder = Path(folder)
+    if unfinished(folder).exists():
+        return list(part.files)
     missing = [name for name in part.files if not _present(folder / name)]
     for name in part.files:
         if name.endswith(".index.json") and name not in missing:
@@ -219,10 +257,8 @@ def _missing_files(part, folder):
 def missing(name, settings):
     """What this designer still needs, as ``[(words, [command, ...])]``; empty once it can be used."""
     spec, found = spec_of(name), []
-    python = _python(settings)
-    environment = python.parent.parent
-    ready = _present(python) and any(all(_present(site / module) for module in spec.modules)
-                                     for site in _site_packages(python))
+    python, environment = _python(settings), _environment(settings)
+    ready = _environment_ready(spec, settings)
     if spec.setup is not None:
         part, = spec.parts
         if ready and not _missing_files(part, settings[part.setting]):
@@ -256,15 +292,41 @@ def missing(name, settings):
     return found
 
 
+class NotUsable(str):
+    """Why a model cannot be used, in full; ``short`` is a few words of it for a list."""
+
+    def __new__(cls, short, words):
+        self = super().__new__(cls, words)
+        self.short = short
+        return self
+
+
 def not_installed(name, settings):
-    """Plain words, with the commands to run, when this designer is not installed; else ``None``."""
+    """Why this model cannot be used on this Mac (``NotUsable``), or ``None`` when it can.
+
+    Turned off, being downloaded by the speech server, or not installed, then with the commands that install it.
+    """
+    label = spec_of(name).label
+    if settings.get("enabled") is False:
+        return NotUsable(
+            "turned off in the configuration",
+            f"{label} is turned off in the configuration ([{name}] enabled = false), so it is neither downloaded nor "
+            "used. Remove that line, then restart the speech server and this program, to use it")
     needs = missing(name, settings)
     if not needs:
         return None
+    from .model_downloads import progress_of
+    now = progress_of(name, settings)
+    if now is not None and now["state"] != "failed":
+        return NotUsable(now["words"], f"{label} is not ready yet: {now['words']}. The speech server on this Mac "
+                                       "installs it in the background; choose it again once that is done")
     commands = [command for _words, commands in needs for command in commands]
-    return (f"{spec_of(name).label} is not installed on this Mac: it still needs "
-            + ", ".join(words for words, _commands in needs)
-            + ". Install it by running these in a terminal, then try again:\n" + "\n".join(commands))
+    return NotUsable(
+        "not installed" if now is None else now["words"],
+        f"{label} is not installed on this Mac: it still needs " + ", ".join(words for words, _commands in needs) + ". "
+        + (f"Its last download stopped: {now['error']}. " if now is not None else "")
+        + "The speech server downloads it in the background when it next starts. To install it yourself instead, run "
+          "these in a terminal:\n" + "\n".join(commands))
 
 
 # The designer ----------------------------------------------------------------

@@ -115,10 +115,11 @@ waits its turn, says so, and can be cancelled. Opening a page never loads a spee
 **Cast** lists every voice with its state, its recording and its accent. Open one to listen to its takes, use one,
 generate more, and change how it is described and sounds.
 - **Generate** asks which designer makes the voice: Drama 3, Gemini, ElevenLabs, or one of four others that run on this
-  machine ([RENDERER.md](RENDERER.md#local-voice-designers)). One marked "not installed" says how to install it. Only
-  one speech model fits in memory, so one of those waits until Drama 3 has not been used for a minute; the voice says
-  what it waits for, and **Cancel** ends the wait. The top of the page says which model is loaded, and **Unload the
-  speech model** frees its memory at once when nothing uses it.
+  machine ([RENDERER.md](RENDERER.md#local-voice-designers)). The speech server downloads those by itself, so one may
+  be marked "downloading, 12 of 40 GB". One whose download failed says why, and one can be "turned off in the
+  configuration". Only one speech model fits in memory, so one of those waits until Drama 3 has not been used for a
+  minute; the voice says what it waits for, and **Cancel** ends the wait. The top of the page says which model is
+  loaded, and **Unload the speech model** frees its memory at once when nothing uses it.
 - A voice without a sample script gets one from the analysis model when you generate that voice, not when the page
   opens.
 - **Publish** copies a voice to the shared voices, where any book can use it. **Import a shared voice** gives a

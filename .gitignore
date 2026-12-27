@@ -28,6 +28,8 @@ htmlcov/
 # Model downloads and weights (never needed in the source repository).
 models
 .cache/
+# Beside a model or environment that is not completely installed yet (renderer/model_install.py).
+.*.unfinished
 *.safetensors
 *.gguf
 *.onnx

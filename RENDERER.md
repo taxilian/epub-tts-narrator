@@ -724,7 +724,9 @@ one running older code is replaced once nothing has used it for a minute.
 
 A `serve` you start yourself, on this Mac or a second one, works the same way
 with the models installed there. Casting asks only this Mac's server for the
-local designers. Rented GPU servers (`fish_speech_cuda`) load their model at
+local designers, so on a second Mac that only renders, turn them off (`enabled =
+false`, see [Local voice designers](#local-voice-designers)) to save the download.
+Rented GPU servers (`fish_speech_cuda`) load their model at
 the start and keep it, because the machine itself stops when idle.
 
 `just server` (`audiobook-render local-server`) says whether that server is
@@ -1395,9 +1397,36 @@ voice:
 type = "fireredtts3"   # auto, engine (Drama 3), gemini, elevenlabs, qwen3, fireredtts3, moss or zonos3
 ```
 
-**Installing.** Choosing a designer that is not installed changes nothing: cast says so and lists the exact commands
-for what is missing. `doctor` lists the same under `local_voice_designers`. Qwen3-TTS uses the renderer's own Python
-packages. The others need an environment of their own, never `.venv-renderer`:
+**Installing: the speech server does it.** When `serve` starts, by hand or by itself for a cast or render, it downloads
+every one of these models that is missing, and ZONOS3-Mini (for changed voices), each with its own Python environment.
+All of them are about 70 GB.
+
+- **In the background, one at a time:** the designer named in `[voice_design]` first, then the smallest first. Drama 3
+  answers meanwhile, nothing is loaded into memory for it, and the server does not end for want of requests while it
+  downloads.
+- **To leave one out,** turn it off in its section. It is then neither downloaded nor used, and cast says it is turned
+  off in the configuration:
+
+  ```toml
+  [zonos3]
+  enabled = false      # also [qwen3], [fireredtts3], [moss], [zonos3_mini]
+  ```
+- **Stopping is safe.** The next server goes on where it stopped, partway through a file too. A model counts as
+  installed only when all of it is there and every downloaded file has its published checksum. Two servers never
+  download at once.
+- **How far it is:** the designer lists in cast (terminal and web) say, for example, "downloading, 12 of 40 GB";
+  `just server`, `/health` (`downloads`) and the server's log say it too.
+- **When it fails,** the same places say why, and the next model follows. A broken connection is tried again a few
+  times; anything else when the server next starts. A model is not begun unless it fits with 10 GB of disk space left.
+- **What it never touches:** a model that is already there, a folder or Python environment with files it did not
+  put there, and `.venv-renderer`.
+
+It needs `git` and `uv`, and only an Apple Silicon Mac downloads them. The models are public; `[huggingface] api_key` is
+used when it is set.
+
+**Installing by hand** still works, and choosing a designer that is not installed lists the exact commands for what is
+missing. `doctor` lists the same under `local_voice_designers`. Qwen3-TTS uses the renderer's own Python packages, so
+only its files are downloaded. The others need an environment of their own, never `.venv-renderer`:
 
 ```sh
 # MOSS-VoiceGenerator and ZONOS3-Small. mlx-audio here is an unofficial port, pinned to one commit of
@@ -1734,7 +1763,7 @@ Analysis can mark two kinds of voice change (see [FORMAT.md](FORMAT.md#changing-
   - **ZONOS3-Small** takes a written instruction (at most 1,000 characters) and how freely to read. It hears one recording, the longest clip, and its script. It is the same model as the [local voice designer](#local-voice-designers).
   - Lines in the book are still directed with the change, whichever way the clips were made: edit it with `e`, or in the Drama 3 way. Bulk casting (`B`) makes a derived voice the way it was last made, without asking. The line menu (`--plain`) does the same and has no dials.
   - Both run on the local speech server like the local voice designers, one speech model at a time: a voice waits, and can be cancelled with `X`, while a render, a cast or another voice uses the loaded model (see "One speech model at a time" above). With `server.auto_start = false` the program runs the model itself and refuses, with the reason, while another model is loaded.
-  - Install ZONOS3-Mini with `python scripts/setup_zonos3_mini.py` (about 2.4 GB, into `models/zonos3-mini`); ZONOS3-Small as a local voice designer. Choosing one that is not installed changes nothing and lists the commands. Only when ZONOS3-Mini is somewhere else does the TOML need `[zonos3_mini]` with `checkpoint` (its `models` folder) and `python` (its `env/bin/python`). Facts and tests: [ZONOS3_MINI.md](ZONOS3_MINI.md).
+  - The speech server downloads both when it starts, as it does the [local voice designers](#local-voice-designers), unless `[zonos3_mini]` or `[zonos3]` says `enabled = false`. By hand: `python scripts/setup_zonos3_mini.py` (about 2.4 GB, into `models/zonos3-mini`). Choosing one that is not installed changes nothing and lists the commands. Only when ZONOS3-Mini is somewhere else does the TOML need `[zonos3_mini]` with `checkpoint` (its `models` folder) and `python` (its `env/bin/python`). Facts and tests: [ZONOS3_MINI.md](ZONOS3_MINI.md).
 - **A voice you clone yourself.** In `cast`, `K` on any voice of its own (not shared, not the analysis's changed voice, not a voice another voice is cloned from) chooses a voice made on its own to clone it from, then asks how it should differ ("the same voice, older and rougher"; at most 240 characters). From then on it is a derived voice like the analysis's: `g` clones it from that voice's accepted recording with your direction (the book engine, never a designer), `e` edits the direction, bulk casting and `render` make the base voice first, and it speaks with the base voice's accent unless you choose its own (`A`); the book's accent plan leaves it out. Its current recording, if it has one, stays in use until you accept a clone (status "to be cloned from …"). `K` again changes the base voice or direction, or stops cloning, after which `g` designs it from its own description again. The choice is saved in the book's `voice-clones.json` (later books in the series inherit it; stopping it in a later book stops it there only) and never changes the analysis.
 - **Young characters and hosted design.** Hosted Gemini voice design refuses a minor's voice and reads some wording as sexual. Every prompt sent to Gemini passes through `voice_prompts.designer_prompt`: minor-age wording becomes sound while keeping its gender ("a young boy's voice" → "a light, bright male voice", "teen boy" → "male", "schoolgirl" → "female", "boyish" → "light, bright", ungendered "child" → "character"), ages under 18 and sexual-reading words are removed ("adult performer" or "adult actor" → "voice actor"), adult ages and acoustic qualities are kept, and no prefix is added. A retired prefix on an older saved prompt is kept verbatim so that request still resumes. The voice's `creation.requested_description` records exactly what Gemini received, and your casting edit keeps your own words. Clone directions use the same wording, and young versions of a character are cloned locally, never designed by Gemini.
 - **An equipment effect** (`helmet`, `radio`, `vocoder`, `pa`, `phone`, `underwater`) is applied with FFmpeg to the line's accepted audio while its chapter is composed (`renderer/voice_effects.py`). Verification, censorship, silence trimming and chapter continuity use the dry take, the effected copy keeps the take's place (an effect that rings, such as the PA's hall or a helmet's ring, rings on into the pause after the line, like a space), and effected lines never join a paragraph performance. Only chapters containing an effect carry its recipe in their identity; changing an effect re-composes those chapters from cached speech.

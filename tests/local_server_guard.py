@@ -15,7 +15,8 @@ before discovery) wraps auto_serve's real contact points:
 * starting ``serve`` (``subprocess.Popen``), refused even with permission: no
   test may start a real model.
 
-It also gives tests a ``speech_memory`` lock folder of their own.
+It also gives tests a ``speech_memory`` lock folder of their own, and refuses the
+command that downloads speech models (``model_downloads.command``).
 
 Each is refused with ``SharedServerRefused`` naming the test and what it tried,
 and the test is failed even if the program caught the error. A test that stands
@@ -35,7 +36,7 @@ import threading
 import types
 import unittest
 
-from epub_tts_narrator.renderer import auto_serve, speech_memory
+from epub_tts_narrator.renderer import auto_serve, model_downloads, speech_memory
 
 
 class SharedServerRefused(RuntimeError):
@@ -100,7 +101,8 @@ def refuse(what, *, always=False):
                "@local_server_guard.allow('why') if the test really talks to a server.")
     if always:
         message = (f"{name} tried to {what}. No test may start a speech server (it would load a real "
-                   "Drama 3 model): patch epub_tts_narrator.renderer.auto_serve.subprocess.Popen with a stand-in.")
+                   "Drama 3 model) or download a real model: patch "
+                   "epub_tts_narrator.renderer.auto_serve.subprocess.Popen or model_downloads.command with a stand-in.")
     with _lock:
         _refusals.setdefault(name, []).append(message)
     raise SharedServerRefused(message)
@@ -202,6 +204,11 @@ def install():
             return Path(folder.name)
         directory.local_server_guarded = True
         speech_memory.directory = directory
+    if not getattr(model_downloads.command, "local_server_guarded", False):
+        def command():
+            refuse("download speech models (model_downloads.command)", always=True)
+        command.local_server_guarded = True
+        model_downloads.command = command
     _guard_test_runs()
 
 
