@@ -44,6 +44,7 @@ COMMAND_HELP = {
     "import-voice": "Use a recording you have as one voice's reference",
     "import-voices": "Reuse another book's voices for characters with the same names",
     "cast": "Cast the book's voices: listen, generate, edit and accept",
+    "add-shared-voice": "Make a shared voice from recordings of a person, which any book can then use",
     "voice-aliases": "Let one voice read for another, or stop sharing a voice",
     "prepare-performance": "Plan expressive performance controls for chosen chapters",
     "compare-performance": "Render one chapter with and without the performance plan, side by side",
@@ -294,6 +295,13 @@ def parser():
     serve.add_argument("--port", type=int, help="Listen port (default: server.port, normally 8080)")
     serve.add_argument("--batch-rows", type=int, help="Concurrent decode rows for this server invocation")
     serve.add_argument("--idle-timeout", type=float, help="Idle seconds before this server invocation exits")
+    recorded = commands.add_parser("add-shared-voice", help=COMMAND_HELP["add-shared-voice"], description=(
+        "Make a shared voice from recordings of a person: up to three audio files, each with the words read in it. The "
+        "recordings are the voice; no voice designer and no speech model is used. In the web page, the shared voices' "
+        "cast can record them."))
+    from .recorded_voices import add_arguments
+    add_arguments(recorded)
+    recorded.add_argument("--config", type=Path, help="Global TOML file (default: ./epub-tts-narrator.toml; legacy fallback: ./epub-audiobook.toml)")
     local_server = commands.add_parser(
         "local-server", help="Show, unload, stop or restart the local speech server that render, cast and pronounce share")
     local_server.add_argument("action", nargs="?", choices=("status", "unload", "stop", "restart"), default="status")
@@ -636,7 +644,7 @@ def _main(argv=None, *, in_shell=False):
         if args.command == "serve":
             from epub_tts_narrator.config import resolve_config_path
             config_path = resolve_config_path(config_path).resolve()
-        if args.command in {"merge-characters", "rename-character"}:
+        if args.command in {"merge-characters", "rename-character", "add-shared-voice"}:
             config = load_config(config_path, require_verifier=False, require_engine=False)
         elif args.command in {"refresh-metadata", "prepare-performance", "assemble", "pronunciations", "pronounce", "pronounce-name",
                             "history-echoes", "take-feedback", "accents", "convert-flac"}:
@@ -695,6 +703,9 @@ def _main(argv=None, *, in_shell=False):
             report = doctor(config)
             print(json.dumps(report, indent=2))
             return 0 if report["ready"] else 2
+        if args.command == "add-shared-voice":
+            from .recorded_voices import command as add_shared_voice
+            return add_shared_voice(args, config)
         if args.command == "local-server":
             from .local_server_command import run
             return run(args, config)

@@ -244,7 +244,8 @@ def candidate_rows(row):
 
     Saved samples that failed verification follow, newest first, marked "no: <reasons>".
     """
-    from .casting import is_manual_acceptance
+    from .casting import is_persons_choice
+    from .recorded_voices import is_recorded
     selected = row.get("selected") or {}
     result = []
     for candidate in row.get("candidates", []):
@@ -255,11 +256,11 @@ def candidate_rows(row):
             "accepted": bool(candidate.get("selected")),
             "created": str(creation.get("created_at") or "")[:16].replace("T", " "),
             # A changed voice made with ZONOS3 says its settings, to tell one try from another.
-            "designer": (made_tuning(candidate)
+            "designer": ("recorded" if is_recorded(candidate) else made_tuning(candidate)
                          or str(designer.get("engine") or "").replace("_voice_design", "")),
             # The clip files it has, never what it was made from (an older joined take is one file).
             "clips": clip_count(candidate),
-            "verified": ("chosen" if is_manual_acceptance(candidate)
+            "verified": ("chosen" if is_persons_choice(candidate)
                          else "yes" if (candidate.get("verification") or {}).get("passed") is True else "recheck"),
             "audio": clip_paths(candidate),
         })

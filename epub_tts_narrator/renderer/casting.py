@@ -58,6 +58,13 @@ def is_manual_acceptance(candidate):
             and isinstance(((candidate or {}).get("creation") or {}).get("manual_acceptance"), dict))
 
 
+def is_persons_choice(candidate):
+    """Whether a saved candidate is used because a person chose it, so the recognizer is never asked about it:
+    a failed sample accepted by hand, or a person's own recording (``recorded_voices``)."""
+    from .recorded_voices import is_recorded
+    return is_manual_acceptance(candidate) or is_recorded(candidate)
+
+
 _ATTEMPTS = {}
 _ATTEMPTS_LOCK = threading.Lock()
 
@@ -3167,7 +3174,7 @@ class CastingSession:
         if candidate is None:
             raise ValueError("Voice candidate does not exist")
         engine = self._get_engine()
-        manual = is_manual_acceptance(candidate)
+        manual = is_persons_choice(candidate)
         # A person's choice needs no verifier: it is never rechecked.
         verifier = None if manual else self._get_verifier()
         created = candidate.get("created_with", {})
@@ -3177,7 +3184,7 @@ class CastingSession:
         key = (creation.get("validation_key") if manual else
                validation_key(" ".join(voice_scripts(candidate)), verifier, self.config["quality"], purpose="reference"))
         if manual:
-            # A person listened and chose it although it failed verification.
+            # A person listened and chose it although it failed verification, or recorded it themselves.
             report = candidate["verification"]
         elif (creation.get("validation_key") == key and creation.get("quality") == self.config["quality"]
                 and creation.get("verifier") == verifier.identity
@@ -3202,7 +3209,7 @@ class CastingSession:
             "previous_asset_hash": selected["asset_hash"] if selected else None,
             "engine": identity, "verifier": verifier.identity if verifier is not None else creation.get("verifier"),
             "quality": self.config["quality"],
-            **({"basis": MANUAL_ACCEPTANCE} if manual else {}),
+            **({"basis": candidate["verification"]["text_confirmation_method"]} if manual else {}),
             "validation_key": key, "report": report,
         }
         write_json(self.store.directory / "casting-acceptance" / (uuid.uuid4().hex + ".json"), audit)
@@ -3226,8 +3233,11 @@ class CastingSession:
                 compatible = False
             if compatible:
                 created = {**created, **identity}
-        if any(created.get(key) != identity.get(key) for key in ("engine", "model")):
+        from .recorded_voices import RECORDED_BY, fits_engine
+        if not fits_engine(created, identity):
             raise RenderBlocked("Candidate was created for a different engine or model")
+        if created.get("engine") == RECORDED_BY["engine"]:
+            return  # a person's recording: no engine made it, so any may read it
         if ("checkpoint_files_sha256" in identity
                 and created.get("checkpoint_files_sha256") != identity["checkpoint_files_sha256"]):
             raise RenderBlocked("Candidate was created with different model weights")

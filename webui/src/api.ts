@@ -1,6 +1,6 @@
 // Requests to the server. Every word a person reads comes from the server; this file only moves data.
 import type { Blocker, WordsSnapshot, ShareLink, AccentGroup, AccentPickerSnapshot, AccentsBeside, AccentsSnapshot, EditorResult, EffectsSnapshot, TuningSnapshot, RevisionSnapshot,
-  SampleSnapshot,
+  SampleSnapshot, RecordingSnapshot,
   BookLive, BookView, CastSnapshot, CastVoice, Catalog, ChapterPage, NoteDetail, NotesSnapshot, PronounceNeeds, PronounceSnapshot, QueueDetail, ErrorBody, Finding, FindingsSnapshot, FlowList, FlowResponse, Job, JobList,
   JobSummary, Library, ListenList, Notice, RouteResponse, RunChapterDetail, RunFailure, RunSnapshot, SearchResult,
   TakesView, Upload, Version,
@@ -97,21 +97,22 @@ export type FormFields = Record<string, FormValue>;
 /** A job's answer: a speaker choice, a letter, or a typed line (null: the input ended). */
 export type JobAnswer = SpeakerAnswer | string | null;
 
-async function upload(file: File): Promise<Upload> {
-  const response = await fetch(`/api/uploads${query({ name: file.name })}`, {
-    method: "POST", credentials: "same-origin", body: file,
+/** The bytes of a file or a recording, as they are; the server keeps them in a file of its own. */
+async function sendBytes<T>(path: string, body: Blob): Promise<T> {
+  const response = await fetch(path, {
+    method: "POST", credentials: "same-origin", body,
     headers: { Accept: "application/json", "Content-Type": "application/octet-stream" },
   });
   const value: unknown = await response.json().catch(() => null);
   if (!response.ok) {
     throw new ApiError(response.status, isErrorBody(value) ? value.error : `The server answered ${response.status}`);
   }
-  return value as Upload;
+  return value as T;
 }
 
 export const api = {
   catalog: () => request<Catalog>("GET", "/api/catalog"),
-  upload,
+  upload: (file: File) => sendBytes<Upload>(`/api/uploads${query({ name: file.name })}`, file),
   startJob: (key: string, fields: FormFields) =>
     request<JobSummary | RouteResponse>("POST", "/api/jobs", { key, fields, request_id: requestId() }),
   jobs: () => request<JobList>("GET", "/api/jobs"),
@@ -164,6 +165,10 @@ export const api = {
   tuningView: (surface: string) => request<TuningSnapshot>("GET", `/api/job-surfaces/${surface}`),
   effectsView: (surface: string) => request<EffectsSnapshot>("GET", `/api/job-surfaces/${surface}`),
   sampleView: (surface: string) => request<SampleSnapshot>("GET", `/api/job-surfaces/${surface}`),
+  recordingView: (surface: string) => request<RecordingSnapshot>("GET", `/api/job-surfaces/${surface}`),
+  /** One clip of a voice being recorded: the audio itself. */
+  sendRecording: (surface: string, position: number, audio: Blob) =>
+    sendBytes<EditorResult>(`/api/job-surfaces/${surface}/recording?position=${position}`, audio),
   revisionView: (surface: string) => request<RevisionSnapshot>("GET", `/api/job-surfaces/${surface}`),
   /** A change to an editor a cast flow opened (its draft), or a listen (its audio). */
   editor: (surface: string, action: string, values: Record<string, string | number | boolean | null> = {}) =>

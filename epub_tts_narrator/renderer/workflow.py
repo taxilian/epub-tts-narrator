@@ -1684,7 +1684,8 @@ def ensure_voice(store, voice_id, profile, engine, verifier, config, work, *, no
                 if callable(close):
                     close()
     if existing is not None:
-        if any(existing["created_with"].get(key) != binding_identity.get(key) for key in ("engine", "model")):
+        from .recorded_voices import fits_engine
+        if not fits_engine(existing["created_with"], binding_identity):
             raise RenderBlocked("Existing voice was created for a different model; use an explicit compatible binding")
         cloned = existing.get("creation", {}).get("derived_from")
         if isinstance(cloned, dict):

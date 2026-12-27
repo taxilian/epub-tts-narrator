@@ -31,6 +31,8 @@ SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
     "X-Frame-Options": "DENY",
+    # The shared voices' recorder uses the microphone, on this page alone; nothing here uses the others.
+    "Permissions-Policy": "microphone=(self), camera=(), geolocation=(), display-capture=()",
 }
 SURFACE_KINDS = ("review", "render", "words")
 
@@ -330,6 +332,10 @@ def create_app(server: WebServer):
 
     @app.post("/api/uploads")
     async def upload(request: Request, name: str = ""):
+        return await receive_file(request, name)
+
+    async def receive_file(request, name, limit=None):
+        """Put a request's body in a private file of the server's own, as it arrives (``jobs.Uploads.save``)."""
         import asyncio
         import queue as queues
         chunks: queues.Queue = queues.Queue(maxsize=64)
@@ -339,8 +345,9 @@ def create_app(server: WebServer):
             def iterate():
                 while (chunk := chunks.get()) is not done:
                     yield chunk
-            return server.jobs.uploads.save(name, iterate())
+            return server.jobs.uploads.save(name, iterate(), limit=limit)
         saving = asyncio.ensure_future(_in_thread(receive))
+        whole = False
         try:
             async for chunk in request.stream():
                 if saving.done():
@@ -353,6 +360,7 @@ def create_app(server: WebServer):
                         if saving.done():
                             break
                         await asyncio.sleep(0.01)
+            whole = True
         finally:
             while not saving.done():
                 try:
@@ -360,6 +368,9 @@ def create_app(server: WebServer):
                     break
                 except queues.Full:
                     await asyncio.sleep(0.01)
+            if not whole:  # the page went away meanwhile: no half a file is left
+                saving.add_done_callback(lambda saved: saved.exception() or server.jobs.uploads.remove(
+                    saved.result()["upload_id"]))
         return await saving
 
     @app.post("/api/jobs")
@@ -471,6 +482,21 @@ def create_app(server: WebServer):
         if not isinstance(action, str) or not isinstance(values, dict):
             raise ValueError("Send an action and its values")
         return await _in_thread(lambda: server.jobs.surface(surface_id).call("editor", action=action, values=values))
+
+    @app.post("/api/job-surfaces/{surface_id}/recording")
+    async def job_recording(surface_id: str, request: Request, position: int):
+        """One clip of a voice being recorded (``editor_surfaces.RecordingEditor``): the audio itself is the body. It is
+        kept in a file of the server's own until the clip is made from it."""
+        surface = server.jobs.surface(surface_id)
+        if surface.kind != "recording":
+            raise LookupError("Nothing is being recorded there")
+        from ..renderer.recorded_voices import MAX_FILE_BYTES
+        sent = await receive_file(request, f"voice-recording-clip-{position + 1}-as-sent", MAX_FILE_BYTES)
+        try:
+            path = server.jobs.uploads.path(sent["upload_id"])
+            return await _in_thread(lambda: surface.call("recording", position=position, path=str(path)))
+        finally:
+            await _in_thread(server.jobs.uploads.remove, sent["upload_id"])
 
     @app.get("/api/job-surfaces/{surface_id}/note")
     async def job_note(surface_id: str, note: str = ""):

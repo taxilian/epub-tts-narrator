@@ -113,6 +113,11 @@ class Uploads:
             raise forms.FormError("That file is no longer here; send it again")
         return files[0]
 
+    def remove(self, upload_id):
+        """Forget a file that was taken over (a recorded clip): nothing else uses it."""
+        import shutil
+        shutil.rmtree(self.path(upload_id).parent, ignore_errors=True)
+
 
 class InTheWay(forms.FormError):
     """Another job is in the way: which one, and the view of its book that shows it (``schema.Blocker``)."""

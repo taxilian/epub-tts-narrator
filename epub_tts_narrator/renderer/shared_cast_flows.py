@@ -6,8 +6,8 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from epub_tts_narrator.ui_flows import (Cancelled, Choice, Confirm, Done, FlowSpec, Option, Refused, Run, Text, act,
-                                        registry)
+from epub_tts_narrator.ui_flows import (Cancelled, Choice, Confirm, Done, FlowSpec, Open, Option, Refused, Run, Text,
+                                        act, registry)
 
 from . import cast_flows
 from .cast_flows import DESCRIBE_HELP, _installed, _refusing, _row, _with, change_settings, designer_options
@@ -25,8 +25,11 @@ def new_voice(ctl, target):
         Option("voice", "From another shared voice",
                "Give one of them another accent, age, pitch or manner; the one it starts from is not changed" if bases
                else "Not available: no shared voice has an accepted take yet", disabled=not bases),
+        Option("recordings", "From recordings of a person",
+               "Somebody reads three short texts; their recordings are the voice, and no model makes it"),
     ], filterable=False)
-    return (yield from (_from_description if way == "description" else _from_voice)(ctl, bases))
+    return (yield from {"description": _from_description, "voice": _from_voice,
+                        "recordings": _from_recordings}[way](ctl, bases))
 
 
 def _name(ctl):
@@ -108,6 +111,38 @@ def _from_voice(ctl, bases):
     return Run(lambda: ctl.add_changed(base, name=name, description=description, accent=accent, **made[1]))
 
 
+def _from_recordings(ctl, _bases):
+    """A person's own recordings (``recorded_voices``): the clips are made in the editor ``recording`` opens, and every
+    one is kept until the voice is saved, whatever closes it."""
+    from .cast_editors import recording_progress
+    recordings, recording = ctl.session.recordings, None
+    if kept := recordings.kept():
+        chosen = yield Choice("Go on with a voice that is not saved yet?", [
+            *(Option(item.id, f"Go on with “{display(item.name)}”", recording_progress(item)) for item in kept),
+            Option("new", "Start another one")], filterable=False)
+        if chosen != "new" and (recording := recordings.get(chosen)) is None:
+            return Refused("That recording was saved or discarded meanwhile")
+    if recording is None:
+        name = yield from _name(ctl)
+        description = yield from _description(name, "", "How the voice sounds: gender, age, pitch, texture, pace, manner. "
+                                                        "People choosing a voice read it; it changes nothing in the recordings.")
+        accent = yield from _accent(ctl, name, "", "The person's accent as a short cue, e.g. \"heavy Brooklyn accent\". A book "
+                                                   "that imports the voice says it before every line, so the accent stays.")
+        recording = recordings.new(name=name, description=description, accent=accent)
+    else:
+        try:
+            ctl.session.check_new_name(recording.name)
+        except ValueError:                      # another voice took it since
+            recording.rename((yield from _name(ctl)))
+    saving = False
+    try:
+        saving = (yield Open("recording", {"recording": recording}, title=f"Record “{display(recording.name)}”")) is not None
+        return Run(lambda: ctl.add_recorded(recording)) if saving else Cancelled()
+    finally:
+        if not saving and not recording.begun:
+            recording.discard()
+
+
 @_refusing
 def rename_voice(ctl, target):
     row = _row(ctl, target)
@@ -152,8 +187,8 @@ def _kept(flow_id, **changes):
 FLOWS = registry(
     _kept("play"), _kept("generate"), _kept("accept"), _kept("mark"), _kept("compare"),
     FlowSpec("new_voice", "New voice", new_voice, button="Make a new voice", scope="cast", keys="n",
-             help="Make a new shared voice: from a description, or from another shared voice with another accent, age or "
-                  "manner"),
+             help="Make a new shared voice: from a description, from another shared voice with another accent, age or "
+                  "manner, or from a person's own recordings"),
     _kept("description", label="Next take", button="What the next take is made from",
           help="Edit the description the next take is designed from (a changed voice: how it differs)"),
     _kept("script"), _kept("sample_text"), _kept("pitch"),

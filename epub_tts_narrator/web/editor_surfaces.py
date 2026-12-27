@@ -3,6 +3,7 @@
 The terminal draws them as dialogs; here each is served from the cast job's worker beside the cast:
 ``effects``, ``tuning`` (a changed voice's ZONOS3-Mini controls) and ``sample_text``/``scripts`` over the same drafts (``cast_tui_model``) and the same
 rules and words (``renderer/cast_editors``), ``revision`` (the model's revised descriptions),
+``recording`` (a person's own clips for a new shared voice: the page records them),
 ``murmur_takes`` (the run shell's takes view, ``takes_surface``) and ``pronounce`` (the ``pronounce``
 command for one word, run inside this worker as the terminal runs it beside the cast). ``accents`` has no
 editor: the page goes to the book's Accents page, the same plan (``Worker.accents_beside``). The page changes an editor with ``edit(action,
@@ -240,6 +241,104 @@ class SampleEditor(_Editor):
         return self.draft if (self.draft.changed if self.scripts else self.draft.savable) else None
 
 
+class RecordingEditor(_Editor):
+    """A person's recordings for a new shared voice, made in the page (``Recorder.tsx``).
+
+    Each clip is sent as soon as it is recorded (``put``, the upload route
+    only: the page never names a path) and kept in the shared voices' folder,
+    whatever becomes of the page.
+    """
+
+    kind = "recording"
+
+    def __init__(self, surface_id, epoch, ctl, recording, *, opener=None, **kwargs):
+        super().__init__(surface_id, epoch, ctl, None, **kwargs)
+        self.recording, self.flow = recording, opener
+        self.recording.listeners.append(self.changed)
+
+    def dispose(self):
+        self.recording.listeners.remove(self.changed)
+
+    def _in_use(self):
+        """Reading three texts takes a while: work here keeps the flow that opened it from being given up as idle."""
+        if self.flow is not None:
+            sessions, web_flow = self.flow
+            web_flow.used = sessions.clock()
+
+    def edit(self, action, values):
+        self._in_use()
+        return super().edit(action, values)
+
+    def put(self, position, path):
+        """Take an uploaded file as one clip: ``{"ok", "error", "audio"}``."""
+        self._in_use()
+        try:
+            self.ctl.put_recording(self.recording, self._position({"position": position}), path)
+        except ValueError as error:
+            return {"ok": False, "error": str(error), "audio": []}
+        self.changed()
+        return {"ok": True, "error": "", "audio": []}
+
+    def _position(self, values):
+        position = values.get("position")
+        if type(position) is not int or not 0 <= position < len(self.recording.clips):
+            raise ValueError("Choose a clip")
+        return position
+
+    def snapshot(self):
+        from ..renderer import cast_editors as words
+        from ..renderer.recorded_voices import RECORD_SECONDS, WANTED_SECONDS
+        recording = self.recording
+        with self.lock:
+            clips = words.recording_clips(recording)
+            for clip in clips:
+                clip["said"] = words.recording_heard(clip)
+                clip["edit_title"] = words.recording_edit_title(recording, clip["position"])
+            return {"surface_id": self.surface_id, "kind": self.kind, "version": self.version(), "title": self.title,
+                    "recording_id": recording.id, "clips": clips, "together": words.recording_together(recording),
+                    "note": words.RECORDING_NOTE, "kept": words.RECORDING_KEPT, "tip": words.RECORDING_TIP,
+                    "begun": recording.begun, "savable": bool(recording.recorded),
+                    "nothing": words.RECORDING_NOTHING, "save_question": words.recording_save_question(recording),
+                    "save_title": words.RECORDING_SAVE_TITLE, "leaving": words.recording_leaving(recording),
+                    "keep": words.RECORDING_KEEP, "checking": words.CHECKING_WORDS,
+                    "file_help": words.recording_upload_help(), "microphone": dict(words.MICROPHONE),
+                    "processing": {"names": dict(words.PROCESSING), "on": words.PROCESSING_ON,
+                                   "unknown": words.PROCESSING_UNKNOWN},
+                    "max_seconds": RECORD_SECONDS, "wanted_seconds": list(WANTED_SECONDS)}
+
+    def do_set_text(self, values):
+        self.recording.set_text(self._position(values), values.get("text"))
+
+    def _recorded(self, values):
+        position = self._position(values)
+        if position not in self.recording.recorded:
+            raise ValueError("This clip is not recorded yet")
+        return position
+
+    def do_listen(self, values):
+        return self.recording.audio(self._recorded(values))
+
+    def do_remove(self, values):
+        self.recording.clear(self._recorded(values))
+
+    def do_check(self, values):
+        from ..renderer.cast_editors import RECORDING_NOTHING
+        if not self.recording.recorded:
+            raise ValueError(RECORDING_NOTHING)
+        self.ctl.check_recorded_words(self.recording)
+
+    def do_discard(self, values):
+        self.recording.discard()
+
+    def result_of_open(self, answer):
+        from ..renderer.cast_editors import RECORDING_NOTHING
+        if answer != "save":
+            raise ValueError("Save or close the recordings")
+        if not self.recording.recorded:
+            raise ValueError(RECORDING_NOTHING)
+        return self.recording
+
+
 class RevisionEditor(_Editor):
     """The model's revised descriptions (cast ``i``, or after notes): the page answers with the voices to save."""
 
@@ -319,6 +418,8 @@ def editor_surface(ask, surface_id, epoch, *, audio_ref, opener, host):
         return TuningEditor(surface_id, epoch, ctl, row, args["draft"], **common)
     if what in {"sample_text", "scripts"}:
         return SampleEditor(surface_id, epoch, ctl, row, args["draft"], scripts=what == "scripts", **common)
+    if what == "recording":
+        return RecordingEditor(surface_id, epoch, ctl, args["recording"], opener=opener, **common)
     if what == "revision":
         return RevisionEditor(surface_id, epoch, ctl, args, **common)
     if what == "murmur_takes":

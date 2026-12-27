@@ -183,8 +183,12 @@ def check_binding(binding):
 
 
 def kept_noise(binding):
-    """True when a person listened to this sample's noise failure and accepted it anyway (casting ``accept_rejected``)."""
+    """True when a person listened to this sample's noise failure and accepted it anyway (casting ``accept_rejected``),
+    or recorded it themselves and was told of the noise before saving (``recorded_voices``)."""
+    from .recorded_voices import is_recorded
     verification = binding.get("verification") or {}
+    if is_recorded(binding):
+        return True
     if verification.get("text_confirmation_method") != "manual_casting_acceptance":
         return False
     return any(REASON in ((verification.get(key) or {}).get("reasons") or [])

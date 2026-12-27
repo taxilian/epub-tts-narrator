@@ -16,10 +16,10 @@ Each clip is its own file, kept as exact FLAC (``stored_audio``: ``file`` is
 its logical ``.wav`` name), with the script it read, never a transcript.
 ``source`` says who the voice comes from, for people to read; its ``kind`` is
 ``"book"`` (``{"kind", "book", "character"}``), ``"made"`` (``{"kind"}``: made
-here from a description) or ``"changed"`` (``{"kind", "voice"}``: made here from
-the shared voice of that name). Another kind of voice, such as clips a person
-records themselves, is another ``kind`` with its own fields in the same record;
-a kind this program does not know is listed but not used.
+here from a description), ``"recorded"`` (``{"kind"}``: a person's own recordings,
+``recorded_voices``) or ``"changed"`` (``{"kind", "voice"}``: made here from the
+shared voice of that name). Another kind of voice is another ``kind`` with its own
+fields in the same record; a kind this program does not know is listed but not used.
 
 A shared voice stands alone. Publishing copies the bytes out of the book and
 importing copies them into one (``CastingSession.publish_shared_voice``,
@@ -51,7 +51,7 @@ VERSION = 1
 RECORD = "voice.json"
 MAX_NAME_CHARACTERS = 80
 MAX_CLIPS = 3
-SOURCE_FIELDS = {"book": ("book", "character"), "made": (), "changed": ("voice",)}
+SOURCE_FIELDS = {"book": ("book", "character"), "made": (), "recorded": (), "changed": ("voice",)}
 _FIELDS = {"format", "version", "id", "name", "description", "accent", "speech_traits", "source", "clips",
            "created_with", "verification", "creation", "published_at", "updated_at", "sha256"}
 # What of a recording's creation record means the same in any book. Everything else names files, takes
@@ -115,7 +115,7 @@ def source_words(voice):
         return f"from {source['character']} in {source['book']}"
     if source.get("kind") == "changed":
         return f"made from “{source['voice']}”"
-    return "made among the shared voices" if source.get("kind") == "made" else ""
+    return {"made": "made among the shared voices", "recorded": "recorded by a person"}.get(source.get("kind"), "")
 
 
 def portable_creation(creation):
@@ -270,7 +270,8 @@ class SharedVoices:
             if item.name.startswith((".publishing-", ".removing-")) and item.is_dir() and not item.is_symlink():
                 shutil.rmtree(item, ignore_errors=True)
 
-    def _require_free(self, name, *, besides=None):
+    def require_free(self, name, *, besides=None):
+        """``ValueError`` when another shared voice has this name."""
         for voice in self.voices(check_audio=False):
             if voice["id"] != besides and voice["name"].casefold() == name.casefold():
                 raise ValueError(f"There is already a shared voice named “{voice['name']}”")
@@ -309,7 +310,7 @@ class SharedVoices:
             self._sweep()
             if replace is not None and not self._folder(replace).is_dir():
                 raise ValueError("The shared voice to replace is no longer there; publish it again")
-            self._require_free(name, besides=replace)
+            self.require_free(name, besides=replace)
             voice_id, now = voice_id or uuid.uuid4().hex, _now()
             if self._folder(voice_id).exists():
                 raise ValueError("That shared voice is already there")
@@ -336,7 +337,7 @@ class SharedVoices:
             record = read_json(self._folder(voice_id) / RECORD)
             if name is not None:
                 record["name"] = check_name(name)
-                self._require_free(record["name"], besides=voice_id)
+                self.require_free(record["name"], besides=voice_id)
             if description is not None:
                 record["description"] = check_description(description)
             record["updated_at"] = _now()
@@ -345,7 +346,8 @@ class SharedVoices:
 
     def update(self, voice_id, recording, *, description, accent, speech_traits, created_with, verification, creation,
                expected=None):
-        """Give a shared voice another recording, accent or description in place: its ID, name and source stay.
+        """Give a shared voice another recording, accent or description in place: its ID, name and source stay
+        (but a voice made here is "recorded" only while its recording is a person's).
 
         ``recording`` as ``publish`` takes it. New clip files are written beside
         the old ones, the record then names them, and only then are the old
@@ -372,6 +374,9 @@ class SharedVoices:
             record.update(clips=clips, description=description, accent=accent or "", speech_traits=speech_traits or "",
                           created_with=deepcopy(created_with), verification=deepcopy(verification),
                           creation=portable_creation(creation), updated_at=_now())
+            if record["source"]["kind"] in ("made", "recorded"):
+                from .recorded_voices import is_recorded
+                record["source"] = {"kind": "recorded" if is_recorded(record) else "made"}
             self._write(folder, record)
             kept = {Path(clip["file"]).stem for clip in clips}
             for clip in before:

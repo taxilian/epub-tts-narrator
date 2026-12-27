@@ -125,11 +125,32 @@ generate more, and change how it is described and sounds.
   character one of them, after you have listened to its clips. **Shared voices** lists them to listen to, rename,
   describe or remove ([RENDERER.md](RENDERER.md#shared-voices)). Everyone using this server sees the same ones.
 - **Shared voices**, at the top of the Books, Commands and Activity pages and first in that list, opens them in this
-  same page without a book. There you can make a new voice, from a description or from another shared voice, and work
-  on the takes, accent and words of those there are
+  same page without a book. There you can make a new voice, from a description, from another shared voice or by
+  [recording somebody](#record-a-voice), and work on the takes, accent and words of those there are
   ([RENDERER.md](RENDERER.md#working-on-the-shared-voices-in-cast)). "Back to the book" returns to where you were.
 - When a filter hides every voice, the page says which and offers to clear it.
 - After a merge, a rename or another change to the cast itself, the page shows the changed cast by itself.
+
+### Record a voice
+
+Anybody can record their own version of a voice in the browser, also on a phone and through a `--share` link: open
+**Shared voices**, **Make a new voice**, **From recordings of a person**. Give it a name, say how it sounds and, if you
+like, its accent. Then read three short texts aloud, one recording each. You can change a text before you read it.
+
+- **Record** asks for the microphone, then shows the time and the level. Wait a second before you speak and after the
+  last word. **Stop** sends the recording; then **Listen**, **Record again**, or go on with the next one. Nothing is
+  compressed on the way. **Use a file** takes a lossless recording made elsewhere instead.
+- The page says when a recording is too loud, very quiet, noisy or too short, and when it does not seem to fit its words.
+  You decide whether to keep it.
+- It asks the browser not to change the sound (echo cancellation, noise suppression, automatic volume). It says so when
+  the browser keeps one on, or does not tell; Safari does not tell about the last two.
+- Each recording is kept on the server as soon as it arrives. One that did not get through stays on the page: **Send
+  again**, or save it on your device. The browser asks before you leave a page that still holds one; an iPhone does not
+  ask. Close the page and come back later, and the same choice offers to go on.
+- **Save the voice** makes it a shared voice, which any book can import. No model is used, and what is saved, and which
+  files are taken, is in [RENDERER.md](RENDERER.md#a-voice-recorded-by-a-person).
+- Browsers give a page the microphone only over https or on the computer the server runs on. A `--share` link is https,
+  so it works; a plain `http://` address of another computer would not.
 
 **Accents** is the plan for the whole cast, beside the open cast. Each character there links to its voice, and each
 voice to its accent. Changes wait until you save the plan; Cast says so meanwhile, and shows the new accents at once

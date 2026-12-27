@@ -456,6 +456,8 @@ class Worker:
             elif operation == "editor":
                 result = self.surfaces[message["surface_id"]].edit(str(message.get("action")),
                                                                    dict(message.get("values") or {}))
+            elif operation == "recording":    # only the upload route sends it, with the server's own file
+                result = self.surfaces[message["surface_id"]].put(message.get("position"), message["path"])
             elif operation == "pronounce":
                 surface = self.surfaces[message["surface_id"]]
                 action, values = message.get("action"), dict(message.get("values") or {})

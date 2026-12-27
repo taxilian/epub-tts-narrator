@@ -40,7 +40,8 @@ from .casting import CastingSession, MAX_REFERENCE_CHARACTERS, _validate_text
 from .common import digest, read_json, write_json
 from .reference_parts import clip_count, recording_sha256
 from .reference_parts import scripts as voice_scripts
-from .shared_voices import SharedVoices, as_binding, check_description, check_name, original_scripts, source_words
+from .shared_voices import (SharedVoices, as_binding, check_description, check_name, clips_words, original_scripts,
+                            source_words)
 
 NAME = "shared-voices"             # what ``cast`` takes in place of a book, wherever the folder is
 TITLE = "Shared voices"
@@ -164,6 +165,8 @@ class SharedCastingSession(CastingSession):
         self.damaged = []           # shared voices that cannot be used, left out of the cast
         self._library_guard = threading.RLock()
         self._workers = []          # open generation slots' sessions, told about voices added meanwhile
+        from .recorded_voices import Recordings
+        self.recordings = Recordings(workspace.directory / "recordings")   # a person's voices not saved yet
         super().__init__(workspace.bundle(), workspace_config(config), **options)
         self._apply_cast()
 
@@ -296,6 +299,34 @@ class SharedCastingSession(CastingSession):
             if traits:
                 save_speech_traits(self.bundle, self.config, voice_id, traits)
         return voice_id
+
+    def add_recorded(self, recording):
+        """Make a shared voice of a person's recordings (``recorded_voices.Recording``); ``reconcile`` lists it here.
+
+        Its clips stay where they are when it cannot be saved. No model is loaded.
+        """
+        with self._changing():
+            self.check_new_name(recording.name)
+            voice = recording.publish(self.library)
+        self.notify(f"“{voice['name']}” is a shared voice now, with {clips_words(clip_count(voice))}: any book can import it")
+        return cast_id(voice["id"])
+
+    def check_recorded_words(self, recording):
+        """Ask the recognizer what it hears in each clip and keep that beside the words given, which stay."""
+        from .recorded_voices import heard_words
+        verifier, differ = self._get_verifier(), []
+        for take in recording.takes():
+            heard = heard_words(take, take["text"], verifier)
+            position = next((place for place, clip in enumerate(recording.clips)
+                             if clip["take"] and clip["take"]["sha256"] == take["sha256"]), None)
+            if position is None:
+                continue   # recorded again meanwhile
+            recording.set_heard(position, take["sha256"], heard)
+            if not heard["same"]:
+                differ.append(f"clip {position + 1}")
+        self.notify(f"“{recording.name}”: the recognizer heard other words in {' and '.join(differ)}. The words given are "
+                    "kept: listen, and correct whichever is wrong" if differ else
+                    f"“{recording.name}”: the recognizer heard the words given")
 
     # A shared voice's own words, and its end --------------------------------------------
 
@@ -474,7 +505,8 @@ class SharedCastingSession(CastingSession):
         else:
             saved = self.library.update(shared_id(voice_id), recording, expected=item["synced"], **now, **made)
             self.notify(f"Updated the shared voice “{saved['name']}”; books that use it keep their own copy")
-        item.update(published=True, synced=saved["sha256"], description=saved["description"])
+        item.update(published=True, synced=saved["sha256"], description=saved["description"],
+                    source=deepcopy(saved["source"]))
         item["descriptions"][recording_sha256(selected)] = saved["description"]
         return True
 
@@ -612,6 +644,24 @@ class SharedCastController(CastController):
             if make:
                 make(self.row(voice_id))
         return self.jobs.submit(f"Add {display(name)}", run, lane=SAVE_LANE)
+
+    def add_recorded(self, recording):
+        """Save a person's recordings as a shared voice; a failure keeps every clip."""
+        def run():
+            try:
+                self.session.add_recorded(recording)
+            except Exception:
+                self.log(f"“{recording.name}” was not saved. Its recordings are kept: {act('n')} opens them again.", "error")
+                raise
+        return self.jobs.submit(f"Save {display(recording.name)}", run, lane=SAVE_LANE)
+
+    def put_recording(self, recording, position, path):
+        """Take the audio file at ``path`` as one clip of ``recording``; ``ValueError`` says why it cannot be."""
+        recording.put(position, path, config=self.session.config)
+
+    def check_recorded_words(self, recording):
+        return self.jobs.submit(f"Listen to {display(recording.name)}'s words",
+                                lambda: self.session.check_recorded_words(recording))
 
     # A shared voice's words, and its end -----------------------------------------------
 

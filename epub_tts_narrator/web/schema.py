@@ -1275,6 +1275,52 @@ class SampleSnapshot(TypedDict):
     edit_help: str
 
 
+class RecordingClip(TypedDict):
+    position: int
+    name: str
+    text: str                          # the words to read
+    recorded: bool
+    state: str                         # "18 seconds, 48 kHz, 32-bit uncompressed", or that it is not recorded yet
+    warnings: list[str]
+    heard: str
+    differs: bool                      # the recognizer heard other words
+    said: str                          # what its answer says, or ""
+    edit_title: str
+
+
+class RecordingProcessing(TypedDict):
+    names: dict[str, str]              # a browser setting (``echoCancellation``) in plain words
+    on: str                            # ``{names}`` filled in by the page
+    unknown: str
+
+
+class RecordingSnapshot(TypedDict):
+    """A person's recordings for a new shared voice: ``web/editor_surfaces.RecordingEditor``."""
+    surface_id: str
+    kind: str
+    version: Version
+    title: str
+    recording_id: str
+    clips: list[RecordingClip]
+    together: list[str]                # said about the clips side by side
+    note: str
+    kept: str
+    tip: str
+    begun: bool
+    savable: bool
+    nothing: str
+    save_question: str
+    save_title: str
+    leaving: str
+    keep: str
+    checking: str
+    file_help: str
+    microphone: dict[str, str]         # by the browser's error name (``NotAllowedError``) or the page's own
+    processing: RecordingProcessing
+    max_seconds: int
+    wanted_seconds: list[int]
+
+
 class RevisionVoice(TypedDict):
     voice_id: str
     name: str
@@ -1316,6 +1362,6 @@ EXPORTED = (Version, RenderMark, Cue, PassageRow, FlowRow, FlowList, ChapterPage
             PronounceTag, QueueEntry, PronounceSnapshot, PartOption, PronounceNeeds, ToneLine, QueueDetail,
             WordRow, WordsSnapshot, NoteRow, NotesSnapshot, NoteDetail, AccentGroupRow, AccentsSnapshot, AccentVoice, AccentMember, AccentsBeside, AccentGroup,
             AccentPickerRow, AccentPickerSnapshot, EffectsField, EffectsSnapshot, TuningField, TuningSnapshot, SampleClip, SampleSnapshot,
-            RevisionVoice, RevisionSnapshot, EditorResult)
+            RecordingClip, RecordingProcessing, RecordingSnapshot, RevisionVoice, RevisionSnapshot, EditorResult)
 UNIONS = {"FlowAsk": FlowAsk}
 

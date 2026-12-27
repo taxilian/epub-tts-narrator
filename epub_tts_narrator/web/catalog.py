@@ -25,7 +25,8 @@ from pathlib import Path
 CLIS = ("analyzer", "renderer")
 # Servers belong in a terminal; local-server is on the Render page.
 NOT_OFFERED = {("renderer", "serve"), ("renderer", "serve-chapters"), ("renderer", "web"),
-               ("renderer", "local-server")}
+               ("renderer", "local-server"),
+               ("renderer", "add-shared-voice")}  # the shared voices' cast records and takes files itself
 # Commands that create or start paid Runpod Pods: the web refuses them without a price (WEB_DESIGN §8).
 PAID = {("renderer", "runpod bootstrap"), ("renderer", "runpod update"), ("renderer", "runpod encode")}
 PAID_WORDS = "Runpod Pods are a paid resource; start this from the terminal."

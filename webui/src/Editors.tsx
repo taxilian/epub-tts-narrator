@@ -1,24 +1,26 @@
 // The editors a cast flow opens (web/editor_surfaces.py; the terminal's dialogs): a voice's effects (E), a changed
-// voice's ZONOS3-Mini controls (g), its sample's words (T), the next generation's scripts (s), the model's revised descriptions (i) and a
+// voice's ZONOS3-Mini controls (g), its sample's words (T), the next generation's scripts (s), a person's recordings
+// for a new shared voice (Recorder.tsx), the model's revised descriptions (i) and a
 // name's pronunciation (w). The accent plan (v) is the book's Accents page. Every word is the server's (renderer/cast_editors.py); the
 // flow saves once the editor answers it.
 import { useEffect, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "./api";
 import type { EffectsSnapshot, RevisionSnapshot, SampleSnapshot, TuningField, TuningSnapshot } from "./api.gen";
+import { Asking, Leaving, useEdit } from "./editing";
 import { Frame, touch } from "./FlowDialog";
 import type { OpenProps, Openers } from "./flows";
-import { useNotify } from "./notices";
 import { Pieces } from "./pieces";
-import { tracksOf, usePlayer } from "./player";
 import { PronounceView } from "./Pronounce";
 import { Problem } from "./Problem";
+import { RecordingEditor } from "./Recorder";
 
 export const EDITORS: Openers = {
   effects: (props) => <EffectsEditor {...props} />,
   tuning: (props) => <TuningEditor {...props} />,
   sample_text: (props) => <SampleEditor {...props} />,
   scripts: (props) => <SampleEditor {...props} />,
+  recording: (props) => <RecordingEditor {...props} />,
   revision: (props) => <RevisionEditor {...props} />,
   pronounce: (props) => (
     <div className="sheet" role="dialog" aria-label={props.title}>
@@ -26,56 +28,6 @@ export const EDITORS: Openers = {
     </div>
   ),
 };
-
-/** Leaving an editor with changes: save, discard or stay (as the terminal's unsaved-changes question). */
-function Leaving({ words, save, onSave, onDiscard, onStay }: { words: string; save: string; onSave: () => void;
-                                                               onDiscard: () => void; onStay: () => void }) {
-  return (
-    <div className="modal" role="dialog" aria-modal="true" aria-label="Unsaved changes">
-      <div className="dialog">
-        <p className="message">{words}</p>
-        <div className="buttons">
-          <button type="button" onClick={onSave} autoFocus>{save}</button>
-          <button type="button" onClick={onDiscard}>Discard</button>
-          <button type="button" onClick={onStay}>Stay</button>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function Asking({ title, words, onYes, onNo }: { title: string; words: string; onYes: () => void; onNo: () => void }) {
-  return (
-    <div className="modal" role="dialog" aria-modal="true" aria-label={title}>
-      <div className="dialog">
-        <h2>{title}</h2>
-        <p className="message">{words}</p>
-        <div className="buttons">
-          <button type="button" onClick={onYes} autoFocus>Save</button>
-          <button type="button" onClick={onNo}>Back</button>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-/** An editor's change on the server; its refusal is the error shown, its audio played. */
-function useEdit(surface: string) {
-  const notify = useNotify();
-  const player = usePlayer();
-  const [error, setError] = useState<string | null>(null);
-  const edit = (action: string, values: Record<string, string | number | boolean | null> = {}, label = "") =>
-    api.editor(surface, action, values).then((result) => {
-      setError(result.ok ? null : result.error);
-      if (result.audio.length) player.play(tracksOf(result.audio, label));
-      else if (result.ok && action === "listen") notify("This audio is outside the library, so it cannot play here", "warning");
-      return result.ok;
-    }, (problem: unknown) => {
-      notify(problem instanceof Error ? problem.message : "Not changed", "error");
-      return false;
-    });
-  return { edit, error, setError, player };
-}
 
 interface Ending {
   changed: boolean;
