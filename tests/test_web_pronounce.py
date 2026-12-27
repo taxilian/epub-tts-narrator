@@ -39,6 +39,24 @@ class WordsTests(unittest.TestCase):
         self.assertIsNone(words.command(tag, "a"))
         self.assertEqual(words.actions(tag), words.TAG_ACTIONS)
 
+    def test_a_saved_word_left_as_it_is_has_nothing_to_accept_or_lose(self):
+        saved = dict(DEFINE, saved=True)
+        labels = dict(words.actions(saved))
+        self.assertEqual(list(labels), [key for key, _ in words.DEFINE_ACTIONS])
+        self.assertIn("nothing changes", labels["q"])
+        surface = PronounceSurface("p-1", "job-1", None)
+        surface._observe(saved)
+        self.assertFalse(surface.has_unsaved())
+        surface._observe(DEFINE)
+        self.assertTrue(surface.has_unsaved())
+        # A word with no reading yet offers every way to give it one, and nothing to accept.
+        surface._observe(dict(DEFINE, phonemes=None, say_as=None, respelling=None, possessive=None, plural=None))
+        self.assertFalse(surface.has_unsaved())
+        snapshot = surface.snapshot()
+        self.assertEqual(snapshot["define"]["reading"], words.NO_READING)
+        self.assertEqual(snapshot["define"]["forms"], [])
+        self.assertEqual({action["key"] for action in snapshot["actions"]}, {"n", "i", "r", "e", "b", "s", "q"})
+
     def test_the_queue_names_its_entry_by_number(self):
         row = {"number": 7, "word": "Mira", "description": "", "status": "", "queued": True, "proposal": False,
                "error": "", "conflict": False}

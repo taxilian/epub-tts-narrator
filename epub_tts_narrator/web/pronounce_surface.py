@@ -136,8 +136,12 @@ class PronounceSurface(Surface):
         return None
 
     def has_unsaved(self):
-        """A reading being listened to and not accepted yet: closing the tool would discard it."""
-        return not self.queue_mode and not self.closed.is_set() and (self.state or {}).get("kind") == "define"
+        """A reading being listened to and not accepted yet: closing the tool would discard it. A saved word
+        opened and left as it is, or one with no reading yet, has nothing to lose."""
+        from ..renderer.pronounce_words import has_reading
+        state = self.state or {}
+        return (not self.queue_mode and not self.closed.is_set() and state.get("kind") == "define"
+                and has_reading(state) and not state.get("saved"))
 
     # The page's side ----------------------------------------------------------------------------
 
@@ -174,11 +178,11 @@ class PronounceSurface(Surface):
                 "help": words.help_text(state), "define": None, "tag": None}
         if state["kind"] == "define":
             view["heading"] = words.define_heading(self.title, state)
-            view["define"] = {"reading": state.get("phonemes") or "", "say_as": state.get("say_as") or "",
+            view["define"] = {"reading": state.get("phonemes") or words.NO_READING, "say_as": state.get("say_as") or "",
                               "respelling": state.get("respelling") or "", "applies": state["applies"],
-                              "forms": [{"label": label, "word": word, "value": value}
-                                        for label, (word, value) in (("Possessive", state["possessive"]),
-                                                                     ("Plural", state["plural"]))],
+                              "forms": [{"label": label, "word": form[0], "value": form[1]}
+                                        for label, form in (("Possessive", state["possessive"]),
+                                                            ("Plural", state["plural"])) if form],
                               "sentence": [{"text": text, "marked": marked}
                                            for text, marked in words.sentence_pieces(state["sentence"], state["spans"])]}
         else:

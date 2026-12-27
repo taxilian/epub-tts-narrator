@@ -330,14 +330,16 @@ class NameTool:
             last_source = "inherited" if effective["inherited"] else effective["history"][-1]["source"]
             where = f"inherited from {effective['origin_directory']}" if effective["inherited"] else "in this book"
             self.say(f"{name} is already defined ({where}). Accept it as is, or modify it.")
+        elif self.observer is not None:
+            current, last_source = None, None  # a screen lets the person choose how to start
         else:
             self.say(f"Asking the model how to pronounce {name}…")
             result = guess(self.bundle, name, self.requests, found, parts=parts)
             current, respelling = {"phonemes": result["phonemes"]}, result["respelling"]
             self._save(name, current, source="model", respelling=respelling, parts=parts)
             last_source = "model"
-        if (chosen_parts is not None and (draft or effective) is not None and phonemes is None and say_as is None
-                and sound is None):
+        if (chosen_parts is not None and current is not None and (draft or effective) is not None and phonemes is None
+                and say_as is None and sound is None):
             self._save(name, current, source=last_source, respelling=respelling, parts=parts)
         counts = {}
         for item in found:
@@ -347,34 +349,58 @@ class NameTool:
         if in_dictionary(name) and parts == ["proper_noun"] and chosen_parts is None:
             self.say(f"{name} is also an ordinary English word, so this reading applies only where it is used as a "
                      "proper noun. Use S to choose other parts of speech.")
-        self.ensure_labels(name, parts)
-        play_next = True
+        # A screen opens a word ready to be edited: nothing is guessed, labelled or played until the person says so.
+        play_next = (self.observer is None or phonemes is not None or say_as is not None or sound is not None
+                     or effective is not None and chosen_parts is not None)
+        labelled = False
+
+        def settle():
+            """Label the uses once: which of them get the reading also decides the test sentence."""
+            nonlocal labelled
+            if not labelled:
+                self.ensure_labels(name, parts)
+                labelled = True
+                self._samples.pop((name_key(name), tuple(parts)), None)
+
+        def play(default=False):
+            if not default:
+                settle()
+            self.play(name, current, parts=parts, default=default)
+
+        if self.observer is None:
+            settle()
         while True:
-            hint = f" (say it like {respelling})" if respelling and "phonemes" in current else ""
-            self.say(f"Current reading of {name}: {describe_reading(current)}{hint}; applies to {describe_parts(parts)}")
-            possessive, plural = name + chr(39) + "s", plural_spelling(name)
-            possessive_reading = word_pronunciation(name, current, possessive)["value"]
-            plural_reading = word_pronunciation(name, current, plural)["value"]
-            prefix = "" if "phonemes" in current else "said as "
-            self.say(f"Possessive/plural derive from it: {possessive} → {prefix}{possessive_reading}; "
-                     f"{plural} → {prefix}{plural_reading}")
+            forms = {}
+            if current is None:
+                self.say(f"No reading is chosen for {name} yet; the voices read it their own way.")
+            else:
+                hint = f" (say it like {respelling})" if respelling and "phonemes" in current else ""
+                self.say(f"Current reading of {name}: {describe_reading(current)}{hint}; applies to {describe_parts(parts)}")
+                prefix = "" if "phonemes" in current else "said as "
+                for form, word in (("possessive", name + chr(39) + "s"), ("plural", plural_spelling(name))):
+                    forms[form] = (word, prefix + word_pronunciation(name, current, word)["value"])
+                self.say("Possessive/plural derive from it: " + "; ".join(f"{word} → {value}" for word, value in forms.values()))
             if play_next:
                 play_next = False
                 try:
-                    self.play(name, current, parts=parts)
+                    play()
                 except (ValueError, RuntimeError, OSError) as exc:
                     from .diagnostics import configured_secrets, safe_error_text
                     self.say("Playback stopped: " + safe_error_text(exc, secrets=configured_secrets(self.config))
                              + ". Use P to try again.")
             sentence, spans = self._sample(name, parts)
-            self.report({"kind": "define", "name": name, "reading": dict(current), "described": describe_reading(current),
-                         "respelling": respelling if "phonemes" in current else None, "parts": list(parts),
-                         "applies": describe_parts(parts), "possessive": (possessive, prefix + possessive_reading),
-                         "plural": (plural, prefix + plural_reading), "sentence": sentence,
+            reading = current or {}
+            self.report({"kind": "define", "name": name, "reading": dict(reading),
+                         "described": describe_reading(current) if current else None,
+                         "respelling": respelling if "phonemes" in reading else None, "parts": list(parts),
+                         "applies": describe_parts(parts), "possessive": forms.get("possessive"),
+                         "plural": forms.get("plural"), "sentence": sentence,
                          "spans": [list(span) for span in (spans if spans is not None else [
                              (item["start"], item["end"], item["word"]) for item in occurrences(sentence, name)])],
                          "uses": len(found), "forms": dict(sorted(counts.items())),
-                         "phonemes": current.get("phonemes"), "say_as": current.get("say_as")})
+                         "phonemes": reading.get("phonemes"), "say_as": reading.get("say_as"),
+                         "saved": current is not None and effective is not None and reading_of(effective) == current
+                         and effective["parts_of_speech"] == parts})
             if self.observer is None:  # A full-screen UI shows its own choices.
                 self.say(MENU + f"   {playback_speed.KEY}: playback speed (now {playback_speed.label(self.player)})")
             command = self.input_fn("> ").strip()
@@ -385,6 +411,9 @@ class NameTool:
             verb, _, rest = command.partition(" ")
             verb, rest = verb.casefold(), rest.strip()
             try:
+                if current is None and verb in {"a", "accept", "p", "play"}:
+                    raise ValueError(f"No reading of {name} to {'play' if verb.startswith('p') else 'accept'} yet: "
+                                     "choose one first")
                 if verb in {"a", "accept"}:
                     self._accept(name, current, respelling, last_source, effective, parts)
                     self._learn_heard(name, current)
@@ -393,32 +422,41 @@ class NameTool:
                     self.say(f"No change confirmed for {name}.")
                     return None
                 if verb in {"p", "play"}:
-                    self.play(name, current, parts=parts)
+                    play()
                 elif verb == "b":
-                    self.play(name, current, default=True, parts=parts)
+                    play(default=True)
                 elif verb == "s":
                     value = rest or self.input_fn(
                         f"Parts of speech for {name} (now {describe_parts(parts)}; e.g. proper noun, adjective, "
                         "or all; empty cancels): ").strip()
                     if not value:
                         continue
-                    parts = parse_parts(value)
+                    parts, labelled = parse_parts(value), False
+                    if current is None:
+                        continue
                     self._save(name, current, source=last_source, respelling=respelling, parts=parts)
-                    self.ensure_labels(name, parts)
+                    settle()
                     play_next = True
+                elif verb == "n" and current is None:
+                    self.say(f"Asking the model how to pronounce {name}…")
+                    result = guess(self.bundle, name, self.requests, found, parts=parts)
+                    current, respelling = {"phonemes": result["phonemes"]}, result["respelling"]
+                    self._save(name, current, source="model", respelling=respelling, parts=parts)
+                    last_source, play_next = "model", True
                 elif verb in {"i", "n"}:
                     instruction = rest if verb == "i" else "Give a different plausible reading than the ones already heard."
                     if not instruction:
                         instruction = self.input_fn("How should it sound? (e.g. more like sal-vuh-TORE-ee): ").strip()
                     if not instruction:
                         continue
-                    if "say_as" in current:
+                    if "say_as" in reading:
                         # The model writes phonemes; tell it what the say-as spelling sounded like.
                         instruction = f"Currently said as the spelling {current['say_as']}. {instruction}"
-                    else:
-                        history.append(current["phonemes"])
-                    self.say("Asking the model to revise…" if verb == "i" else "Asking the model for a different guess…")
-                    result = guess(self.bundle, name, self.requests, found, current=current.get("phonemes"),
+                    elif reading:
+                        history.append(reading["phonemes"])
+                    self.say("Asking the model for a different guess…" if verb == "n" else "Asking the model to revise…"
+                             if reading else f"Asking the model for phonemes that sound like: {instruction}")
+                    result = guess(self.bundle, name, self.requests, found, current=reading.get("phonemes"),
                                    instruction=instruction, rejected=history, parts=parts)
                     current, respelling = {"phonemes": result["phonemes"]}, result["respelling"]
                     self._save(name, current, source="model_revision", respelling=respelling, instruction=instruction,
@@ -426,29 +464,29 @@ class NameTool:
                     last_source = "model_revision"
                     play_next = True
                 elif verb == "e":
-                    now = current["phonemes"] if "phonemes" in current else "none"
+                    now = reading.get("phonemes") or "none"
                     value = rest or self.input_fn(f"Phonemes (now {now}; | splits groups, e.g. M AY1 L | K IY1; "
                                                   "empty cancels): ").strip()
                     if not value:
                         continue
                     proposed = validate_reading({"phonemes": normalize_phonemes(value)})
-                    if "phonemes" in current:
-                        history.append(current["phonemes"])
+                    if "phonemes" in reading:
+                        history.append(reading["phonemes"])
                     current, respelling = proposed, None
-                    self._save(name, current, source="manual")
+                    self._save(name, current, source="manual", parts=parts)
                     last_source = "manual"
                     play_next = True
                 elif verb == "r":
-                    now = current["say_as"] if "say_as" in current else "none"
+                    now = reading.get("say_as") or "none"
                     value = rest or self.input_fn(f"Say {name} as this spelling instead (now {now}; e.g. mile-key; "
                                                   "empty cancels): ").strip()
                     if not value:
                         continue
                     proposed = validate_reading({"say_as": normalize_say_as(value)})
-                    if "phonemes" in current:
-                        history.append(current["phonemes"])
+                    if "phonemes" in reading:
+                        history.append(reading["phonemes"])
                     current, respelling = proposed, None
-                    self._save(name, current, source="manual")
+                    self._save(name, current, source="manual", parts=parts)
                     last_source = "manual"
                     play_next = True
                 elif verb:

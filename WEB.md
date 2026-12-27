@@ -126,7 +126,9 @@ voice to its accent. Changes wait until you save the plan; Cast says so meanwhil
 after.
 
 **Pronunciations** lists the words with a chosen reading, how many uses each has, and what is left to do. **Choose how
-a word is said** asks for the word, then plays guesses until one is right.
+a word is said** asks only which word; **Edit** opens a word already chosen with its saved reading. Neither asks how it
+should sound or plays anything first: let the model guess, describe the sound, type another spelling or phonemes, or
+listen, in any order. Nothing changes until you accept a reading.
 
 **Render** works whether or not a render runs.
 - With none running it shows every chapter as saved, changed since, failed or not rendered, the failed passages with

@@ -685,6 +685,62 @@ class InteractiveToolTests(unittest.TestCase):
         self.assertIsNotNone(self.store.load(next(iter(voice_ids))))
         self.assertEqual(effective_definitions(self.directory)["mara"]["phonemes"], "M AE1 R AH0")
 
+    def run_screen(self, commands, model):
+        """The tool as a full-screen or web front end runs it; what was shown and done before each command."""
+        from epub_tts_narrator.renderer.name_pronunciation_tool import _run_tool
+        states, seen = [], []
+        commands = iter(commands)
+
+        def answer(prompt):
+            seen.append(dict(states[-1], played=len(self.played), engines=self.factory.call_count,
+                             asked=[payload["mode"] for payload in model.payloads]))
+            return next(commands)
+
+        args = SimpleNamespace(name="Mara", voice_id=None, tag_only=False, review_tags=False, list=False)
+        self.assertEqual(_run_tool(
+            self.bundle, self.config, args, name="Mara", sound=None, parts=None,
+            analysis_config=lambda: {"analysis": {"attribution_workers": 1}}, input_fn=answer,
+            output=self.output.append, playback_fn=lambda player, path: self.played.append(path) or True,
+            interactive=True, engine_factory=self.factory, store=self.store, player=self.player,
+            requests=CachedRequests(model, self.directory / ".analysis-cache", repair_attempts=0),
+            observer=states.append), 0)
+        return seen
+
+    def test_a_screen_opens_a_saved_word_ready_to_edit_and_plays_it_only_when_asked(self):
+        from epub_tts_narrator.name_pronunciations import save_definition
+        save_definition(self.directory, "Mara", "M AE1 R AH0", status="confirmed", source="manual",
+                        parts_of_speech=["proper_noun"])
+        opened, edited, played = self.run_screen(["e M AA1 R AH0", "p", "q"],
+                                                 FakeModel(decide=lambda text: "proper_noun"))
+        self.assertEqual((opened["phonemes"], opened["saved"]), ("M AE1 R AH0", True))
+        self.assertEqual((opened["played"], opened["engines"], opened["asked"]), (0, 0, []))
+        self.assertEqual((edited["phonemes"], edited["saved"], edited["played"]), ("M AA1 R AH0", False, 1))
+        self.assertEqual(played["played"], 2)
+        self.assertEqual(effective_definitions(self.directory)["mara"]["phonemes"], "M AE1 R AH0")
+
+    def test_a_screen_opens_a_new_word_with_every_option_and_nothing_guessed(self):
+        from epub_tts_narrator.renderer import pronounce_words as words
+        model = FakeModel(decide=lambda text: "proper_noun")
+        opened, refused, parts, spelled = self.run_screen(["a", "s all", "r mah-rah", "a"], model)
+        self.assertEqual((opened["phonemes"], opened["say_as"], opened["possessive"]), (None, None, None))
+        self.assertEqual((opened["played"], opened["engines"], opened["asked"]), (0, 0, []))
+        self.assertEqual(words.actions(opened), words.FIRST_ACTIONS)
+        self.assertIsNone(refused["say_as"])   # there is nothing to accept yet
+        self.assertEqual((parts["say_as"], parts["asked"]), (None, []))
+        self.assertEqual((spelled["say_as"], spelled["played"]), ("mah-rah", 1))
+        saved = effective_definitions(self.directory)["mara"]
+        self.assertEqual((saved["say_as"], saved["parts_of_speech"]), ("mah-rah", parts["parts"]))
+
+    def test_a_new_word_on_a_screen_can_start_from_a_guess_or_a_description(self):
+        for command in ("n", "i MAR-uh"):
+            with self.subTest(command=command):
+                model = FakeModel(guesses=[{"phonemes": "M AE1 R AH0", "respelling": "MAR-uh"}],
+                                  decide=lambda text: "proper_noun")
+                _, guessed = self.run_screen([command, "q"], model)
+                self.assertEqual((guessed["phonemes"], guessed["saved"]), ("M AE1 R AH0", False))
+                self.assertEqual(guessed["asked"][0], "name_pronunciation_guess")
+                self.assertNotIn("mara", effective_definitions(self.directory))
+
     def test_resuming_a_saved_lowercase_definition_auditions_the_capitalized_rows(self):
         """A finished, fully cast book resumed by its lowercase command spelling.
 

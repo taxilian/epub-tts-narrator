@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from ..name_pronunciations import (describe_parts, describe_reading, effective_definitions, name_key, reading_of,
+from ..name_pronunciations import (book_occurrences, describe_parts, describe_reading, effective_definitions, name_key, reading_of,
                                    remove_definition, tagging_state)
 from ..ui_flows import Cancelled, Confirm, Done, FlowSpec, Refused, Run, Text, registry
 
@@ -51,8 +51,8 @@ def line(row):
 
 
 class SavedWords:
-    """What the flows act on: a book's saved pronunciations. ``start(word, sound)`` opens ``pronounce`` for a word,
-    or (``word`` None) labels the uses not labelled yet; ``older`` opens the older listening queue, when the book
+    """What the flows act on: a book's saved pronunciations. ``start(word)`` opens ``pronounce`` for a word (it asks
+    nothing first: how it should sound is one of the choices there), or (``word`` None) labels the uses not labelled yet; ``older`` opens the older listening queue, when the book
     has entries for it."""
 
     def __init__(self, directory, source, *, start, older=None):
@@ -71,32 +71,26 @@ class SavedWords:
         return [row for row in self.rows if not row["ready"]]
 
 
-def _word(text):
-    name_key(text)   # one word as written; refused with its reason
-
-
 def choose(words, target=None):
-    word = yield Text("Which word?", "", single_line=True, validate=_word,
+    def in_book(text):
+        name_key(text)   # one word as written; refused with its reason
+        if not book_occurrences(words.source, text):
+            raise ValueError(f"{text.strip()} is not in this book; write it as the book does")
+    word = yield Text("Which word?", "", single_line=True, validate=in_book,
                       help="One name or invented word as the book writes it, e.g. Zandramas")
     if not (word or "").strip():
         return Cancelled()
-    return (yield from _listen(words, " ".join(word.split())))
+    word = " ".join(word.split())
+    saved = next((row["word"] for row in words.rows if row["key"] == name_key(word)), None)
+    return Run(lambda: words.start(saved or word))
 
 
 def change(words, target=None):
     row = words.row(target)
     if row is None:
         return Refused("Choose a word first")
-    return (yield from _listen(words, row["word"]))
-
-
-def _listen(words, word):
-    sound = yield Text(f"How is {word} said?", "", single_line=True,
-                       help="In your own words, e.g. sal-vuh-TORE, no ee at the end. Leave it empty and the model "
-                            "guesses. You hear it before anything is kept, and can change it as often as you like.")
-    if sound is None:
-        return Cancelled()
-    return Run(lambda: words.start(word, " ".join(sound.split()) or None))
+    return Run(lambda: words.start(row["word"]))
+    yield   # a flow, though it asks nothing
 
 
 def label(words, target=None):
@@ -107,7 +101,7 @@ def label(words, target=None):
                   + (" and others" if len(waiting) > 8 else "")
                   + " and says which of them get the chosen reading; you decide the ones it is unsure about. A render "
                     "waits until this is done.", title="Label the uses?", yes="Label them", no="Not now")
-    return Run(lambda: words.start(None, None))
+    return Run(lambda: words.start(None))
 
 
 def remove(words, target=None):
@@ -141,7 +135,8 @@ FLOWS = registry(
              help="Decide which uses of the chosen words get their reading"),
     FlowSpec("older", "Older entries", older, scope="book", available=lambda words: bool(words.older),
              help="Listen to the pronunciations an earlier version of the program found"),
-    FlowSpec("change", "Hear or change it", change, scope="word", help="Hear this word in a sentence and change how it is said"),
+    FlowSpec("change", "Edit", change, scope="word",
+             help="Open this word with its saved reading: hear it, and change how it is said or which uses get it"),
     FlowSpec("remove", "Remove", remove, scope="word", help="Go back to the voices' own reading",
              available=lambda words, target=None: target is None or not (words.row(target) or {}).get("inherited")),
 )

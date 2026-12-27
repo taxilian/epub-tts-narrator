@@ -98,9 +98,8 @@ class WebServer:
         if kind == "words":
             from .words_surface import WordsSurface
 
-            def pronounce(word, sound):
-                fields = {name: value for name, value in (("name", word), ("sound", sound)) if value}
-                return self.jobs.start("renderer:pronounce", {"bundle": book_id, **fields})
+            def pronounce(word):
+                return self.jobs.start("renderer:pronounce", {"bundle": book_id, **({"name": word} if word else {})})
             return self.surfaces.open(kind, book_id, lambda surface_id, epoch: WordsSurface(
                 surface_id, epoch, directory=directory, start=pronounce,
                 older=lambda: self.jobs.start("renderer:pronunciations", {"bundle": book_id})))

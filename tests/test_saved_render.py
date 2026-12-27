@@ -171,7 +171,7 @@ class WordsSurfaceTests(SavedRenderCase):
         super().setUp()
         self.started = []
         self.words = WordsSurface("words-1", "epoch", directory=self.book, older=lambda: None,
-                                  start=lambda word, sound: self.started.append((word, sound)) or {"job_id": "j"})
+                                  start=lambda word: self.started.append(word) or {"job_id": "j"})
         self.words.lanes = Lanes()
         self.addCleanup(self.words.lanes.shutdown)
         self.sessions = FlowSessions(_Hub(), AudioTokens(), SurfaceRegistry("epoch"))
@@ -193,12 +193,25 @@ class WordsSurfaceTests(SavedRenderCase):
         self.words.changed()
         self.assertEqual(self.words.snapshot()["words"], [])
 
-    def test_a_word_is_asked_for_and_then_listened_to(self):
+    def test_choosing_a_word_asks_only_which_word(self):
         asked = self.sessions.start(self.words, "choose", None, self.words.version())
-        asked = self.sessions.answer(asked["flow_id"], asked["ask"]["ask_id"], "Lena")
+        refused = self.sessions.answer(asked["flow_id"], asked["ask"]["ask_id"], "Zandramas")
+        self.assertIn("not in this book", refused["ask"]["error"])
         self.assertEqual(self.started, [])
-        self.sessions.answer(asked["flow_id"], asked["ask"]["ask_id"], "LAY-nah")
-        self.assertEqual(self.started, [("Lena", "LAY-nah")])
+        opened = self.sessions.answer(asked["flow_id"], refused["ask"]["ask_id"], "Lena")
+        self.assertIsNone(opened.get("ask"))
+        self.assertEqual(self.started, ["Lena"])
+
+    def test_a_saved_word_opens_for_editing_without_a_question(self):
+        from epub_tts_narrator.name_pronunciations import save_definition
+        save_definition(self.book, "Lena", "L EH1 N AH0", status="confirmed", source="manual")
+        self.words.check_files()
+        opened = self.sessions.start(self.words, "change", {"scope": "word", "word": "Lena"}, self.words.version())
+        self.assertIsNone(opened.get("ask"))
+        # Typing a word that already has a reading opens that reading too, however it is capitalized.
+        asked = self.sessions.start(self.words, "choose", None, self.words.version())
+        self.sessions.answer(asked["flow_id"], asked["ask"]["ask_id"], "lena")
+        self.assertEqual(self.started, ["Lena", "Lena"])
 
 
 if __name__ == "__main__":

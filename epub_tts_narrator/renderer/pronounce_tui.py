@@ -199,12 +199,15 @@ class PronounceApp(VimKeysMixin, App):
             reading.append("said as ", style="dim")
             reading.append(state["say_as"], style="bold")
         else:
-            reading.append(state["phonemes"] or "", style="bold")
+            reading.append(state["phonemes"] or words.NO_READING, style="bold")
         if state.get("respelling"):
             reading.append(f"   say it like {state['respelling']}", style="italic")
         reading.append("\nApplies to  ", style="dim")
         reading.append(state["applies"])
-        for label, (word, value) in (("Possessive", state["possessive"]), ("Plural", state["plural"])):
+        for label, form in (("Possessive", state["possessive"]), ("Plural", state["plural"])):
+            if form is None:
+                continue
+            word, value = form
             reading.append(f"\n{label}  ", style="dim")
             reading.append(f"{word} → {value}")
         self.query_one("#pron-reading", Static).update(reading)

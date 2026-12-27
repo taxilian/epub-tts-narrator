@@ -13,7 +13,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 DEFINE_ACTIONS = [
-    ("p", "▶  Play the test sentence again"),
+    ("p", "▶  Play the test sentence"),
     ("b", "▶  Hear the engine's own reading (no tag)"),
     ("a", "✓  Accept this reading"),
     ("i", "✎  Describe how it should sound…"),
@@ -23,6 +23,21 @@ DEFINE_ACTIONS = [
     ("s", "☰  Choose the parts of speech…"),
     ("q", "✗  Quit (a reading you did not accept is discarded)"),
 ]
+# The same while the reading shown is the one already saved: nothing is there to accept or lose.
+SAVED_LABELS = {"a": "✓  Keep this reading", "q": "✗  Close (nothing changes)"}
+# A word with no reading yet: every way to give it one, none of them done until it is chosen.
+FIRST_ACTIONS = [
+    ("n", "↻  Let the model guess"),
+    ("i", "✎  Describe how it should sound…"),
+    ("r", "Aa Say it as another spelling…"),
+    ("e", "⌨  Type the phonemes…"),
+    ("b", "▶  Hear the engine's own reading (no tag)"),
+    ("s", "☰  Choose the parts of speech…"),
+    ("q", "✗  Close (nothing changes)"),
+]
+NO_READING = "none chosen yet"
+FIRST_HELP = ("↑↓ choose · Enter does it · N guess · I describe · R spelling · E phonemes · B engine's reading · "
+              "S parts of speech · Space stops audio · Q close")
 TAG_ACTIONS = [("y", "✓  Yes, this use gets the reading"), ("n", "✗  No, keep the default reading here"),
                ("", "→  Keep as labelled"), ("q", "■  Stop tagging")]
 QUEUE_ACTIONS = [
@@ -64,11 +79,26 @@ class Parts:
 
 def actions(state):
     """``[(key, label)]`` the screen offers for the tool's current ``state`` (``NameTool.report``)."""
-    return TAG_ACTIONS if (state or {}).get("kind") == "tag" else DEFINE_ACTIONS
+    state = state or {}
+    if state.get("kind") == "tag":
+        return TAG_ACTIONS
+    if state and not has_reading(state):
+        return FIRST_ACTIONS
+    if state.get("saved"):
+        return [(key, SAVED_LABELS.get(key, label)) for key, label in DEFINE_ACTIONS]
+    return DEFINE_ACTIONS
+
+
+def has_reading(state):
+    """Whether the word on screen has a reading, saved or being tried."""
+    return bool(state.get("phonemes") or state.get("say_as"))
 
 
 def help_text(state):
-    return TAG_HELP if (state or {}).get("kind") == "tag" else DEFINE_HELP
+    state = state or {}
+    if state.get("kind") == "tag":
+        return TAG_HELP
+    return DEFINE_HELP if not state or has_reading(state) else FIRST_HELP
 
 
 def needs(state, key):

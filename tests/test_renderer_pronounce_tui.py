@@ -65,12 +65,14 @@ class PronounceAppTests(unittest.IsolatedAsyncioTestCase):
         model = FakeModel(guesses=[{"phonemes": "M AE1 R AH0", "respelling": "MAR-uh"},
                                    {"phonemes": "M AA1 R AH0", "respelling": "MAH-ruh"}])
         app = await self.drive(self.command(model),
+                               ["n"],  # a new word opens with no reading; the first guess is asked for
                                ["i", *"more like MAH-ruh", "enter"],
                                ["e", "ctrl+a", "ctrl+k", *"M AA1 R AH0", "enter"],
                                ["a"])
         self.assertEqual(app.result, 0)
         defined = [state for state in self.states if state["kind"] == "define"]
-        self.assertEqual([state["phonemes"] for state in defined[:3]], ["M AE1 R AH0", "M AA1 R AH0", "M AA1 R AH0"])
+        self.assertEqual([state["phonemes"] for state in defined[:4]],
+                         [None, "M AE1 R AH0", "M AA1 R AH0", "M AA1 R AH0"])
         self.assertTrue(defined[0]["spans"])  # the uses in the test sentence are marked
         self.assertEqual(effective_definitions(self.directory)["mara"]["phonemes"], "M AA1 R AH0")
         self.assertTrue(self.player.start.called)
