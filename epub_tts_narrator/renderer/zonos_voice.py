@@ -470,27 +470,38 @@ def running_model_programs():
 def free_the_mac(config, notify=None, *, programs=None):
     """Make sure no other speech model is loaded, or raise saying which one is.
 
-    The shared local Drama 3 server this program starts for itself is stopped
-    when it is idle (the next line that needs it starts it again). One that is
-    working, one a person started, and every other program are never touched.
+    The local Drama 3 server that a cast, preview or render started by itself is
+    stopped, but only when no render is running and nothing has used it for a
+    minute (``auto_serve``'s own rule: less may be the pause between two of a
+    render's requests); the next line that needs it starts it again. One a
+    person started, and every other program, are never touched.
     """
     from . import auto_serve
     from .served_design import uses_served_engine
+
+    def refuse_beside(others):
+        if others:
+            raise EngineError("Another speech model is loaded: " + ", ".join(others) + ". Two at once can crash this "
+                              "Mac, so this voice was not made; try again when it is done")
+    listed = programs or running_model_programs
+    refuse_beside([name for name in listed() if not name.startswith("serve ")])
     if uses_served_engine(config):
         status = auto_serve.server_status(config)
         if status["state"] == "loading":
             raise EngineError("The local Drama 3 server is still loading. Two speech models at once can crash this "
                               "Mac, so try again when it is ready")
         if status["state"] == "ready" and status.get("spawned"):
+            idle = (status.get("health") or {}).get("idle_seconds")
+            if not _is_number(idle) or idle < auto_serve.REPLACE_IDLE_SECONDS:
+                raise EngineError("The local Drama 3 server was in use less than a minute ago, and another program may "
+                                  "still need it. Two speech models at once can crash this Mac, so this voice was not "
+                                  "made; try again in a minute")
             try:
                 auto_serve.stop_server(config, notify=notify)
             except auto_serve.AutoServeError as error:
                 raise EngineError(f"{error}. Two speech models at once can crash this Mac, so this voice was not "
                                   "made; try again when it is done") from None
-    others = (programs or running_model_programs)()
-    if others:
-        raise EngineError("Another speech model is loaded: " + ", ".join(others) + ". Two at once can crash this Mac, "
-                          "so this voice was not made; try again when it is done")
+    refuse_beside(listed())
 
 
 def identity(engine=MINI):

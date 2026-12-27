@@ -121,7 +121,7 @@ class MachineTests(unittest.TestCase):
                 self.stopped = stop.called
 
     def test_an_idle_server_this_program_started_is_stopped_and_nothing_else(self):
-        self.free({"state": "ready", "spawned": True})
+        self.free({"state": "ready", "spawned": True, "health": {"idle_seconds": 61}})
         self.assertTrue(self.stopped)
         self.free({"state": "absent"})
         self.assertFalse(self.stopped)
@@ -131,8 +131,19 @@ class MachineTests(unittest.TestCase):
             self.free({"state": "ready", "spawned": False}, ["serve (pid 9)"])
         self.assertFalse(self.stopped, "a server a person started is theirs")
 
+    def test_a_server_another_program_may_be_using_is_not_stopped(self):
+        idle = {"state": "ready", "spawned": True, "health": {"idle_seconds": 300}}
+        with self.assertRaisesRegex(EngineError, r"render \(pid 11\)"):
+            self.free(idle, ["render (pid 11)", "serve (pid 15)"])
+        self.assertFalse(self.stopped, "a render between two requests keeps its server")
+        for health in ({"idle_seconds": 5}, {}):
+            with self.subTest(health=health), self.assertRaisesRegex(EngineError, "try again in a minute"):
+                self.free({**idle, "health": health})
+            self.assertFalse(self.stopped)
+
     def test_a_working_server_is_left_alone_and_the_voice_is_not_made(self):
-        with patch.object(auto_serve, "server_status", return_value={"state": "ready", "spawned": True}), \
+        with patch.object(auto_serve, "server_status",
+                          return_value={"state": "ready", "spawned": True, "health": {"idle_seconds": 61}}), \
                 patch.object(auto_serve, "stop_server", side_effect=auto_serve.AutoServeError("It is working")), \
                 patch("epub_tts_narrator.renderer.served_design.uses_served_engine", return_value=True), \
                 self.assertRaisesRegex(EngineError, "It is working.*not made"):
