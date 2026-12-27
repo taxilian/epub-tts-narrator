@@ -39,7 +39,7 @@ SCREEN_MODULES = (
     "epub_tts_narrator.run_shell_screens", "epub_tts_narrator.tui_widgets", "epub_tts_narrator.renderer.cast_tui",
     "epub_tts_narrator.renderer.accent_tui", "epub_tts_narrator.renderer.pronounce_tui",
     "epub_tts_narrator.renderer.voice_effects_tui", "epub_tts_narrator.renderer.sample_text_tui",
-    "epub_tts_narrator.renderer.voice_tuning_tui",
+    "epub_tts_narrator.renderer.voice_tuning_tui", "epub_tts_narrator.renderer.recording_tui",
 )
 
 
@@ -67,6 +67,9 @@ EDITOR_ACTIONS = {
     "TuningScreen": (editor_surfaces.TuningEditor, {"change": "step", "put_back": "put_back", "clear": "clear"}),
     "SampleTextScreen": (editor_surfaces.SampleEditor, {"edit": "set_text", "leave_out": "leave_out",
                                                         "listen": "listen", "listen_all": "listen"}),
+    # f: a file named in the terminal; the page records it, or sends one (``Recorder.tsx``).
+    "RecordingScreen": (editor_surfaces.RecordingEditor, {"edit": "set_text", "listen": "listen",
+                                                          "remove": "remove", "check": "check"}),
     "ScriptsScreen": (editor_surfaces.SampleEditor, {"edit": "set_text"}),
 }
 
@@ -136,6 +139,8 @@ def _classify(screen, name, args):
         if name == "mark":
             return "take flows" if args[0] is None or args[0] in take_flows.VERDICT_WORDS else None
         return "take flows" if name == "use" else None
+    if screen == "RecordingScreen" and name == "file":
+        return "upload"  # RecordingEditor.put, from the page's recorder or a file chosen there
     if screen in EDITOR_ACTIONS:
         editor, actions = EDITOR_ACTIONS[screen]
         return "editor" if name in actions and callable(getattr(editor, f"do_{actions[name]}", None)) else None

@@ -511,6 +511,10 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
             from .sample_text_tui import SampleTextScreen
             return SampleTextScreen(self.controller, row(ask), self.playback, draft=ask.args["draft"])
 
+        def recording(ask):
+            from .recording_tui import RecordingScreen
+            return RecordingScreen(self.controller, ask.args["recording"], self.playback, title=ask.title)
+
         def revision(ask):
             return RevisionScreen(ask.args["changes"], ask.args["names"], ask.args["instructions"])
 
@@ -518,7 +522,8 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
             from ..run_shell_screens import TakesScreen
             self.playback.stop()
             return TakesScreen(ask.title, ask.args["review"], self.controller.player)
-        return {"effects": effects, "tuning": tuning, "scripts": scripts, "sample_text": sample_text, "revision": revision,
+        return {"effects": effects, "tuning": tuning, "scripts": scripts, "sample_text": sample_text, "recording": recording,
+                "revision": revision,
                 "murmur_takes": murmur_takes}
 
     def _flow_ended(self, target, ending, result):

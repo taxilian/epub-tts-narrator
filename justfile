@@ -85,6 +85,10 @@ merge-characters *args:
 rename-character *args:
     @"{{ python }}" -m epub_tts_narrator.renderer rename-character "$@"
 
+# --name NAME --description TEXT --clip FILE "WORDS" (up to 3): a shared voice from recordings of a person.
+add-shared-voice *args:
+    @"{{ python }}" -m epub_tts_narrator.renderer add-shared-voice "$@"
+
 # BOOK --from OTHER_BOOK: reuse OTHER_BOOK's chosen voices for the same characters.
 import-voices *args:
     @"{{ python }}" -m epub_tts_narrator.renderer import-voices "$@"

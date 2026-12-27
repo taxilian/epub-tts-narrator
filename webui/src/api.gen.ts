@@ -1216,6 +1216,51 @@ export interface SampleSnapshot {
   edit_help: string;
 }
 
+export interface RecordingClip {
+  position: number;
+  name: string;
+  text: string;
+  recorded: boolean;
+  state: string;
+  warnings: string[];
+  heard: string;
+  differs: boolean;
+  said: string;
+  edit_title: string;
+}
+
+export interface RecordingProcessing {
+  names: Record<string, string>;
+  on: string;
+  unknown: string;
+}
+
+export interface RecordingSnapshot {
+  surface_id: string;
+  kind: string;
+  version: Version;
+  title: string;
+  recording_id: string;
+  clips: RecordingClip[];
+  together: string[];
+  note: string;
+  kept: string;
+  tip: string;
+  begun: boolean;
+  savable: boolean;
+  nothing: string;
+  save_question: string;
+  save_title: string;
+  leaving: string;
+  keep: string;
+  checking: string;
+  file_help: string;
+  microphone: Record<string, string>;
+  processing: RecordingProcessing;
+  max_seconds: number;
+  wanted_seconds: number[];
+}
+
 export interface RevisionVoice {
   voice_id: string;
   name: string;

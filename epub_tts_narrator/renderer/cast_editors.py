@@ -1,7 +1,8 @@
-"""The editors a cast flow opens (``cast_flows``: ``Open`` effects, tuning, scripts, sample_text, revision), Textual-free.
+"""The editors a cast flow opens (``cast_flows``: ``Open`` effects, tuning, scripts, sample_text, revision; the shared
+voices' recording), Textual-free.
 
 Each front end draws them: the terminal's dialogs (``voice_effects_tui``, ``sample_text_tui``,
-``cast_tui.RevisionScreen``) and the web page (``web/editor_surfaces``). The drafts are
+``recording_tui``, ``cast_tui.RevisionScreen``) and the web page (``web/editor_surfaces``). The drafts are
 ``cast_tui_model.EffectsDraft`` and ``SampleTextDraft``; the rules (what may be edited, what a clip
 needs, what saving asks) and every word a person reads are here, so both say the same.
 A piece is ``(text, tone)``, tones as ``accent_review``'s ("dim", "bold", "warn", "good", "added",
@@ -191,6 +192,131 @@ def sample_unsaved(draft):
 
 def scripts_unsaved(draft):
     return "Unsaved sample scripts: " + " ".join(draft.summary())
+
+
+# A person's recordings (the shared voices' n) ----------------------------------------------------------
+
+RECORDING_NOTE = ("Read each text aloud as if to somebody beside you, all of them in the same quiet place and at the same "
+                  "distance from the microphone. Each recording must say exactly the words above it, so change a text first "
+                  "if you want other words.")
+RECORDING_KEPT = "Each clip is kept as its own file, as 44.1 kHz, 16-bit FLAC, like every voice sample."
+RECORDING_TIP = ("Wait a second after the recording starts before you speak, and a second after the last word before you stop "
+                 "it.")
+RECORDING_KEYS = ("↑/↓ choose a clip · f takes an audio file for it · e edits its words · p plays it · Space stops · "
+                  "{speed} · x removes its recording · w asks the recognizer what it hears · Ctrl+S saves the voice · "
+                  "Escape leaves")
+RECORDING_EDIT_HELP = "Exactly the words the recording says. Ctrl+S keeps them · Escape cancels"
+RECORDING_NOTHING = "Record at least one clip first"
+RECORDING_SAVE_TITLE = "Save the voice like this?"
+RECORDING_KEEP, RECORDING_DISCARD = "Keep them for later", "Discard them"
+CHECKING_WORDS = "The recognizer listens; what it hears appears here when it is done"
+
+
+def recording_file_help():
+    from .recorded_voices import ACCEPTED
+    return (f"The file's path: {ACCEPTED}. A lossy file such as MP3 is refused. You can drag a file here. It is only read, "
+            "never changed. Enter takes it · Escape cancels")
+
+
+def recording_upload_help():
+    from .recorded_voices import ACCEPTED
+    return f"A recording made elsewhere: {ACCEPTED}. A lossy file such as MP3, or most phones' voice memos, is refused."
+
+
+def recording_progress(recording):
+    count = len(recording.recorded)
+    return f"{count} of {len(recording.clips)} clips recorded"
+
+
+def recording_clips(recording):
+    """The recording editor's clips: ``[{"position", "name", "text", "recorded", "state", "warnings", "heard", "differs"}]``."""
+    from .recorded_voices import original_words
+    rows = []
+    for position, clip in enumerate(recording.clips):
+        take = clip["take"]
+        heard = (take or {}).get("heard") or {}
+        rows.append({"position": position, "name": f"Clip {position + 1}", "text": clip["text"], "recorded": bool(take),
+                     "state": original_words(take) if take else "not recorded yet",
+                     "warnings": recording.warnings(position), "heard": heard.get("heard") or "",
+                     "differs": bool(heard) and not heard["same"]})
+    return rows
+
+
+def recording_together(recording):
+    from .recorded_voices import together_warnings
+    return together_warnings([clip["take"] for clip in recording.clips])
+
+
+def recording_heard(clip):
+    """What the recognizer's answer says about one of ``recording_clips``, or ""."""
+    if clip["differs"]:
+        return f"The recognizer heard: {clip['heard']}"
+    return "The recognizer heard these words." if clip["heard"] else ""
+
+
+def recording_edit_title(recording, position):
+    return f"Words of clip {position + 1} — {recording.name}"
+
+
+def recording_save_question(recording):
+    """What saving asks first: fewer than all clips, and everything said about them; "" to save at once."""
+    clips, found = recording_clips(recording), []
+    made = [clip for clip in clips if clip["recorded"]]
+    if made and len(made) < len(clips):
+        found.append(f"Only {' and '.join(clip['name'].lower() for clip in made)} "
+                     f"{'is' if len(made) == 1 else 'are'} recorded, so the voice has {len(made)} "
+                     f"clip{'' if len(made) == 1 else 's'}. {len(clips)} carry a voice better.")
+    for clip in made:
+        found += [f"{clip['name']}: {warning}" for warning in clip["warnings"]]
+        if clip["differs"]:
+            found.append(f"{clip['name']}: {recording_heard(clip)} The words you gave are kept.")
+    return "\n".join(found + recording_together(recording))
+
+
+def recording_leaving(recording):
+    return (f"“{recording.name}” is not a voice yet ({recording_progress(recording)}). What you have can wait here: making a "
+            "new voice from recordings offers it again.")
+
+
+def recording_leaving_question(recording):
+    """Leaving the terminal's dialog: ``"save"`` keeps the recordings for later, ``"discard"``, ``"stay"``."""
+    from epub_tts_narrator.ui_flows import Choice, Option
+    return Choice(recording_leaving(recording), [Option("save", RECORDING_KEEP), Option("discard", RECORDING_DISCARD),
+                                                 Option("stay", "Stay")],
+                  filterable=False, help="s keeps them · d discards · Enter chooses · Escape stays")
+
+
+# The web page's recorder: what it says about the microphone (``webui/src/Recorder.tsx``), by the browser's own error
+# names (``getUserMedia``) or the page's.
+MICROPHONE = {
+    "insecure": "This browser lets a page use the microphone only over https or on this computer itself (localhost). Open "
+                "the shared https link, or this page on the computer it runs on.",
+    "unsupported": "This browser cannot record uncompressed sound in a page. A current Chrome, Edge, Firefox or Safari can.",
+    "NotAllowedError": "The microphone was not allowed. Allow it for this page in the browser's site settings (on an iPhone: "
+                       "in the Settings app, under this browser's name), then press Record again.",
+    "SecurityError": "This browser's settings do not let any page use the microphone.",
+    "NotFoundError": "No microphone was found. Connect one, then press Record again.",
+    "NotReadableError": "The microphone cannot be used now: another program may be using it. Close that, then press Record "
+                        "again.",
+    "AbortError": "The microphone stopped before it could be used. Press Record again.",
+    "other": "The microphone could not be started. Press Record again, or reload the page.",
+    "interrupted": "The recording was interrupted (the screen locked, a call came in, or the microphone was unplugged). It "
+                   "was stopped and not kept: record this clip again.",
+    "lost": "A piece of the sound may be missing: this device was too busy. Listen to the clip before you keep it.",
+    "limit": "That is the longest a clip can be, so the recording stopped.",
+    "silent": "No sound arrives from the microphone: check that it is not muted and that the right one is chosen.",
+    "loud": "Too loud: move back a little.",
+    "unsent": "This recording has not reached the server yet. It is still here: send it again, and do not close this page.",
+    "sending": "Sending the recording…",
+    "waiting": "Allow the microphone in the browser's question…",
+}
+# What the browser may do to the sound although the page asked it not to; ``on``: it says it does; ``unknown``: it does not say.
+PROCESSING = {"echoCancellation": "echo cancellation", "noiseSuppression": "noise suppression",
+              "autoGainControl": "automatic volume"}
+PROCESSING_ON = ("This browser keeps {names} on although this page asked it not to, which can make a voice sound thinner or "
+                 "uneven. Listen to the clip before you keep it.")
+PROCESSING_UNKNOWN = ("This browser does not say whether {names} is off, so listen to the clip before you keep it: a voice that "
+                      "sounds thin or pumps was changed on the way.")
 
 
 # The model's revised descriptions (i, n's follow-up) ---------------------------------------------------

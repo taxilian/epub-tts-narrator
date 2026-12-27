@@ -18,6 +18,7 @@ from ..pronunciation_groups import entry_words, family_words, find_pronunciation
 from .audio_naming import descriptive_audio_filename, validate_audio_filename
 from .audition import AudioPlayer, display
 from .common import digest, file_hash, pcm_sha256, read_json, regular_file, write_json
+from .recorded_voices import fits_engine
 from .run_locks import acquire_directory_lock
 
 
@@ -549,7 +550,7 @@ class PronunciationReviewSession:
         for sample in candidates:
             voice = sample["voice"]
             binding = getattr(engine, "voice_binding_identity", engine.identity)
-            if any(voice.get("created_with", {}).get(key) != binding.get(key) for key in ("engine", "model")):
+            if not fits_engine(voice.get("created_with"), binding):
                 raise ValueError("Selected character voice is not bound to this synthesis engine")
             record, spoken_start, spoken_end = None, sample["start"], sample["end"]
             if entries is not None or sample.get("spanless"):
@@ -636,7 +637,7 @@ class PronunciationReviewSession:
             self._engine = self._default_engine()
         engine, voice = self._engine, sample["voice"]
         binding = getattr(engine, "voice_binding_identity", engine.identity)
-        if any(voice.get("created_with", {}).get(key) != binding.get(key) for key in ("engine", "model")):
+        if not fits_engine(voice.get("created_with"), binding):
             raise ValueError("Selected character voice is not bound to this synthesis engine")
         if pronunciation is not None and engine.capabilities.get("structured_performance") is not True:
             raise ValueError("This synthesis engine does not support structured pronunciation previews")
@@ -687,7 +688,7 @@ class PronunciationReviewSession:
             self._engine = self._default_engine()
         engine, voice = self._engine, sample["voice"]
         binding = getattr(engine, "voice_binding_identity", engine.identity)
-        if any(voice.get("created_with", {}).get(key) != binding.get(key) for key in ("engine", "model")):
+        if not fits_engine(voice.get("created_with"), binding):
             raise ValueError("Selected character voice is not bound to this synthesis engine")
         if controls and engine.capabilities.get("structured_performance") is not True:
             raise ValueError("This synthesis engine does not support structured pronunciation previews")

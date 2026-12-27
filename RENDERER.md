@@ -1728,7 +1728,7 @@ A voice that came out well can be used in any other book, of any series. The sha
 
 A shared voice and the books are independent copies. Changing, re-casting or deleting the book it came from never changes it, and editing, replacing or removing it never changes a book that imported it.
 
-Each voice is a folder with one record, `voice.json`, and its clips as FLAC (`renderer/shared_voices.py`). The record is versioned and carries a checksum, so change it in `cast`, not by hand. Its `source.kind` says where the voice comes from: `book` (published from one), `made` (from a description) or `changed` (made from another shared voice, whose name it keeps). Other kinds of voice, such as clips a person records, can be added there.
+Each voice is a folder with one record, `voice.json`, and its clips as FLAC (`renderer/shared_voices.py`). The record is versioned and carries a checksum, so change it in `cast`, not by hand. Its `source.kind` says where the voice comes from: `book` (published from one), `made` (from a description), `changed` (made from another shared voice, whose name it keeps) or `recorded` (a person's own recordings, [below](#a-voice-recorded-by-a-person)).
 
 #### Working on the shared voices in cast
 
@@ -1742,16 +1742,39 @@ just cast shared-voices
 
 Everything about a voice works as in a book's cast: listen and compare takes, make new ones (`g`), accept (`a`), the description the next take is made from (`e`), its scripts (`s`), the words its clips read (`T`), accent (`A`), speech traits (`t`), pitch (`P`, `E`) and the number of clips (`c`). `D` edits the description people read when they choose a voice, `N` renames a voice and `d` removes one. What needs a book's text or characters is not there: a character's lines, notes, merging, groups, the accent plan, and an effect or space (those belong to the book that uses the voice).
 
-**A new voice** (`n`) belongs to no book. It is made in one of two ways:
+**A new voice** (`n`) belongs to no book. It is made in one of three ways:
 
 - **From a description.** You give its name, how it sounds, its accent, its speech traits and up to three scripts, one clip each (or let the text model write the scripts), then choose the designer. "Not yet" only adds it; `g` makes it later. Drama 3 records only the first script; every other designer records them all.
 - **From another shared voice**, to give it another accent, age, pitch or manner. You choose the voice to start from, then the new one's name, accent and description, and how to make it: Drama 3, ZONOS3-Mini's dials or an instruction to ZONOS3-Small, exactly as for a [derived voice](#changing-voices-and-equipment-effects). With another accent, ZONOS3-Small's instruction starts by asking for it. The voice it starts from is not changed, and may itself have been made from another.
+- **From recordings of a person**, with no voice designer and no speech model ([below](#a-voice-recorded-by-a-person)).
 
-Both use the local speech server as a book's cast does: a voice waits its turn while another model is in use (`X` cancels it) and `U` unloads the model. Choosing a model that is not installed lists the install commands and asks again, so nothing you typed is lost.
+The first two use the local speech server as a book's cast does: a voice waits its turn while another model is in use (`X` cancels it) and `U` unloads the model. Choosing a model that is not installed lists the install commands and asks again, so nothing you typed is lost.
 
 A voice becomes a shared voice, which books can import, once it has an accepted take. From then on every accepted take and every saved change here updates it at once, under the same name. **A book that already uses the voice keeps its own copy**: import it again to take the change over. Removing a voice also deletes its takes here; voices made from it keep their recordings, and their next takes are designed from their descriptions.
 
 The takes and drafts are kept in `.casting` inside the shared voices' folder. One program at a time opens it: a second one says it is open elsewhere. Books can publish and import meanwhile, and a voice published from a book appears here after the next change you make, or within seconds on the web page.
+
+#### A voice recorded by a person
+
+Somebody reads three short texts aloud, and their recordings are the voice. Each recording is one clip: a file of its own, with the words read in it as its script. There are three ways to give them, and all make the same kind of shared voice:
+
+- **In the browser**: Shared voices, **Make a new voice**, **From recordings of a person** ([WEB.md](WEB.md#record-a-voice)).
+- **In the terminal's cast**: `just cast shared-voices`, `n`, the same choice. A terminal cannot record, so `f` takes an audio file for each clip. `e` edits a clip's words, `p` plays it, `x` removes it, and Ctrl+S saves the voice.
+- **On the command line**, with each file's path and its words (or `@words.txt`, a text file holding them):
+
+```bash
+just add-shared-voice --name "Old innkeeper" --description "A man of seventy, warm and slow" --accent "heavy Welsh accent" --clip one.wav "The words read in it." --clip two.wav @two.txt --clip three.wav @three.txt
+```
+
+One or two clips also make a voice; three carry it better. The accent is optional and works as for every shared voice: a book that imports the voice says it before every line.
+
+- **Only lossless recordings are taken**: WAV, AIFF, FLAC or Apple Lossless (ALAC), whatever the file is called. MP3, AAC (most phones' voice memos), Opus and other lossy files are refused, because what they lost would be heard in every line. A WAV somebody made from an MP3 cannot be told from a real one, so ask for the original.
+- **The file you give is only read.** The clip is a copy of it as 44.1 kHz, 16-bit, one-channel FLAC, as every voice sample is kept. When clips differ in loudness, the louder ones are turned down to the quietest, as for every voice.
+- **The words you give are the script.** The recognizer is asked only when you want it (`w`, **Check the words**, or `--check-words`; it loads its model), and it says where it hears something else. It never changes your words.
+- **What sounds wrong is said, and you decide**: too loud, very quiet, noise behind the voice, a long pause, a low sample rate, too short or too long, or a number of words that does not fit the length. The command asks before it saves such a recording; without a terminal it needs `--yes`. Only a file with nothing to hear, or longer than two minutes, is refused.
+- **Nothing recorded is lost.** Until the voice is saved, its clips are kept in `.casting/recordings` inside the shared voices' folder, and **From recordings of a person** offers to go on with them.
+
+A recorded voice works like any other afterwards: books import it, and `T` corrects its words. `g` on it makes an ordinary generated take from its description, and the recording stays among its takes.
 
 ## Changing voices and equipment effects
 
