@@ -1353,7 +1353,7 @@ leaves the Mac and there is no account.
 
 | Designer | `type`, `--voice-designer` | Cast line menu | Download | Memory it asks for |
 | --- | --- | --- | --- | --- |
-| Qwen3-TTS VoiceDesign | `qwen3` | `GQ` | 4.5 GB | 8 GB |
+| Qwen3-TTS VoiceDesign | `qwen3` | `GQ` | 4.5 GB | 11 GB |
 | FireRedTTS3-Instruct | `fireredtts3` | `GF` | 12.3 GB | 16 GB |
 | MOSS-VoiceGenerator | `moss` | `GM` | 11.4 GB | 14 GB |
 | ZONOS3-Small (4-bit) | `zonos3` | `GZ` | 40.4 GB | 46 GB |
@@ -1421,7 +1421,14 @@ before this rule existed hold no lock; the local server is still seen on its por
 **The same voice in every clip.** The first clip is designed from the description. Qwen3-TTS and MOSS-VoiceGenerator
 carry on from that clip to speak the others; FireRedTTS3 and ZONOS3-Small use it as their voice reference. FireRed's
 README limits its cloning to academic research (the model itself is Apache-2.0); here it only repeats a voice the
-model invented itself. A recording that reaches the model's length limit fails and is tried again, never cut short.
+model invented itself. A recording that reaches the model's length limit fails and is tried again, never cut short. So does one with noise or a hum under
+the whole voice, and a very quiet recording is raised to an ordinary level.
+
+**What to expect.** One voice of three clips took, on an M5 Max, about 10–15 seconds with Qwen3-TTS (9 GB of memory at
+most) or MOSS-VoiceGenerator (13 GB), about 40 seconds with FireRedTTS3 (9 GB on the graphics side, plus its audio
+codec) and about 30 seconds with ZONOS3-Small (42 GB), loading included. ZONOS3-Small needed the most retries: some of
+its takes hum, misread words or never end. MOSS-VoiceGenerator sometimes skips a sentence. The checks refuse these and
+the voice is tried again, up to three times for each clip.
 
 Changing the designer affects future creations and regenerations. Existing voice selections stay fixed. All designers retain the same persistent reference format and shared-character bindings.
 

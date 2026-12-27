@@ -144,12 +144,25 @@ class LocalDesignerProcessTests(FakeModel):
 
     def test_a_failed_recording_leaves_no_file_and_the_next_take_works(self):
         designer = self.designer()
-        for text, words in (("It FAILS.", "length limit"), ("SILENT.", "empty or malformed audio")):
+        for text, words in (("It FAILS.", "length limit"), ("SILENT.", "empty or malformed audio"),
+                            ("It HUMS.", "a hum under the whole voice")):
             with self.subTest(text=text), self.assertRaisesRegex(EngineError, words):
                 designer.create_voice("A voice.", text, self.root / "take.wav", seed=1)
             self.assertFalse((self.root / "take.wav").exists())
         designer.create_voice("A voice.", "Good.", self.root / "take.wav", seed=2)
         self.assertEqual(len({call["pid"] for call in self.calls()}), 1, "one bad take does not reload the model")
+
+    def test_a_very_quiet_recording_is_raised_to_the_level_of_an_ordinary_one(self):
+        import numpy as np
+        import soundfile as sf
+        designer = self.designer()
+        peaks = {}
+        for text in ("Good.", "It WHISPERS."):
+            path = self.root / f"{len(peaks)}-take.wav"
+            designer.create_voice("A voice.", text, path, seed=1)
+            peaks[text] = float(np.abs(sf.read(path)[0]).max())
+        self.assertAlmostEqual(peaks["Good."], 0.12, places=2)  # loud enough: kept as the model made it
+        self.assertAlmostEqual(peaks["It WHISPERS."], 0.0892, places=2)  # a -24 dBFS sine
 
     def test_a_model_that_ends_is_reported_and_started_again(self):
         designer = self.designer()

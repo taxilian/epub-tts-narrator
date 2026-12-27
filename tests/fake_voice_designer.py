@@ -34,7 +34,11 @@ class Fake:
         if "SILENT" in text:
             return np.zeros(0, dtype=np.float32), RATE
         time_axis = np.arange(RATE) / RATE
-        return 0.12 * np.sin(2 * np.pi * (200 + seed % 3000) * time_axis), RATE
+        voice = 0.12 * np.sin(2 * np.pi * (200 + seed % 3000) * time_axis)
+        if "HUMS" in text:
+            return voice, RATE  # as loud all through: no gap between words shows how loud the noise is
+        voice = np.where(time_axis % 0.25 < 0.2, voice, 0)
+        return voice * (0.01 if "WHISPERS" in text else 1), RATE
 
     def design(self, description, text, seed):
         return self._speak("design", text, seed, description=description)

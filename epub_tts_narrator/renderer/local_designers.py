@@ -61,7 +61,7 @@ class Spec:
     name: str
     label: str
     parts: tuple
-    needs_gb: float    # memory asked for before it starts: its process at most, with a margin (estimates until measured here)
+    needs_gb: float    # memory asked for before it starts: what it was measured using at most, and a little more
     modules: tuple     # files its Python environment must have, under site-packages
     python: str | None = None         # its environment, relative to the TOML; None: this program's own
     requirements: str | None = None   # what is installed into that environment
@@ -83,7 +83,7 @@ SPECS = {spec.name: spec for spec in (
              "7d3824abff87e49756bb0f83fb5411de75d160c4", "models/qwen3-voice-design",
              ("config.json", "vocab.json", "merges.txt", "tokenizer_config.json", "model.safetensors",
               "speech_tokenizer/config.json", "speech_tokenizer/model.safetensors"), "4.5 GB"),),
-         needs_gb=8, modules=("mlx_audio/tts/models/qwen3_tts/qwen3_tts.py", "soundfile.py"),
+         needs_gb=11, modules=("mlx_audio/tts/models/qwen3_tts/qwen3_tts.py", "soundfile.py"),
          options={"language": "English", "temperature": 0.7, "max_tokens": 2048},
          runner="epub_tts_narrator.renderer.local_designer_models:Qwen3"),
     Spec("fireredtts3", "FireRedTTS3", (

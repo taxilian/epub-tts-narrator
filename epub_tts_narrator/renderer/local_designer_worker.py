@@ -44,6 +44,35 @@ def _save(output, audio, rate):
     return len(audio)
 
 
+# A voice this quiet (its loud frames) is raised to an ordinary level; a hosted designer is asked for about the same.
+QUIET_DBFS, ORDINARY_DBFS, PEAK_DBFS = -30.0, -24.0, -1.0
+
+
+def _usable(audio, rate):
+    """The recording at a usable level, or an error when noise lies under all of it.
+
+    Drama 3 copies a reference's noise into every line. The voice sample check
+    measures noise in the gaps between words and passes a recording that has no
+    gaps to measure, which is what the loudest hum looks like. Every clean
+    recording of these models has them, so one without is refused here.
+    """
+    import numpy as np
+    from .reference_levels import FRAME_SECONDS, MIN_GAP_DB, NOISE_PERCENTILE
+    audio = np.asarray(audio, dtype=np.float32).reshape(-1)
+    window = max(1, round(rate * FRAME_SECONDS))
+    frames = audio[:len(audio) // window * window].reshape(-1, window).astype(np.float64)
+    if len(frames) < 50 or not np.isfinite(audio).all():
+        return audio  # empty, very short and broken recordings are the ordinary checks' to refuse
+    levels = 10 * np.log10((frames ** 2).mean(axis=1) + 1e-12)
+    floor, middle, speech = np.quantile(levels, (NOISE_PERCENTILE, 0.5, 0.9))
+    if middle - floor < MIN_GAP_DB:
+        raise ValueError("the recording has noise or a hum under the whole voice")
+    if speech < QUIET_DBFS:
+        gain = min(ORDINARY_DBFS - speech, PEAK_DBFS - 20 * np.log10(np.abs(audio).max()))
+        audio = audio * np.float32(10 ** (max(0.0, gain) / 20))
+    return audio
+
+
 def _peak_memory_gb(runner):
     peak = getattr(runner, "peak_memory_gb", None)
     measured = peak() if callable(peak) else 0
@@ -64,7 +93,7 @@ def serve(requests, answer):
             else:
                 audio, rate = runner.continue_voice(request["description"], request["first_text"],
                                                     request["first_audio"], request["text"], request["seed"])
-            count = _save(request["output"], audio, rate)
+            count = _save(request["output"], _usable(audio, rate), rate)
         except Exception as exc:  # noqa: BLE001 - one recording failed; the model stays for another take
             answer({"ok": False, "error": f"{type(exc).__name__}: {exc}"[:1000]})
             continue
