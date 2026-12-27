@@ -14,13 +14,13 @@ just web
 ```
 
 `just web` builds the page first when its source changed (this needs Node once), then runs
-`audiobook-render web`. It prints a login link and opens it in your browser. Options:
+`audiobook-render web`. It prints a login link for you to open; no browser opens by itself. Options:
 
 | Option | Meaning |
 |---|---|
 | `--config FILE` | The global TOML (default `./epub-tts-narrator.toml`) |
 | `--port N` | Port on 127.0.0.1 (default `web.port`, normally 8765) |
-| `--no-browser` | Print the login link without opening a browser |
+| `--open` | Open the link in this machine's browser too; with `--share`, the public one |
 | `--share` | Also give it a temporary public web address, to send to someone ([below](#share-it-with-someone---share)) |
 | `--dev` | Serve only the API, for `npm run dev` in `webui/` while working on the page |
 
@@ -44,8 +44,8 @@ journal.
 just web --share
 ```
 
-This asks Cloudflare for a temporary public address, a random `https://….trycloudflare.com`, and prints a
-**Link to share** beside your own link. Send that link: it opens the interface in their browser, and takes play
+This asks Cloudflare for a temporary public address, a random `https://….trycloudflare.com`, and prints it as
+the web interface's link, with the one that works only on this machine below it. Send the first: it opens the interface in their browser, and takes play
 there. It needs Cloudflare's `cloudflared` (`brew install cloudflared`), and no Cloudflare account.
 
 - Whoever has the link can do everything you can: change books, start analyses and renders, and spend on the paid

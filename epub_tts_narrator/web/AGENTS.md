@@ -88,7 +88,7 @@ Root `AGENTS.md` owns the map; this file owns the web server's details.
 
 | Module | Role |
 |---|---|
-| `command.py` | `audiobook-render web [--config] [--port] [--dev] [--no-browser] [--share]`: settings, build check, private state folder, uvicorn on 127.0.0.1 |
+| `command.py` | `audiobook-render web [--config] [--port] [--dev] [--open] [--share]` (opens no browser unless `--open`; with `--share` the public link is the one printed first and opened): settings, build check, private state folder, uvicorn on 127.0.0.1 |
 | `settings.py` | `[web]` (`library`, `port`, `state_dir`, `idle_render_minutes`) and `[voices] shared_directory`, resolved against the config file's folder |
 | `library.py` | `SHARED_VOICES` (`"shared-voices"`: ID and address of the shared voices' cast, accepted only for `renderer:cast`, never a book's slug; the page's `SHARED_BOOK` in `route.ts`). Books under the roots (saved or pending), series chains by `continuation`, render status, in-use marks |
 | `auth.py` | Login token → cookie, Host and Origin checks |

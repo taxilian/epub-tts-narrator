@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import os
 import sys
 
@@ -17,7 +18,9 @@ def add_parser(commands):
     web.add_argument("--port", type=int, help="Port on 127.0.0.1 (default: web.port, normally 8765)")
     web.add_argument("--dev", action="store_true",
                      help="Serve only the API, for the front end's own dev server (npm run dev in webui/)")
-    web.add_argument("--no-browser", action="store_true", help="Print the login link without opening a browser")
+    web.add_argument("--open", action="store_true",
+                     help="Open the link in this machine's browser too (with --share, the public one)")
+    web.add_argument("--no-browser", action="store_true", help=argparse.SUPPRESS)  # what happens anyway now
     web.add_argument("--share", action="store_true",
                      help="Also give the interface a temporary public web address through Cloudflare (needs "
                           "cloudflared) and print a link to send to someone; it works until the server stops")
@@ -49,7 +52,7 @@ def prepare(args):
 
 
 def _share(server):
-    """Open the public address and print its link (``--share``)."""
+    """Open the public address; returns its tunnel and login link (``--share``)."""
     import signal
     from .share import Tunnel
     # A stop asked with SIGTERM ends this function's caller normally, so cloudflared never outlives the server.
@@ -68,13 +71,30 @@ def _share(server):
         # Quick Tunnels promise no uptime: one more try, with the first one's reason shown.
         print(f"{error}\nTrying once more…", file=sys.stderr)
         tunnel = ask()
-    print("Link to share: " + server.guard.share(tunnel.url), file=sys.stderr)
-    print("Anyone with that link can do everything you can here, until this server stops.", file=sys.stderr)
     if not tunnel.connected:
         print("The link may not work: cloudflared has not said that it is connected. It said:\n" + tunnel.said(),
               file=sys.stderr)
     print(f"What cloudflared says is kept in {tunnel.log}", file=sys.stderr)
-    return tunnel
+    return tunnel, server.guard.share(tunnel.url)
+
+
+def _open_when_ready(url, port):
+    """Open ``url`` in this machine's browser once the server answers on ``port`` (it starts after this returns)."""
+    import socket
+    import threading
+    import time
+    import webbrowser
+
+    def wait():
+        for _ in range(150):
+            try:
+                socket.create_connection(("127.0.0.1", port), timeout=1).close()
+            except OSError:
+                time.sleep(0.2)
+            else:
+                webbrowser.open(url)
+                return
+    threading.Thread(target=wait, name="web-open-browser", daemon=True).start()
 
 
 def run(args) -> int:
@@ -82,17 +102,21 @@ def run(args) -> int:
     from .app import create_app
     import uvicorn
     app = create_app(server)
-    url = server.guard.login_url()
+    local = url = server.guard.login_url()
     if args.dev:
         url = url.replace(f"127.0.0.1:{server.settings.port}", "localhost:5173")
-    tunnel = _share(server) if args.share else None
+    tunnel = None
+    if args.share:
+        tunnel, url = _share(server)
     try:
         # The link carries this run's login token: it goes to this terminal only, never to a log.
         print("Web interface: " + url, file=sys.stderr)
+        if tunnel is not None:
+            print("Anyone with that link can do everything you can here, until this server stops.", file=sys.stderr)
+            print("On this machine only: " + local, file=sys.stderr)
         print("Keep this terminal open; Ctrl-C stops the server.", file=sys.stderr)
-        if not args.no_browser:
-            import webbrowser
-            webbrowser.open(url)
+        if args.open:
+            _open_when_ready(url, server.settings.port)
         server.watch.start()
         uvicorn.run(app, host="127.0.0.1", port=server.settings.port, log_level="warning", access_log=False,
                     server_header=False, timeout_graceful_shutdown=2)

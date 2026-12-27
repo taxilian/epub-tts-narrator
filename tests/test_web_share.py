@@ -193,25 +193,52 @@ class CommandTests(unittest.TestCase):
         tunnel.said.return_value = "UDP is blocked"
         with (mock.patch.object(share, "Tunnel", side_effect=[RuntimeError("status 429"), tunnel]),
               mock.patch("signal.signal"), redirect_stderr(said)):
-            self.assertIs(command._share(server), tunnel)
-        for words in ("status 429", "once more", "Link to share: the link", "may not work", "UDP is blocked"):
+            self.assertEqual(command._share(server), (tunnel, "the link"))
+        for words in ("status 429", "once more", "may not work", "UDP is blocked"):
             self.assertIn(words, said.getvalue())
 
-    def test_share_prints_the_public_link_and_closes_the_tunnel_when_the_server_ends(self):
+    def start(self, *options):
+        """``web`` with ``options`` and a server that ends at once: what it printed, its tunnel, what it opened."""
+        import argparse
         from epub_tts_narrator.web.auth import Guard
         server = mock.Mock(guard=Guard(8765), settings=SimpleNamespace(port=8765, state_dir=Path("/unused")))
         server.busy.return_value = []
         tunnel = mock.Mock(url=PUBLIC)
-        args = SimpleNamespace(share=True, dev=False, no_browser=True)
-        said = io.StringIO()
+        args = command.add_parser(argparse.ArgumentParser().add_subparsers()).parse_args(list(options))
+        said, opened = io.StringIO(), []
         with (mock.patch.object(command, "prepare", return_value=server), mock.patch.object(share, "Tunnel",
               return_value=tunnel), mock.patch("epub_tts_narrator.web.app.create_app"), mock.patch("signal.signal"),
               mock.patch("uvicorn.run", side_effect=SystemExit(1)), redirect_stderr(said),
+              mock.patch.object(command, "_open_when_ready", lambda url, port: opened.append(url)),
               self.assertRaises(SystemExit)):
             command.run(args)
-        self.assertIn(f"Link to share: {PUBLIC}/?login=", said.getvalue())
-        self.assertIn(f"Web interface: {BASE}/login?token=", said.getvalue())
+        return said.getvalue(), tunnel, opened
+
+    def test_a_shared_server_gives_the_public_link_first_and_closes_its_tunnel(self):
+        said, tunnel, opened = self.start("--share")
+        self.assertIn(f"Web interface: {PUBLIC}/?login=", said)
+        self.assertIn(f"On this machine only: {BASE}/login?token=", said)
         tunnel.close.assert_called_once()
+        self.assertEqual(opened, [])
+
+    def test_a_browser_opens_only_when_asked_and_at_the_public_address_when_shared(self):
+        said, _, opened = self.start()
+        self.assertEqual(opened, [])
+        self.assertIn(f"Web interface: {BASE}/login?token=", said)
+        self.assertEqual(self.start("--no-browser")[2], [], "the old option still starts")
+        self.assertTrue(self.start("--open")[2][0].startswith(f"{BASE}/login?token="))
+        self.assertTrue(self.start("--share", "--open")[2][0].startswith(f"{PUBLIC}/?login="))
+
+    def test_the_browser_opens_once_the_server_answers(self):
+        import socket
+        opened = threading.Event()
+        with socket.socket() as free, mock.patch("webbrowser.open", side_effect=lambda url: opened.set()) as browser:
+            free.bind(("127.0.0.1", 0))
+            command._open_when_ready("the link", free.getsockname()[1])
+            self.assertFalse(opened.wait(0.5), "nothing answers yet")
+            free.listen()
+            self.assertTrue(opened.wait(5))
+        browser.assert_called_once_with("the link")
 
     def test_share_refuses_the_development_server(self):
         with self.assertRaisesRegex(ValueError, "--dev"):
