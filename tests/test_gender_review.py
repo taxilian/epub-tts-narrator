@@ -90,6 +90,8 @@ class GenderReviewTests(AttributionCLIHarness):
         changed, output = self.review(GenderClient({"Mara": "Female"}), voiced={"Mara"}, interactive=True,
                                       answer="f\n")
         self.assertTrue(changed, output)
+        self.assertIn("  OLD description: Male, warm and low, sounds about forty.\n"
+                      "  NEW description: Female, warm and low, sounds about forty.\n", output)
         self.assertTrue(self.description("Mara").startswith("Female"))
 
     def test_in_the_run_shell_the_question_shows_the_description_before_and_after(self):
@@ -98,7 +100,7 @@ class GenderReviewTests(AttributionCLIHarness):
         with screen_host(host):
             changed, output = self.review(GenderClient({"Mara": "Female"}), voiced={"Mara"}, interactive=True)
         self.assertTrue(changed, output)
-        self.assertNotIn("[F] fix the description", output)
+        self.assertNotIn("[F] use the new description", output)
         self.assertEqual(self.description("Mara"), "Female, warm and low, sounds about forty.")
         [screen] = host.screens
         self.assertEqual(type(screen).__name__, "GenderScreen")

@@ -384,7 +384,7 @@ class NarratorReviewTests(AttributionCLIHarness):
         changed, output = self.review(PointOfViewClient(), answer="a\n")
         self.assertFalse(changed, output)
         self.assertIn("you left these narrators as they are before", output)
-        self.assertNotIn("[A] apply these narrators", output)
+        self.assertNotIn("[A] use the new voices", output)
         self.assertEqual((self.book / "manifest.json").read_bytes(), manifest)
 
     def test_a_book_a_person_keeps_to_one_narrator_keeps_it(self):
@@ -393,7 +393,7 @@ class NarratorReviewTests(AttributionCLIHarness):
         manifest = (self.book / "manifest.json").read_bytes()
         changed, output = self.review(PointOfViewClient(), instructions=None, answer="k\n")
         self.assertFalse(changed, output)
-        self.assertIn("[K] keep one narrator for this book", output)
+        self.assertIn("[K] keep the old voices and stop checking this book", output)
         self.assertTrue(narrator_review.kept_one_narrator(self.book))
         self.assertEqual((self.book / "manifest.json").read_bytes(), manifest)
         client = PointOfViewClient()
@@ -410,24 +410,23 @@ class NarratorReviewTests(AttributionCLIHarness):
         with screen_host(host):
             changed, output = self.review(PointOfViewClient(), answer="")
         self.assertFalse(changed)
-        self.assertNotIn("[A] apply these narrators", output)
+        self.assertNotIn("[A] use the new voices", output)
         self.assertEqual((self.book / "manifest.json").read_bytes(), manifest)
         [screen] = host.screens
         self.assertEqual(type(screen).__name__, "NarratorScreen")
         view = screen.view
         self.assertEqual(view["notes"], NOTES)
-        self.assertEqual([(row["reader"], row["pov"]) for row in view["sections"]],
-                         [("Mara", True), ("Tom", True), ("main narrator", False)])
-        self.assertEqual(view["moved"], sum(row["changed"] for row in view["sections"]))
+        # Each change of voice names the old and the new one, how each sounds, where it is and the quote behind it.
+        narrator = "The book's narrator (none of the characters)"
+        self.assertEqual({(move["old"]["name"], move["new"]["name"]) for move in view["moves"]},
+                         {(narrator, "Mara"), (narrator, "Tom")})
+        self.assertEqual(view["moved"], sum(move["count"] for move in view["moves"]))
         self.assertGreater(view["moved"], 0)
-        self.assertTrue(all(row["quote"] for row in view["sections"] if row["pov"]))
-        # Each part that changes says who reads it now and who would, with a passage that changes.
-        for row in view["sections"]:
-            self.assertEqual(sum(count for _, _, count in row["changes"]), row["changed"])
-            self.assertTrue(all(now != later for now, later, _ in row["changes"]))
-            self.assertEqual(bool(row["example"]), bool(row["changed"]))
-        moved = next(row for row in view["sections"] if row["changed"])
-        self.assertIn("narration voice", moved["changes"][0][0] + moved["changes"][0][1])
+        for move in view["moves"]:
+            self.assertEqual(sum(count for _, count in move["places"]), move["count"])
+            self.assertTrue(move["quote"] and move["example"])
+            self.assertTrue(move["old"]["description"] and move["new"]["description"])
+        self.assertEqual(view["kept"], 1)
         # Left as it is, so asked again only once the person deletes the kept answer.
         (self.book / narrator_review.LEFT_FILENAME).unlink()
         with screen_host(ScreenHost("a")):
@@ -626,10 +625,11 @@ class NarratorReviewTests(AttributionCLIHarness):
         changed, output = self.review(FirstPersonClient(fix=self.tom_fix), instructions=None, answer="l\n")
         self.assertTrue(changed, output)
         # Asked only about Tom's paragraph, which this run's sign changed: Mara's own parts are not shown as changes.
-        self.assertIn("[A] apply these narrators", output)
-        self.assertIn("1 passage(s): now Mara (main narration voice) → Tom (own narration voice)", output)
-        self.assertNotIn("now the main narration voice", output)
-        self.assertNotIn("rendered again", output)
+        self.assertIn("[A] use the new voices", output)
+        self.assertIn("  1 passage would change voice:\n    OLD voice: Mara", output)
+        self.assertIn("    NEW voice: Tom", output)
+        self.assertNotIn("OLD voice: The book's narrator", output)
+        self.assertNotIn("the next render makes", output)
         # Left: the read's tellers are saved (Mara reads the main narration, Tom's paragraph included).
         analysis = self.analysis()
         cast = {row["name"]: row["id"] for row in analysis["cast"]["characters"]}

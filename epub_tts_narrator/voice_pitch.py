@@ -121,10 +121,14 @@ def review_voice_pitch(directory, config, client_factory, progress, *, recheck_c
     decisions = decide(document, voices, requests.run)
     candidate = with_pitches(document, decisions)
     publish({directory: candidate}, "voice-pitch", receipt, progress=print, label="voice pitch")
+    from .changed_voices import label
+    owners = {row["voice_id"]: row["name"] for row in document["cast"]["characters"]}
     for voice in voices:
         semitones, reason = decisions[voice["id"]]
+        base = owners.get(voice["derived_from"].get("voice_id"))
+        who = label(base, voice) if base else voice["id"]
         words = (f"{abs(semitones)} semitone{'s' if abs(semitones) != 1 else ''} "
                  f"{'lower' if semitones < 0 else 'higher'}" if semitones else "its character's own pitch")
-        print(f"Voice pitch: {voice['id']} {words}" + (f" ({reason})" if reason else "")
+        print(f"Voice pitch: {who} {'is made' if semitones else 'keeps'} {words}" + (f" ({reason})" if reason else "")
               + ("; audiobook-render cast BOOK clones it again with g" if semitones else "") + ".")
     return True

@@ -2,8 +2,9 @@
 
 Inside the run shell each review's question opens its own screen
 (``rerun_review_tui``) instead of the generic line-prompt dialog: the cast
-review's "are these one character?" (M/K/L), the gender check's "fix the
-description?" (F/L), and the narrator check's "apply these narrators?" (A/L).
+review's "are these one character?" (M/K/L), the gender check's "use the new
+description?" (F/L), and the narrator check's "use the new voices?" (A/L/K).
+A change of voice is always drawn as OLD and NEW side by side (``_old_new``).
 The functions here turn what the review already worked out into a plain
 ``view`` dict the screen draws, so they can be tested offline. The answer
 comes back as the same letter the line prompt takes and goes through the same
@@ -17,9 +18,9 @@ NO_SCREEN = object()
 # Each question's lettered answers ([(letter, label, variant)]), drawn as buttons by every front end.
 CHOICES = {
     "merge": (("m", "Merge them", "primary"), ("k", "Keep them apart", "default"), ("l", "Decide later", "default")),
-    "gender": (("f", "Fix the description", "primary"), ("l", "Leave it", "default")),
-    "narrator": (("a", "Apply these narrators", "primary"), ("l", "Leave the narration as it is", "default"),
-               ("k", "Keep one narrator for this book", "default")),
+    "gender": (("f", "Use the new description", "primary"), ("l", "Keep the old one", "default")),
+    "narrator": (("a", "Use the new voices", "primary"), ("l", "Keep the old voices", "default"),
+               ("k", "Keep the old voices and stop checking this book", "default")),
     "joint": (("j", "Say it together", "primary"), ("k", "Keep it as it is", "default"),
                ("l", "Decide later", "default")),
     "split": (("s", "Split them", "primary"), ("k", "Keep them together", "default"),
@@ -115,8 +116,8 @@ def merge_view(plan, why):
         notes.append(f"Earlier books keep {absorbed['name']} as a separate entry: " + ", ".join(plan.earlier) + ".")
     others = [name for name in plan.names if name_key(name) != name_key(plan.name)]
     return {"title": "Are these the same character?", "book": this_book.title, "why": _capital(why) + ".",
-            "entries": [card(kept, "Stays", plan.kept_voice, plan.kept_lines, plan.kept_first),
-                        card(absorbed, "Merged into it", plan.absorbed_voice, plan.absorbed_lines,
+            "entries": [card(kept, "KEPT: its voice speaks all their lines", plan.kept_voice, plan.kept_lines, plan.kept_first),
+                        card(absorbed, "MERGED INTO IT: its voice is no longer used", plan.absorbed_voice, plan.absorbed_lines,
                              plan.absorbed_first)],
             "summary": summary,
             "afterwards": f"Afterwards: {plan.name}" + (", also called " + ", ".join(others) if others else ""),
@@ -129,29 +130,80 @@ def gender_view(row, description, current, wanted, why, fixed):
     return {"title": f"Is {row['name']}'s voice the right gender?", "name": row["name"], "aliases": aliases,
             "current": current or "no gender", "wanted": wanted, "why": _capital(why) + ".",
             "description": " ".join(description.split()), "fixed": " ".join(fixed.split()),
-            "voice": "A voice already exists. Fixing the description changes how it sounds only when you "
-                     "recast it (cast BOOK); leaving it keeps the description as it is."}
+            "voice": "Only the description changes. The recording made from the old one stays in use until you "
+                     "recast the voice (cast BOOK)."}
 
 
-def narrator_view(document, revised, rows, notes, *, own_voices, main=None):
-    """The narrator check's question: who reads each stretch of narration, and what changes.
+def _passages(count):
+    return f"{count} passage" + ("" if count == 1 else "s")
+
+
+def _same_speaker(old, new):
+    """Whether the passages stay with one character, only on another narration voice of theirs."""
+    return old["character"] is not None and old["character"] == new["character"]
+
+
+def voice_moves(rows):
+    """``narrator_review.span_rows`` as one entry per change of voice, wherever in the book it happens.
+
+    ``[{"old", "new", "same", "count", "places": [(where, count)], "example", "quote"}]``, the largest first
+    and those that stay with their speaker (``same``) last.
+    """
+    moves = {}
+    for row in rows:
+        for change in row["changes"]:
+            key = (change["old"]["voice_id"], change["new"]["voice_id"])
+            move = moves.setdefault(key, {"old": change["old"], "new": change["new"], "count": 0, "places": [],
+                                          "same": _same_speaker(change["old"], change["new"]),
+                                          "example": change["example"], "quote": ""})
+            move["count"] += change["count"]
+            move["places"].append((row["label"], change["count"]))
+            move["quote"] = move["quote"] or row["quote"]
+    return sorted(moves.values(), key=lambda move: (move["same"], -move["count"]))
+
+
+def _sounds(voice):
+    return f"{voice['name']}: {voice['description']}" if voice["description"] else voice["name"]
+
+
+def voice_move_lines(rows, *, asked):
+    """``voice_moves`` for a plain terminal or the log. ``asked``: a person still decides whether they happen."""
+    lines = []
+    for move in voice_moves(rows):
+        count = _passages(move["count"])
+        if move["same"]:
+            lines.append(f"  {count} {'would stay' if asked else 'stay'} with {move['new']['name']}, as narration of "
+                         "their own.")
+            continue
+        lines += [f"  {count} {'would change' if asked else 'change'} voice:",
+                  f"    OLD voice: {_sounds(move['old'])}", f"    NEW voice: {_sounds(move['new'])}"]
+    return lines
+
+
+def narrator_view(rows, notes, *, own_voices, main=None):
+    """The narrator check's question: which narration passages change voice, from which voice to which.
 
     ``rows`` are ``narrator_review.span_rows``; ``main`` is ``(old name, new name)`` when the
     book's main narrator changes (new name None: part of the narration is told by no character).
     """
-    moved = sum(row["changed"] for row in rows)
-    summary = (f"{moved} narration passage(s) would be read in a different voice and rendered again."
-               if moved else "No narration passage changes voice.")
+    moves = voice_moves(rows)
+    moved = sum(move["count"] for move in moves if not move["same"])
+    summary = (f"{_passages(moved)} of narration would change from an old voice to a new one."
+               if moved else "No narration passage would be heard in someone else's voice.")
+    if moves:
+        summary += " The change is heard after the next render."
     if main is not None and main[1] is None:
-        summary = (f"The main narration is no longer {main[0]}'s: part of the book's narration is told by none "
-                   f"of its characters, so it gets a narrator voice of its own. " + summary)
+        summary = (f"{main[0]} would no longer be the main narrator: part of the book's narration is told by none "
+                   "of its characters, so a separate narrator voice reads that. " + summary)
     elif main is not None:
-        summary = (f"The main narrator becomes {main[1]} (was {main[0] or 'the narration voice'}): most of the "
-                   "book's narration is theirs. " + summary)
+        summary = (f"The main narrator would become {main[1]} (it is {main[0] or 'none of the characters'} now), "
+                   "because they tell more of the narration than anyone else. " + summary)
     if own_voices:
         summary += (" Each character's narration gets its own voice, linked to the character's recording and "
                     "accent.")
-    return {"title": "Who tells each part of the book?", "notes": " ".join(notes.split()), "sections": rows, "moved": moved, "summary": summary}
+    return {"title": "Change the voice of these narration passages?", "notes": " ".join(notes.split()),
+            "moves": moves, "moved": moved, "summary": summary,
+            "kept": sum(not row["changed"] for row in rows)}
 
 
 def joint_view(document, row, speakers, quote):
@@ -217,20 +269,20 @@ def _card_blocks(entry):
     return [_block("plain", *parts)]
 
 
-def narrator_runs(rows):
-    """The parts that change, neighbouring ones with the same teller and the same changes shown as one."""
-    groups, previous = [], None
-    for row in rows:
-        if not row["changed"]:
-            previous = None
-            continue
-        key = (row["reader"], tuple((now, later) for now, later, _ in row.get("changes", [])))
-        if previous == key:
-            groups[-1].append(row)
-        else:
-            groups.append([row])
-        previous = key
-    return groups
+def _old_new(old, new):
+    """Two cards side by side, the old on the left: ``old`` and ``new`` are ``(heading, name, text, when)``."""
+    def card(heading, name, text, when):
+        parts = [(heading, "bold"), ("\n" + when + "\n", "quiet")]
+        if name:
+            parts.append(("\n" + name, "bold"))
+        if text:
+            parts.append(("\n" + text, ""))
+        return [_block("plain", *parts)]
+    return {"style": "cards", "parts": [], "cards": [card(*old), card(*new)]}
+
+
+# Places listed for one change of voice; the rest are counted.
+PLACES = 6
 
 
 def _narrator_blocks(view):
@@ -238,34 +290,31 @@ def _narrator_blocks(view):
     if view["notes"]:
         blocks.append(_block("why", ("Your notes: " + view["notes"], "")))
     blocks.append(_block("summary", (view["summary"], "")))
-    changed = [row for row in view["sections"] if row["changed"]]
-    kept = [row for row in view["sections"] if not row["changed"]]
-    if changed:
-        parts = []
-        for index, group in enumerate(narrator_runs(view["sections"])):
-            first, last = group[0], group[-1]
-            if index:
-                parts.append(("\n\n", ""))
-            parts.append((first["label"] + (f"  to  {last['label']}" if last is not first else ""), "bold"))
-            parts.append((f"   told by {first['reader']}", "quiet"))
-            totals = {}
-            for row in group:
-                for now, later, count in row.get("changes") or [("its reader now", "another reader", row["changed"])]:
-                    totals[(now, later)] = totals.get((now, later), 0) + count
-            for (now, later), count in totals.items():
-                parts += [(f"\n  {count} passage(s): ", "warn"), ("now ", "quiet"), (now, ""), ("  →  ", "quiet"),
-                          (later, "bold")]
-            example = next((row.get("example") for row in group if row.get("example")), "")
-            if example:
-                parts.append((f"\n  e.g. “{example}”", "italic"))
-            quote = next((row["quote"] for row in group if row["quote"]), "")
-            if quote:
-                parts.append((f"\n  why: “{quote}”", "italic"))
-        blocks.append(_block("plain", ("What changes: each part, who reads its narration now, and who would", "quiet")))
+    for move in view["moves"]:
+        old, new, count = move["old"], move["new"], _passages(move["count"])
+        if move["same"]:
+            blocks.append(_block("summary", (f"{count}: still {new['name']}", "")))
+            blocks.append(_block("plain", ("The speaker stays the same; these passages only move to another narration "
+                                           "voice of theirs.", "")))
+        else:
+            blocks.append(_block("summary", (f"{count}: {old['name']} → {new['name']}", "")))
+            blocks.append(_old_new(("OLD VOICE", old["name"], old["description"], "reads these passages now"),
+                                   ("NEW VOICE", new["name"], new["description"], "reads them if you say yes")))
+        parts = [("Where: ", "quiet")]
+        shown = PLACES if len(move["places"]) > PLACES + 1 else PLACES + 1  # never "1 more place"
+        for index, (where, number) in enumerate(move["places"][:shown]):
+            parts.append((("\n" if index else "") + f"from {where}: {_passages(number)}", ""))
+        more = move["places"][shown:]
+        if more:
+            parts.append((f"\nand {_passages(sum(number for _, number in more))} in {len(more)} more places", ""))
+        if move["example"]:
+            parts += [("\nFor example: ", "quiet"), (f"“{move['example']}”", "italic")]
+        if move["quote"]:
+            parts += [("\nWhy: the book says ", "quiet"), (f"“{move['quote']}”", "italic")]
         blocks.append(_block("box", *parts))
-    if kept:
-        readers = sorted({row["reader"] for row in kept})
-        blocks.append(_block("plain", (f"{len(kept)} other part(s) keep their reader ({', '.join(readers)}).", "quiet")))
+    if view["kept"]:
+        blocks.append(_block("plain", (f"{view['kept']} other part{'' if view['kept'] == 1 else 's'} of the "
+                                       f"narration keep{'s its' if view['kept'] == 1 else ' their'} voice.", "quiet")))
     return blocks
 
 
@@ -280,11 +329,11 @@ def question_blocks(kind, view):
     if kind == "gender":
         heading = [(view["name"], "bold")] + ([("  also " + ", ".join(view["aliases"]), "quiet")] if view["aliases"] else [])
         return [_block("plain", *heading),
-                _block("plain", ("The voice description says ", ""), (view["current"], "bold"), ("; the book shows ", ""),
-                       (view["wanted"], "bold"), (".", "")),
+                _block("plain", ("The old description says ", ""), (view["current"], "bold"),
+                       ("; the new one says ", ""), (view["wanted"], "bold"), (".", "")),
                 _block("why", (view["why"], "")),
-                _block("plain", ("Description now", "quiet")), _block("box", (view["description"], "")),
-                _block("plain", ("After the fix", "quiet")), _block("box", (view["fixed"], "")),
+                _old_new(("OLD DESCRIPTION", "", view["description"], "saved now"),
+                         ("NEW DESCRIPTION", "", view["fixed"], "saved if you say yes")),
                 _block("summary", (view["voice"], ""))]
     if kind == "narrator":
         return _narrator_blocks(view)
@@ -301,8 +350,8 @@ def question_blocks(kind, view):
 
 
 # What Escape (or closing the question) answers, and its words.
-LATER = {"merge": ("l", "Escape decides later"), "gender": ("l", "Escape leaves it"),
-         "narrator": ("l", "Escape leaves the narration as it is"), "joint": ("l", "Escape decides later"),
+LATER = {"merge": ("l", "Escape decides later"), "gender": ("l", "Escape keeps the old one"),
+         "narrator": ("l", "Escape keeps the old voices"), "joint": ("l", "Escape decides later"),
          "split": ("l", "Escape decides later")}
 HELP = {"merge": "D shows or hides the details"}
 

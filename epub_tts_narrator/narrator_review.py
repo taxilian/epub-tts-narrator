@@ -527,13 +527,12 @@ def validate_narrator_revision(document, candidate):
     return added_voices
 
 
-def _decide(document, revised, rows, notes, *, main=None):
-    """"a", "l" or "k" (keep one narrator for this book): on the run shell's own screen when one is open, else on the line."""
+def _decide(document, rows, notes, *, main=None):
+    """"a", "l" or "k" (keep the narration's voices and stop checking): on the run shell's own screen when one is open, else on the line."""
     from .rerun_questions import decide, narrator_view
-    return decide("NarratorScreen", narrator_view(document, revised, rows, notes,
-                                                  own_voices=bool(upgradable_roles(document)), main=main),
-                  "[A] apply these narrators / [L] leave the narration as it is / "
-                  "[K] keep one narrator for this book: ", "alk")
+    return decide("NarratorScreen", narrator_view(rows, notes, own_voices=bool(upgradable_roles(document)), main=main),
+                  "[A] use the new voices / [L] keep the old voices / "
+                  "[K] keep the old voices and stop checking this book: ", "alk")
 
 
 SPANS_FORMAT = "spans-4"
@@ -575,29 +574,36 @@ def _where(block, document, partitions=None):
     return "the book"
 
 
-def reader_label(document, segment):
-    """Who reads ``segment`` and in which of their voices: "Wesley (main narration voice)"."""
+def reader_voice(document, segment):
+    """The voice that reads ``segment``, in a person's words: ``{"voice_id", "character", "name", "description"}``.
+
+    ``character``: whose voice it is (a character's narration voices use that character's own recording,
+    ``renderer/voice_bindings.canonical_aliases``), None for a narrator who is none of them.
+    """
     roles = {role["id"]: role for role in document["cast"]["roles"]}
     names = {row["id"]: row["name"] for row in document["cast"]["characters"]}
+    voices = {voice["id"]: voice for voice in document["cast"]["voices"]}
     role = roles.get(segment.get("role_id")) or {}
-    who = names.get(role.get("character_id"))
-    if role.get("id") == MAIN:
-        return f"{who} (main narration voice)" if who else "the main narration voice"
     followed = viewpoint_of(role) if role else None
-    if followed is not None:
-        return f"the narrator voice of {names.get(followed, followed)}'s viewpoint"
-    if role.get("kind") == "narration":
-        return f"{who} (own narration voice)" if who else "a narration voice"
-    if who:
-        return f"{who} ({role.get('kind', 'speaking')} voice)"
-    return segment.get("role_id") or "no reader"
+    character = role.get("character_id") if role.get("character_id") in names else None
+    if character is not None:
+        name = names[character]
+    elif followed is not None:
+        name = f"The narrator for {names.get(followed, followed)}'s viewpoint"
+    elif role.get("kind") == "narration":
+        name = "The book's narrator (none of the characters)"
+    else:
+        name = "No voice"
+    description = voices.get(segment.get("voice_id"), {}).get("description", "")
+    return {"voice_id": segment.get("voice_id"), "character": character, "name": name,
+            "description": " ".join(str(description).split())}
 
 
 def span_rows(document, revised, spans, main):
-    """One row per stretch with one teller: where it starts, who reads it, its quote, how many passages change.
+    """One row per stretch with one teller: where it starts, who tells it, its quote, how many passages change voice.
 
-    ``changes`` lists, for the passages that change, who reads them now and who
-    would afterwards (``[(now, after, count)]``); ``example`` is the first of them.
+    ``changes``: for the passages whose voice changes, the old and the new voice
+    (``[{"old", "new", "count", "example"}]``, voices as ``reader_voice``).
     """
     from .chapter_partitions import script_partitions
     partitions = script_partitions(document)
@@ -607,20 +613,21 @@ def span_rows(document, revised, spans, main):
     after = {segment["id"]: segment for segment in revised["segments"]}
     changed = {}
     for segment in document["segments"]:
-        new = after.get(segment["id"])
-        if new != segment:
-            moves = changed.setdefault(segment["block_id"], [])
-            now, later = reader_label(document, segment), reader_label(revised, new) if new is not None else "removed"
-            if now == later and new is not None:
-                # The same reader on another voice (a narration given a voice of its own).
-                now, later = f"{now}, voice {segment.get('voice_id')}", f"{later}, voice {new.get('voice_id')}"
-            moves.append((now, later, segment["text"]))
+        new = after[segment["id"]]
+        if new.get("voice_id") != segment.get("voice_id"):
+            changed.setdefault(segment["block_id"], []).append((segment, new))
     rows, index = [], 0
     for position, span in enumerate(spans):
         end = starts[position + 1] if position + 1 < len(spans) else None
-        moves = []
+        changes = {}
         while index < len(blocks) and blocks[index]["id"] != end:
-            moves += changed.get(blocks[index]["id"], [])
+            for segment, new in changed.get(blocks[index]["id"], []):
+                key = (segment.get("voice_id"), new.get("voice_id"))
+                if key not in changes:
+                    example = " ".join(segment["text"].split())
+                    changes[key] = {"old": reader_voice(document, segment), "new": reader_voice(revised, new),
+                                    "count": 0, "example": example[:117] + "…" if len(example) > 120 else example}
+                changes[key]["count"] += 1
             index += 1
         block = next(item for item in blocks if item["id"] == span["start"])
         teller = span["narrator"]
@@ -628,14 +635,9 @@ def span_rows(document, revised, spans, main):
         if teller is None and span.get("view") in names:
             reader += f", following {names[span['view']]}"
         quote = next((item["quote"] for item in span.get("evidence", [])), "")
-        counts = {}
-        for now, later, _ in moves:
-            counts[(now, later)] = counts.get((now, later), 0) + 1
-        example = " ".join(moves[0][2].split()) if moves else ""
         rows.append({"label": _where(block, document, partitions), "reader": reader,
-                     "pov": teller is not None and teller != main, "quote": quote, "changed": len(moves),
-                     "changes": [(now, later, count) for (now, later), count in counts.items()],
-                     "example": example[:117] + "…" if len(example) > 120 else example})
+                     "pov": teller is not None and teller != main, "quote": quote,
+                     "changed": sum(change["count"] for change in changes.values()), "changes": list(changes.values())})
     return rows
 
 
@@ -867,20 +869,21 @@ def review_narrators(directory, config, client_factory, progress, *, instruction
     elif style["reason"] == "one main viewpoint" and shares:
         print(f"Narrator check: one viewpoint carries the third-person narration ({shares}; no other has a third "
               "of its share), so one narrator reads all of it.")
+    from .rerun_questions import voice_move_lines
     rows = span_rows(shown_from, revised, record["spans"], main)
     print("Narrator check: who tells each part:")
     for row in rows:
         print(f"  {row['label']}: {row['reader']}" + (f" (“{row['quote']}”)" if row["quote"] else ""))
-        for now, later, count in row["changes"]:
-            print(f"    {count} passage(s): now {now} → {later}")
     if upgradable_roles(shown_from):
         print("Narrator check: each character's narration now gets its own voice, linked to the character's "
               "recording and accent (its narration keeps its own continuity).")
     moved = moved_count(shown_from, revised)
-    rendered = (directory / "render-work").is_dir()
-    if moved:
-        print(f"Narrator check: {moved} narration passage(s) would be read in a different voice"
-              + (" and rendered again." if rendered else "."))
+    changes = voice_move_lines(rows, asked=asked)
+    if changes:
+        print("Narrator check: what " + ("would change" if asked else "changes")
+              + (" (the next render makes these passages again):" if (directory / "render-work").is_dir() else ":"))
+        for line in changes:
+            print(line)
     if not asked:
         return save(revised, record, f"Narrator check: saved; {moved} narration passage(s) now read by their teller.")
     keep_saved = "the readers found before are applied" if differs(document, base) else "nothing changed"
@@ -896,10 +899,10 @@ def review_narrators(directory, config, client_factory, progress, *, instruction
               f"(delete {LEFT_FILENAME} beside the book to be asked again).")
         return save_base()
     changed_main = (names.get(base_main), names.get(main)) if main != base_main else None
-    answer = _decide(base, revised, rows, notes, main=changed_main)
+    answer = _decide(base, rows, notes, main=changed_main)
     if answer == "k":
         keep_one_narrator(directory)
-        print("Narrator check: this book keeps one narrator; later checks leave its narration as it is "
+        print("Narrator check: the old voices are kept, and later checks leave this book's narration as it is "
               f"(delete {STYLE_FILENAME} beside it to have its tellers read it).")
         return False
     if answer != "a":

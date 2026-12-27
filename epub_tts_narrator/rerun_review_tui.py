@@ -6,10 +6,10 @@ the line prompt takes, so the answer goes through the review's own code:
 * ``MergeScreen`` — the cast review's "are these the same character?":
   both entries side by side, what merging does; [M] merge / [K] keep apart /
   [L] decide later, ``d`` shows the full plan with its IDs.
-* ``GenderScreen`` — the gender check's "fix the description?" for a
-  character whose voice exists: [F] fix / [L] leave.
-* ``NarratorScreen`` — the narrator check's sections and point-of-view
-  readers: [A] apply / [L] leave.
+* ``GenderScreen`` — the gender check's old and new description for a
+  character whose voice exists: [F] use the new one / [L] keep the old one.
+* ``NarratorScreen`` — the narrator check's changes of voice, each with its
+  old and new voice: [A] use the new / [L] keep the old / [K] keep and stop checking.
 * ``SplitScreen`` — the character split's "are some of these lines someone
   else's?": the lines that would move and where: [S] split / [K] keep / [L] later.
 * ``JointLineScreen`` — the joint-line check's "do they say this together?"

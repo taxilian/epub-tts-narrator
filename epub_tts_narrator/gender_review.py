@@ -8,7 +8,7 @@ shows, with an exact quote), and a person's character notes
 fixed in the description at once when the character has no voice yet, so the
 voice is designed right. When a voice already exists the fix cannot change
 it: the mismatch is shown and, in a terminal or the run shell, the
-description may be fixed for the next recast ([F] fix the description /
+description may be fixed for the next recast ([F] use the new description /
 [L] leave it; the run shell shows the description before and after,
 ``rerun_review_tui.GenderScreen``); without a terminal it is listed. Publication goes through the
 ``voice-profiles`` revision scope with backups (audition bindings follow). A save refused while a book
@@ -115,7 +115,9 @@ def _decide(row, description, current, wanted, why):
     """"f" or "l": on the run shell's own screen when one is open, else on the line."""
     from .rerun_questions import decide, gender_view
     return decide("GenderScreen", gender_view(row, description, current, wanted, why, with_gender(description, wanted)),
-                  "[F] fix the description now (used when you recast) / [L] leave it: ", "fl")
+                  "[F] use the new description (heard once you recast) / [L] keep the old one: ", "fl",
+                  show=lambda: print(f"  OLD description: {description}\n"
+                                     f"  NEW description: {with_gender(description, wanted)}"))
 
 
 def review_genders(directory, config, config_path, client_factory, progress, *, interactive=None, recheck_cache=None,
