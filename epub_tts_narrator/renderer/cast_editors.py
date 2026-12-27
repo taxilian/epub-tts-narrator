@@ -1,4 +1,4 @@
-"""The editors a cast flow opens (``cast_flows``: ``Open`` effects, scripts, sample_text, revision), Textual-free.
+"""The editors a cast flow opens (``cast_flows``: ``Open`` effects, tuning, scripts, sample_text, revision), Textual-free.
 
 Each front end draws them: the terminal's dialogs (``voice_effects_tui``, ``sample_text_tui``,
 ``cast_tui.RevisionScreen``) and the web page (``web/editor_surfaces``). The drafts are
@@ -44,6 +44,17 @@ EFFECTS_SAVE_TITLE = "New takes for every line"
 
 def effects_unsaved(draft):
     return "Unsaved effects: " + " ".join(draft.summary())
+
+
+# A changed voice's ZONOS3-Mini controls (g) ------------------------------------------------------------
+
+TUNING_KEYS = ("↑/↓ choose · ←/→ change · 0 puts one back · x puts all back · Enter makes the clips · Escape cancels. "
+               "Listen to the new take in Takes; g opens these settings again to try others.")
+TUNING_MAKE = "Make the clips"
+
+
+def tuning_unsaved(draft):
+    return "Controls you moved: " + " ".join(draft.summary())
 
 
 # A sample's words (T) and the next generation's scripts (s) --------------------------------------------

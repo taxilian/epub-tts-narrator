@@ -133,6 +133,10 @@ DEFAULTS = {
         "api_key": None, "model": "eleven_ttv_v4", "timeout_seconds": 180.0,
         "guidance_scale": 5.0, "loudness": 0.0,
     },
+    # The two models that can make a changed voice's clips (zonos_voice.py), each with its own Python
+    # environment; cast says so when one is not there. scripts/setup_zonos3_mini.py makes the first's folder.
+    "zonos3_mini": {"directory": "models/zonos3-mini"},
+    "zonos3_small": {"directory": "models/zonos3-small-nvfp4", "environment": "models/zonos3-small-env"},
     "jev": deepcopy(JEV_DEFAULTS),
     # Character speech (dialogue, thought, letter segments) may use its own
     # Drama 3 sampling; unset values use the [engine] ones (role_sampling.py).
@@ -539,6 +543,7 @@ def load_config(path=None, *, require_verifier=True, require_engine=True):
         "elevenlabs": ("model",),
         "voices": ("reference_text",),
         "render": ("chapter_format", "ffmpeg", "ffprobe"),
+        "zonos3_mini": ("directory",), "zonos3_small": ("directory", "environment"),
     }.items():
         for key in keys:
             value = result[section][key]
@@ -664,7 +669,9 @@ def load_config(path=None, *, require_verifier=True, require_engine=True):
         raise ValueError("engine.checkpoint is required for Drama 3")
     for section, key in (
         ("engine", "checkpoint"), ("verification", "model"), ("verification", "reference_model"),
-        ("verification", "name_phoneme_model"), ("voice_design", "checkpoint"), ("voices", "directory"),
+        ("verification", "name_phoneme_model"), ("voice_design", "checkpoint"), ("zonos3_mini", "directory"),
+        ("zonos3_small", "directory"), ("zonos3_small", "environment"),
+        ("voices", "directory"),
         ("voices", "shared_directory"), ("render", "work_dir"), ("render", "output_dir"), ("render", "epub"),
         ("render", "performance_plan"), ("chapter_server", "data_dir"),
     ):

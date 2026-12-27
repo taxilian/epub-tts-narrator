@@ -1216,6 +1216,31 @@ class EffectsSnapshot(TypedDict):
     keys: str
 
 
+class TuningField(TypedDict):
+    field: str
+    label: str
+    group: str
+    editable: bool
+    help: str
+    moved: bool
+    options: list[str]
+    index: int
+
+
+class TuningSnapshot(TypedDict):
+    """A changed voice's ZONOS3-Mini controls (cast ``g``): ``web/editor_surfaces.TuningEditor``."""
+    surface_id: str
+    kind: str
+    version: Version
+    title: str
+    fields: list[TuningField]
+    summary: list[str]
+    changed: bool
+    unsaved: str
+    keys: str
+    make: str                          # the button that makes the clips
+
+
 class SampleClip(TypedDict):
     position: int
     name: str
@@ -1288,7 +1313,7 @@ EXPORTED = (Version, RenderMark, Cue, PassageRow, FlowRow, FlowList, ChapterPage
             PronounceAction, PronounceLine, PronouncePlaying, SentencePiece, ReadingForm, PronounceDefine,
             PronounceTag, QueueEntry, PronounceSnapshot, PartOption, PronounceNeeds, ToneLine, QueueDetail,
             WordRow, WordsSnapshot, NoteRow, NotesSnapshot, NoteDetail, AccentGroupRow, AccentsSnapshot, AccentVoice, AccentMember, AccentsBeside, AccentGroup,
-            AccentPickerRow, AccentPickerSnapshot, EffectsField, EffectsSnapshot, SampleClip, SampleSnapshot,
+            AccentPickerRow, AccentPickerSnapshot, EffectsField, EffectsSnapshot, TuningField, TuningSnapshot, SampleClip, SampleSnapshot,
             RevisionVoice, RevisionSnapshot, EditorResult)
 UNIONS = {"FlowAsk": FlowAsk}
 

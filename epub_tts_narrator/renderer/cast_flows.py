@@ -16,6 +16,9 @@ Screens a flow opens (``Open(what, args)``), each the terminal's own screen ther
 
 ``effects`` (E)
     args ``{"voice_id", "draft"}`` (an ``EffectsDraft``); answer: the saved draft, or None.
+``tuning`` (g, a changed voice made with ZONOS3-Mini)
+    args ``{"voice_id", "draft"}`` (a ``zonos_voice.TuningDraft``); answer: the draft to make the clips with,
+    or None.
 ``scripts`` (s, when the next generation reads several clips)
     args ``{"voice_id", "draft"}`` (a ``SampleTextDraft`` of ``next_scripts``); answer: the edited
     draft or its list of texts, or None.
@@ -43,7 +46,7 @@ from epub_tts_narrator.tui_jobs import described
 from epub_tts_narrator.ui_flows import (Cancelled, Choice, Confirm, Done, FlowSpec, Multi, Open, Option, Play, Refused, Run,
                                         Text, Wait, act, registry)
 
-from .cast_tui_model import DESIGNERS, FIELDS, display, label, murmur_choices, murmur_text
+from .cast_tui_model import DESIGNERS, FIELDS, display, label, murmur_choices, murmur_text, tuned_pitch
 from .reference_parts import clip_count, clips as clips_of_voice, recording_sha256, scripts
 
 # How a clone's change is sent (``workflow.derived_direction``), for the dialogs that edit one.
@@ -176,24 +179,83 @@ def generate(ctl, target):
     reason = ctl.generation_refused(row)
     if reason:
         return Refused(reason)
-    pitch = None
-    if row.get("derived_from") and row.get("pitch") is None:
-        # Drama 3 copies pitch from the recording, so a clone with no pitch decided would sound like its base
-        # voice whatever its direction says: the person decides how far to shift it first.
-        pitch = yield Text(
-            f"{FIELDS['pitch']} — {label(row)}", "", single_line=True,
-            validate=lambda value: ctl.validate_field(row, "pitch", value),
-            help=("No pitch shift is set for this changed voice yet, and Drama 3 copies pitch from the recording, "
-                  "so its direction alone cannot make it lower or higher. Semitones to shift the base voice's "
-                  "recording before cloning: negative is lower (-4 to -6 turns a woman's voice boyish), positive "
-                  "higher, 0 keeps the base voice's pitch. The formants move a third as far and a lowered voice's "
-                  "intonation flattens. Ctrl+S saves and clones · Escape cancels"))
+    if row.get("derived_from"):
+        return (yield from _change_voice(ctl, row))
     designer = yield Choice(f"Generate a new voice for {label(row)}", _designers(ctl), filterable=False)
     warning = ctl.regenerate_warning(row)
     if warning:
         yield Confirm(warning, title=f"Generate {label(row)} {DESIGNERS[designer]}?")
-    # The pitch is saved by the clone's own job, just before it clones.
-    return Run(lambda: ctl.regenerate(row, designer, pitch=pitch))
+    return Run(lambda: ctl.regenerate(row, designer))
+
+
+PITCH_HELP = ("Drama 3 copies pitch from the recording, so the direction alone cannot make a voice lower or higher. "
+              "Semitones to shift the base voice's recording before cloning: negative is lower (-4 to -6 turns a woman's "
+              "voice boyish), positive higher, 0 keeps the base voice's pitch. The formants move a third as far and a "
+              "lowered voice's intonation flattens. ")
+SMALL_HELP = ("In your own words: what is different about this voice, and how it speaks. For example: \"The same man thirty "
+              "years older, his voice cracked and breathy, speaking slowly and stopping for breath.\" It hears one "
+              "recording of the main voice and says each of its clips again as you ask. ")
+
+
+def _change_voice(ctl, row):
+    """A changed voice: every way that can start from another voice's recording, each asking for its own settings.
+
+    A designer that only makes voices from a description (Gemini, ElevenLabs) is no way to change one.
+    """
+    from .zonos_voice import MINI, NAMES, SMALL
+    base = ctl.base_label(row)
+    details = {
+        "drama3": f"Speaks the sample script in {base}'s voice, with a short direction and a pitch shift",
+        MINI: f"Says {base}'s clips again with dials: age, pitch, huskiness, pace, mood… Little say over the acting",
+        SMALL: f"Says {base}'s clips again as a written instruction asks. No dials; needs about 41 GB of memory",
+    }
+    names = {"drama3": "Drama 3", **NAMES}
+    refused = {engine: ctl.tuning_refused(row, engine) for engine in NAMES}
+    now = (row.get("tuning") or {}).get("engine") or "drama3"
+    ways = sorted(names, key=lambda way: way != now)  # the way it was last made comes first
+    way = yield Choice(f"Make {label(row)} from {base} with", [
+        Option(way, names[way], f"Not available: {refused[way]}" if refused.get(way) else details[way],
+               disabled=bool(refused.get(way))) for way in ways], filterable=False)
+    settings = yield from {"drama3": _clone_settings, MINI: _mini_settings, SMALL: _small_settings}[way](ctl, row)
+    if settings is None:
+        return Cancelled()
+    warning = ctl.regenerate_warning(row)
+    if warning:
+        yield Confirm(warning, title=f"Make {label(row)} with {names[way]}?")
+    # The settings are saved by the job that makes the voice, just before it does.
+    return Run(lambda: ctl.regenerate(row, "local", **settings))
+
+
+def _clone_settings(ctl, row):
+    title = f"{label(row)}, cloned by Drama 3"
+    direction = yield Text(f"Clone direction — {title}", row.get("prompt") or "",
+                           validate=lambda value: ctl.validate_field(row, "prompt", value),
+                           help=CLONE_HELP + " Every line in the book is directed with it too. Ctrl+S goes on · Escape cancels")
+    pitch = yield Text(f"{FIELDS['pitch']} — {title}", ctl.field_value(row, "pitch"), single_line=True,
+                       validate=lambda value: ctl.validate_field(row, "pitch", value),
+                       help=PITCH_HELP + "Ctrl+S saves and clones · Escape cancels")
+    return {"pitch": pitch, "direction": None if direction == (row.get("prompt") or "") else direction,
+            "tuning": "" if row.get("tuning") else None}
+
+
+def _mini_settings(ctl, row):
+    draft = yield Open("tuning", {"voice_id": row["voice_id"], "draft": ctl.tuning_draft(row)},
+                       title=f"Tune {label(row)} with ZONOS3-Mini")
+    return None if draft is None else {"tuning": draft.tuning}
+
+
+def _small_settings(ctl, row):
+    from .zonos_voice import SMALL, VARIATION_DEFAULT, VARIATION_WORDS, make_tuning
+    last = ((row.get("last_tunings") or {}).get(SMALL) or {}).get("values") or {}
+    instruction = yield Text(
+        f"Instruction for ZONOS3-Small — {label(row)}", last.get("instruction") or row.get("prompt") or "",
+        validate=lambda value: make_tuning({"instruction": value}, SMALL),
+        help=SMALL_HELP + (f"In the book, every line of this voice is still directed: {row['prompt']}. "
+                           if row.get("prompt") else "") + "Ctrl+S goes on · Escape cancels")
+    usual = last.get("variation", VARIATION_DEFAULT)
+    variation = yield Choice(f"How freely should it read? — {label(row)}",
+                             sorted(VARIATION_WORDS, key=lambda pair: pair[0] != usual), filterable=False)
+    return {"tuning": make_tuning({"instruction": instruction, "variation": variation}, SMALL)}
 
 
 @_refusing
@@ -245,6 +307,8 @@ def _edit(ctl, target, field):
     elif field == "pitch":
         if not row.get("derived_from"):
             return Refused("Only a changed voice (cloned from another voice) has a pitch shift")
+        if tuned_pitch(row):
+            return Refused(tuned_pitch(row)[:1].upper() + tuned_pitch(row)[1:])
         help_text = ("Semitones to shift the base voice's recording before cloning: negative is lower "
                      "(-4 to -6 turns a woman's voice boyish; the formants move a third as far and a lowered voice's intonation flattens), positive higher, 0 none. Drama 3 copies pitch "
                      "from the recording, so the clone direction alone cannot change it. Applies the next time "
@@ -978,7 +1042,8 @@ FLOWS = registry(
     FlowSpec("play", "Play", play, scope="voice", keys="enter,p",
              help="Play the highlighted take in Takes, else the accepted take"),
     FlowSpec("generate", "Generate", generate, scope="voice", keys="g",
-             help="Generate a new voice; choose the designer", available=_in_book),
+             help="Generate a new voice; choose the designer (a changed voice: make it from its main "
+                  "voice with Drama 3, ZONOS3-Mini's dials or an instruction to ZONOS3-Small)", available=_in_book),
     FlowSpec("accept", "Accept", accept, scope="take", keys="a",
              help="Accept the highlighted take, a failed one too (Verified \"no\")", available=_has_take),
     FlowSpec("mark", "Mark A", mark, scope="take", keys="m", show=False,

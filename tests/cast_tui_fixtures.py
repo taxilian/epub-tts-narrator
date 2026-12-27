@@ -33,6 +33,9 @@ def voice_row(voice_id, name, *, candidates=(), selected=None, canonical=None, d
         "sample_source": {"kind": "book_excerpt", "chapter_title": "Chapter 1"},
         "selected": selected, "regeneration": regeneration, "candidates": list(candidates), "notice": "",
         "rejected": list(rejected),
+        # A changed voice: both ZONOS3 models are installed, and none has made it yet.
+        **({"tuning": None, "last_tunings": {}, "base_clips": 3,
+            "tuning_missing": {"zonos3_mini": "", "zonos3_small": ""}} if derived else {}),
     }
 
 

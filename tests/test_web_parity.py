@@ -37,6 +37,7 @@ SCREEN_MODULES = (
     "epub_tts_narrator.run_shell_screens", "epub_tts_narrator.tui_widgets", "epub_tts_narrator.renderer.cast_tui",
     "epub_tts_narrator.renderer.accent_tui", "epub_tts_narrator.renderer.pronounce_tui",
     "epub_tts_narrator.renderer.voice_effects_tui", "epub_tts_narrator.renderer.sample_text_tui",
+    "epub_tts_narrator.renderer.voice_tuning_tui",
 )
 
 
@@ -61,6 +62,7 @@ RERUN_KINDS = {"MergeScreen": "merge", "GenderScreen": "gender", "NarratorScreen
 # The cast editors' terminal actions and the web editor action (``_Editor.edit`` → ``do_<action>``) each is.
 EDITOR_ACTIONS = {
     "EffectsScreen": (editor_surfaces.EffectsEditor, {"change": "set", "clear": "clear", "listen": "listen"}),
+    "TuningScreen": (editor_surfaces.TuningEditor, {"change": "step", "put_back": "put_back", "clear": "clear"}),
     "SampleTextScreen": (editor_surfaces.SampleEditor, {"edit": "set_text", "leave_out": "leave_out",
                                                         "listen": "listen", "listen_all": "listen"}),
     "ScriptsScreen": (editor_surfaces.SampleEditor, {"edit": "set_text"}),

@@ -1159,6 +1159,30 @@ export interface EffectsSnapshot {
   keys: string;
 }
 
+export interface TuningField {
+  field: string;
+  label: string;
+  group: string;
+  editable: boolean;
+  help: string;
+  moved: boolean;
+  options: string[];
+  index: number;
+}
+
+export interface TuningSnapshot {
+  surface_id: string;
+  kind: string;
+  version: Version;
+  title: string;
+  fields: TuningField[];
+  summary: string[];
+  changed: boolean;
+  unsaved: string;
+  keys: string;
+  make: string;
+}
+
 export interface SampleClip {
   position: number;
   name: string;

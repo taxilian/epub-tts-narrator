@@ -449,31 +449,64 @@ class CastAppTests(unittest.IsolatedAsyncioTestCase):
             await pilot.press("K")
             self.assertNotIsInstance(self.app.screen, ChoiceScreen, "the analysis's clone is edited with e")
 
-    async def test_g_on_a_changed_voice_without_a_pitch_asks_how_far_to_shift_it_first(self):
+    async def test_g_on_a_changed_voice_asks_how_to_make_it_and_then_for_that_ways_settings(self):
         async with self.app.run_test(size=(160, 45)) as pilot:
             await self.select(pilot, "v-ava-old")
             await pilot.press("g")
+            self.assertIsInstance(self.app.screen, ChoiceScreen)
+            await pilot.press("enter")                     # Drama 3
+            self.assertIsInstance(self.app.screen, TextEditScreen, "its direction")
+            await pilot.press("ctrl+s")
             self.assertIsInstance(self.app.screen, TextEditScreen, "Drama 3 copies pitch from the recording")
             await pilot.press("escape")
             await self.settle(pilot)
             self.assertEqual(self.session.calls, [], "cancelling the pitch clones nothing")
-            await pilot.press("g")
+            await pilot.press("g", "enter", "ctrl+s")
             self.app.screen.query_one(Input).value = "-20"
             await pilot.press("ctrl+s")
             self.assertIsInstance(self.app.screen, TextEditScreen, "a shift past an octave is refused in place")
             self.app.screen.query_one(Input).value = "-5"
             await pilot.press("ctrl+s")
-            self.assertIsInstance(self.app.screen, ChoiceScreen)
-            await pilot.press("enter")
-            if isinstance(self.app.screen, ConfirmScreen):   # it already has an accepted take
-                await pilot.press("y")
+            self.assertIsInstance(self.app.screen, ConfirmScreen, "it already has an accepted take")
+            await pilot.press("y")
             await self.settle(pilot)
             # Saved by the clone's own job, just before it clones.
             self.assertEqual([call[0] for call in self.session.calls], ["update_prompt", "regenerate"])
             self.assertEqual(self.session.calls[0], ("update_prompt", ("v-ava-old",), {"pitch": -5}))
-            # Once a pitch is set, g clones without asking again.
-            await pilot.press("g")
-            self.assertIsInstance(self.app.screen, ChoiceScreen)
+
+    async def test_g_opens_zonos3_minis_dials_and_enter_makes_the_clips(self):
+        await self.tune((160, 45))
+
+    async def test_minis_dials_fit_a_small_terminal(self):
+        await self.tune((80, 24))
+
+    async def tune(self, size):
+        from epub_tts_narrator.renderer.voice_tuning_tui import TuningScreen
+        async with self.app.run_test(size=size) as pilot:
+            await self.select(pilot, "v-ava-old")
+            await pilot.press("g", "down", "enter")
+            screen = self.app.screen
+            self.assertIsInstance(screen, TuningScreen)
+            await pilot.press("right", "right", "right", "right")          # age: 2 older
+            self.assertIn("2 older", str(screen.query_one("#tuning-summary").render()))
+            await pilot.press(*["down"] * (len(screen.draft.FIELDS) - 1))   # the last row scrolls into view
+            rows = str(screen.query_one("#tuning-rows").render())
+            self.assertIn("› Variation", rows)
+            self.assertLessEqual(screen.query_one(".dialog").region.bottom, size[1])
+            await pilot.press("right", "0", "up", "up")                     # accent strength, no accent chosen
+            await pilot.press("right")
+            self.assertEqual(screen.draft.tuning["values"], {"age": 2})
+            await pilot.press("escape")
+            self.assertIsInstance(self.app.screen, UnsavedChangesScreen)
+            await pilot.press("escape")
+            self.assertIs(self.app.screen, screen, "still here to go on")
+            await pilot.press("enter")
+            self.assertIsInstance(self.app.screen, ConfirmScreen)
+            await pilot.press("y")
+            await self.settle(pilot)
+            self.assertEqual([call[0] for call in self.session.calls], ["update_prompt", "regenerate"])
+            self.assertEqual(self.session.calls[0][2],
+                             {"tuning": {"engine": "zonos3_mini", "values": {"age": 2}}})
 
     async def test_E_edits_a_voices_sound_listens_to_it_and_saves_it_without_new_takes(self):
         from epub_tts_narrator.renderer.voice_effects_tui import EffectsScreen

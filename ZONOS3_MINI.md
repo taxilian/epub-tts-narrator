@@ -1,22 +1,40 @@
-# ZONOS3-Mini for changed voices
+# ZONOS3 for changed voices
 
-Can ZONOS3-Mini change a character's voice (older, ill, hoarse, growling) better than cloning with direction tags does? First test: 2026-12-26, `scripts/changed_voice_experiment.py`. Add later results here.
+How cast can make a character's changed voice (older, ill, hoarse, growling) with ZONOS3-Mini or ZONOS3-Small, and what is known about them. How to use it: [RENDERER.md](RENDERER.md#changing-voices-and-equipment-effects).
 
-**Status: measured, not yet listened to. Not integrated.** The measurements cannot settle the question: no local check here says whether a listener hears an illness, or whether a Yorkshire accent survived.
+**Status (2026-12-26): built into cast, not yet heard from there.** ZONOS3-Mini was run on five voices by the first test below, outside cast. ZONOS3-Small has not been run by this project.
 
-## What it is
+## Which one
+
+`g` on a changed voice offers Drama 3 (the clone with a direction), ZONOS3-Mini and ZONOS3-Small. Designers that only make a voice from a description (Gemini, ElevenLabs) are not offered: they cannot start from the main voice.
+
+| | ZONOS3-Mini | ZONOS3-Small |
+|---|---|---|
+| How a change is asked for | 24 dials, an accent, and how it is made | A written instruction |
+| What it hears of the main voice | An embedding of every clip: who speaks, not how they spoke | One recording, the longest clip, with its delivery |
+| Good for | An exact, repeatable amount of age, pitch or huskiness; trying one step more | A performance or a condition no dial names |
+| Weak at | Acting: moods are only pushes | Exact amounts; the same words may do more or less |
+| Memory | At most 4.3 GB (measured here) | About 41 GB ([port's card](https://huggingface.co/mlx-community/ZONOS3-Small-nvfp4), not measured here) |
+| On a Mac | Zyphra's own MLX package | An unofficial MLX-Audio port, not in a release |
+
+Either one says each of the main voice's clips again with the same words, so a main voice of three clips gives a changed voice of three. Each clip's words are checked like any designed voice's. Drama 3 then clones the book's lines from those clips, still directed with the change on every line (`line_cues`).
+
+## What ZONOS3-Mini is
 
 | Fact | Source |
 |---|---|
 | Released 2026-11-09. Weights Apache 2.0, code MIT | [model card](https://huggingface.co/Zyphra/ZONOS3-Mini), [repository](https://github.com/Zyphra/ZONOS3-Mini) |
-| Runs on Apple Silicon through Zyphra's own MLX server, with its controls. The `mlx-audio` port does not expose the controls, so it cannot be used for this | [MLX server](https://github.com/Zyphra/ZONOS3-Mini/blob/main/servers/mlx/README.md), [port's card](https://huggingface.co/mlx-community/ZONOS3-Mini) |
-| Controls include age, pitch, intonation range, deep, husky, raspy, soft, whisper, pace, hesitation and seven English accents. Illness, drunkenness and monsters have none: they must be mixtures | [guide](https://github.com/Zyphra/ZONOS3-Mini/blob/main/docs/guide.md#steering-controls) |
+| Runs on Apple Silicon through Zyphra's own MLX package, with its controls. The `mlx-audio` port does not expose them | [MLX server](https://github.com/Zyphra/ZONOS3-Mini/blob/main/servers/mlx/README.md), [port's card](https://huggingface.co/mlx-community/ZONOS3-Mini) |
+| Illness, drunkenness and monsters have no dial of their own: they must be mixtures | [guide](https://github.com/Zyphra/ZONOS3-Mini/blob/main/docs/guide.md#steering-controls) |
 | Age, pitch and texture work only from the 192-number speaker embedding of a clip, never from the clip itself, so the clip's own delivery is not copied | same guide |
+| Mood and delivery fade to 35% after about 5 seconds unless "Mood later on" says otherwise; age, pitch, texture, room and accents never fade, nor do pace and whisper | same guide and the engine's code |
 | Zyphra's own likeness scores fall with the dose (its threshold is 0.8): age +1 0.82, age +2 0.69; raspy 2 0.85, raspy 4 0.64 | `assets/steering/studio_bundle_mect60k_x10.json` in the repository |
 
-Measured on this Mac (M5 Max): 1.16 GB of files, at most 4.3 GB of model memory, 45 clips of 12 to 30 seconds in about a minute.
+The dials' ranges, tested ranges and effects (`zonos_voice.CONTROLS`) are Zyphra's, from that bundle. The hesitation dial stops at 16 of its 20, because words are dropped from there on.
 
-## The test
+Measured on this Mac (M5 Max): 1.1 GB of model files, 45 clips of 12 to 30 seconds in about a minute.
+
+## The first test
 
 Five changed voices with an accepted clone: Garion (older), Simon (very old, frail), Aemond (hoarse), Wes Malcolm (growling, deep), 'Zakath (weak from poison).
 
@@ -65,13 +83,4 @@ What they suggest, at two lines and two seeds per voice (too few to call any dif
 - The doses are first guesses inside Zyphra's safe ranges, not tuned by ear. Only the strong clips were given to Drama 3.
 - Lines were spoken without history. In a book, a voice also hears its own earlier takes.
 
-## If listening favours it
-
-It would be one more way to make a changed voice's reference clip, chosen in cast, never a replacement and never part of a render:
-
-1. `workflow.derive_voice_take` keeps its verification and publication. Only the source of the take changes: a `method` beside today's clone, with the controls in its request, so they are part of the candidate's identity.
-2. ZONOS3-Mini runs as a short-lived process in its own environment, since its packages must not enter `.venv-renderer`, and only while no other speech model is loaded.
-3. Cast offers a few named changes with a strength, as `E` does for effects, and plays the result beside today's clone before it is accepted.
-4. The change tags stay on every line (`line_cues`) unless listening shows `new-alone` is as good.
-
-If listening does not favour it, keep today's way.
+The measurements did not decide anything: a changed voice is judged by listening, which is why cast gives the dials to a person instead of choosing settings from scores like these.

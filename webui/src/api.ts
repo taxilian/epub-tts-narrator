@@ -1,5 +1,5 @@
 // Requests to the server. Every word a person reads comes from the server; this file only moves data.
-import type { Blocker, WordsSnapshot, ShareLink, AccentGroup, AccentPickerSnapshot, AccentsBeside, AccentsSnapshot, EditorResult, EffectsSnapshot, RevisionSnapshot,
+import type { Blocker, WordsSnapshot, ShareLink, AccentGroup, AccentPickerSnapshot, AccentsBeside, AccentsSnapshot, EditorResult, EffectsSnapshot, TuningSnapshot, RevisionSnapshot,
   SampleSnapshot,
   BookLive, BookView, CastSnapshot, CastVoice, Catalog, ChapterPage, NoteDetail, NotesSnapshot, PronounceNeeds, PronounceSnapshot, QueueDetail, ErrorBody, Finding, FindingsSnapshot, FlowList, FlowResponse, Job, JobList,
   JobSummary, Library, ListenList, Notice, RouteResponse, RunChapterDetail, RunFailure, RunSnapshot, SearchResult,
@@ -161,6 +161,7 @@ export const api = {
   accentGroup: (surface: string, group: string | null) =>
     request<AccentGroup>("GET", `/api/job-surfaces/${surface}/group${query({ group: group ?? "" })}`),
   accentPicker: (surface: string) => request<AccentPickerSnapshot>("GET", `/api/job-surfaces/${surface}`),
+  tuningView: (surface: string) => request<TuningSnapshot>("GET", `/api/job-surfaces/${surface}`),
   effectsView: (surface: string) => request<EffectsSnapshot>("GET", `/api/job-surfaces/${surface}`),
   sampleView: (surface: string) => request<SampleSnapshot>("GET", `/api/job-surfaces/${surface}`),
   revisionView: (surface: string) => request<RevisionSnapshot>("GET", `/api/job-surfaces/${surface}`),

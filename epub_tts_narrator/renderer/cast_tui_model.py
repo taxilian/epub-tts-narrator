@@ -139,6 +139,10 @@ def _voice_status(row, active):
         base = row["derived_from"].get("voice_id")
         if row.get("clone_pending"):
             return "derived", f"to be cloned from {row.get('derived_label') or base}; {act('g')} clones it (its own recording is used until then)"
+        tuned = made_tuning(selected)
+        if tuned:
+            stale = "; its main voice changed since it was made" if row.get("clone_stale") else ""
+            return "derived", f"made from {row.get('derived_label') or base} with {tuned}{stale}"
         stale = "; its main voice changed since cloning" if row.get("clone_stale") else ""
         if row.get("pitch_stale"):
             stale += (f"; cloned at another pitch or with an older pitch transform than the one set now "
@@ -151,6 +155,14 @@ def _voice_status(row, active):
     if selected.get("inherited"):
         return "inherited", f"from {row.get('accent_book') or 'an earlier book'}"
     return "accepted", ""
+
+
+def made_tuning(take):
+    """The ZONOS3 model and settings a take was made with ("ZONOS3-Mini: 2 older"), or "" for any other take."""
+    from .zonos_voice import valid_tuning
+    made = ((take or {}).get("creation") or {}).get("derived_from")
+    tuning = made.get("tuning") if isinstance(made, dict) else None
+    return tuning_words(tuning) if valid_tuning(tuning) else ""
 
 
 def unheard_group(row):
@@ -240,7 +252,9 @@ def candidate_rows(row):
             "candidate_id": candidate["candidate_id"],
             "accepted": bool(candidate.get("selected")),
             "created": str(creation.get("created_at") or "")[:16].replace("T", " "),
-            "designer": str(designer.get("engine") or "").replace("_voice_design", ""),
+            # A changed voice made with ZONOS3 says its settings, to tell one try from another.
+            "designer": (made_tuning(candidate)
+                         or str(designer.get("engine") or "").replace("_voice_design", "")),
             # The clip files it has, never what it was made from (an older joined take is one file).
             "clips": clip_count(candidate),
             "verified": ("chosen" if is_manual_acceptance(candidate)
@@ -332,7 +346,9 @@ def detail_sections(row, rows, status, note):
         # Drama 3 takes pitch from the recording, so a changed voice is cloned from a shifted one (pitch_shift).
         *([(FIELDS["pitch"], f"not decided: {act('g')} asks first, and an analyze BOOK rerun decides it" if row.get("pitch") is None
             else pitch_words(row["pitch"]) + f" (the base recording is shifted before cloning; {act('P')} changes it, "
-                                             f"{act('g')} clones again)", "P")] if derived else []),
+                                             f"{act('g')} clones again)", "P")]
+          if derived and not row.get("tuning") else []),
+        *([("Next clips", f"{tuning_words(row['tuning'])} ({act('g')} changes this or makes them another way)", "g")] if row.get("tuning") else []),
         *([("Recording pitch", pitch_words(row["recording_pitch"]) + f" (its recording was shifted; {act('E')} changes it)",
             "E")] if row.get("recording_pitch") else []),
         ("Effects", _sound_text(row), "E"),
@@ -527,6 +543,19 @@ def pronounce_command(session, row, word, config_path=None, *, plain=False):
     return argv + (["--plain"] if plain else [])
 
 
+def tuning_words(tuning):
+    """A ZONOS3 model and its settings: "ZONOS3-Mini: 2 older"."""
+    from .zonos_voice import maker_name, words
+    return f"{maker_name(tuning)}: {words(tuning)}"
+
+
+def tuned_pitch(row):
+    """Why a changed voice made with ZONOS3 has no pitch shift of its own, or None."""
+    from .zonos_voice import maker_name
+    return (f"{maker_name(row['tuning'])} makes this voice, and its pitch is set there ({act('g')})"
+            if row.get("tuning") else None)
+
+
 class SampleTextDraft:
     """The words one voice's accepted sample is sent to Drama 3 with, clip by clip, as cast ``T`` edits them.
 
@@ -611,7 +640,7 @@ class EffectsDraft:
     @staticmethod
     def _pitch_reason(row):
         if row.get("derived_from"):
-            return None
+            return tuned_pitch(row)
         if row.get("canonical_voice_id") not in (None, row["voice_id"]):
             return (f"it uses {row.get('canonical_label') or 'another voice'}'s recording: give it its own "
                     "recording first (D)")
@@ -952,8 +981,32 @@ class CastController(LoggedJobs):
         """Why ``row``'s voice cannot be generated (a group heard only as its characters), else None."""
         return self.session.unheard_reason(row["voice_id"])
 
-    def regenerate(self, row, designer="local", *, pitch=None):
-        """Generate ``row``'s voice; ``pitch`` (a changed voice's shift, typed text) is saved first in the same job."""
+    def tuning_draft(self, row):
+        """ZONOS3-Mini's editor for a changed voice (``zonos_voice.TuningDraft``), from its last settings."""
+        from .zonos_voice import MINI, TuningDraft
+        if not row.get("derived_from"):
+            raise ValueError("Only a changed voice (made from another voice) can be tuned")
+        return TuningDraft((row.get("last_tunings") or {}).get(MINI), base=self.base_label(row),
+                           clips=row.get("base_clips") or 1, direction=row.get("prompt") or "")
+
+    def base_label(self, row):
+        """The voice a changed voice is made from, as the list names it."""
+        base = row["derived_from"].get("voice_id")
+        return label(self.row(base)) if self.row(base) else display(row.get("derived_label") or str(base))
+
+    def tuning_refused(self, row, engine):
+        """Why a ZONOS3 model cannot make ``row``'s clips now, or None."""
+        reason = (row.get("tuning_missing") or {}).get(engine)
+        if reason:
+            return reason
+        return f"{self.base_label(row)} has no voice yet" if row.get("base_clips") == 0 else None
+
+    def regenerate(self, row, designer="local", *, pitch=None, tuning=None, direction=None):
+        """Generate ``row``'s voice; ``pitch`` (a changed voice's shift, typed text) is saved first in the same job.
+
+        ``tuning``: a changed voice's ZONOS3 settings, saved first too; ``""`` clones it with Drama 3 again.
+        ``direction``: the clone direction, saved first when it changed.
+        """
         if designer not in DESIGNERS:
             raise ValueError("Unknown voice designer")
         reason = self.generation_refused(row)
@@ -961,6 +1014,22 @@ class CastController(LoggedJobs):
             raise ValueError(reason)
         voice_id = row["voice_id"]
         title = f"Generate {label(row)} {DESIGNERS[designer]}"
+        if tuning is not None and not row.get("derived_from"):
+            raise ValueError("Only a changed voice (made from another voice) can be tuned")
+        if tuning:
+            def tuned():
+                self.session.update_prompt(voice_id, tuning=tuning)
+                return self.session.regenerate(voice_id, voice_designer="local")
+            return self._submit(f"Make {label(row)} with {tuning_words(tuning)}",
+                                self._generating(row, tuned), row)
+        if row.get("derived_from"):
+            # Made again without being asked how (in bulk): the way it was last made.
+            again = tuning is None and row.get("tuning")
+            title = f"Make {label(row)} with {tuning_words(again)}" if again else f"Clone {label(row)} with Drama 3"
+        saved = {"tuning": ""} if tuning == "" else {}
+        if direction is not None:
+            self.validate_field(row, "prompt", direction)
+            saved["prompt"] = direction
         # A changed voice is cloned locally, whichever designer was chosen.
         hosted = designer if not row.get("derived_from") else None
         if pitch is not None:
@@ -968,7 +1037,7 @@ class CastController(LoggedJobs):
             semitones = parse_pitch(pitch)
 
             def pitched():
-                self.session.update_prompt(voice_id, pitch=semitones)
+                self.session.update_prompt(voice_id, pitch=semitones, **saved)
                 return self.session.regenerate(voice_id, voice_designer=designer)
             return self._submit(f"{title} ({pitch_words(semitones)})", self._generating(row, pitched), row,
                                 designer=hosted)
@@ -977,8 +1046,12 @@ class CastController(LoggedJobs):
             return self.jobs.submit(title, self._generating(row, lambda: self._pools[designer].regenerate(voice_id)),
                                     scope={"voice": [canonical(row)], "voice_id": voice_id, "designer": hosted},
                                     lane=GENERATE_LANES[designer])
-        return self._submit(title, self._generating(
-            row, lambda: self.session.regenerate(voice_id, voice_designer=designer)), row, designer=hosted)
+
+        def generated():
+            if saved:
+                self.session.update_prompt(voice_id, **saved)
+            return self.session.regenerate(voice_id, voice_designer=designer)
+        return self._submit(title, self._generating(row, generated), row, designer=hosted)
 
     def _generating(self, row, run):
         """``run`` keeping why it failed with the voice (the list and details say it) until a generation succeeds."""

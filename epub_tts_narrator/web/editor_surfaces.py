@@ -1,7 +1,7 @@
 """The editors a cast flow opens on the web (``cast_flows``' ``Open(what)``), each a sub-surface of the cast (stdlib).
 
 The terminal draws them as dialogs; here each is served from the cast job's worker beside the cast:
-``effects`` and ``sample_text``/``scripts`` over the same drafts (``cast_tui_model``) and the same
+``effects``, ``tuning`` (a changed voice's ZONOS3-Mini controls) and ``sample_text``/``scripts`` over the same drafts (``cast_tui_model``) and the same
 rules and words (``renderer/cast_editors``), ``revision`` (the model's revised descriptions),
 ``murmur_takes`` (the run shell's takes view, ``takes_surface``) and ``pronounce`` (the ``pronounce``
 command for one word, run inside this worker as the terminal runs it beside the cast). ``accents`` has no
@@ -108,6 +108,65 @@ class EffectsEditor(_Editor):
         if answer != "save":
             raise ValueError("Save or close the effects")
         return self.draft if self.draft.changed else None
+
+
+class TuningEditor(_Editor):
+    """A changed voice's ZONOS3-Mini controls (cast ``g``), set before it makes the clips."""
+
+    kind = "tuning"
+
+    def __init__(self, surface_id, epoch, ctl, row, draft, **kwargs):
+        super().__init__(surface_id, epoch, ctl, row, **kwargs)
+        self.draft = draft
+
+    def snapshot(self):
+        from ..renderer import cast_editors as words
+        draft = self.draft
+        with self.lock:
+            fields = []
+            for field in draft.FIELDS:
+                options = draft.options(field)
+                fields.append({"field": field, "label": draft.LABELS[field], "group": draft.GROUPS[field],
+                               "editable": draft.editable(field), "help": draft.help_text(field),
+                               "moved": draft.value(field) != draft.DEFAULTS[field],
+                               "options": [shown for _, shown in options],
+                               "index": [value for value, _ in options].index(draft.value(field))})
+            return {"surface_id": self.surface_id, "kind": self.kind, "version": self.version(), "title": self.title,
+                    "fields": fields, "summary": draft.summary(), "changed": draft.changed,
+                    "unsaved": words.tuning_unsaved(draft), "keys": words.TUNING_KEYS, "make": words.TUNING_MAKE}
+
+    def _field(self, values):
+        field = values.get("field")
+        if field not in self.draft.FIELDS:
+            raise ValueError("Choose a control")
+        return field
+
+    def do_set(self, values):
+        field, index = self._field(values), values.get("index")
+        if self.draft.refusal(field):
+            raise ValueError(self.draft.refusal(field))
+        options = self.draft.options(field)
+        if type(index) is not int or not 0 <= index < len(options):
+            raise ValueError("Choose one of its values")
+        self.draft.set(field, options[index][0])
+
+    def do_step(self, values):
+        """One option along from what it is now, so keys pressed faster than the page redraws all count."""
+        field = self._field(values)
+        if self.draft.refusal(field):
+            raise ValueError(self.draft.refusal(field))
+        self.draft.step(field, 1 if values.get("up") is True else -1)
+
+    def do_put_back(self, values):
+        self.draft.put_back(self._field(values))
+
+    def do_clear(self, values):
+        self.draft.reset()
+
+    def result_of_open(self, answer):
+        if answer != "save":
+            raise ValueError("Make the clips or close the controls")
+        return self.draft
 
 
 class SampleEditor(_Editor):
@@ -256,6 +315,8 @@ def editor_surface(ask, surface_id, epoch, *, audio_ref, opener, host):
     common = {"title": ask.title, "audio_ref": audio_ref}
     if what == "effects":
         return EffectsEditor(surface_id, epoch, ctl, row, args["draft"], **common)
+    if what == "tuning":
+        return TuningEditor(surface_id, epoch, ctl, row, args["draft"], **common)
     if what in {"sample_text", "scripts"}:
         return SampleEditor(surface_id, epoch, ctl, row, args["draft"], scripts=what == "scripts", **common)
     if what == "revision":

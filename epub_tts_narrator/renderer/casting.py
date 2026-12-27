@@ -458,12 +458,21 @@ class CastingSession:
         A changed voice's ``pitch`` (semitones, 0 = unshifted) is a person's
         choice when they made one, else the one its recording was made with,
         else the analysis's ``derived_from.pitch``; absent when none applies.
+        ``tuning`` (``zonos_voice``) is present when a ZONOS3 model makes its next
+        clips instead of a Drama 3 clone.
         """
         draft = self._draft_without_pitch(voice_id, selected)
         derived = self._profile(voice_id).get("derived_from")
         if not isinstance(derived, dict):
             draft.pop("pitch", None)
+            draft.pop("tuning", None)
             return draft
+        if not self._draft_path(self.store.canonical_id(voice_id)).exists():
+            # Never edited here: made again the way its recording was made.
+            made = ((selected or {}).get("creation") or {}).get("derived_from")
+            from .zonos_voice import valid_tuning
+            if isinstance(made, dict) and valid_tuning(made.get("tuning")):
+                draft["tuning"] = deepcopy(made["tuning"])
         if "pitch" not in draft:
             made = ((selected or {}).get("creation") or {}).get("derived_from")
             pitch = made.get("pitch") if isinstance(made, dict) else None
@@ -509,6 +518,8 @@ class CastingSession:
             keys.add("sample_source")
             if "pitch" in record:
                 keys.add("pitch")  # a changed voice's chosen pitch (``pitch_shift``)
+            if "tuning" in record:
+                keys.add("tuning")  # a changed voice made with ZONOS3: its settings (``zonos_voice``)
             if "extra_scripts" in record:
                 keys.add("extra_scripts")  # a person's scripts for clips 2 and on (cast s)
         if not isinstance(record, dict) or set(record) != keys:
@@ -517,6 +528,10 @@ class CastingSession:
             from .pitch_shift import valid_pitch
             if record["pitch"] != 0 and not valid_pitch(record["pitch"]):
                 raise ValueError("Invalid casting draft pitch")
+        if "tuning" in record:
+            from .zonos_voice import valid_tuning
+            if not valid_tuning(record["tuning"]):
+                raise ValueError("Invalid casting draft tuning")
         payload = {key: value for key, value in record.items() if key != "sha256"}
         if (record["format"] != "audiobook-casting-draft" or type(record["version"]) is not int
                 or record["version"] not in {1, 2} or record["series_id"] != self.store.series_id
@@ -537,11 +552,11 @@ class CastingSession:
             for text in extras:
                 _validate_text(text, "Sample text", MAX_REFERENCE_CHARACTERS)
             draft["extra_scripts"] = list(extras)
-        return {**draft, "pitch": record["pitch"]} if "pitch" in record else draft
+        return {**draft, **{key: deepcopy(record[key]) for key in ("pitch", "tuning") if key in record}}
 
     def _save_draft(self, voice_id, draft):
         if not isinstance(self._profile(voice_id).get("derived_from"), dict):
-            draft = {key: value for key, value in draft.items() if key != "pitch"}
+            draft = {key: value for key, value in draft.items() if key not in ("pitch", "tuning")}
         voice_id = self.store.canonical_id(voice_id)
         payload = {
             "format": "audiobook-casting-draft", "version": 2,
@@ -881,6 +896,8 @@ class CastingSession:
         clip_counts = clip_overrides(self.bundle, self.config)
         several_clips = designer_records_several_clips(self.config)
         attempts = self._attempts_by_voice()
+        from .zonos_voice import MODELS as ZONOS_MODELS, missing as zonos_missing
+        tuning_missing = {engine: zonos_missing(self.config, engine) or "" for engine in ZONOS_MODELS}
         origin_of = self._origins(accent_books)
         from .pitch_shift import recording_pitch
         from .voice_sound import own_voice_sounds, voice_sounds
@@ -927,7 +944,9 @@ class CastingSession:
                 # Its recording was cloned at another pitch shift than the one set now (P, or the analysis's),
                 # or shifted with an earlier transform (pitch_shift.METHOD).
                 from .pitch_shift import METHOD as PITCH_METHOD
-                pitch_stale = bool(not clone_pending and isinstance(cloned, dict) and (
+                # One made with ZONOS3 has its pitch in its own settings.
+                pitch_stale = bool(not clone_pending and isinstance(cloned, dict)
+                                   and not cloned.get("tuning") and not draft.get("tuning") and (
                     (cloned.get("pitch") or 0) != (draft.get("pitch") or 0)
                     or (cloned.get("pitch") and cloned.get("pitch_method") != PITCH_METHOD)))
             own = next((character for character in cast["characters"] if character.get("voice_id") == voice_id), None)
@@ -949,6 +968,12 @@ class CastingSession:
                 "derived_from": deepcopy(derived),
                 # A changed voice's pitch shift for its next clone (semitones; cast e sets it).
                 "pitch": draft.get("pitch") if derived else None,
+                # Its ZONOS3 settings when that makes its next clips (None: a Drama 3 clone), the last ones tried
+                # with each model, and why a model cannot be used here ("" when it can).
+                "tuning": deepcopy(draft.get("tuning")) if derived else None,
+                "last_tunings": self._last_tunings(voice_id, draft) if derived else {},
+                "tuning_missing": dict(tuning_missing) if derived else {},
+                "base_clips": self._base_clips(derived),
                 "clone_stale": clone_stale,
                 "pitch_stale": pitch_stale,
                 # A voice of its own whose recording a person shifted (shift_pitch); a changed voice's is "pitch".
@@ -999,6 +1024,23 @@ class CastingSession:
                 "notice": self.notice,
             })
         return rows
+
+    def _last_tunings(self, voice_id, draft):
+        """``{engine: tuning}`` to start each ZONOS3 model's settings from: the draft's, else its newest take's."""
+        from .zonos_voice import valid_tuning
+        found = {}
+        for candidate in self.store.list_candidates(voice_id):
+            made = (candidate.get("creation") or {}).get("derived_from")
+            if isinstance(made, dict) and valid_tuning(made.get("tuning")):
+                found[made["tuning"]["engine"]] = deepcopy(made["tuning"])
+        if draft.get("tuning"):
+            found[draft["tuning"]["engine"]] = deepcopy(draft["tuning"])
+        return found
+
+    def _base_clips(self, derived):
+        """How many clips a changed voice's main voice has (0 while it has no recording)."""
+        base = self.store.load(derived["voice_id"]) if derived else None
+        return clip_files(base) if base is not None else 0
 
     def _origins(self, earlier):
         """``voice_id -> text``: where each voice came from, with its chapter and paragraph
@@ -1600,11 +1642,18 @@ class CastingSession:
         return record
 
     def update_prompt(self, voice_id, prompt=None, reference_text=None, speech_traits=None, accent=None,
-                      accent_in_earlier_book=False, pitch=None):
+                      accent_in_earlier_book=False, pitch=None, tuning=None):
         """``accent_in_earlier_book``: the person was told the accent of a voice from an earlier book is
         saved in that book (``speech_traits.save_earlier_accent``); without it such a save is refused.
-        ``pitch``: a changed voice's shift in semitones for its next clone (0 = its base recording unshifted)."""
+        ``pitch``: a changed voice's shift in semitones for its next clone (0 = its base recording unshifted).
+        ``tuning``: a changed voice's ZONOS3 settings (``zonos_voice``) for its next clips; ``""`` goes back to
+        cloning it with Drama 3."""
         profile = self._profile(voice_id)
+        if tuning is not None:
+            from .zonos_voice import make_tuning
+            if not isinstance(profile.get("derived_from"), dict):
+                raise ValueError("Only a changed voice (made from another voice) can be tuned")
+            tuning = make_tuning(tuning["values"], tuning["engine"]) if tuning else ""
         if pitch is not None:
             from .pitch_shift import PITCH_LIMIT, valid_pitch
             if not isinstance(profile.get("derived_from"), dict):
@@ -1627,7 +1676,7 @@ class CastingSession:
                     save_earlier_accent(self.bundle, self.config, requested_id, accent)
                 else:
                     save_accent(self.bundle, self.config, requested_id, accent)
-            if prompt is None and reference_text is None and speech_traits is None and pitch is None:
+            if prompt is None and reference_text is None and speech_traits is None and pitch is None and tuning is None:
                 return {"accent": accent}
         if prompt is not None:
             _validate_text(prompt, "Voice prompt", MAX_PROMPT_CHARACTERS)
@@ -1635,7 +1684,8 @@ class CastingSession:
             _validate_text(reference_text, "Sample text", MAX_REFERENCE_CHARACTERS)
         with self._locked():
             from .speech_traits import save_speech_traits
-            if prompt is None and reference_text is None and speech_traits is not None and pitch is None:
+            if (prompt is None and reference_text is None and speech_traits is not None and pitch is None
+                    and tuning is None):
                 save_speech_traits(self.bundle, self.config, requested_id, speech_traits)
                 return {"speech_traits": speech_traits}
             draft = self._draft(voice_id, self.store.load(voice_id))
@@ -1647,6 +1697,10 @@ class CastingSession:
                 draft["sample_source"] = {"kind": "user"}
             if pitch is not None:
                 draft["pitch"] = pitch
+            if tuning is not None:
+                draft.pop("tuning", None)
+                if tuning:
+                    draft["tuning"] = tuning
             _validate_text(draft["prompt"], "Voice prompt", MAX_PROMPT_CHARACTERS)
             _validate_text(draft["reference_text"], "Sample text", MAX_REFERENCE_CHARACTERS)
             path = self._draft_path(voice_id)
@@ -2408,6 +2462,86 @@ class CastingSession:
         return self.store.publish_candidate(voice_id, deepcopy(profile), wav, metadata["reference_text"],
                                             binding_identity, accepted["report"], metadata, candidate_id=nonce)
 
+    def _release_local_model(self):
+        """Unload a speech model this session itself holds, or raise naming another program's (``zonos_voice``)."""
+        from .zonos_voice import free_the_mac
+        free_the_mac(self.config, self.notify)
+        if self._engine_factory is None and self._engine is not None and self._batch_lease is None:
+            # The next line spoken loads it again, or finds the local server again.
+            engine, self._engine = self._engine, None
+            close = getattr(engine, "close", None)
+            if callable(close):
+                close()
+
+    @_about_voice
+    def _tune_locked(self, voice_id, profile):
+        """A changed voice made with ZONOS3 (``draft["tuning"]``): each of its base voice's clips said again, changed.
+
+        Every clip keeps its script and becomes a clip of this voice, checked like any designed voice's
+        (``reference_clips.add_clips``: one that fails is left out, their levels are matched).
+        """
+        from . import reference_clips, zonos_voice
+        from .samples import as_spoken
+        from .stored_audio import locate
+        from .workflow import derived_direction
+        from .reference_levels import read_samples
+        draft = self._draft(voice_id, self.store.load(voice_id))
+        tuning = draft["tuning"]
+        model = zonos_voice.maker_name(tuning)
+        reason = zonos_voice.missing(self.config, tuning["engine"])
+        if reason:
+            raise RenderBlocked(f"{model} cannot make this voice: {reason}")
+        base_id = profile["derived_from"]["voice_id"]
+        base = self.store.load(base_id)
+        if base is None:
+            raise RenderBlocked(f"Voice {voice_id} is made from {base_id}; cast {base_id} first.")
+        recordings = [clip["reference_audio"] for clip in voice_clips(base)]
+        scripts = [_validate_text(as_spoken(self.bundle, script), "Sample text", MAX_REFERENCE_CHARACTERS)
+                   for script in voice_scripts(base)]
+        self._release_local_model()
+        engine, verifier = self._get_engine(), self._get_verifier()
+        binding_identity = getattr(engine, "voice_binding_identity", engine.identity)
+        self._save_draft(voice_id, draft)
+        voice_id = self.store.canonical_id(voice_id)
+        nonce, maker = uuid.uuid4().hex, zonos_voice.identity(tuning["engine"])
+        request = {"kind": "tune_voice", "engine": maker, "series_id": self.store.series_id, "voice_id": voice_id,
+                   "profile": profile, "text": scripts[0], "tuning": tuning,
+                   "base": {"voice_id": base["voice_id"], "reference_sha256": recording_sha256(base)},
+                   "base_seed": self.config["render"]["seed"], "nonce": nonce}
+        directory = Path(self.config["render"]["work_dir"]) / "casting-candidates" / digest(request)
+        heard = zonos_voice.heard_clips(tuning["engine"], recordings, [
+            len(samples) / rate for samples, rate in map(read_samples, recordings)])
+        self.notify(f"Making {voice_id} with {model} from {len(scripts)} clip(s) of {base['voice_id']}")
+        with zonos_voice.Maker(self.config, [locate(path) for path in heard], tuning) as speaker:
+            wav, accepted = verified_take(
+                scripts[0], lambda path, seed: speaker.speak_clip(None, scripts[0], path, seed=seed),
+                directory, request, verifier, self.config, notify=self.notify, purpose="reference")
+            recording, accepted, clips = reference_clips.add_clips(
+                wav, accepted, [{"text": text, "source": None} for text in scripts[1:]], designer=speaker,
+                prompt=None, directory=directory, request=request, verifier=verifier, config=self.config,
+                label=profile.get("name") or voice_id, notify=self.notify)
+        reference_text = " ".join(clip["text"] for clip in recording)  # every clip's script, for the key
+        metadata = {
+            **accepted.get("engine_metadata", {}), **reference_clips.creation_metadata(clips),
+            "method": "tuned_clips", "candidate_id": nonce, "created_at": datetime.now(timezone.utc).isoformat(),
+            "description_applied": True, "designer": maker, "engine": deepcopy(engine.identity),
+            "derived_from": {"voice_id": base["voice_id"], "reference_sha256": recording_sha256(base),
+                             "kind": profile["derived_from"]["kind"], "instruction": draft["prompt"],
+                             "direction": derived_direction(profile["derived_from"], draft["prompt"]),
+                             "tuning": deepcopy(tuning)},
+            "requested_description": profile["description"], "requested_reference_text": scripts[0],
+            "sample_source": deepcopy((base.get("creation") or {}).get("sample_source") or draft["sample_source"]),
+            **({"reference_text": reference_text} if len(recording) == 1 else {}),
+            "note": f"{model} said the base voice's clips again with these settings; listening determines suitability.",
+            "seed": accepted["seed"], "request_hash": accepted["request_hash"],
+            "verifier": deepcopy(verifier.identity), "quality": deepcopy(self.config["quality"]),
+            "validation_key": validation_key(reference_text, verifier, self.config["quality"], purpose="reference"),
+        }
+        candidate = self.store.publish_candidate(voice_id, deepcopy(profile), recording, None, binding_identity,
+                                                 accepted["report"], metadata, candidate_id=nonce)
+        store_casting_workspace(directory)
+        return candidate
+
     @_about_voice
     def _generate_locked(self, voice_id, *, fresh=False):
         profile = self._profile(voice_id)
@@ -2417,6 +2551,8 @@ class CastingSession:
             accent_readiness.require(self.bundle, self.config, [voice_id])
         self.prepare_models(generation=True)
         if isinstance(profile.get("derived_from"), dict):
+            if self._draft(voice_id, self.store.load(voice_id)).get("tuning"):
+                return self._tune_locked(voice_id, profile)
             return self._clone_locked(voice_id, profile)
         draft = self._draft(voice_id, self.store.load(voice_id))
         prompt = audiobook_voice_prompt(_validate_text(draft["prompt"], "Voice prompt", MAX_PROMPT_CHARACTERS))

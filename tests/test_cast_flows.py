@@ -42,6 +42,77 @@ class CastFlowTests(unittest.TestCase):
         self.controller.jobs.wait_idle(5)
         self.assertEqual(self.session.calls, [("regenerate", ("v-ben",), {"voice_designer": "local"})])
 
+    def changed(self, **fields):
+        """Generating the changed voice, with ``fields`` of its row set."""
+        self.controller.row("v-ava-old").update(fields)
+        return self.begin("generate", voice_id="v-ava-old")
+
+    def finish(self, ending):
+        self.assertIsInstance(ending, ui_flows.Run)
+        self.assertEqual(self.session.calls, [], "nothing is saved or made before it runs")
+        ending.work()
+        self.controller.jobs.wait_idle(5)
+        return [(name, kwargs) for name, _, kwargs in self.session.calls]
+
+    def test_a_changed_voice_is_offered_only_what_can_start_from_a_recording(self):
+        _, ask = self.changed()
+        self.assertEqual(ask.title, "Make Ava (older) from Ava with")
+        self.assertEqual([(option.value, option.label) for option in ask.choices],
+                         [("drama3", "Drama 3"), ("zonos3_mini", "ZONOS3-Mini"), ("zonos3_small", "ZONOS3-Small")])
+
+    def test_drama_3_asks_for_its_direction_and_pitch_every_time(self):
+        flow, _ = self.changed(pitch=-2, tuning={"engine": "zonos3_mini", "values": {"age": 2}})
+        ask = flow.answer("drama3")
+        self.assertEqual((ask.kind, ask.initial), ("text", "A calm voice for Ava (older)."))
+        ask = flow.answer("much older, frail")
+        self.assertEqual((ask.kind, ask.initial), ("text", "-2"), "asked again, starting from the last pitch")
+        flow.answer("-4")
+        self.assertEqual(self.finish(flow.answer(True)), [
+            ("update_prompt", {"pitch": -4, "tuning": "", "prompt": "much older, frail"}),
+            ("regenerate", {"voice_designer": "local"})])
+
+    def test_mini_opens_its_dials_at_the_last_settings(self):
+        last = {"engine": "zonos3_mini", "values": {"age": 2}}
+        flow, ask = self.changed(tuning=last, last_tunings={"zonos3_mini": last})
+        self.assertEqual(ask.choices[0].value, "zonos3_mini", "the way it was last made comes first")
+        ask = flow.answer("zonos3_mini")
+        self.assertEqual((ask.kind, ask.what), ("open", "tuning"))
+        draft = ask.args["draft"]
+        self.assertEqual((draft.value("age"), draft.base, draft.clips), (2, "Ava", 3))
+        draft.set("husky", 2)
+        self.assertIsInstance(flow.answer(draft), ui_flows.Confirm, "its accepted take is replaced")
+        self.assertEqual(self.finish(flow.answer(True)), [
+            ("update_prompt", {"tuning": {"engine": "zonos3_mini", "values": {"age": 2, "husky": 2}}}),
+            ("regenerate", {"voice_designer": "local"})])
+
+    def test_small_asks_for_an_instruction_in_words(self):
+        flow, _ = self.changed()
+        ask = flow.answer("zonos3_small")
+        self.assertEqual((ask.kind, ask.initial), ("text", "A calm voice for Ava (older)."))
+        with self.assertRaisesRegex(ValueError, "Say how the voice should change"):
+            ask.check("  ")
+        ask = flow.answer("The same woman, thirty years older.")
+        self.assertEqual(ask.choices[0].label, "As usual")
+        flow.answer(1.0)
+        self.assertEqual(self.finish(flow.answer(True))[0], ("update_prompt", {"tuning": {
+            "engine": "zonos3_small", "values": {"instruction": "The same woman, thirty years older.", "variation": 1}}}))
+
+    def test_a_model_that_is_not_installed_is_shown_but_cannot_be_chosen(self):
+        flow, ask = self.changed(tuning_missing={"zonos3_mini": "", "zonos3_small": "it is not installed: get it"})
+        small = ask.choices[-1]
+        self.assertTrue(small.disabled)
+        self.assertEqual(small.detail, "Not available: it is not installed: get it")
+        with self.assertRaises(ValueError):
+            ask.check("zonos3_small")
+        _, ask = self.changed(base_clips=0)
+        self.assertIn("Ava has no voice yet", ask.choices[1].detail)
+
+    def test_a_tuned_voice_has_no_pitch_shift_of_its_own(self):
+        self.controller.row("v-ava-old").update(tuning={"engine": "zonos3_mini", "values": {"age": 2}})
+        _, ending = self.begin("pitch", voice_id="v-ava-old")
+        self.assertIsInstance(ending, ui_flows.Refused)
+        self.assertIn("ZONOS3-Mini makes this voice", ending.reason)
+
     def test_generating_a_voice_with_an_accepted_take_is_confirmed(self):
         flow, ask = self.begin("generate", voice_id="v-ava")
         ask = flow.answer("gemini")

@@ -147,6 +147,15 @@ bracketed_text = "Give this bracketed text a slight, audible change in delivery 
 # [voices]
 # shared_directory = "shared-voices"
 
+# The two models cast can make a changed voice's clips with (cast `g` on a derived voice;
+# RENDERER.md "Changing voices"), each with a Python environment of its own. The first's
+# folder is made by scripts/setup_zonos3_mini.py. These are the defaults.
+# [zonos3_mini]
+# directory = "models/zonos3-mini"
+# [zonos3_small]
+# directory = "models/zonos3-small-nvfp4"
+# environment = "models/zonos3-small-env"
+
 # The web interface (`audiobook-render web`, `just web`; WEB.md): served on
 # 127.0.0.1 only, opened with a one-time login link it prints. `library` lists
 # the folders whose books it shows (relative to this file).

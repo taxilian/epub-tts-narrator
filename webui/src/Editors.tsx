@@ -1,11 +1,11 @@
-// The editors a cast flow opens (web/editor_surfaces.py; the terminal's dialogs): a voice's effects (E), its
-// sample's words (T), the next generation's scripts (s), the model's revised descriptions (i) and a
+// The editors a cast flow opens (web/editor_surfaces.py; the terminal's dialogs): a voice's effects (E), a changed
+// voice's ZONOS3-Mini controls (g), its sample's words (T), the next generation's scripts (s), the model's revised descriptions (i) and a
 // name's pronunciation (w). The accent plan (v) is the book's Accents page. Every word is the server's (renderer/cast_editors.py); the
 // flow saves once the editor answers it.
 import { useEffect, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "./api";
-import type { EffectsSnapshot, RevisionSnapshot, SampleSnapshot } from "./api.gen";
+import type { EffectsSnapshot, RevisionSnapshot, SampleSnapshot, TuningField, TuningSnapshot } from "./api.gen";
 import { Frame, touch } from "./FlowDialog";
 import type { OpenProps, Openers } from "./flows";
 import { useNotify } from "./notices";
@@ -16,6 +16,7 @@ import { Problem } from "./Problem";
 
 export const EDITORS: Openers = {
   effects: (props) => <EffectsEditor {...props} />,
+  tuning: (props) => <TuningEditor {...props} />,
   sample_text: (props) => <SampleEditor {...props} />,
   scripts: (props) => <SampleEditor {...props} />,
   revision: (props) => <RevisionEditor {...props} />,
@@ -27,14 +28,14 @@ export const EDITORS: Openers = {
 };
 
 /** Leaving an editor with changes: save, discard or stay (as the terminal's unsaved-changes question). */
-function Leaving({ words, onSave, onDiscard, onStay }: { words: string; onSave: () => void; onDiscard: () => void;
-                                                         onStay: () => void }) {
+function Leaving({ words, save, onSave, onDiscard, onStay }: { words: string; save: string; onSave: () => void;
+                                                               onDiscard: () => void; onStay: () => void }) {
   return (
     <div className="modal" role="dialog" aria-modal="true" aria-label="Unsaved changes">
       <div className="dialog">
         <p className="message">{words}</p>
         <div className="buttons">
-          <button type="button" onClick={onSave} autoFocus>Save</button>
+          <button type="button" onClick={onSave} autoFocus>{save}</button>
           <button type="button" onClick={onDiscard}>Discard</button>
           <button type="button" onClick={onStay}>Stay</button>
         </div>
@@ -82,6 +83,8 @@ interface Ending {
   savable?: boolean;
   question: string;
   unsaved: string;
+  /** What saving does, when it is not "Save". */
+  save?: string;
 }
 
 /** Save (asking first when the editor says so) and leave (asking when it has changes), for every editor. */
@@ -101,7 +104,8 @@ function useEnding(props: OpenProps, ending: Ending | undefined) {
     <>
       {asking && ending && <Asking title={props.title} words={ending.question}
                                    onYes={() => props.onAnswer("save")} onNo={() => setAsking(false)} />}
-      {leaving && ending && <Leaving words={ending.unsaved} onSave={() => { setLeaving(false); save(); }}
+      {leaving && ending && <Leaving words={ending.unsaved} save={ending.save ?? "Save"}
+                                     onSave={() => { setLeaving(false); save(); }}
                                      onDiscard={props.onClose} onStay={() => setLeaving(false)} />}
     </>
   );
@@ -166,6 +170,71 @@ function EffectsEditor(props: OpenProps) {
         <span className="spacer" />
         <button type="button" onClick={ending.save}>Save</button>
         <button type="button" onClick={ending.cancel}>Cancel</button>
+      </div>
+      {ending.dialogs}
+    </Frame>
+  );
+}
+
+/** A changed voice's controls, by group. "Make the clips" works without a change too: the same settings, another try. */
+function TuningEditor(props: OpenProps) {
+  const view = useQuery({ queryKey: ["tuning", props.surface], queryFn: () => api.tuningView(props.surface) });
+  const data: TuningSnapshot | undefined = view.data;
+  const { edit, error } = useEdit(props.surface);
+  const [field, setField] = useState(0);
+  const ending = useEnding(props, data && { changed: data.changed, savable: true, question: "", unsaved: data.unsaved,
+                                           save: data.make });
+  const current = data?.fields[field];
+  const set = (item: TuningField, index: number) => void edit("set", { field: item.field, index });
+  const groups = [...new Set(data?.fields.map((item) => item.group))];
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (ending.open || event.target instanceof HTMLSelectElement || event.target instanceof HTMLButtonElement) return;
+      const key = event.key;
+      if (key === "ArrowDown" || key === "ArrowUp") {
+        event.preventDefault();
+        setField(Math.max(0, Math.min((data?.fields.length ?? 1) - 1, field + (key === "ArrowDown" ? 1 : -1))));
+      } else if ((key === "ArrowLeft" || key === "ArrowRight") && current) {
+        event.preventDefault();
+        void edit("step", { field: current.field, up: key === "ArrowRight" });
+      } else if (key === "0" && current) void edit("put_back", { field: current.field });
+      else if (key === "x") void edit("clear");
+      else if (key === "Enter") { event.preventDefault(); ending.save(); }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
+
+  return (
+    <Frame title={props.title} help={touch() ? "" : data?.keys ?? ""} error={error} wide onCancel={ending.cancel}>
+      {view.isError && <Problem error={view.error} />}
+      {groups.map((group) => (
+        <fieldset key={group} className="tuning-group">
+          <legend>{group}</legend>
+          <div className="editor-fields">
+            {data?.fields.map((item, index) => item.group === group && (
+              <label key={item.field} className={index === field ? "chosen" : undefined} title={item.help}
+                     onFocus={() => setField(index)}>
+                <span>{item.moved ? <strong>{item.label}</strong> : item.label}</span>{" "}
+                <select value={item.index} disabled={!item.editable}
+                        onChange={(event) => set(item, Number(event.target.value))}>
+                  {item.options.map((option, position) => <option key={position} value={position}>{option}</option>)}
+                </select>
+              </label>
+            ))}
+          </div>
+        </fieldset>
+      ))}
+      <div className="tuning-foot">
+        {current && <p className="quiet tuning-help">{current.label}: {current.help}</p>}
+        {data?.summary.map((line, index) => <p key={index} className="message">{line}</p>)}
+        <div className="buttons">
+          <button type="button" onClick={() => void edit("clear")}>Put all back</button>
+          <span className="spacer" />
+          <button type="button" className="primary" onClick={ending.save}>{data?.make ?? "Make the clips"}</button>
+          <button type="button" onClick={ending.cancel}>Cancel</button>
+        </div>
       </div>
       {ending.dialogs}
     </Frame>

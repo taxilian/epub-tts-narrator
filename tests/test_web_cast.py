@@ -205,6 +205,31 @@ class EditorTests(unittest.TestCase):
         ending = self.sessions.answer(response["flow_id"], response["ask"]["ask_id"], "save")
         self.assertEqual(ending["result"]["kind"], "run")
 
+    def test_a_changed_voices_dials_are_set_and_make_its_clips(self):
+        response = self.sessions.start(self.surface, "generate", {"voice_id": "v-ava-old", "take": None, "job": None},
+                                       self.surface.version())
+        mini = next(option["id"] for option in response["ask"]["options"] if option["label"] == "ZONOS3-Mini")
+        response = self.sessions.answer(response["flow_id"], response["ask"]["ask_id"], mini)
+        self.assertEqual(response["ask"]["kind"], "open")
+        editor = self.host.hosted[response["ask"]["surface_id"]]
+        fields = {field["field"]: field for field in editor.snapshot()["fields"]}
+        age = fields["age"]
+        self.assertEqual((age["group"], age["options"][age["index"]], age["moved"]), ("Who", "as it is", False))
+        self.assertEqual(editor.edit("set", {"field": "accent_strength", "index": 0})["error"],
+                         "Choose an accent first: the strength belongs to it")
+        self.assertEqual(editor.edit("set", {"field": "age", "index": 99})["error"], "Choose one of its values")
+        for _ in range(3):  # keys pressed before the page has drawn the last one
+            editor.edit("step", {"field": "age", "up": True})
+        self.assertEqual(editor.draft.value("age"), 1.5)
+        self.assertTrue(editor.edit("set", {"field": "age", "index": age["options"].index("2 older")})["ok"])
+        self.assertTrue(editor.edit("set", {"field": "husky", "index": 2})["ok"])
+        self.assertTrue(editor.edit("put_back", {"field": "husky"})["ok"])
+        self.assertIn("Ava's 3 clips are said again, the same words: 2 older.", editor.snapshot()["summary"])
+        response = self.sessions.answer(response["flow_id"], response["ask"]["ask_id"], "save")
+        self.assertEqual(response["ask"]["kind"], "confirm")
+        ending = self.sessions.answer(response["flow_id"], response["ask"]["ask_id"], True)
+        self.assertEqual(ending["result"]["kind"], "run")
+
     def test_a_samples_words_are_checked_and_a_clip_left_out_as_the_terminal_does(self):
         response, editor = self.open("sample_text", "v-ava")
         snapshot = editor.snapshot()
