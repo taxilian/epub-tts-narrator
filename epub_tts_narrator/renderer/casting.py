@@ -941,6 +941,9 @@ class CastingSession:
         own_links = dict((self.store.alias_loader() if self.store.alias_loader is not None else None) or {})
         own_choices = self.store.own_voices()
         cast_links = linked_voices(cast)
+        # What the review when cast opened measured of each recording (``reference_levels.review_book``).
+        from .reference_levels import noise_warning, saved_checks
+        checked = saved_checks(self.store)
         rows = []
         for voice_id in (self._cast_ids if voice_ids is None else voice_ids):
             profile = self._profiles[voice_id]
@@ -1047,6 +1050,9 @@ class CastingSession:
                 "notes_source": ("" if not notes.get(voice_id)
                                  else "this book" if voice_id in own_notes else "earlier book"),
                 "selected": selected,
+                # Why its recording may be noisy, until a person accepts it again; None otherwise.
+                "noise": (noise_warning(selected, (checked.get(selected.get("asset_hash")) or {}).get("clips"))
+                          if selected is not None else None),
                 "regeneration": self.store.regeneration_status(voice_id),
                 "candidates": self.store.list_candidates(voice_id),
                 # Samples that failed verification, kept for a person to listen to and accept (accept_rejected).
@@ -3297,8 +3303,8 @@ class CastingSession:
         """``_accept_locked`` for a take a person chose (``accept``)."""
         from .reference_levels import noise_report
         candidate = self.store.load_candidate(voice_id, candidate_id)
-        # Asked before the ordinary check, which measures only a voice of one clip: the review of a
-        # book's voices (``reference_levels.review_book``) would set this one aside again.
+        # Asked before the ordinary check, which measures only a voice of one clip: a book's voices
+        # are warned about (``reference_levels.review_book``) until a person has accepted the noise.
         report = noise_report(candidate) if candidate is not None else None
         if report is None:
             try:

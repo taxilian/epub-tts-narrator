@@ -115,6 +115,8 @@ def voice_status(row, active=None, errors=None):
 
 def _voice_status(row, active):
     status, note = _status_of(row, active)
+    if row.get("noise") and status in ("accepted", "derived", "inherited"):
+        note = "; ".join(part for part in (note, "may have background noise: listen to it") if part)
     if row.get("tries") and status in ("accepted", "derived"):
         # A person compares tries here; nothing they made is put in use or thrown away by itself.
         others = len(listed_takes(row)) + len(row.get("rejected") or []) - 1
@@ -410,6 +412,7 @@ def detail_sections(row, rows, status, note):
         ("Pronunciations", "; ".join(f"{word}: {reading}" for word, reading in (row.get("pronunciations") or {}).items())
          or f"(no names to pronounce: {act('w')} types a word)", "w"),
         *([("Check", conflict, "")] if conflict else []),
+        *([("Recording", row["noise"][:1].upper() + row["noise"][1:], "a")] if row.get("noise") else []),
         ("Clone direction" if derived else FIELDS["prompt"], row.get("prompt", ""), "e"),
         # Drama 3 takes pitch from the recording, so a changed voice is cloned from a shifted one (pitch_shift).
         *([(FIELDS["pitch"], f"not decided: {act('g')} asks first, and an analyze BOOK rerun decides it" if row.get("pitch") is None

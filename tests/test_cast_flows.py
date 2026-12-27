@@ -168,6 +168,15 @@ class CastFlowTests(unittest.TestCase):
         _, ending = self.begin("accept", voice_id="v-ava")
         self.assertEqual(ending.reason, "Highlight a take in the takes table (Tab) to accept it")
 
+    def test_a_voice_that_may_be_noisy_says_so_in_the_list_and_its_details(self):
+        from epub_tts_narrator.renderer.cast_tui_model import detail_sections, voice_status
+        row = dict(self.controller.row("v-ava"), noise="it may have background noise (34 dB).")
+        status, note = voice_status(row, {})
+        self.assertEqual(status, "accepted")
+        self.assertIn("may have background noise", note)
+        self.assertIn(("Recording", "It may have background noise (34 dB).", "a"),
+                      detail_sections(row, [row], status, note))
+
     def test_a_take_kept_again_as_a_choice_is_listed_once(self):
         kept = take("c-cole-kept")
         kept["creation"] = {**kept.get("creation", {}), "manual_acceptance": {"candidate_id": "c-cole-1"}}

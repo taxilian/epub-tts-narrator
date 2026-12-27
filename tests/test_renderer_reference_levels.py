@@ -1,4 +1,4 @@
-"""A voice sample's background noise and its clips' levels: checked when made, repaired or set aside once saved."""
+"""A voice sample's background noise and its clips' levels: checked when made, levelled or warned about once saved."""
 
 from array import array
 import json
@@ -115,37 +115,53 @@ class ReviewBookTests(unittest.TestCase):
         self.assertLess(max(levels) - min(levels), 1.5)
         self.assertEqual(scripts(after), scripts(before))
         self.assertTrue(any("clips were brought to matched levels" in message for message in self.messages))
-        self.assertEqual(self.review(), {"relevelled": [], "trimmed": [], "invalidated": []}, "checked once")
+        self.assertEqual(self.review(), {"relevelled": [], "noisy": []}, "checked once")
 
     def test_a_small_level_difference_leaves_a_chosen_voice_alone_and_writes_nothing(self):
         before = self.publish("v1", [clip(speech=7000), clip(speech=9000, seed=2)])
         files = sorted(path.relative_to(self.store.directory) for path in self.store.directory.rglob("*"))
-        self.assertEqual(self.review(), {"relevelled": [], "trimmed": [], "invalidated": []})
+        self.assertEqual(self.review(), {"relevelled": [], "noisy": []})
         self.assertEqual(self.store.load("v1")["asset_hash"], before["asset_hash"])
         self.assertEqual(sorted(path.relative_to(self.store.directory) for path in self.store.directory.rglob("*")),
                          files, "no lock lease and no checks file when every voice passes")
 
     def test_a_bundle_without_a_cast_is_not_checked(self):
         self.assertEqual(reference_levels.review_book({}, {}, store=self.store),
-                         {"relevelled": [], "trimmed": [], "invalidated": []})
+                         {"relevelled": [], "noisy": []})
 
-    def test_a_noisy_clip_is_left_out_when_the_voice_has_clean_ones(self):
-        self.publish("v1", [clip(speech=6000), clip(speech=6000, noise=900, seed=2), clip(speech=6000, seed=3)])
-        self.assertEqual(self.review()["trimmed"], ["v1"])
-        after = self.store.load("v1")
-        self.assertEqual([item["index"] for item in after["creation"]["reference_clips"]], [1, 3])
-        from epub_tts_narrator.renderer.reference_parts import scripts
-        self.assertEqual(scripts(after), ["Clip 1 words.", "Clip 3 words."])
-        self.assertEqual([item["index"] for item in after["verification"]["clips"]], [1, 3])
-
-    def test_a_voice_with_no_clean_clip_is_set_aside_for_recasting(self):
-        self.publish("v1", [clip(noise=900), clip(noise=900, seed=2)])
+    def test_a_noisy_voice_in_use_is_only_warned_about_each_time_until_it_is_accepted(self):
+        before = self.publish("v1", [clip(noise=900)])
         self.publish("v2", [clip()])
-        self.assertEqual(self.review()["invalidated"], ["v1"])
-        self.assertIsNone(self.store.load("v1"))
-        self.assertEqual(self.store.regeneration_status("v1")["state"], "pending")
-        self.assertIsNotNone(self.store.load("v2"), "a clean single-clip voice stays")
-        self.assertTrue(any("needs recasting" in message for message in self.messages))
+        for start in (1, 2):  # measured the first time, remembered the second
+            self.messages.clear()
+            self.assertEqual(self.review(), {"relevelled": [], "noisy": ["v1"]}, start)
+            self.assertEqual(len(self.messages), 1)
+            self.assertIn("may have background noise", self.messages[0])
+            self.assertIn("accept its take again", self.messages[0])
+            self.assertEqual(self.store.load("v1")["asset_hash"], before["asset_hash"], "still in use, unchanged")
+            self.assertIsNone(self.store.regeneration_status("v1"))
+        # Cast's list says it from what the review remembered.
+        found = reference_levels.saved_checks(self.store)[before["asset_hash"]]["clips"]
+        self.assertIn("may have background noise", reference_levels.noise_warning(before, found))
+        self.assertIn("cast that earlier book", reference_levels.noise_warning({**before, "inherited": True}, found))
+
+    def test_a_noisy_clip_of_several_is_kept_and_levelled_like_the_others(self):
+        self.publish("v1", [clip(speech=3000), clip(speech=9000, noise=900, seed=2), clip(speech=9000, seed=3)])
+        self.assertEqual(self.review(), {"relevelled": ["v1"], "noisy": ["v1"]})
+        self.assertIn("1 of its 3 clips", self.messages[0])
+        from epub_tts_narrator.renderer.reference_parts import scripts
+        self.assertEqual(scripts(self.store.load("v1")), ["Clip 1 words.", "Clip 2 words.", "Clip 3 words."])
+        self.messages.clear()
+        self.assertEqual(self.review(), {"relevelled": [], "noisy": ["v1"]}, "the levelled copy is warned about too")
+
+    def test_a_noisy_voice_is_warned_about_while_the_voices_are_in_use(self):
+        self.publish("v1", [clip(noise=900)])
+        lock = self.store.lock()
+        try:
+            self.assertEqual(self.review()["noisy"], ["v1"])
+        finally:
+            lock.rmdir()
+        self.assertEqual(reference_levels.saved_checks(self.store), {})
 
     def test_noise_a_person_heard_and_accepted_stays_their_choice(self):
         failed = {"passed": False, "reasons": [reference_levels.REASON]}
@@ -153,7 +169,7 @@ class ReviewBookTests(unittest.TestCase):
             "passed": True, "purpose": "reference", "reasons": [], "reference_text": "Clip 1 words.",
             "text_confirmation_method": "manual_casting_acceptance", "ordinary_verification_passed": False,
             "original_failed_report": failed})
-        self.assertEqual(self.review()["invalidated"], [])
+        self.assertEqual(self.review()["noisy"], [])
         self.assertIsNotNone(self.store.load("v1"))
 
     def test_a_noisy_clip_of_several_is_the_persons_choice_once_accepted(self):
@@ -166,7 +182,7 @@ class ReviewBookTests(unittest.TestCase):
             "ordinary_verification_passed": False, "current_failed_report": report}}
         self.assertTrue(reference_levels.kept_noise(accepted))
         self.assertIsNone(reference_levels.noise_report(accepted))
-        self.assertIsNone(reference_levels.plan_repair(accepted, reference_levels.check_binding(accepted)))
+        self.assertIsNone(reference_levels.noise_warning(accepted, report["noise"]))
         self.assertIsNone(reference_levels.noise_report(self.publish("v2", [clip()])), "a clean voice")
 
     def test_a_noisy_voice_sample_fails_before_it_is_transcribed_and_a_chapter_take_is_not_judged_by_it(self):

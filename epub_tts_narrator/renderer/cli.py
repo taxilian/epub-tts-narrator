@@ -902,7 +902,7 @@ def _main(argv=None, *, in_shell=False):
             from .audition import casting_command
             config = select_voice_designer(config, args.voice_designer)
             # Chosen voices' samples carry the words they read (never a transcript) and say no word with a
-            # chosen reading (a voice saved joined is kept as its clip files first); then clips that differ in level are brought to one level, noisy ones left out or set aside to recast.
+            # chosen reading (a voice saved joined is kept as its clip files first); then clips that differ in level are brought to one level, and a voice that may be noisy is warned about.
             from . import sample_scripts
             sample_scripts.review_book(bundle, config, notify=lambda message: print(message, file=sys.stderr))
             from .reference_levels import review_book

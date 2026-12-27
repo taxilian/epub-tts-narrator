@@ -18,16 +18,17 @@ key, never of a chapter take's). A voice's clips are brought to the quietest
 clip's speech level (``matched_gains``: attenuation only, so nothing clips
 and no noise is raised), each still its own file (``reference_parts``).
 
-``review_book`` applies both to a book's chosen voices (the cast tool and
-every render run it first): a voice whose clips differ in level by more than
-``REPAIR_LEVEL_GAP_DB`` is saved again with its clips at matched levels, a
-noisy clip is left out when the voice has clean ones, and a voice with no
-clean clip is set aside for recasting (``VoiceStore.invalidate``).
-Recordings are measured without the voices' lock and nothing is written
-unless a voice changes; the results are then remembered per recording in the
-voice store (``reference-checks.json``), so a book whose voices all pass is
-measured on each start (with numpy when the renderer has it, else stdlib) and
-left untouched.
+``review_book`` looks at a book's chosen voices (the cast tool and every
+render run it first): a voice whose clips differ in level by more than
+``REPAIR_LEVEL_GAP_DB`` is saved again with its clips at matched levels, and a
+noisy one is only warned about, each time, until a person accepts its take
+again (``kept_noise``) or chooses another: the limit is a guide, and a voice
+in use is never set aside or cut for it. Recordings are measured without the
+voices' lock and nothing is written unless a voice changes or is noisy; the
+results are then remembered per recording in the voice store
+(``reference-checks.json``, which cast's list reads its warnings from), so a
+book whose voices all pass is measured on each start (with numpy when the
+renderer has it, else stdlib) and left untouched.
 """
 
 from __future__ import annotations
@@ -218,66 +219,66 @@ def describe_worst(binding):
                         key=lambda item: item["noise_margin_db"]))
 
 
-def plan_repair(binding, found):
-    """What a saved recording needs: ``None`` (nothing), ``{"invalidate": reason}``, or ``{"keep", "gains"}``."""
+def level_gains(found):
+    """The gain per clip bringing a saved voice's clips to one level, or None when they are close enough."""
     clips = found["clips"]
-    clean = [index for index, measured in enumerate(clips) if not noisy(measured) or kept_noise(binding)]
-    if not clean:
-        worst = min((item for item in clips if item), key=lambda item: item["noise_margin_db"], default=None)
-        return {"invalidate": describe(worst) if worst else "its recording could not be measured"}
-    if not found["split"]:
+    if not found["split"] or not all(clips):
         return None
-    measured = [clips[index] for index in clean]
-    gains = (matched_gains([item["speech_dbfs"] for item in measured]) if all(measured)
-             else [0.0] * len(clean))
-    levels = [item["speech_dbfs"] for item in measured if item]
-    if len(clean) == len(clips) and (not levels or max(levels) - min(levels) <= REPAIR_LEVEL_GAP_DB):
-        return None
-    return {"keep": clean, "gains": gains}
+    levels = [item["speech_dbfs"] for item in clips]
+    return matched_gains(levels) if max(levels) - min(levels) > REPAIR_LEVEL_GAP_DB else None
 
 
-def _repaired(store, voice_id, binding, found, plan):
-    """Publish and select the voice kept as its clean clips at matched levels, each still its own file."""
+def noise_warning(binding, clips):
+    """What a person is told about a voice in use with a noisy clip (``clips``: each one's ``measure``), or None."""
+    loud = [item for item in clips or [] if noisy(item)]
+    if not loud or kept_noise(binding):
+        return None
+    where = "" if len(clips) == 1 else f"{len(loud)} of its {len(clips)} clips: "
+    return (f"it may have background noise ({where}{describe(min(loud, key=lambda item: item['noise_margin_db']))}). "
+            "It is used as it is: listen to it in cast, and "
+            + ("cast that earlier book to accept its take again or replace it" if binding.get("inherited") else
+               "accept its take again if it sounds right, which ends this warning"))
+
+
+def saved_checks(store):
+    """The voice store's remembered measurements by recording (``asset_hash``)."""
+    from .common import read_json
+    path = store.directory / CHECKS_FILE
+    try:
+        checks = read_json(path) if path.is_file() else {}
+    except (OSError, ValueError):
+        checks = {}
+    return checks["recordings"] if checks.get("version") == VERSION else {}
+
+
+def _relevelled(store, voice_id, binding, found, gains):
+    """Publish and select the voice with its clips at matched levels, each still its own file."""
     from .common import write_json
     from .reference_clips import CLIPS_BASIS
     from .reference_parts import clips as voice_clips
     parts = voice_clips(binding)
     creation = deepcopy(binding.get("creation") or {})
-    recorded = creation.get("reference_clips") or []
-    kept = [recorded[index] for index in plan["keep"] if index < len(recorded)]
     verification = deepcopy(binding["verification"])
     with tempfile.TemporaryDirectory(prefix=".relevel-", dir=store.directory) as temporary:
         from .audio_naming import descriptive_audio_filename
         from .quality import acoustic_check
         recording, checked = [], []
-        for number, (index, gain) in enumerate(zip(plan["keep"], plan["gains"]), 1):
-            samples, rate = read_samples(parts[index]["reference_audio"])
+        for number, (part, gain) in enumerate(zip(parts, gains), 1):
+            samples, rate = read_samples(part["reference_audio"])
             wav = Path(temporary) / descriptive_audio_filename(
                 f"level-matched-reference-clip-{number}", voice_id, suffix=".wav")
             write_wav(wav, scaled(samples, gain), rate)
             metrics, reasons = acoustic_check(wav, None)
             if reasons:
-                return None, f"clip {index + 1} failed an audio check at the matched level (" + ", ".join(reasons) + ")"
-            recording.append({"audio": wav, "text": parts[index]["reference_text"]})
-            checked.append({"index": index + 1, "metrics": metrics, "gain_db": gain})
+                return None, f"clip {number} failed an audio check at the matched level (" + ", ".join(reasons) + ")"
+            recording.append({"audio": wav, "text": part["reference_text"]})
+            checked.append({"index": number, "metrics": metrics, "gain_db": gain})
         verification.update(passed=True, reasons=[], basis=CLIPS_BASIS, checked_clips=checked)
-        if isinstance(verification.get("clips"), list):
-            verification["clips"] = [verification["clips"][index] for index in plan["keep"]
-                                     if index < len(verification["clips"])]
-        from .common import digest
-        if kept:
-            creation.update(reference_clips=kept,
-                            reference_clips_sha256=digest([clip["audio_sha256"] for clip in kept]))
-        if len(recording) == 1:
-            creation["reference_text"] = recording[0]["text"]
-        else:
-            creation.pop("reference_text", None)
         creation["reference_levels"] = {"version": VERSION, "from_candidate": binding.get("candidate_id"),
                                         "from_asset_hash": binding.get("asset_hash"),
-                                        "kept_clips": [index + 1 for index in plan["keep"]],
-                                        "gains_db": plan["gains"],
-                                        "noise_margins_db": [(found["clips"][index] or {}).get("noise_margin_db")
-                                                             for index in plan["keep"]]}
+                                        "gains_db": gains,
+                                        "noise_margins_db": [(item or {}).get("noise_margin_db")
+                                                             for item in found["clips"]]}
         candidate_id = uuid.uuid4().hex
         candidate = store.publish_candidate(voice_id, binding.get("profile"), recording, None, binding["created_with"],
                                             verification, creation, candidate_id=candidate_id)
@@ -296,81 +297,80 @@ def _owner(bundle, voice_id):
 
 
 def review_book(bundle, config, *, store=None, notify=print):
-    """Re-level, trim or set aside the book's chosen voices whose recordings fail these checks.
+    """Bring the clips of the book's chosen voices to one level, and warn of voices that may be noisy.
 
-    Returns ``{"relevelled": [...], "trimmed": [...], "invalidated": [...]}``
-    (voice IDs). Voices an earlier book chose are only reported: they are
-    checked when that book is cast or rendered. Recordings are measured
-    without the voices' lock, and nothing is written unless a voice changes:
-    a book whose voices all pass is left byte for byte as it was.
+    Returns ``{"relevelled": [...], "noisy": [...]}`` (voice IDs). A noisy
+    voice is never changed. An earlier book's voice is not levelled here: that
+    happens when that book is cast or rendered. Recordings are measured
+    without the voices' lock, and nothing is written unless a voice changes or
+    is noisy: a book whose voices all pass is left byte for byte as it was.
     """
-    done = {"relevelled": [], "trimmed": [], "invalidated": []}
+    done = {"relevelled": [], "noisy": []}
     if not isinstance(bundle, dict) or not isinstance(bundle.get("cast"), dict):
         return done
     from .book_context import voice_store
-    from .common import read_json, write_json
+    from .common import write_json
     store = store if store is not None else voice_store(bundle, config)
-    checks_path = store.directory / CHECKS_FILE
-    try:
-        checks = read_json(checks_path) if checks_path.is_file() else {}
-    except (OSError, ValueError):
-        checks = {}
-    if checks.get("version") != VERSION:
-        checks = {"version": VERSION, "recordings": {}}
+    known = saved_checks(store)
     measured, wanted = {}, []
+
+    def warn(voice_id, binding, clips):
+        warning = noise_warning(binding, clips)
+        if warning:
+            done["noisy"].append(voice_id)
+            notify(f"Voice check: {_owner(bundle, voice_id)}: {warning}.")
+        return bool(warning)
+    news = False
     for voice_id in dict.fromkeys(store.canonical_id(voice_id) for voice_id in _voices_in_book(bundle)):
         binding = store.load(voice_id)
-        if binding is None or binding["asset_hash"] in checks["recordings"]:
+        if binding is None:
+            continue
+        if binding["asset_hash"] in known:
+            warn(voice_id, binding, known[binding["asset_hash"]].get("clips"))
             continue
         try:
             found = check_binding(binding)
         except (OSError, ValueError, EOFError, wave.Error) as error:
             notify(f"Voice check: {_owner(bundle, voice_id)}'s recording could not be read ({error}).")
             continue
-        plan = plan_repair(binding, found)
         measured[binding["asset_hash"]] = {"clips": found["clips"], "outcome": "ok"}
-        if plan is not None and binding.get("inherited"):
-            notify(f"Voice check: {_owner(bundle, voice_id)} comes from an earlier book and "
-                   + (plan["invalidate"] if "invalidate" in plan else "its clips differ in level or noise")
-                   + "; cast or render that book to fix it.")
-        elif plan is not None:
-            wanted.append((voice_id, binding["asset_hash"], plan))
-    if not wanted:
+        news = warn(voice_id, binding, found["clips"]) or news
+        gains = level_gains(found)
+        if gains is not None and binding.get("inherited"):
+            notify(f"Voice check: {_owner(bundle, voice_id)} comes from an earlier book and its clips differ in level; "
+                   "cast or render that book to fix it.")
+        elif gains is not None:
+            wanted.append((voice_id, binding["asset_hash"], gains))
+    if not wanted and not news:
         return done
     try:
         lock = store.lock()
     except FileExistsError:
-        notify("Voice check: the voices are in use (casting or a render), so their recordings are checked next time.")
+        if wanted:
+            notify("Voice check: the voices are in use (casting or a render), so their recordings are checked next time.")
         return done
     try:
-        for voice_id, asset_hash, plan in wanted:
+        recordings = saved_checks(store)
+        for voice_id, asset_hash, gains in wanted:
             binding = store.load(voice_id)
             if binding is None or binding["asset_hash"] != asset_hash:
                 continue  # Changed meanwhile: checked again next time.
             result = measured[asset_hash]
-            if "invalidate" in plan:
-                store.invalidate(voice_id)
-                done["invalidated"].append(voice_id)
-                result["outcome"] = "invalidated"
-                notify(f"Voice check: {_owner(bundle, voice_id)} needs recasting: {plan['invalidate']}. "
-                       "If it sounds right to you, accept that take again in cast: it is then kept as your choice.")
-                continue
             found = check_binding(binding)
-            candidate, problem = _repaired(store, voice_id, binding, found, plan)
+            candidate, problem = _relevelled(store, voice_id, binding, found, gains)
             if candidate is None:
                 notify(f"Voice check: {_owner(bundle, voice_id)} was left as it is: {problem}.")
                 result["outcome"] = "left"
                 continue
-            dropped = len(found["clips"]) - len(plan["keep"])
-            (done["trimmed"] if dropped else done["relevelled"]).append(voice_id)
-            result["outcome"] = "trimmed" if dropped else "relevelled"
-            notify(f"Voice check: {_owner(bundle, voice_id)}'s clips were "
-                   + (f"kept without {dropped} noisy clip(s)" if dropped else "brought")
-                   + " to matched levels; its lines render again with them.")
-            checks["recordings"][candidate["asset_hash"]] = {"outcome": "ok", "version": VERSION}
-        # Only with a change: every recording measured now is remembered with it.
-        checks["recordings"].update(measured)
-        write_json(checks_path, checks)
+            done["relevelled"].append(voice_id)
+            result["outcome"] = "relevelled"
+            notify(f"Voice check: {_owner(bundle, voice_id)}'s clips were brought to matched levels; "
+                   "its lines render again with them.")
+            # A gain moves speech and noise alike, so what was measured of its noise still holds.
+            recordings[candidate["asset_hash"]] = {"outcome": "ok", "clips": found["clips"]}
+        # Every recording measured now is remembered with it.
+        recordings.update(measured)
+        write_json(store.directory / CHECKS_FILE, {"version": VERSION, "recordings": recordings})
     finally:
         lock.rmdir()
     return done
