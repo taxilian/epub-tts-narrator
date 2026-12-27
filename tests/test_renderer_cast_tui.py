@@ -2,6 +2,7 @@
 
 import asyncio
 import unittest
+from unittest.mock import patch
 
 from textual.widgets import DataTable, Input, TextArea
 
@@ -480,6 +481,7 @@ class CastAppTests(unittest.IsolatedAsyncioTestCase):
     async def test_minis_dials_fit_a_small_terminal(self):
         await self.tune((80, 24))
 
+    @patch("epub_tts_narrator.renderer.cast_flows.not_installed", lambda name, settings: None)
     async def tune(self, size):
         from epub_tts_narrator.renderer.voice_tuning_tui import TuningScreen
         async with self.app.run_test(size=size) as pilot:
@@ -694,7 +696,7 @@ class CastCommandTests(unittest.TestCase):
     """``cast`` opens the full-screen UI only when wanted and keeps the line menu otherwise."""
 
     def run_cast(self, *options, tui=True):
-        from unittest.mock import Mock, patch
+        from unittest.mock import Mock
         from epub_tts_narrator.renderer.audition import casting_command
         from epub_tts_narrator.renderer.cli import parser
         args = parser().parse_args(["cast", "book", "--config", "renderer.toml", *options])

@@ -19,7 +19,9 @@ While it is open::
 makes one recording and answers MessagePack ``{"audio", "metadata"}``. The
 designers' operations are ``design`` (``description``, ``text``, ``seed``) and
 ``continue`` (also ``first_text`` and the audio ``first``): the same voice
-speaking another script. Descriptions and texts are never logged.
+speaking another script. ZONOS3-Mini has only ``change`` (``tuning``, ``text``,
+``seed`` and the voice's clips as audio, sent with every recording): that voice,
+changed. Descriptions and texts are never logged.
 
 A model says which options a client may choose; where its files are is this
 server's own configuration, so a second Mac runs what is installed there.
@@ -57,7 +59,7 @@ def client_gone(connection):
 
 
 class DesignerModel(SeatModel):
-    """A local voice designer in a process of its own (``local_designers.LocalDesigner``)."""
+    """A local voice designer, or ZONOS3-Mini, in a process of its own (``local_designers.LocalDesigner``)."""
 
     def __init__(self, name, settings, key):
         from .local_designers import LocalDesigner
@@ -69,6 +71,14 @@ class DesignerModel(SeatModel):
         return self.designer.identity
 
     def run(self, op, values, audio, output):
+        from .local_designers import CHANGERS
+        if self.name in CHANGERS:
+            from .zonos_voice import MINI, valid_tuning
+            if (op != "change" or set(values) != {"tuning", "text", "seed"} or not audio
+                    or not valid_tuning(values["tuning"]) or values["tuning"]["engine"] != MINI):
+                raise ValueError("This model takes change {tuning, text, seed} with the voice's recordings as audio")
+            return self.designer.change(values["tuning"], [audio[name] for name in sorted(audio)], values["text"],
+                                        output, seed=values["seed"])
         fields = {"design": {"description", "text", "seed"},
                   "continue": {"description", "text", "seed", "first_text"}}.get(op)
         if fields is None or set(values) != fields or set(audio) != ({"first"} if op == "continue" else set()):
@@ -89,31 +99,29 @@ class Models:
         self._installed = None
 
     def installed(self):
-        """The designers installed here; reading the folders again at most every ``INSTALLED_SECONDS``."""
-        from .local_designers import SPECS, not_installed
+        """The models installed here; reading the folders again at most every ``INSTALLED_SECONDS``."""
+        from .local_designers import CHANGERS, SPECS, not_installed, settings_of
         if self._installed is None or self._clock() - self._installed[0] > INSTALLED_SECONDS:
-            self._installed = (self._clock(), [name for name in SPECS if name in self._config
-                                               and not not_installed(name, self._settings(name))])
+            self._installed = (self._clock(), [name for name in (*SPECS, *CHANGERS) if name in self._config
+                                               and not not_installed(name, settings_of(name, self._config))])
         return list(self._installed[1])
-
-    def _settings(self, name):
-        from .local_designers import SPECS
-        return {**SPECS[name].settings, **self._config.get(name, {})}
 
     def get(self, name, options):
         """The model a job asks for; ``EngineError`` (``DesignerUnavailable`` when it is not installed) if none."""
-        from .local_designers import SPECS, check_settings, not_installed
+        from .local_designers import CHANGERS, SPECS, check_settings, not_installed, settings_of
         from .workflow import DesignerUnavailable
-        if name not in SPECS or name not in self._config:
+        spec = SPECS.get(name) or CHANGERS.get(name)
+        if spec is None or name not in self._config:
             raise EngineError("This server has no such model")
-        if not isinstance(options, dict) or set(options) - set(SPECS[name].options):
-            raise EngineError(f"{SPECS[name].label} has no such options")
-        words = not_installed(name, self._settings(name))
+        if not isinstance(options, dict) or set(options) - set(spec.options):
+            raise EngineError(f"{spec.label} has no such options")
+        placed = settings_of(name, self._config)
+        words = not_installed(name, placed)
         if words:
             raise DesignerUnavailable(words)
-        settings = {**self._settings(name), **options}
+        settings = {**placed, **options}
         check_settings(name, settings)
-        key = json.dumps([name, {option: settings[option] for option in SPECS[name].options}], sort_keys=True)
+        key = json.dumps([name, {option: settings[option] for option in spec.options}], sort_keys=True)
         with self._lock:
             if key not in self._made:
                 self._made[key] = DesignerModel(name, settings, key)

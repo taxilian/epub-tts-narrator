@@ -1,10 +1,13 @@
-"""Voice designers that run on this Mac: Qwen3-TTS, FireRedTTS3, MOSS-VoiceGenerator, ZONOS3-Small.
+"""Speech models that run on this Mac beside Drama 3: four voice designers, and ZONOS3-Mini for changed voices.
 
 Each makes a character's voice from its description, as Gemini and ElevenLabs
 do, and Drama 3 clones the result. They share one path: a ``Spec`` here says
 where a model's files are, what it needs and how to install it, and a runner in
 ``local_designer_models`` loads it and speaks. Casting, the config and every
-front end know only the names in ``SPECS``.
+front end know only the names in ``SPECS``: Qwen3-TTS, FireRedTTS3,
+MOSS-VoiceGenerator and ZONOS3-Small. ZONOS3-Mini (``CHANGERS``) designs
+nothing, so it is never offered as a designer: it says another voice's clips
+again, changed (``change``, for ``zonos_voice``), in the same kind of process.
 
 A model runs in a process of its own (``local_designer_worker``), for two
 reasons. Its Python packages may differ from the renderer's (``python``), and
@@ -20,6 +23,7 @@ designer is ever used in its place.
 
 from __future__ import annotations
 
+import contextlib
 from copy import deepcopy
 from dataclasses import dataclass, field
 import hashlib
@@ -67,6 +71,7 @@ class Spec:
     requirements: str | None = None   # what is installed into that environment
     options: dict = field(default_factory=dict)  # further TOML settings, and their defaults
     runner: str = ""
+    setup: str | None = None          # a script of ours that installs all of it into the checkpoint's parent folder
 
     @property
     def engine(self):
@@ -117,6 +122,25 @@ SPECS = {spec.name: spec for spec in (
          runner="epub_tts_narrator.renderer.local_designer_models:Zonos3"),
 )}
 
+#: Models that only change a voice there is already: no designer, so in no list of designers.
+CHANGERS = {spec.name: spec for spec in (
+    Spec("zonos3_mini", "ZONOS3-Mini", (
+        Part("checkpoint", "Zyphra/ZONOS3-Mini", "8843977b1f3340c2bd8d7082692809ad5189e33c", "models/zonos3-mini/models",
+             ("backbone-ptq.gguf", "zac-keep2.gguf", "spk-encoder.gguf", "steer.gguf"), "2.4 GB"),),
+         needs_gb=5, modules=("__editable__.zonos3_mlx-0.1.0.pth", "soundfile.py"),
+         python="models/zonos3-mini/env/bin/python", setup="scripts/setup_zonos3_mini.py",
+         runner="epub_tts_narrator.renderer.local_designer_models:Zonos3Mini"),
+)}
+
+
+def spec_of(name):
+    return SPECS.get(name) or CHANGERS[name]
+
+
+def settings_of(name, config):
+    """One model's settings from the whole configuration, its defaults filled in."""
+    return {**spec_of(name).settings, **config.get(name, {})}
+
 
 def is_local(kind):
     return kind in SPECS
@@ -124,7 +148,7 @@ def is_local(kind):
 
 def path_settings(name):
     """The settings of one designer's TOML section that are paths."""
-    return ("python", *(part.setting for part in SPECS[name].parts))
+    return ("python", *(part.setting for part in spec_of(name).parts))
 
 
 def resolve_paths(name, settings, base):
@@ -147,7 +171,7 @@ def resolve_paths(name, settings, base):
 
 def check_settings(name, settings):
     """Validate the settings that are not paths."""
-    for key, default in SPECS[name].options.items():
+    for key, default in spec_of(name).options.items():
         value = settings.get(key, default)
         if isinstance(default, str):
             if not isinstance(value, str) or not value.strip():
@@ -194,11 +218,19 @@ def _missing_files(part, folder):
 
 def missing(name, settings):
     """What this designer still needs, as ``[(words, [command, ...])]``; empty once it can be used."""
-    spec, found = SPECS[name], []
+    spec, found = spec_of(name), []
     python = _python(settings)
     environment = python.parent.parent
-    if not _present(python) or not any(all(_present(site / module) for module in spec.modules)
-                                       for site in _site_packages(python)):
+    ready = _present(python) and any(all(_present(site / module) for module in spec.modules)
+                                     for site in _site_packages(python))
+    if spec.setup is not None:
+        part, = spec.parts
+        if ready and not _missing_files(part, settings[part.setting]):
+            return []
+        return [(f"its files and its own Python environment (about {part.size})", [
+            f"{shlex.quote(sys.executable)} {shlex.quote(str(ROOT / spec.setup))} "
+            + shlex.quote(str(Path(settings[part.setting]).parent))])]
+    if not ready:
         if spec.requirements is None:
             found.append(("its Python packages", [
                 f"uv pip install --python {shlex.quote(str(python))} -r "
@@ -230,7 +262,7 @@ def not_installed(name, settings):
     if not needs:
         return None
     commands = [command for _words, commands in needs for command in commands]
-    return (f"{SPECS[name].label} is not installed on this Mac: it still needs "
+    return (f"{spec_of(name).label} is not installed on this Mac: it still needs "
             + ", ".join(words for words, _commands in needs)
             + ". Install it by running these in a terminal, then try again:\n" + "\n".join(commands))
 
@@ -256,14 +288,15 @@ class LocalDesigner:
     """One local model as a voice designer: the contract Gemini's and ElevenLabs' designers have.
 
     ``create_voice`` designs a voice speaking the first script; ``speak_clip``
-    has that same voice, from the first clip's recording, speak another one.
+    has that same voice, from the first clip's recording, speak another one. The
+    ``CHANGERS`` have ``change`` instead.
     """
 
     capabilities = {"voice_design": True}
 
     def __init__(self, name, settings, *, program=None, notify=None, settle=0):
         self._settle = settle     # seconds a model unloaded just now may take to give its memory back
-        self.spec = SPECS[name]
+        self.spec = spec_of(name)
         unknown = set(settings) - set(self.spec.settings)
         if unknown:
             raise EngineError(f"Unknown {self.spec.label} settings")
@@ -325,6 +358,15 @@ class LocalDesigner:
             return self._speak({"op": "continue", "first_audio": str(Path(recording).resolve()),
                                 "first_text": first["text"]},
                                description, text, output_path, seed, "prompt_conditioned_voice_continuation")
+
+    def change(self, tuning, clips, text, output_path, *, seed):
+        """The voice of the recordings ``clips``, changed as ``tuning`` says (``zonos_voice``), saying ``text``."""
+        from .stored_audio import materialize
+        from .zonos_voice import request_for, words
+        with contextlib.ExitStack() as files:
+            recordings = [str(Path(files.enter_context(materialize(clip))).resolve()) for clip in clips]
+            return self._speak({"op": "change", "recordings": recordings, "request": request_for(text, tuning, seed)},
+                               words(tuning), text, output_path, seed, "changed_voice")
 
     def _speak(self, request, description, text, output_path, seed, method):
         _check_words(text, "Sample text", MAX_TEXT)
@@ -487,7 +529,7 @@ def _model_files(folder):
         return files, None
     for path in sorted(folder.rglob("*")):
         name = path.relative_to(folder).as_posix()
-        if name.startswith(".") or path.suffix not in {".safetensors", ".json", ".txt"} or not path.is_file():
+        if name.startswith(".") or path.suffix not in {".safetensors", ".json", ".txt", ".gguf"} or not path.is_file():
             continue
         try:
             commit, etag = (folder / ".cache/huggingface/download" / f"{name}.metadata").read_text(
@@ -510,7 +552,7 @@ def _source_digest(folder):
 def _packages(python):
     versions = {}
     for site in _site_packages(python):
-        for name in ("mlx_audio", "mlx", "torch", "transformers"):
+        for name in ("mlx_audio", "mlx", "torch", "transformers", "zonos3_mlx"):
             for found in site.glob(f"{name}-*.dist-info"):
                 versions[name.replace("_", "-")] = found.name[len(name) + 1:-len(".dist-info")]
     return versions

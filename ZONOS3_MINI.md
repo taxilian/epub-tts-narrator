@@ -2,7 +2,7 @@
 
 How cast can make a character's changed voice (older, ill, hoarse, growling) with ZONOS3-Mini or ZONOS3-Small, and what is known about them. How to use it: [RENDERER.md](RENDERER.md#changing-voices-and-equipment-effects).
 
-**Status (2026-12-26): built into cast.** ZONOS3-Mini made one voice through cast's own steps, on a copy of a book: Aemond's hoarse voice from his three clips (3 huskier, 2 raspier, 0.5 slower) in 9 seconds, all three clips passing the word check. No book lines have been rendered from it. The model also accepted every dial at both ends of its range and its tested range, every accent and every variation. The first test below ran it on five voices outside cast. ZONOS3-Small has not been run by this project.
+**Status (2026-12-26): built into cast.** ZONOS3-Mini made one voice through cast's own steps, on a copy of a book: Aemond's hoarse voice from his three clips (3 huskier, 2 raspier, 0.5 slower) in 9 seconds, all three clips passing the word check. No book lines have been rendered from it. The model also accepted every dial at both ends of its range and its tested range, every accent and every variation. The first test below ran it on five voices outside cast. Since then both models moved onto the local speech server (`renderer/local_designers.py`); neither has yet made a changed voice there. ZONOS3-Small has designed new voices on this Mac, not changed one.
 
 ## Which one
 
@@ -11,10 +11,10 @@ How cast can make a character's changed voice (older, ill, hoarse, growling) wit
 | | ZONOS3-Mini | ZONOS3-Small |
 |---|---|---|
 | How a change is asked for | 24 dials, an accent and how much tries vary | A written instruction |
-| What it hears of the main voice | An embedding of every clip: who speaks, not how they spoke | One recording, the longest clip, with its delivery |
+| What it hears of the main voice | An embedding of every clip: who speaks, not how they spoke | One recording, the longest clip, with its delivery and its script |
 | Good for | An exact, repeatable amount of age, pitch or huskiness; trying one step more | A performance or a condition no dial names |
-| Weak at | Acting: moods are only pushes | Exact amounts; the same words may do more or less |
-| Memory | At most 4.3 GB (measured here) | About 41 GB ([port's card](https://huggingface.co/mlx-community/ZONOS3-Small-nvfp4), not measured here) |
+| Weak at | Acting: moods are only pushes | Exact amounts; the same words may do more or less. Some takes hum, misread words or never end; they are refused and tried again |
+| Memory | At most 4.3 GB (measured here) | About 42 GB (measured here, designing voices) |
 | On a Mac | Zyphra's own MLX package | An unofficial MLX-Audio port, not in a release |
 
 Either one says each of the main voice's clips again with the same words, so a main voice of three clips gives a changed voice of three. Each clip's words are checked like any designed voice's. Drama 3 then clones the book's lines from those clips, still directed with the change on every line (`line_cues`).

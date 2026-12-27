@@ -18,7 +18,7 @@ from types import ModuleType, SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-from audition_fixtures import prepare_bundle
+from audition_fixtures import give_lines, prepare_bundle
 from epub_tts_narrator.cli import export_bundle
 from epub_tts_narrator.renderer import local_designer_models, local_designers, speech_memory
 from epub_tts_narrator.renderer.bundle import load_bundle
@@ -27,7 +27,7 @@ from epub_tts_narrator.renderer.common import read_json
 from epub_tts_narrator.renderer.config import DEFAULTS, load_config, resolve_voice_design, select_voice_designer
 from epub_tts_narrator.renderer.engines import EngineError
 from epub_tts_narrator.renderer.interrupts import scoped_stop_condition
-from epub_tts_narrator.renderer.local_designers import SPECS, LocalDesigner, Part
+from epub_tts_narrator.renderer.local_designers import CHANGERS, SPECS, LocalDesigner, Part
 from epub_tts_narrator.renderer.quality import validate_policy
 from epub_tts_narrator.renderer.reference_parts import clips as voice_clips
 from epub_tts_narrator.renderer.stored_audio import audio_present
@@ -56,9 +56,10 @@ class FakeModel(unittest.TestCase):
         self.checkpoint.mkdir()
         (self.checkpoint / "config.json").write_text("{}")
         part = Part("checkpoint", "example/voice-designer", "abc123", "model", ("config.json",), "1 GB")
-        specs = {name: replace(spec, parts=(part,), modules=(), needs_gb=0.1,
-                               runner="tests.fake_voice_designer:Fake") for name, spec in SPECS.items()}
-        for patcher in (patch.dict(SPECS, specs), patch.object(speech_memory, "_server", return_value=None),
+        fakes = [{name: replace(spec, parts=(part,), modules=(), needs_gb=0.1, setup=None,
+                                runner="tests.fake_voice_designer:Fake") for name, spec in models.items()}
+                 for models in (SPECS, CHANGERS)]
+        for patcher in (patch.dict(SPECS, fakes[0]), patch.dict(CHANGERS, fakes[1]), patch.object(speech_memory, "_server", return_value=None),
                         patch.object(speech_memory, "available_memory_gb", return_value=100.0)):
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -151,6 +152,13 @@ class LocalDesignerProcessTests(FakeModel):
             self.assertFalse((self.root / "take.wav").exists())
         designer.create_voice("A voice.", "Good.", self.root / "take.wav", seed=2)
         self.assertEqual(len({call["pid"] for call in self.calls()}), 1, "one bad take does not reload the model")
+
+    def test_an_error_never_repeats_the_words_it_was_to_say(self):
+        with patch.dict(CHANGERS, {"zonos3_mini": replace(CHANGERS["zonos3_mini"],
+                                                          runner="tests.fake_voice_designer:Quoting")}):
+            with self.assertRaisesRegex(EngineError, "cannot say …$"):
+                self.designer("zonos3_mini").change({"engine": "zonos3_mini", "values": {}}, [], "DO NOT ECHO",
+                                                    self.root / "clip.wav", seed=1)
 
     def test_a_very_quiet_recording_is_raised_to_the_level_of_an_ordinary_one(self):
         import numpy as np
@@ -263,6 +271,22 @@ class InstallingTests(unittest.TestCase):
                         self.assertTrue((ROOT / spec.requirements).is_file())
                 popen.assert_not_called()
 
+    def test_zonos3_mini_is_installed_by_its_own_script_and_is_no_designer(self):
+        self.assertNotIn("zonos3_mini", SPECS)
+        settings = local_designers.resolve_paths("zonos3_mini", CHANGERS["zonos3_mini"].settings, self.root)
+        words = local_designers.not_installed("zonos3_mini", settings)
+        self.assertIn("ZONOS3-Mini is not installed on this Mac", words)
+        self.assertIn(f"scripts/setup_zonos3_mini.py {self.root / 'models/zonos3-mini'}", words)
+        home = self.root / "models/zonos3-mini"
+        site = home / "env/lib/python3.12/site-packages"
+        for path in (home / "env/bin/python", *(site / name for name in CHANGERS["zonos3_mini"].modules),
+                     *(home / "models" / name for name in CHANGERS["zonos3_mini"].parts[0].files)):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("x")
+        self.assertIsNone(local_designers.not_installed("zonos3_mini", settings))
+        (home / "models/steer.gguf").unlink()
+        self.assertIsNotNone(local_designers.not_installed("zonos3_mini", settings))
+
     def test_an_interrupted_download_is_not_installed(self):
         settings = self.settings("zonos3")
         python = Path(settings["python"])
@@ -359,7 +383,7 @@ class CastingWithLocalDesignersTests(FakeModel):
         self.config["verification"]["model"] = str(self.root / "asr-model")
         self.config["render"].update(max_attempts=2, ffmpeg=FFMPEG, ffprobe=FFPROBE or "ffprobe")
         self.config["quality"] = validate_policy({})
-        for name in SPECS:
+        for name in (*SPECS, *CHANGERS):
             self.config[name] = self.settings
         self.engine = DramaEngine({})
         self.addCleanup(self.engine.close)
@@ -395,6 +419,37 @@ class CastingWithLocalDesignersTests(FakeModel):
                 self.assertFalse(alive(calls[0]["pid"]))
         self.assertEqual(self.engine.calls, [])
         self.assertEqual(len(session.store.list_candidates("voice_mara")), len(SPECS), "every take is kept")
+
+    def test_a_changed_voice_says_its_main_voices_clips_again_with_either_zonos3(self):
+        from epub_tts_narrator.renderer.reference_parts import scripts
+        from epub_tts_narrator.renderer.zonos_voice import MINI, SMALL, make_tuning
+        cast, block = self.bundle["cast"], self.bundle["source"]["blocks"][0]
+        mara = next(role for role in cast["roles"] if role["voice_id"] == "voice_mara")
+        cast["voices"].append({"id": "voice_mara_old", "description": "Mara, very old.", "traits": [], "derived_from": {
+            "voice_id": "voice_mara", "kind": "age", "instruction": "old, frail",
+            "evidence": [{"block_id": block["id"], "quote": block["text"]}]}})
+        cast["roles"].append({"id": "mara_old", "kind": "dialogue", "character_id": mara["character_id"],
+                              "voice_id": "voice_mara_old", "description": "Mara, old."})
+        give_lines(self.bundle, "voice_mara_old")
+        session = self.session()
+        base = session.regenerate("voice_mara", voice_designer="qwen3")
+        for engine, values, op in ((MINI, {"age": 3}, "change"), (SMALL, {"instruction": "Very old."}, "continue")):
+            with self.subTest(engine=engine):
+                asked = len(self.calls())
+                session.update_prompt("voice_mara_old", tuning=make_tuning(values, engine))
+                old = session.regenerate("voice_mara_old")
+                calls = self.calls()[asked:]
+                self.assertEqual({call["op"] for call in calls}, {op})
+                self.assertEqual([call["text"] for call in calls], scripts(base))
+                self.assertEqual(scripts(old), scripts(base))
+                self.assertEqual(len({call["pid"] for call in calls}), 1, "one model for the whole voice")
+                self.assertFalse(alive(calls[-1]["pid"]), "its memory is given back")
+                if engine == MINI:
+                    self.assertTrue(all(call["clips"] == ["RIFF"] * len(scripts(base)) for call in calls))
+                else:
+                    self.assertEqual({call["description"] for call in calls}, {"Very old."})
+                    self.assertTrue({call["first_text"] for call in calls} <= set(scripts(base)))
+        self.assertFalse(self.engine.calls, "Drama 3 made none of them")
 
     def test_this_programs_own_drama_3_is_unloaded_first(self):
         self.engine.load()
@@ -505,6 +560,40 @@ class RunnerTests(unittest.TestCase):
         words = local_designer_models.moss_words
         self.assertEqual(words('He said, "Wait...\nplease!!" [sigh] {x}'), "He said, Wait. please!")
         self.assertEqual(words("low-pitched, (warm) “old”", description=True), "low，pitched, (warm) “old”")
+
+    def test_mini_hears_every_clip_once_and_refuses_a_recording_without_an_end(self):
+        np = self.np
+        rows = {b"one": np.array([4.0, 0.0]), b"two": np.array([0.0, 2.0])}
+        voice = local_designer_models.mean_embedding(list(rows.values()))
+        self.assertAlmostEqual(float(np.linalg.norm(voice)), 3.0, places=5, msg="at their usual length")
+        self.assertAlmostEqual(float(voice[0]), float(voice[1]), places=5)
+        modules = {name: ModuleType(name) for name in ("torch", "zonos3", "zonos3.tts", "zonos3.tts.plan",
+                                                       "zonos3.generation", "zonos3_mlx", "zonos3_mlx.audio_io")}
+        modules["torch"].from_numpy = lambda array: array
+        modules["zonos3.tts.plan"].Speaker = lambda kind, vector: (kind, vector.tolist())
+        modules["zonos3.generation"].SAMPLE_RATE = 44100
+        modules["zonos3_mlx.audio_io"].decode_pcm = lambda data: data
+        heard, results = [], [SimpleNamespace(eos_frame=9, pcm=np.array([0.5, 2.0])),
+                              SimpleNamespace(eos_frame=9, pcm=np.array([0.5])),
+                              SimpleNamespace(eos_frame=None, pcm=None)]
+
+        def submit(embed, clip):
+            heard.append(clip)
+            return SimpleNamespace(result=lambda: rows[clip])
+        runner = local_designer_models.Zonos3Mini({"checkpoint": "x"})
+        runner.model = SimpleNamespace(engine=SimpleNamespace(speaker_encoder=SimpleNamespace(embed=None)),
+                                       submit=submit, synthesize=Mock(side_effect=results))
+        with tempfile.TemporaryDirectory() as folder, patch.dict(sys.modules, modules):
+            clips = [Path(folder) / f"mara-clip-{name}.wav" for name in ("one", "two")]
+            for clip, data in zip(clips, rows):
+                clip.write_bytes(data)
+            audio, rate = runner.change(clips, {"text": "Hello."})
+            runner.change(clips, {"text": "Again."})
+            self.assertEqual(heard, [b"one", b"two"], "the voice is kept for the other clips")
+            with self.assertRaisesRegex(ValueError, "did not come to an end"):
+                runner.change(clips[:1], {"text": "Endless."})
+        self.assertEqual((audio.tolist(), rate), ([0.5, 1.0], 44100))
+        self.assertEqual(runner.model.synthesize.call_args_list[0].args[1][0], "embedding")
 
     def test_moss_and_zonos_continue_from_the_first_clip_and_refuse_a_cut_recording(self):
         moss = local_designer_models.Moss({"checkpoint": "x", "audio_tokenizer": "codec"})

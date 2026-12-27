@@ -1028,11 +1028,8 @@ class CastController(LoggedJobs):
         base = row["derived_from"].get("voice_id")
         return label(self.row(base)) if self.row(base) else display(row.get("derived_label") or str(base))
 
-    def tuning_refused(self, row, engine):
-        """Why a ZONOS3 model cannot make ``row``'s clips now, or None."""
-        reason = (row.get("tuning_missing") or {}).get(engine)
-        if reason:
-            return reason
+    def tuning_refused(self, row):
+        """Why no ZONOS3 model can make ``row``'s clips now, or None: they start from its main voice's."""
         return f"{self.base_label(row)} has no voice yet" if row.get("base_clips") == 0 else None
 
     def regenerate(self, row, designer="local", *, pitch=None, tuning=None, direction=None):

@@ -90,12 +90,16 @@ def serve(requests, answer):
         try:
             if request["op"] == "design":
                 audio, rate = runner.design(request["description"], request["text"], request["seed"])
+            elif request["op"] == "change":
+                audio, rate = runner.change(request["recordings"], request["request"])
             else:
                 audio, rate = runner.continue_voice(request["description"], request["first_text"],
                                                     request["first_audio"], request["text"], request["seed"])
             count = _save(request["output"], _usable(audio, rate), rate)
         except Exception as exc:  # noqa: BLE001 - one recording failed; the model stays for another take
-            answer({"ok": False, "error": f"{type(exc).__name__}: {exc}"[:1000]})
+            # A library may quote what it was to say, and this goes into the log.
+            words = str(exc).replace(request["text"], "…")
+            answer({"ok": False, "error": f"{type(exc).__name__}: {words}"[:1000]})
             continue
         answer({"ok": True, "sample_rate": rate, "sample_count": count,
                 "seconds": round(time.monotonic() - started, 1), "peak_memory_gb": _peak_memory_gb(runner)})

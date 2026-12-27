@@ -101,7 +101,7 @@ ATTEMPTS = 3
 MAX_WORD_ERROR = 0.05
 LINE_MIN_WORDS, LINE_MAX_WORDS, LINE_TARGET_WORDS = 6, 30, 14
 MODEL_PROCESS = re.compile(r"epub_tts_narrator\.renderer\s+(?:serve|render|create-voices)\b|audiobook-render\s+(?:serve|render|create-voices)\b"
-                           r"|zonos3_mlx|changed_voice_experiment\.py\s+(?:zonos|measure|drama3)\b")
+                           r"|zonos3_mlx|local_designer_worker|changed_voice_experiment\.py\s+(?:zonos|measure|drama3)\b")
 
 
 # ---------------------------------------------------------------- one model at a time

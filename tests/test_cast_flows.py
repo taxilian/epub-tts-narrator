@@ -1,6 +1,7 @@
 """The cast's and the accent review's actions as flows (``cast_flows``, ``accent_flows``), stepped without a screen."""
 
 import unittest
+from unittest.mock import patch
 
 from epub_tts_narrator import ui_flows
 from epub_tts_narrator.renderer import accent_flows, cast_flows
@@ -18,6 +19,7 @@ class CastFlowTests(unittest.TestCase):
         self.controller = CastController(self.session, FakePlayer(), describe_error=str)
         self.addCleanup(self.controller.close)
         self.controller.refresh()
+        self.missing = {}  # local models that are not on this Mac, for ``changed``
 
     def begin(self, flow_id, **where):
         return ui_flows.begin(cast_flows.FLOWS[flow_id].flow, self.controller, target(**where))
@@ -46,6 +48,9 @@ class CastFlowTests(unittest.TestCase):
     def changed(self, **fields):
         """Generating the changed voice, with ``fields`` of its row set."""
         self.controller.row("v-ava-old").update(fields)
+        patcher = patch.object(cast_flows, "not_installed", lambda name, settings: self.missing.get(name))
+        patcher.start()
+        self.addCleanup(patcher.stop)
         return self.begin("generate", voice_id="v-ava-old")
 
     def finish(self, ending):
@@ -98,14 +103,19 @@ class CastFlowTests(unittest.TestCase):
         self.assertEqual(self.finish(flow.answer(True))[0], ("update_prompt", {"tuning": {
             "engine": "zonos3_small", "values": {"instruction": "The same woman, thirty years older.", "variation": 1}}}))
 
-    def test_a_model_that_is_not_installed_is_shown_but_cannot_be_chosen(self):
-        flow, ask = self.changed(tuning_missing={"zonos3_mini": "", "zonos3_small": "it is not installed: get it"})
-        small = ask.choices[-1]
-        self.assertTrue(small.disabled)
-        self.assertEqual(small.detail, "Not available: it is not installed: get it")
-        with self.assertRaises(ValueError):
-            ask.check("zonos3_small")
+    def test_a_model_that_is_not_installed_says_how_to_install_it(self):
+        self.missing = {"zonos3": "ZONOS3-Small is not installed on this Mac:\nhf download it"}
+        flow, ask = self.changed()
+        self.assertEqual([option.label for option in ask.choices],
+                         ["Drama 3", "ZONOS3-Mini", "ZONOS3-Small (not installed)"])
+        ending = flow.answer("zonos3_small")
+        self.assertIsInstance(ending, ui_flows.Refused)
+        self.assertIn("ZONOS3-Small is not installed on this Mac", ending.reason)
+        self.assertIn("hf download it", [text for _when, _severity, text in self.controller.messages])
+
+    def test_a_changed_voice_needs_its_main_voice_first(self):
         _, ask = self.changed(base_clips=0)
+        self.assertEqual([option.disabled for option in ask.choices], [False, True, True])
         self.assertIn("Ava has no voice yet", ask.choices[1].detail)
 
     def test_a_tuned_voice_has_no_pitch_shift_of_its_own(self):

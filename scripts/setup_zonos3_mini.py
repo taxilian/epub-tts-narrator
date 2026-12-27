@@ -2,7 +2,7 @@
 
     python scripts/setup_zonos3_mini.py [models/zonos3-mini] [--weights-from FOLDER]
 
-Makes the folder ``[zonos3_mini] directory`` names: Zyphra's own code (MIT), its
+Makes that folder (``local_designers.CHANGERS`` looks there): Zyphra's own code (MIT), its
 MLX package in a Python environment of its own (never ``.venv-renderer``), and
 the four model files (Apache 2.0), all at fixed revisions, the files checked
 against their SHA-256. About 2.4 GB in all. Rerunning finishes what is missing.

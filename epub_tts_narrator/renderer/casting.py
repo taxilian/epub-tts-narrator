@@ -900,8 +900,6 @@ class CastingSession:
         clip_counts = clip_overrides(self.bundle, self.config)
         several_clips = designer_records_several_clips(self.config)
         attempts = self._attempts_by_voice()
-        from .zonos_voice import MODELS as ZONOS_MODELS, missing as zonos_missing
-        tuning_missing = {engine: zonos_missing(self.config, engine) or "" for engine in ZONOS_MODELS}
         origin_of = self._origins(accent_books)
         from .pitch_shift import recording_pitch
         from .voice_sound import own_voice_sounds, voice_sounds
@@ -976,7 +974,6 @@ class CastingSession:
                 # with each model, and why a model cannot be used here ("" when it can).
                 "tuning": deepcopy(draft.get("tuning")) if derived else None,
                 "last_tunings": self._last_tunings(voice_id, draft) if derived else {},
-                "tuning_missing": dict(tuning_missing) if derived else {},
                 "base_clips": self._base_clips(derived),
                 "clone_stale": clone_stale,
                 "pitch_stale": pitch_stale,
@@ -2486,16 +2483,20 @@ class CastingSession:
         return self.store.publish_candidate(voice_id, deepcopy(profile), wav, metadata["reference_text"],
                                             binding_identity, accepted["report"], metadata, candidate_id=nonce)
 
-    def _release_local_model(self):
-        """Unload a speech model this session itself holds, or raise naming another program's (``zonos_voice``)."""
-        from .zonos_voice import free_the_mac
-        free_the_mac(self.config, self.notify)
-        if self._engine_factory is None and self._engine is not None and self._batch_lease is None:
-            # The next line spoken loads it again, or finds the local server again.
-            engine, self._engine = self._engine, None
-            close = getattr(engine, "close", None)
-            if callable(close):
-                close()
+    def _maker(self, tuning, clips=()):
+        """What makes a changed voice's clips with ZONOS3 (``zonos_voice.Maker``); refused when it cannot be used."""
+        from .zonos_voice import Maker
+        maker = Maker(self.config, clips, tuning, notify=self.notify)
+        make_room_for_designer(maker, self._get_engine())
+        maker.check()
+        return maker
+
+    def _check_maker(self, voice_id):
+        """Refuse before any selection changes when a changed voice's own model cannot be used at all."""
+        if isinstance(self._profile(voice_id).get("derived_from"), dict):
+            tuning = self._draft(voice_id, self.store.load(voice_id)).get("tuning")
+            if tuning:
+                self._maker(tuning)
 
     @_about_voice
     def _tune_locked(self, voice_id, profile):
@@ -2504,51 +2505,51 @@ class CastingSession:
         Every clip keeps its script and becomes a clip of this voice, checked like any designed voice's
         (``reference_clips.add_clips``: one that fails is left out, their levels are matched).
         """
-        from . import reference_clips, zonos_voice
-        from .samples import as_spoken
-        from .stored_audio import locate
-        from .workflow import derived_direction
+        from . import reference_clips
         from .reference_levels import read_samples
+        from .samples import as_spoken
+        from .workflow import derived_direction
+        from .zonos_voice import maker_name
         draft = self._draft(voice_id, self.store.load(voice_id))
-        tuning = draft["tuning"]
-        model = zonos_voice.maker_name(tuning)
-        reason = zonos_voice.missing(self.config, tuning["engine"])
-        if reason:
-            raise RenderBlocked(f"{model} cannot make this voice: {reason}")
+        tuning, model = draft["tuning"], maker_name(draft["tuning"])
         base_id = profile["derived_from"]["voice_id"]
         base = self.store.load(base_id)
         if base is None:
             raise RenderBlocked(f"Voice {voice_id} is made from {base_id}; cast {base_id} first.")
-        recordings = [clip["reference_audio"] for clip in voice_clips(base)]
-        scripts = [_validate_text(as_spoken(self.bundle, script), "Sample text", MAX_REFERENCE_CHARACTERS)
-                   for script in voice_scripts(base)]
-        self._release_local_model()
+        heard = []
+        for clip, script in zip(voice_clips(base), voice_scripts(base), strict=True):
+            samples, rate = read_samples(clip["reference_audio"])
+            heard.append({"audio": clip["reference_audio"], "seconds": len(samples) / rate,
+                          "text": _validate_text(as_spoken(self.bundle, script), "Sample text",
+                                                 MAX_REFERENCE_CHARACTERS)})
+        scripts = [clip["text"] for clip in heard]
+        maker = self._maker(tuning, heard)
         engine, verifier = self._get_engine(), self._get_verifier()
         binding_identity = getattr(engine, "voice_binding_identity", engine.identity)
         self._save_draft(voice_id, draft)
         voice_id = self.store.canonical_id(voice_id)
-        nonce, maker = uuid.uuid4().hex, zonos_voice.identity(tuning["engine"])
-        request = {"kind": "tune_voice", "engine": maker, "series_id": self.store.series_id, "voice_id": voice_id,
+        nonce = uuid.uuid4().hex
+        request = {"kind": "tune_voice", "engine": maker.identity, "series_id": self.store.series_id, "voice_id": voice_id,
                    "profile": profile, "text": scripts[0], "tuning": tuning,
                    "base": {"voice_id": base["voice_id"], "reference_sha256": recording_sha256(base)},
                    "base_seed": self.config["render"]["seed"], "nonce": nonce}
         directory = Path(self.config["render"]["work_dir"]) / "casting-candidates" / digest(request)
-        heard = zonos_voice.heard_clips(tuning["engine"], recordings, [
-            len(samples) / rate for samples, rate in map(read_samples, recordings)])
         self.notify(f"Making {voice_id} with {model} from {len(scripts)} clip(s) of {base['voice_id']}")
-        with zonos_voice.Maker(self.config, [locate(path) for path in heard], tuning) as speaker:
+        try:
             wav, accepted = verified_take(
-                scripts[0], lambda path, seed: speaker.speak_clip(None, scripts[0], path, seed=seed),
+                scripts[0], lambda path, seed: maker.speak_clip(None, scripts[0], path, seed=seed),
                 directory, request, verifier, self.config, notify=self.notify, purpose="reference")
             recording, accepted, clips = reference_clips.add_clips(
-                wav, accepted, [{"text": text, "source": None} for text in scripts[1:]], designer=speaker,
+                wav, accepted, [{"text": text, "source": None} for text in scripts[1:]], designer=maker,
                 prompt=None, directory=directory, request=request, verifier=verifier, config=self.config,
                 label=profile.get("name") or voice_id, notify=self.notify)
+        finally:
+            maker.release_model()
         reference_text = " ".join(clip["text"] for clip in recording)  # every clip's script, for the key
         metadata = {
             **accepted.get("engine_metadata", {}), **reference_clips.creation_metadata(clips),
             "method": "tuned_clips", "candidate_id": nonce, "created_at": datetime.now(timezone.utc).isoformat(),
-            "description_applied": True, "designer": maker, "engine": deepcopy(engine.identity),
+            "description_applied": True, "designer": maker.identity, "engine": deepcopy(engine.identity),
             "derived_from": {"voice_id": base["voice_id"], "reference_sha256": recording_sha256(base),
                              "kind": profile["derived_from"]["kind"], "instruction": draft["prompt"],
                              "direction": derived_direction(profile["derived_from"], draft["prompt"]),
@@ -2856,6 +2857,8 @@ class CastingSession:
         self.prepare_models(generation=True)
         if any(not isinstance(self._profile(voice_id).get("derived_from"), dict) for voice_id in voice_ids):
             self._check_designer()
+        for voice_id in voice_ids:
+            self._check_maker(voice_id)
         with self._locked():
             self._invalidate_regeneration_targets(voice_ids)
 
@@ -2887,8 +2890,9 @@ class CastingSession:
         # change their status. Resolve temporary G/GG/G11 settings first.
         with self._using_voice_designer(voice_designer):
             self.prepare_models(generation=True)
-            if not isinstance(self._profile(voice_id).get("derived_from"), dict):  # a changed voice is cloned instead
+            if not isinstance(self._profile(voice_id).get("derived_from"), dict):
                 self._check_designer()
+            self._check_maker(voice_id)
             with self._locked():
                 if self._batch_lease is None:
                     self._retry_gemini_cleanup(voice_id)

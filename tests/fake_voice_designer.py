@@ -46,3 +46,12 @@ class Fake:
     def continue_voice(self, description, first_text, first_audio, text, seed):
         return self._speak("continue", text, seed, description=description, first_text=first_text,
                            first_audio_present=Path(first_audio).is_file())
+
+    def change(self, recordings, request):
+        return self._speak("change", request["text"], request["seed"], controls=request.get("controls"),
+                           clips=[Path(recording).read_bytes()[:4].decode() for recording in recordings])
+
+
+class Quoting(Fake):
+    def change(self, recordings, request):
+        raise ValueError("cannot say " + request["text"])

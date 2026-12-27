@@ -47,7 +47,7 @@ from epub_tts_narrator.ui_flows import (Cancelled, Choice, Confirm, Done, FlowSp
                                         Text, Wait, act, registry)
 
 from .cast_tui_model import DESIGNERS, FIELDS, display, label, murmur_choices, murmur_text, tuned_pitch
-from .local_designers import SPECS, is_local, not_installed
+from .local_designers import CHANGERS, is_local, not_installed, settings_of, spec_of
 from .reference_parts import clip_count, clips as clips_of_voice, recording_sha256, scripts
 
 # How a clone's change is sent (``workflow.derived_direction``), for the dialogs that edit one.
@@ -114,11 +114,10 @@ def _not_blocked(ctl, action, directories=None):
 
 
 def _missing_designer(ctl, name):
-    """How to install a local designer that is not on this Mac, or None when it can be used."""
-    if not is_local(name):
+    """How to install a local model that is not on this Mac, or None when it can be used."""
+    if not is_local(name) and name not in CHANGERS:
         return None
-    config = getattr(ctl.session, "config", {})
-    return not_installed(name, {**SPECS[name].settings, **config.get(name, {})})
+    return not_installed(name, settings_of(name, getattr(ctl.session, "config", {})))
 
 
 def _require_installed(ctl, name):
@@ -126,7 +125,7 @@ def _require_installed(ctl, name):
     if words:
         for line in words.splitlines():  # each command whole on its own line, to copy
             ctl.log(line, "warning")
-        raise _Refusal(f"{SPECS[name].label} is not installed on this Mac; the messages below say how to install it")
+        raise _Refusal(f"{spec_of(name).label} is not installed on this Mac; the messages below say how to install it")
 
 
 def _designer(ctl, title):
@@ -224,7 +223,7 @@ def _change_voice(ctl, row):
 
     A designer that only makes voices from a description (Gemini, ElevenLabs) is no way to change one.
     """
-    from .zonos_voice import MINI, NAMES, SMALL
+    from .zonos_voice import LOCAL_NAMES, MINI, NAMES, SMALL
     base = ctl.base_label(row)
     details = {
         "drama3": f"Speaks the sample script in {base}'s voice, with a short direction and a pitch shift",
@@ -232,12 +231,16 @@ def _change_voice(ctl, row):
         SMALL: f"Says {base}'s clips again as a written instruction asks. No dials; needs about 41 GB of memory",
     }
     names = {"drama3": "Drama 3", **NAMES}
-    refused = {engine: ctl.tuning_refused(row, engine) for engine in NAMES}
+    refused = ctl.tuning_refused(row)
+    installed = {way: way == "drama3" or not _missing_designer(ctl, LOCAL_NAMES[way]) for way in names}
     now = (row.get("tuning") or {}).get("engine") or "drama3"
     ways = sorted(names, key=lambda way: way != now)  # the way it was last made comes first
     way = yield Choice(f"Make {label(row)} from {base} with", [
-        Option(way, names[way], f"Not available: {refused[way]}" if refused.get(way) else details[way],
-               disabled=bool(refused.get(way))) for way in ways], filterable=False)
+        Option(way, names[way] + ("" if installed[way] else " (not installed)"),
+               f"Not available: {refused}" if refused and way != "drama3" else details[way],
+               disabled=bool(refused) and way != "drama3") for way in ways], filterable=False)
+    if way != "drama3":
+        _require_installed(ctl, LOCAL_NAMES[way])
     settings = yield from {"drama3": _clone_settings, MINI: _mini_settings, SMALL: _small_settings}[way](ctl, row)
     if settings is None:
         return Cancelled()

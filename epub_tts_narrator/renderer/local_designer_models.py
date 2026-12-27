@@ -13,12 +13,17 @@ first clip's recording and script:
 * FireRedTTS3 and ZONOS3-Small have a cloning mode and use the first clip as its
   reference (ZONOS3 is given the description too).
 
+* ZONOS3-Mini designs nothing. It has ``change``: a voice heard in all of its
+  clips says a text, moved by numbered controls.
+
 A recording that stops because it reached the model's length limit is an error,
 never a clip cut short.
 """
 
 from __future__ import annotations
 
+import hashlib
+from pathlib import Path
 import re
 import sys
 
@@ -153,6 +158,51 @@ class Zonos3(_MLX):
 
     def continue_voice(self, description, first_text, first_audio, text, seed):
         return self._generate(text, seed, instruct=description, ref_audio=first_audio, ref_text=first_text)
+
+
+def mean_embedding(vectors):
+    """One voice from several clips: the mean of their embeddings at their mean length (the model reads its length)."""
+    import numpy as np
+    vectors = [np.asarray(vector, dtype=np.float64) for vector in vectors]
+    centre = np.mean([vector / np.linalg.norm(vector) for vector in vectors], axis=0)
+    return (centre / np.linalg.norm(centre) * np.mean([np.linalg.norm(vector) for vector in vectors])).astype(np.float32)
+
+
+class Zonos3Mini(_MLX):
+    """ZONOS3-Mini on Zyphra's own MLX engine: the voice is an embedding of every clip."""
+
+    def __init__(self, settings):
+        super().__init__(settings)
+        self._heard = None      # (the clips' checksums, the voice): the same for every recording of one job
+
+    def load(self):
+        import mlx.core as mx
+        from zonos3_mlx.engine import Engine
+        from zonos3_mlx.scheduler import Scheduler
+        mx.set_cache_limit(1 << 30)
+        engine = Engine.load(Path(self.settings["checkpoint"]) / "backbone-ptq.gguf")
+        self.model = Scheduler(engine, batch=1)
+        self.model.start(warmup=False)
+
+    def _voice(self, recordings):
+        import torch
+        from zonos3.tts.plan import Speaker
+        from zonos3_mlx.audio_io import decode_pcm
+        clips = [Path(recording).read_bytes() for recording in recordings]
+        key = [hashlib.sha256(clip).hexdigest() for clip in clips]
+        if self._heard is None or self._heard[0] != key:
+            embed = self.model.engine.speaker_encoder.embed
+            voice = mean_embedding([self.model.submit(embed, decode_pcm(clip)).result() for clip in clips])
+            self._heard = key, Speaker("embedding", torch.from_numpy(voice))
+        return self._heard[1]
+
+    def change(self, recordings, request):
+        import numpy as np
+        from zonos3.generation import SAMPLE_RATE
+        result = self.model.synthesize(request, self._voice(recordings))
+        if result.eos_frame is None:
+            raise CutShort("the recording did not come to an end")
+        return np.clip(_samples(result.pcm), -1, 1), int(SAMPLE_RATE)
 
 
 class FireRedTTS3:

@@ -12,7 +12,8 @@ from urllib.parse import urlsplit
 from epub_tts_narrator.config_warnings import known_settings
 from epub_tts_narrator.jev import DEFAULTS as JEV_DEFAULTS, validate_settings as validate_jev_settings
 from .drama3_models import DEFAULT_DRAMA3_MODEL, get_drama3_model
-from .local_designers import SPECS as LOCAL_DESIGNERS, check_settings as check_local_designer, resolve_paths
+from .local_designers import (CHANGERS, SPECS as LOCAL_DESIGNERS, check_settings as check_local_designer,
+                              resolve_paths)
 from .censorship import DEFAULT_POLICY as CENSORSHIP_DEFAULTS, validate_policy as validate_censorship
 from .render_pipeline_config import PIPELINE_RENDER_POOL_DEFAULTS, validate_pipeline_settings
 
@@ -134,12 +135,9 @@ DEFAULTS = {
         "api_key": None, "model": "eleven_ttv_v4", "timeout_seconds": 180.0,
         "guidance_scale": 5.0, "loudness": 0.0,
     },
-    # The two models that can make a changed voice's clips (zonos_voice.py), each with its own Python
-    # environment; cast says so when one is not there. scripts/setup_zonos3_mini.py makes the first's folder.
-    "zonos3_mini": {"directory": "models/zonos3-mini"},
-    "zonos3_small": {"directory": "models/zonos3-small-nvfp4", "environment": "models/zonos3-small-env"},
-    # Voice designers that run on this Mac (local_designers.py), each in its own section.
-    **{name: spec.settings for name, spec in LOCAL_DESIGNERS.items()},
+    # Voice designers that run on this Mac (local_designers.py), and ZONOS3-Mini for changed voices
+    # (zonos_voice.py), each in its own section.
+    **{name: spec.settings for name, spec in {**LOCAL_DESIGNERS, **CHANGERS}.items()},
     "jev": deepcopy(JEV_DEFAULTS),
     # Character speech (dialogue, thought, letter segments) may use its own
     # Drama 3 sampling; unset values use the [engine] ones (role_sampling.py).
@@ -552,7 +550,6 @@ def load_config(path=None, *, require_verifier=True, require_engine=True):
         "elevenlabs": ("model",),
         "voices": ("reference_text",),
         "render": ("chapter_format", "ffmpeg", "ffprobe"),
-        "zonos3_mini": ("directory",), "zonos3_small": ("directory", "environment"),
     }.items():
         for key in keys:
             value = result[section][key]
@@ -649,12 +646,13 @@ def load_config(path=None, *, require_verifier=True, require_engine=True):
         raise ValueError("voice_design.temperature must be positive and at most 2")
     if type(design["max_tokens"]) is not int or not 128 <= design["max_tokens"] <= 4096:
         raise ValueError("voice_design.max_tokens must be an integer from 128 through 4096")
-    for name in LOCAL_DESIGNERS:
+    local_models = {**LOCAL_DESIGNERS, **CHANGERS}
+    for name in local_models:
         check_local_designer(name, result[name])
     # Only those a person chose or placed: a default folder nobody uses never refuses a configuration.
-    chosen_models = [(name, key) for name, spec in LOCAL_DESIGNERS.items() for key in (part.setting for part in spec.parts)
+    chosen_models = [(name, key) for name, spec in local_models.items() for key in (part.setting for part in spec.parts)
                      if design["type"] == name or result[name][key] != spec.settings[key]]
-    for name in LOCAL_DESIGNERS:
+    for name in local_models:
         result[name] = resolve_paths(name, result[name], path.parent)
     if design["type"] == "qwen3_mlx" and not design["checkpoint"]:
         raise ValueError("voice_design.checkpoint is required for Qwen3 voice design")
@@ -685,8 +683,7 @@ def load_config(path=None, *, require_verifier=True, require_engine=True):
         raise ValueError("engine.checkpoint is required for Drama 3")
     for section, key in (
         ("engine", "checkpoint"), ("verification", "model"), ("verification", "reference_model"),
-        ("verification", "name_phoneme_model"), ("voice_design", "checkpoint"), ("zonos3_mini", "directory"),
-        ("zonos3_small", "directory"), ("zonos3_small", "environment"),
+        ("verification", "name_phoneme_model"), ("voice_design", "checkpoint"),
         ("voices", "directory"),
         ("voices", "shared_directory"), ("render", "work_dir"), ("render", "output_dir"), ("render", "epub"),
         ("render", "performance_plan"), ("chapter_server", "data_dir"),

@@ -11,7 +11,7 @@ def create_designer(config, program=None, *, notify=None):
     ``program`` is the whole configuration, which says whether a local designer
     runs on the shared speech server (``served_designers``) or in this program.
     """
-    from .local_designers import LocalDesigner, is_local
+    from .local_designers import is_local
     if config.get("type") == "elevenlabs":
         from .elevenlabs_voice_design import ElevenLabsVoiceDesigner
         allowed = {"type", "api_key", "model", "timeout_seconds", "guidance_scale", "loudness"}
@@ -30,10 +30,15 @@ def create_designer(config, program=None, *, notify=None):
         config = {**{key: value for key, value in config.items() if key != "options"}, "type": "qwen3"}
         config = {key: value for key, value in config.items() if value is not None}
     if is_local(config.get("type")):
-        from .served_designers import ServedDesigner, uses_speech_server
-        if uses_speech_server(program):
-            return ServedDesigner(config["type"], {key: value for key, value in config.items() if key != "type"},
-                                  program, notify=notify)
-        return LocalDesigner(config["type"], {key: value for key, value in config.items() if key != "type"},
-                             program=program, notify=notify)
+        return local_model(config["type"], {key: value for key, value in config.items() if key != "type"},
+                           program, notify=notify)
     raise EngineError(f"Unknown voice designer: {config.get('type')!r}")
+
+
+def local_model(name, settings, program, *, notify=None):
+    """One of ``local_designers``' models: on the shared speech server, or in a process this program starts."""
+    from .local_designers import LocalDesigner
+    from .served_designers import ServedDesigner, uses_speech_server
+    if uses_speech_server(program):
+        return ServedDesigner(name, settings, program, notify=notify)
+    return LocalDesigner(name, settings, program=program, notify=notify)

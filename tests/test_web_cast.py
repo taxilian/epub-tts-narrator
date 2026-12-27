@@ -3,6 +3,7 @@
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 import wave
 from pathlib import Path
 
@@ -205,6 +206,7 @@ class EditorTests(unittest.TestCase):
         ending = self.sessions.answer(response["flow_id"], response["ask"]["ask_id"], "save")
         self.assertEqual(ending["result"]["kind"], "run")
 
+    @patch("epub_tts_narrator.renderer.cast_flows.not_installed", lambda name, settings: None)
     def test_a_changed_voices_dials_are_set_and_make_its_clips(self):
         response = self.sessions.start(self.surface, "generate", {"voice_id": "v-ava-old", "take": None, "job": None},
                                        self.surface.version())

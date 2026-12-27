@@ -228,10 +228,23 @@ class ServedDesigner:
         return self._speak("continue", {"description": description, "text": text, "seed": seed,
                                         "first_text": first["text"]}, {"first": audio}, output_path)
 
+    def change(self, tuning, clips, text, output_path, *, seed):
+        """The voice of the recordings ``clips``, changed as ``tuning`` says, saying ``text`` (``CHANGERS``).
+
+        The clips go with every recording, so the job needs no state of its own on the server.
+        """
+        from .stored_audio import materialize
+        audio = {}
+        for index, clip in enumerate(clips, 1):
+            with materialize(clip) as recording:
+                audio[f"clip-{index:02d}"] = Path(recording).read_bytes()
+        return self._speak("change", {"tuning": tuning, "text": text, "seed": seed}, audio, output_path)
+
     def _speak(self, op, values, audio, output_path):
         from .fish_http import FishHTTPError, inspect_wav
         from .local_designers import MAX_DESCRIPTION, MAX_TEXT, REQUEST_SECONDS, _check_words
-        _check_words(values["description"], "Voice description", MAX_DESCRIPTION)
+        if "description" in values:
+            _check_words(values["description"], "Voice description", MAX_DESCRIPTION)
         _check_words(values["text"], "Sample text", MAX_TEXT)
         _seed(values["seed"])
         output_path = Path(output_path)

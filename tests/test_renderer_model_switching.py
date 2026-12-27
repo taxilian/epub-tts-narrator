@@ -3,6 +3,7 @@
 The seat, the server, its HTTP and the designers' processes are real; every model is a stand-in.
 """
 
+from contextlib import closing
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 import http.client
@@ -19,13 +20,14 @@ from epub_tts_narrator.renderer.casting import CastingSession
 from epub_tts_narrator.renderer.config import DEFAULTS, load_config
 from epub_tts_narrator.renderer.engines import EngineError
 from epub_tts_narrator.renderer.fish_http import FishHTTPEngine, FishHTTPError
-from epub_tts_narrator.renderer.local_designers import SPECS
+from epub_tts_narrator.renderer.local_designers import CHANGERS, SPECS
 from epub_tts_narrator.renderer.local_server_command import describe
 from epub_tts_narrator.renderer.model_seat import AskerGone, InUse, ModelSeat, SeatClosed, SeatModel
-from epub_tts_narrator.renderer.served_designers import ServedDesigner
+from epub_tts_narrator.renderer.served_designers import ModelJob, ServedDesigner
 from epub_tts_narrator.renderer.server import make_server
 from epub_tts_narrator.renderer.voice_design import create_designer
 from epub_tts_narrator.renderer.workflow import DesignerUnavailable
+from epub_tts_narrator.renderer.zonos_voice import SMALL, Maker, make_tuning
 from epub_tts_narrator.tui_jobs import CANCELLED, DONE, JobQueue
 import local_server_guard
 import test_renderer_local_designers as local_designer_tests  # as a module: its tests are not run twice
@@ -244,7 +246,7 @@ class ServerCase(local_designer_tests.FakeModel):
         self.config = deepcopy(DEFAULTS)
         self.config["server"].update(host="127.0.0.1", port=0, api_key="test-key", model_idle_seconds=self.idle)
         self.config["verification"]["model"] = ""
-        for name in SPECS:
+        for name in (*SPECS, *CHANGERS):
             self.config[name] = self.settings
         self.server = make_server(self.config, self.engine, notify=self.events.append)
         thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
@@ -286,7 +288,7 @@ class ServerCase(local_designer_tests.FakeModel):
 class ServerTests(ServerCase):
     def test_the_server_starts_empty_loads_when_asked_and_unloads_while_it_goes_on(self):
         self.assertEqual(self.health()["models"]["state"], "empty")
-        self.assertEqual(self.health()["models"]["available"], ["drama-3", *SPECS])
+        self.assertEqual(self.health()["models"]["available"], ["drama-3", *SPECS, "zonos3_mini"])
         self.assertEqual(self.engine.calls, [])
         self.drama()
         self.assertEqual(self.health()["models"]["loaded"], "drama-3")
@@ -321,6 +323,54 @@ class ServerTests(ServerCase):
         logged = " ".join(self.events)
         for words in ("lantern", "warm voice", "walked home"):
             self.assertNotIn(words, logged)
+
+    def maker(self, tuning, *, clips=2):
+        """What casting asks for a changed voice's clips, its model on this server."""
+        recordings = []
+        for index in range(clips):
+            path = self.root / f"mara-clip-{index + 1}.wav"
+            path.write_bytes(wav_bytes())
+            recordings.append({"audio": path, "text": f"Script {index + 1}.", "seconds": index})
+        with patch("epub_tts_narrator.renderer.served_designers.uses_speech_server", return_value=True), \
+                patch("epub_tts_narrator.renderer.auto_serve.switching_server", self.found):
+            maker = Maker(self.config, recordings, tuning)
+        self.addCleanup(maker.release_model)
+        return maker
+
+    def test_a_changed_voice_is_made_by_the_server_in_drama_3s_place(self):
+        self.drama()
+        with patch("epub_tts_narrator.renderer.auto_serve.switching_server", self.found):
+            mini = self.maker(make_tuning({"age": 2}))
+            for seed in (1, 2):
+                made = mini.speak_clip(None, f"The lantern was lit {seed}.", self.root / f"older-{seed}.wav", seed=seed)
+            self.assertIsNone(self.engine.hold, "Drama 3 is out of memory first")
+            mini.release_model()
+            small = self.maker(make_tuning({"instruction": "Much older.", "variation": 1.0}, SMALL))
+            small.speak_clip(None, "The lantern was lit.", self.root / "small.wav", seed=3, first={"audio": "its own"})
+            small.release_model()
+        first, second, third = self.calls()
+        self.assertEqual((first["op"], first["controls"], len(first["clips"])), ("change", {"identity.age": 2}, 2))
+        self.assertEqual(first["pid"], second["pid"], "loaded once for the whole voice")
+        self.assertEqual((made["seed"], made["designer"]["engine"], mini.identity["engine"]),
+                         (2, "zonos3_mini_voice_design", "zonos3_mini"))
+        # ZONOS3-Small hears the main voice's longest clip with its script, never the changed voice's own first one.
+        self.assertEqual((third["op"], third["description"], third["first_text"], third["first_audio_present"]),
+                         ("continue", "Much older.", "Script 2.", True))
+        self.assertEqual(small.identity["temperature"], 1)
+        self.drama("another-take")
+        self.assertNotIn("lantern", " ".join(self.events))
+
+    def test_a_model_is_asked_only_for_what_it_does(self):
+        clip = wav_bytes()
+        with closing(ModelJob(f"http://127.0.0.1:{self.port}", "test-key", "zonos3_mini", {})) as job:
+            for op, values, audio in (("design", {"description": "Warm.", "text": "Hello.", "seed": 1}, {}),
+                                      ("change", {"tuning": {"engine": "zonos3_mini", "values": {"age": 99}},
+                                                  "text": "Hello.", "seed": 1}, {"clip-01": clip}),
+                                      ("change", {"tuning": {"engine": "zonos3_mini", "values": {"age": 1}},
+                                                  "text": "Hello.", "seed": 1}, {})):
+                with self.subTest(op=op), self.assertRaisesRegex(EngineError, "takes change"):
+                    job.ask(op, values, audio, 10)
+        self.assertEqual(self.calls(), [])
 
     def test_a_take_waits_for_a_voice_longer_than_its_own_time_limit(self):
         from epub_tts_narrator.renderer import server
@@ -583,6 +633,7 @@ for _name in dir(local_designer_tests.CastingWithLocalDesignersTests):
     # Only the tests about making voices; the rest concern a designer started by the cast itself.
     if _name.startswith("test_") and _name not in (
             "test_every_designer_makes_a_verified_voice_with_clips_that_carry_on_from_the_first",
+            "test_a_changed_voice_says_its_main_voices_clips_again_with_either_zonos3",
             "test_a_failed_generation_keeps_the_voice_and_frees_the_memory"):
         setattr(CastingOnTheServerTests, _name, None)
 

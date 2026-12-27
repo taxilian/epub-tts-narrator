@@ -1,4 +1,4 @@
-"""Changed voices made with ZONOS3: Mini's controls or Small's instruction, and the process that says the clips.
+"""Changed voices made with ZONOS3: Mini's controls or Small's instruction, and what says the clips.
 
 A changed voice (``derived_from``: the same person older, hoarse, a creature's
 growl) can be cloned by Drama 3 from its main voice's recording with the change
@@ -17,30 +17,21 @@ holding only what a person chose; it is saved with the voice's draft and with
 every take made from it. ``TuningDraft`` is the dials' editor state,
 Textual-free. ``ZONOS3_MINI.md`` holds the facts and what was heard.
 
-Each model has its own Python environment, so nothing of it enters the
-renderer's. ``Maker`` starts one process for one voice, whose memory is free
-again when it ends; ``free_the_mac`` runs first, because two speech models at
-once have crashed this machine.
+``Maker`` has them said. Both models are ``local_designers``', installed and
+started as the voice designers are: on the shared speech server, which switches
+to them once the model it has is not in use, or in a process of their own.
 """
 
 from __future__ import annotations
 
-import json
 import math
-import re
 from dataclasses import dataclass, field
-from pathlib import Path
-
-from .engines import EngineError
 
 MINI, SMALL = "zonos3_mini", "zonos3_small"
-MODELS = {MINI: "Zyphra/ZONOS3-Mini", SMALL: "mlx-community/ZONOS3-Small-nvfp4"}
 NAMES = {MINI: "ZONOS3-Mini", SMALL: "ZONOS3-Small"}
+LOCAL_NAMES = {MINI: "zonos3_mini", SMALL: "zonos3"}  # each one's name in ``local_designers`` and the TOML
 VERSION = 1  # part of every request: raise it when the same tuning would make other audio
-MODEL_FILES = ("backbone-ptq.gguf", "zac-keep2.gguf", "spk-encoder.gguf", "steer.gguf")
-TIMEOUT_SECONDS = 900  # loading a model, or saying one clip
 MAX_INSTRUCTION = 1000
-SETUP = "python scripts/setup_zonos3_mini.py"
 
 
 @dataclass(frozen=True)
@@ -217,7 +208,7 @@ def make_tuning(values, engine=MINI):
 
 def valid_tuning(tuning):
     """Whether ``tuning`` is one this version can use (a saved draft's or take's)."""
-    if not isinstance(tuning, dict) or set(tuning) != {"engine", "values"} or tuning["engine"] not in MODELS:
+    if not isinstance(tuning, dict) or set(tuning) != {"engine", "values"} or tuning["engine"] not in NAMES:
         return False
     try:
         return make_tuning(tuning["values"], tuning["engine"]) == tuning
@@ -244,11 +235,8 @@ def doses(values):
 
 
 def request_for(text, tuning, seed):
-    """The generation request for one clip saying ``text``."""
+    """ZONOS3-Mini's generation request for one clip saying ``text``."""
     values = tuning["values"]
-    if tuning["engine"] == SMALL:
-        return {"text": text, "instruct": values["instruction"], "seed": seed,
-                "temperature": values.get("variation", VARIATION_DEFAULT)}
     request = {"text": text, "language": "en_us", "stream": False, "seed": seed, "speaker_mode": "embedding",
                "temperature": values.get("variation", VARIATION_DEFAULT)}
     controls = doses(values)
@@ -413,203 +401,37 @@ class TuningDraft:
         return lines
 
 
-# The process -----------------------------------------------------------------------------------------
-
-def folder(config, engine=MINI):
-    """The model's folder: ZONOS3-Mini's holds its environment too."""
-    default = {MINI: "models/zonos3-mini", SMALL: "models/zonos3-small-nvfp4"}[engine]
-    return Path((config.get(engine) or {}).get("directory") or default)
-
-
-def _python(config, engine):
-    home = (folder(config) / "env" if engine == MINI else
-            Path((config.get(SMALL) or {}).get("environment") or "models/zonos3-small-env"))
-    return home / "bin" / "python"
-
-
-def missing(config, engine=MINI):
-    """Why ``engine`` cannot be used here, or None when it is installed."""
-    home = folder(config, engine)
-    if engine == MINI:
-        ready = all((home / "models" / name).is_file() for name in MODEL_FILES)
-        words = f"run {SETUP} (about 2.4 GB: the model and its own Python packages)"
-    else:
-        ready = (home / "config.json").is_file() and any(home.glob("*.safetensors"))
-        words = "its files (about 40 GB) go in [zonos3_small] directory and its Python packages in environment"
-    return None if ready and _python(config, engine).exists() else f"it is not installed: {words}"
-
-
-# Programs that hold a speech model of their own.
-_MODEL_PROGRAM = re.compile(
-    r"(?:epub_tts_narrator\.renderer|audiobook-render)\s+(serve|render|create-voices)\b|(zonos_worker)\.py"
-    r"|(zonos3_mlx)\b|scripts/\w+_experiment\.py\s+(\w+)")
-
-
-def model_programs(listing, own=()):
-    """``["render (pid 12)"]``: running programs that hold a speech model, from ``ps -Ao pid=,command=``."""
-    found = []
-    for line in listing.splitlines():
-        pid, _, command = line.strip().partition(" ")
-        program = command.split(" ", 1)[0].rsplit("/", 1)[-1].lower()
-        # A shell or an editor that only names such a command holds no model.
-        if not pid.isdigit() or int(pid) in own or not ("python" in program or "audiobook-render" in program):
-            continue
-        match = _MODEL_PROGRAM.search(command)
-        if match:
-            found.append(f"{next(group for group in match.groups() if group)} (pid {pid})")
-    return found
-
-
-def running_model_programs():
-    import os
-    from .interrupts import run_subprocess
-    result = run_subprocess(["ps", "-Ao", "pid=,command="], capture_output=True, timeout=30, check=True)
-    return model_programs(result.stdout.decode("utf-8", errors="replace"), {os.getpid()})
-
-
-def free_the_mac(config, notify=None, *, programs=None):
-    """Make sure no other speech model is loaded, or raise saying which one is.
-
-    The local Drama 3 server that a cast, preview or render started by itself is
-    stopped, but only when no render is running and nothing has used it for a
-    minute (``auto_serve``'s own rule: less may be the pause between two of a
-    render's requests); the next line that needs it starts it again. One a
-    person started, and every other program, are never touched.
-    """
-    from . import auto_serve
-    from .served_design import uses_served_engine
-
-    def refuse_beside(others):
-        if others:
-            raise EngineError("Another speech model is loaded: " + ", ".join(others) + ". Two at once can crash this "
-                              "Mac, so this voice was not made; try again when it is done")
-    listed = programs or running_model_programs
-    refuse_beside([name for name in listed() if not name.startswith("serve ")])
-    if uses_served_engine(config):
-        status = auto_serve.server_status(config)
-        if status["state"] == "loading":
-            raise EngineError("The local Drama 3 server is still loading. Two speech models at once can crash this "
-                              "Mac, so try again when it is ready")
-        if status["state"] == "ready" and status.get("spawned"):
-            idle = (status.get("health") or {}).get("idle_seconds")
-            if not _is_number(idle) or idle < auto_serve.REPLACE_IDLE_SECONDS:
-                raise EngineError("The local Drama 3 server was in use less than a minute ago, and another program may "
-                                  "still need it. Two speech models at once can crash this Mac, so this voice was not "
-                                  "made; try again in a minute")
-            try:
-                auto_serve.stop_server(config, notify=notify)
-            except auto_serve.AutoServeError as error:
-                raise EngineError(f"{error}. Two speech models at once can crash this Mac, so this voice was not "
-                                  "made; try again when it is done") from None
-    refuse_beside(listed())
-
-
-def identity(engine=MINI):
-    return {"engine": engine, "model": MODELS[engine], "version": VERSION}
-
+# Making the clips ------------------------------------------------------------------------------------
 
 class Maker:
-    """One model's process, saying one changed voice's clips from its base voice's recordings ``clips``.
+    """One model saying one changed voice's clips from its base voice's ``clips`` (``{"audio", "text", "seconds"}``,
+    ``audio`` as the voice's record names it: a WAV, stored as FLAC).
 
-    A context manager: the model is loaded on entering and gone on leaving. ``speak_clip`` is what
-    ``reference_clips.add_clips`` asks for every clip after the first. ZONOS3-Mini hears every clip of
-    the base voice; ZONOS3-Small hears one, the same for every clip it makes, so they sound alike.
+    The model runs on the shared speech server, or in a process of its own when this program loads its
+    models itself (``voice_design.local_model``), and stays until ``release_model``. ``speak_clip`` is what
+    ``reference_clips.add_clips`` asks for every clip after the first. ZONOS3-Mini hears every clip of the
+    base voice; ZONOS3-Small hears one and its script, the longest, for every clip it makes, so they sound alike.
     """
 
-    def __init__(self, config, clips, tuning):
-        self.config, self.tuning, self.engine = config, tuning, tuning["engine"]
-        self.clips = [str(clip) for clip in clips]
-        self.identity, self.name = identity(self.engine), NAMES[self.engine]
-        self._process = None
-        self._heard = b""
+    def __init__(self, config, clips, tuning, *, notify=None):
+        from .local_designers import settings_of
+        from .voice_design import local_model
+        self.tuning, self.clips = tuning, list(clips)
+        name, values = LOCAL_NAMES[tuning["engine"]], tuning["values"]
+        settings = settings_of(name, config)
+        if tuning["engine"] == SMALL:
+            settings["temperature"] = values.get("variation", VARIATION_DEFAULT)
+        self._model = local_model(name, settings, config, notify=notify)
+        self.check, self.release_model = self._model.check, self._model.release_model
 
-    def __enter__(self):
-        import os
-        import subprocess
-        import tempfile
-        home = folder(self.config, self.engine)
-        environment = {**{key: os.environ[key] for key in ("HOME", "PATH", "TMPDIR", "LANG") if key in os.environ},
-                       "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"}
-        self._errors = tempfile.TemporaryFile()  # kept off the log: a library may print the text it speaks
-        try:
-            self._process = subprocess.Popen(
-                [str(_python(self.config, self.engine)), "-I", str(Path(__file__).with_name("zonos_worker.py"))],
-                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self._errors, env=environment)
-        except OSError as error:
-            self._errors.close()
-            raise EngineError(f"{self.name} could not start: {type(error).__name__}") from None
-        try:
-            self._ask({"engine": self.engine, "clips": self.clips,
-                       "model": str(home / "models" / MODEL_FILES[0] if self.engine == MINI else home)},
-                      "be loaded")
-        except BaseException:
-            self._stop()
-            raise
-        return self
-
-    def __exit__(self, *_error):
-        self._stop()
-
-    def _stop(self):
-        import subprocess
-        process, self._process = self._process, None
-        if process is None:
-            return
-        try:
-            process.stdin.close()
-        except OSError:
-            pass
-        try:
-            process.wait(timeout=10)
-        except (subprocess.TimeoutExpired, KeyboardInterrupt):
-            process.kill()
-            process.wait()
-        process.stdout.close()
-        self._errors.close()
-
-    def _ask(self, message, doing):
-        """One line to the process and its one-line answer; a process that fails or hangs is ended."""
-        import os
-        import select
-        import time
-        process = self._process
-        if process is None:
-            raise EngineError(f"{self.name} is not running")
-        deadline = time.monotonic() + TIMEOUT_SECONDS
-        try:
-            process.stdin.write(json.dumps(message).encode() + b"\n")
-            process.stdin.flush()
-            while b"\n" not in self._heard:
-                left = deadline - time.monotonic()
-                if left <= 0 or not select.select([process.stdout], [], [], left)[0]:
-                    process.kill()
-                    raise EngineError(f"{self.name} gave no answer within {TIMEOUT_SECONDS // 60} minutes")
-                part = os.read(process.stdout.fileno(), 65536)
-                if not part:
-                    raise BrokenPipeError
-                self._heard += part
-            line, _, self._heard = self._heard.partition(b"\n")
-            answer = json.loads(line)
-        except (OSError, ValueError):
-            process.kill()
-            raise EngineError(f"{self.name} could not {doing}: its process ended "
-                              f"(code {process.wait()})") from None
-        if not answer.get("ok"):
-            raise EngineError(f"{self.name} could not {doing}: {answer.get('error') or 'no reason given'}")
-        return answer
+    @property
+    def identity(self):
+        """The model's, named as the way a changed voice is made: ZONOS3-Small also designs voices."""
+        return {**self._model.identity, "engine": self.tuning["engine"], "tuning_version": VERSION}
 
     def speak_clip(self, prompt, text, output, *, seed, first=None):
-        """Say ``text``; its WAV is ``output``."""
-        output = Path(output)
-        if output.exists():
-            raise EngineError(f"Audio output already exists: {output}")
-        answer = self._ask({"request": request_for(text, self.tuning, seed), "output": str(output)}, "say the clip")
-        return {**self.identity, "description_applied": True, "seed": seed,
-                "duration_seconds": answer.get("duration_seconds"), "sample_rate": answer.get("sample_rate")}
-
-
-def heard_clips(engine, clips, seconds):
-    """The base voice's recordings ``engine`` hears: every one, or ZONOS3-Small's one, the longest."""
-    if engine == MINI:
-        return list(clips)
-    return [clips[max(range(len(clips)), key=lambda index: seconds[index])]]
+        """Say ``text``; its WAV is ``output``. ``first`` is this voice's own first clip; the base voice's are used."""
+        if self.tuning["engine"] == SMALL:
+            return self._model.speak_clip(self.tuning["values"]["instruction"], text, output, seed=seed,
+                                          first=max(self.clips, key=lambda clip: clip["seconds"]))
+        return self._model.change(self.tuning, [clip["audio"] for clip in self.clips], text, output, seed=seed)
