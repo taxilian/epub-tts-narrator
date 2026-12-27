@@ -17,7 +17,7 @@ How cast can make a character's changed voice (older, ill, hoarse, growling) wit
 | Memory | At most 4.3 GB (measured here) | About 42 GB (measured here, designing voices) |
 | On a Mac | Zyphra's own MLX package | An unofficial MLX-Audio port, not in a release |
 
-Either one says each of the main voice's clips again with the same words, so a main voice of three clips gives a changed voice of three. Each clip's words are checked like any designed voice's. Drama 3 then clones the book's lines from those clips, still directed with the change on every line (`line_cues`).
+Either one hears the main voice's clips and reads the changed voice's own sample scripts (cast `s`) in that voice; only a changed voice with no script of its own reads what the main voice's recording reads. (Until 2026-12-26 both always read the main voice's scripts, which was a mistake.) Each clip's words are checked like any designed voice's. Drama 3 then clones the book's lines from those clips, still directed with the change on every line (`line_cues`).
 
 ## What ZONOS3-Mini is
 

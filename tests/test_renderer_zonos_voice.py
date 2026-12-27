@@ -50,7 +50,7 @@ class TuningTests(unittest.TestCase):
             make_tuning({"instruction": " "}, SMALL)
 
     def test_the_editor_starts_from_the_last_settings_and_steps_within_each_dials_range(self):
-        draft = TuningDraft(make_tuning({"age": 2.5}), base="Mara", clips=3, direction="older, frail")
+        draft = TuningDraft(make_tuning({"age": 2.5}), base="Mara", direction="older, frail")
         self.assertFalse(draft.changed)
         self.assertTrue(draft.step("age", 1))
         self.assertFalse(draft.step("age", 1), "3 is the end of the dial")
@@ -60,8 +60,8 @@ class TuningTests(unittest.TestCase):
         draft.set("accent_strength", 2)
         draft.set("accent", "mandarin")
         self.assertEqual(draft.value("accent_strength"), 1.5, "Mandarin goes no further")
-        self.assertEqual(draft.summary()[0], "Mara's 3 clips are said again, the same words: 3 older (past the tested "
-                                             "range), Mandarin accent 1.5.")
+        self.assertEqual(draft.summary()[0], "Reads this voice's sample scripts in Mara's voice: 3 older (past the "
+                                             "tested range), Mandarin accent 1.5.")
         self.assertIn("still directed: older, frail", draft.summary()[-1])
         draft.put_back("accent")
         self.assertEqual(draft.tuning["values"], {"age": 3})
@@ -147,7 +147,7 @@ class TunedVoiceCastingTests(unittest.TestCase):
     def row(session, voice_id="voice_mara_young"):
         return next(row for row in session.rows() if row["voice_id"] == voice_id)
 
-    def test_the_main_voices_clips_are_said_again_and_become_the_changed_voices_recording(self):
+    def test_its_own_script_is_read_in_the_main_voice_and_becomes_the_changed_voices_recording(self):
         from epub_tts_narrator.renderer.reference_parts import scripts
         session = self.ready()
         tuning = make_tuning({"age": -2, "pitch": 1})
@@ -155,8 +155,8 @@ class TunedVoiceCastingTests(unittest.TestCase):
         young = session.regenerate("voice_mara_young")
         maker, = FakeMaker.made
         self.assertTrue(maker.closed)
-        self.assertEqual(maker.said, scripts(self.base))
-        self.assertEqual(scripts(young), scripts(self.base), "the same words, clip by clip")
+        shown = [clip["text"] for clip in session.next_scripts("voice_mara_young")["clips"]]
+        self.assertEqual((maker.said, scripts(young)), (shown, shown), "the scripts cast shows for it")
         made = young["creation"]
         self.assertEqual((made["method"], made["derived_from"]["tuning"]), ("tuned_clips", tuning))
         self.assertEqual(made["designer"], maker.identity)
@@ -186,7 +186,28 @@ class TunedVoiceCastingTests(unittest.TestCase):
         session.store.select_candidate("voice_mara", "c" * 32)
         return texts
 
-    def test_a_main_voice_of_three_clips_gives_a_changed_voice_of_three(self):
+    def test_a_changed_voice_reads_its_own_scripts_never_its_main_voices(self):
+        from epub_tts_narrator.renderer.reference_parts import scripts
+        own = ["I was only small when they shut the gate.", "Is anybody there?", "I counted every step home."]
+        for engine, values in ((MINI, {"age": -2}), (SMALL, {"instruction": "A small girl."})):
+            with self.subTest(engine=engine):
+                if engine == MINI:
+                    session = self.ready()
+                    heard = self.several_clips(session)
+                    draft = session._draft("voice_mara_young", None)
+                    session._save_draft("voice_mara_young", {
+                        **draft, "reference_text": own[0], "sample_source": {"kind": "user"}, "extra_scripts": own[1:]})
+                session.update_prompt("voice_mara_young", tuning=make_tuning(values, engine))
+                self.assertEqual([clip["text"] for clip in session.next_scripts("voice_mara_young")["clips"]], own)
+                young = session.regenerate("voice_mara_young")
+                maker = FakeMaker.made[-1]
+                self.assertEqual((maker.said, scripts(young)), (own, own))
+                self.assertEqual([clip["text"] for clip in maker.clips], heard, "it hears the main voice's")
+                self.assertEqual(young["creation"]["requested_reference_text"], own[0])
+                self.assertEqual(young["creation"]["sample_source"], {"kind": "user"})
+                self.assertEqual(session._draft("voice_mara_young", young)["reference_text"], own[0])
+
+    def test_a_changed_voice_with_no_script_of_its_own_reads_all_its_main_voices(self):
         from epub_tts_narrator.renderer.reference_parts import clip_count, scripts
         for engine, values in ((MINI, {"age": -2}), (SMALL, {"instruction": "A small girl."})):
             with self.subTest(engine=engine):

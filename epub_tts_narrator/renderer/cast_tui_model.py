@@ -1024,7 +1024,7 @@ class CastController(LoggedJobs):
         if not row.get("derived_from"):
             raise ValueError("Only a changed voice (made from another voice) can be tuned")
         return TuningDraft((row.get("last_tunings") or {}).get(MINI), base=self.base_label(row),
-                           clips=row.get("base_clips") or 1, direction=row.get("prompt") or "")
+                           direction=row.get("prompt") or "")
 
     def base_label(self, row):
         """The voice a changed voice is made from, as the list names it."""

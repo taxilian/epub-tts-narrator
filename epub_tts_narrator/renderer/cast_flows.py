@@ -233,7 +233,7 @@ PITCH_HELP = ("Drama 3 copies pitch from the recording, so the direction alone c
               "lowered voice's intonation flattens. ")
 SMALL_HELP = ("In your own words: what is different about this voice, and how it speaks. For example: \"The same man thirty "
               "years older, his voice cracked and breathy, speaking slowly and stopping for breath.\" It hears one "
-              "recording of the main voice and says each of its clips again as you ask. ")
+              "recording of the main voice and reads this voice's own sample scripts in it, as you ask. ")
 
 
 def _change_voice(ctl, row):
@@ -262,8 +262,9 @@ def change_settings(ctl, row, *, ask_again=False):
     base = ctl.base_label(row)
     details = {
         "drama3": f"Speaks the sample script in {base}'s voice, with a short direction and a pitch shift",
-        MINI: f"Says {base}'s clips again with dials: age, pitch, huskiness, pace, mood… Little say over the acting",
-        SMALL: f"Says {base}'s clips again as a written instruction asks. No dials; needs about 42 GB of memory",
+        MINI: f"Reads this voice's sample scripts in {base}'s voice, with dials: age, pitch, huskiness, pace, mood… Little say over the acting",
+        SMALL: (f"Reads this voice's sample scripts in {base}'s voice, as a written instruction asks. No dials; "
+                "needs about 42 GB of memory"),
     }
     names = {"drama3": "Drama 3", **NAMES}
     refused = ctl.tuning_refused(row)
@@ -335,7 +336,7 @@ def accept(ctl, target):
 
 def _edit(ctl, target, field):
     row = _row(ctl, target)
-    if field == "reference_text" and not row.get("derived_from") and ctl.several_clips(row):
+    if field == "reference_text" and (row.get("tuning") or not row.get("derived_from")) and ctl.several_clips(row):
         draft = ctl.next_scripts(row)
         draft = yield Open("scripts", {"voice_id": row["voice_id"], "draft": draft},
                            title=f"Sample scripts — {label(row)}")

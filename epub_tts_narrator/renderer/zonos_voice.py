@@ -2,9 +2,10 @@
 
 A changed voice (``derived_from``: the same person older, hoarse, a creature's
 growl) can be cloned by Drama 3 from its main voice's recording with the change
-as a direction. Two open models by Zyphra (Apache 2.0) can instead say each of
-the main voice's clips again, same words, changed; the clips they make become
-the changed voice's recording, and Drama 3 still renders the book.
+as a direction. Two open models by Zyphra (Apache 2.0) can instead hear the
+main voice's clips and read the changed voice's own scripts in that voice,
+changed; the clips they make become the changed voice's recording, and Drama 3
+still renders the book.
 
 * **ZONOS3-Mini** has dials (``CONTROLS``): age, pitch, huskiness and so on.
   Ranges, tested ranges and measured effects are Zyphra's own (the steering
@@ -298,9 +299,9 @@ class TuningDraft:
     GROUPS = GROUPS
     DEFAULTS = DEFAULTS
 
-    def __init__(self, tuning=None, *, base="its main voice", clips=1, direction=""):
+    def __init__(self, tuning=None, *, base="its main voice", direction=""):
         """``direction``: what Drama 3 is told on every line of this voice, whichever way its clips are made."""
-        self.base, self.clips, self.direction = base, clips, " ".join(str(direction or "").split())
+        self.base, self.direction = base, " ".join(str(direction or "").split())
         self.values = {**DEFAULTS, **((tuning or {}).get("values") or {})}
         self.original = dict(self.values)
 
@@ -392,8 +393,7 @@ class TuningDraft:
 
     def summary(self):
         """What making it does."""
-        count = f"{self.clips} clips are" if self.clips != 1 else "one clip is"
-        lines = [f"{self.base}'s {count} said again, the same words: {words(self.tuning)}."]
+        lines = [f"Reads this voice's sample scripts in {self.base}'s voice: {words(self.tuning)}."]
         if not doses(self.tuning["values"]):
             lines.append("No control is moved yet, so it would be the same voice speaking again.")
         if self.direction:
@@ -404,7 +404,7 @@ class TuningDraft:
 # Making the clips ------------------------------------------------------------------------------------
 
 class Maker:
-    """One model saying one changed voice's clips from its base voice's ``clips`` (``{"audio", "text", "seconds"}``,
+    """One model reading one changed voice's scripts in its base voice, heard from that voice's ``clips`` (``{"audio", "text", "seconds"}``,
     ``audio`` as the voice's record names it: a WAV, stored as FLAC).
 
     The model runs on the shared speech server, or in a process of its own when this program loads its

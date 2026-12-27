@@ -84,12 +84,19 @@ class CastFlowTests(unittest.TestCase):
         ask = flow.answer("zonos3_mini")
         self.assertEqual((ask.kind, ask.what), ("open", "tuning"))
         draft = ask.args["draft"]
-        self.assertEqual((draft.value("age"), draft.base, draft.clips), (2, "Ava", 3))
+        self.assertEqual((draft.value("age"), draft.base), (2, "Ava"))
         draft.set("husky", 2)
         self.assertIsInstance(flow.answer(draft), ui_flows.Confirm, "its accepted take is replaced")
         self.assertEqual(self.finish(flow.answer(True)), [
             ("update_prompt", {"tuning": {"engine": "zonos3_mini", "values": {"age": 2, "husky": 2}}}),
             ("regenerate", {"voice_designer": "local"})])
+
+    def test_every_script_a_zonos3_voice_reads_can_be_edited(self):
+        self.session.next_clip_scripts = ["First.", "Second.", "Third."]
+        self.assertEqual(self.begin("script", voice_id="v-ava-old")[1].kind, "text", "a Drama 3 clone reads one")
+        self.controller.row("v-ava-old")["tuning"] = {"engine": "zonos3_mini", "values": {"age": 2}}
+        ask = self.begin("script", voice_id="v-ava-old")[1]
+        self.assertEqual((ask.kind, ask.what, ask.args["draft"].texts), ("open", "scripts", ["First.", "Second.", "Third."]))
 
     def test_small_asks_for_an_instruction_in_words(self):
         flow, _ = self.changed()

@@ -1478,16 +1478,31 @@ class CastingSession:
         the rest what the next generation would choose (a person's own first); ``several`` is false when
         the voice is made from one clip. ``source`` names where an unchosen script comes from.
         """
-        from . import reference_clips
         canonical = self.store.canonical_id(voice_id)
         draft = self._draft(voice_id, self.store.load(canonical))
-        extras = reference_clips.planned_scripts(self.config, self.bundle, voice_id, self.store.canonical_id,
-                                                 draft["sample_source"], draft.get("extra_scripts", ()))
+        extras = self._next_extra_scripts(voice_id, draft)
         first = draft["sample_source"] or {}
         clips = [{"text": draft["reference_text"], "yours": first.get("kind") == "user", "source": first.get("kind")}]
         clips += [{"text": extra["text"], "yours": extra["source"].get("kind") == "user",
                    "source": extra["source"].get("kind")} for extra in extras]
         return {"voice_id": canonical, "clips": clips, "several": len(clips) > 1}
+
+    def _next_extra_scripts(self, voice_id, draft):
+        """What clips 2 and on of ``voice_id``'s next generation read, as ``[{"text", "source"}]``.
+
+        A changed voice with no script of its own reads its base voice's first one (``_draft``), and so the rest
+        of what the base voice's recording reads too.
+        """
+        from . import reference_clips
+        derived = self._profile(voice_id).get("derived_from")
+        base = self.store.load(derived["voice_id"]) if isinstance(derived, dict) else None
+        if base is not None and not draft.get("extra_scripts"):
+            creation, (first, *more) = base.get("creation") or {}, voice_scripts(base)
+            if draft["reference_text"] in (first, creation.get("requested_reference_text")):
+                source = creation.get("sample_source") or {"kind": "fallback"}
+                return [{"text": text, "source": deepcopy(source)} for text in more]
+        return reference_clips.planned_scripts(self.config, self.bundle, voice_id, self.store.canonical_id,
+                                               draft["sample_source"], draft.get("extra_scripts", ()))
 
     def set_next_scripts(self, voice_id, texts):
         """Save a person's scripts for the next generation, one per clip (cast ``s``).
@@ -2500,14 +2515,15 @@ class CastingSession:
 
     @_about_voice
     def _tune_locked(self, voice_id, profile):
-        """A changed voice made with ZONOS3 (``draft["tuning"]``): each of its base voice's clips said again, changed.
+        """A changed voice made with ZONOS3 (``draft["tuning"]``): its own scripts, read in its base voice, changed.
 
-        Every clip keeps its script and becomes a clip of this voice, checked like any designed voice's
-        (``reference_clips.add_clips``: one that fails is left out, their levels are matched).
+        The model only hears the base voice's clips; what is read is this voice's scripts (``next_scripts``, cast
+        ``s``). Each becomes a clip of this voice, checked like any designed voice's (``reference_clips.add_clips``:
+        one that fails is left out, their levels are matched).
         """
         from . import reference_clips
         from .reference_levels import read_samples
-        from .samples import as_spoken
+        from .samples import as_spoken, scripts_as_spoken
         from .workflow import derived_direction
         from .zonos_voice import maker_name
         draft = self._draft(voice_id, self.store.load(voice_id))
@@ -2522,7 +2538,8 @@ class CastingSession:
             heard.append({"audio": clip["reference_audio"], "seconds": len(samples) / rate,
                           "text": _validate_text(as_spoken(self.bundle, script), "Sample text",
                                                  MAX_REFERENCE_CHARACTERS)})
-        scripts = [clip["text"] for clip in heard]
+        text = _validate_text(as_spoken(self.bundle, draft["reference_text"]), "Sample text", MAX_REFERENCE_CHARACTERS)
+        extra_scripts = scripts_as_spoken(self.bundle, self._next_extra_scripts(voice_id, draft))
         maker = self._maker(tuning, heard)
         engine, verifier = self._get_engine(), self._get_verifier()
         binding_identity = getattr(engine, "voice_binding_identity", engine.identity)
@@ -2530,17 +2547,20 @@ class CastingSession:
         voice_id = self.store.canonical_id(voice_id)
         nonce = uuid.uuid4().hex
         request = {"kind": "tune_voice", "engine": maker.identity, "series_id": self.store.series_id, "voice_id": voice_id,
-                   "profile": profile, "text": scripts[0], "tuning": tuning,
+                   "profile": profile, "text": text, "tuning": tuning,
                    "base": {"voice_id": base["voice_id"], "reference_sha256": recording_sha256(base)},
                    "base_seed": self.config["render"]["seed"], "nonce": nonce}
+        if extra_scripts:
+            request["reference_clips"] = extra_scripts
         directory = Path(self.config["render"]["work_dir"]) / "casting-candidates" / digest(request)
-        self.notify(f"Making {voice_id} with {model} from {len(scripts)} clip(s) of {base['voice_id']}")
+        self.notify(f"Making {voice_id} with {model}: {1 + len(extra_scripts)} script(s) read in "
+                    f"{base['voice_id']}'s voice")
         try:
             wav, accepted = verified_take(
-                scripts[0], lambda path, seed: maker.speak_clip(None, scripts[0], path, seed=seed),
+                text, lambda path, seed: maker.speak_clip(None, text, path, seed=seed),
                 directory, request, verifier, self.config, notify=self.notify, purpose="reference")
             recording, accepted, clips = reference_clips.add_clips(
-                wav, accepted, [{"text": text, "source": None} for text in scripts[1:]], designer=maker,
+                wav, accepted, extra_scripts, designer=maker,
                 prompt=None, directory=directory, request=request, verifier=verifier, config=self.config,
                 label=profile.get("name") or voice_id, notify=self.notify)
         finally:
@@ -2554,10 +2574,11 @@ class CastingSession:
                              "kind": profile["derived_from"]["kind"], "instruction": draft["prompt"],
                              "direction": derived_direction(profile["derived_from"], draft["prompt"]),
                              "tuning": deepcopy(tuning)},
-            "requested_description": profile["description"], "requested_reference_text": scripts[0],
-            "sample_source": deepcopy((base.get("creation") or {}).get("sample_source") or draft["sample_source"]),
+            "requested_description": profile["description"], "requested_reference_text": text,
+            "sample_source": deepcopy(draft["sample_source"]),
             **({"reference_text": reference_text} if len(recording) == 1 else {}),
-            "note": f"{model} said the base voice's clips again with these settings; listening determines suitability.",
+            "note": f"{model} read this voice's scripts in the base voice with these settings; listening determines "
+                    "suitability.",
             "seed": accepted["seed"], "request_hash": accepted["request_hash"],
             "verifier": deepcopy(verifier.identity), "quality": deepcopy(self.config["quality"]),
             "validation_key": validation_key(reference_text, verifier, self.config["quality"], purpose="reference"),

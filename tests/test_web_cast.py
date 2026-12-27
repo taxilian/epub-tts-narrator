@@ -226,7 +226,7 @@ class EditorTests(unittest.TestCase):
         self.assertTrue(editor.edit("set", {"field": "age", "index": age["options"].index("2 older")})["ok"])
         self.assertTrue(editor.edit("set", {"field": "husky", "index": 2})["ok"])
         self.assertTrue(editor.edit("put_back", {"field": "husky"})["ok"])
-        self.assertIn("Ava's 3 clips are said again, the same words: 2 older.", editor.snapshot()["summary"])
+        self.assertIn("Reads this voice's sample scripts in Ava's voice: 2 older.", editor.snapshot()["summary"])
         response = self.sessions.answer(response["flow_id"], response["ask"]["ask_id"], "save")
         self.assertEqual(response["ask"]["kind"], "confirm")
         ending = self.sessions.answer(response["flow_id"], response["ask"]["ask_id"], True)
