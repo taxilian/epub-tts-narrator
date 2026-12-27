@@ -1746,10 +1746,22 @@ Everything about a voice works as in a book's cast: listen and compare takes, ma
 
 - **Listen**: `Enter` plays a take, `m` and `x` compare two, and `O` plays the voice a changed voice is made from.
 - **Try again**: `g` on a changed voice always starts from the original's own recording, never from an earlier try. `u` on a take does the same, with that take's settings filled in for you to change.
+- **Modify a take**: `y` on any take makes a new take from that take's own recording, with Drama 3, ZONOS3-Mini's dials or an instruction to ZONOS3-Small ([below](#modifying-a-take)).
 - **Use one**: `a` on the take you want. When there are others it asks whether to keep them or discard them with it. For a changed voice, the next try then starts from its settings.
 - **Discard**: `z` deletes the highlighted take, a failed one too, and `Z` every take but the one in use. The take in use cannot be discarded, and neither can one that a kept take was pitch-shifted from. `d` removes the whole voice. None of these can be undone.
 
-`u`, `z`, `Z` and `O` work in a book's cast as well.
+`y`, `u`, `z`, `Z` and `O` work in a book's cast as well.
+
+##### Modifying a take
+
+`y` in the takes table (**Modify this take** on the web page) changes a take with the tools that make a [derived voice](#changing-voices-and-equipment-effects). It works for every kind of voice, in a book or shared: designed, derived, recorded by a person, or a group's.
+
+- The result is **another take**, never the one in use until you accept it, in a book's cast too. Accept it, modify it again, or discard it.
+- It reads the words the take you started from reads. ZONOS3 makes as many clips as that take has; Drama 3 makes one.
+- The list says which take it came from and what was changed. `u` on it changes those settings and starts again from the same take, as long as that take is still there.
+- Only the recording changes. The voice's description, accent and scripts stay, and so does how its lines are directed: a Drama 3 direction given here is not repeated on every line, as a derived voice's is. A derived voice still belongs to its original, so `g` starts from that again.
+
+A take that failed verification has to be accepted first, because its words are not certain. A voice that uses another voice's recording, or an earlier book's, has no takes of its own to modify.
 
 **A new voice** (`n`) belongs to no book. It is made in one of three ways:
 

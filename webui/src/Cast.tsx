@@ -431,7 +431,7 @@ function TakeCard({ take, chosen, comparing, flows, onPlay, onFlow }: {
   take: CastTake; chosen: boolean; comparing: boolean; flows: readonly FlowRow[]; onPlay: () => void; onFlow: (flow: string) => void;
 }) {
   const facts: ReactNode[] = [take.designer, take.clips > 1 ? `${take.clips} clips` : "", `verified: ${take.verified}`].filter(Boolean);
-  const offered = flows.filter((flow) => flow.menu && flow.available
+  const offered = flows.filter((flow) => flow.menu && take.actions.includes(flow.id)
     && !((flow.id === "accept" || flow.id === "discard") && take.accepted) && !(flow.id === "mark" && take.marked)
     && !(flow.id === "compare" && (!comparing || take.marked)));
   return (

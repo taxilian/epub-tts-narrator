@@ -544,6 +544,6 @@ button.play:disabled { opacity: 0.25; }
   .voice-row { padding: 0.15rem 0; }
   .voice-actions button { flex: 1 1 40%; min-height: 3rem; }
   .take-actions { flex-basis: 100%; }
-  .take-actions button { flex: 1; }
+  .take-actions button { flex: 1 1 30%; }
   .action-list li { grid-template-columns: 1fr; gap: 0.2rem; }
 }

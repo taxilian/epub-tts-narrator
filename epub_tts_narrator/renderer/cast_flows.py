@@ -274,6 +274,8 @@ def change_settings(ctl, row, *, ask_again=False):
         SMALL: (f"Reads this voice's sample scripts in {base}'s voice, as a written instruction asks. No dials; "
                 "needs about 42 GB of memory"),
     }
+    if row.get("modifies") and row["base_clips"] > 1:
+        details["drama3"] += f". Makes one clip, where this take has {row['base_clips']}"
     names = {"drama3": "Drama 3", **NAMES}
     refused = ctl.tuning_refused(row)
     missing = {way: None if way == "drama3" else _missing_designer(ctl, LOCAL_NAMES[way]) for way in names}
@@ -292,11 +294,14 @@ def _clone_settings(ctl, row):
     title = f"{label(row)}, cloned by Drama 3"
     direction = yield Text(f"Clone direction — {title}", row.get("prompt") or "",
                            validate=lambda value: ctl.validate_field(row, "prompt", value),
-                           help=CLONE_HELP + (" Every line in the book is directed with it too." if ctl.in_book else "")
+                           help=CLONE_HELP + (" It changes this recording only, not how lines are directed." if row.get("modifies")
+                                              else " Every line in the book is directed with it too." if ctl.in_book else "")
                                 + " Ctrl+S goes on · Escape cancels")
     pitch = yield Text(f"{FIELDS['pitch']} — {title}", ctl.field_value(row, "pitch"), single_line=True,
                        validate=lambda value: ctl.validate_field(row, "pitch", value),
                        help=PITCH_HELP + "Ctrl+S saves and clones · Escape cancels")
+    if row.get("modifies"):
+        return {"pitch": pitch, "direction": direction}
     # What the voice is saved with now, not the take's settings this began from (``again``).
     saved = (ctl.row(row["voice_id"]) or row).get("prompt") or ""
     return {"pitch": pitch, "direction": None if direction == saved else direction,
@@ -313,10 +318,10 @@ def _small_settings(ctl, row):
     from .zonos_voice import SMALL, VARIATION_DEFAULT, VARIATION_WORDS, make_tuning
     last = ((row.get("last_tunings") or {}).get(SMALL) or {}).get("values") or {}
     instruction = yield Text(
-        f"Instruction for ZONOS3-Small — {label(row)}", last.get("instruction") or row.get("prompt") or "",
+        f"Instruction for ZONOS3-Small — {label(row)}", last.get("instruction") or ("" if row.get("modifies") else row.get("prompt")) or "",
         validate=lambda value: make_tuning({"instruction": value}, SMALL),
         help=SMALL_HELP + (f"In the book, every line of this voice is still directed: {row['prompt']}. "
-                           if row.get("prompt") and ctl.in_book else "") + "Ctrl+S goes on · Escape cancels")
+                           if row.get("prompt") and ctl.in_book and not row.get("modifies") else "") + "Ctrl+S goes on · Escape cancels")
     usual = last.get("variation", VARIATION_DEFAULT)
     variation = yield Choice(f"How freely should it read? — {label(row)}",
                              sorted(VARIATION_WORDS, key=lambda pair: pair[0] != usual), filterable=False)
@@ -354,11 +359,28 @@ def accept(ctl, target):
 
 @_refusing
 def again(ctl, target):
-    """Another try that starts from one take's settings, always from the main voice's own recording."""
+    """Another try that starts from one take's settings, always from the recording that take was made from."""
     row, take = _row(ctl, target), (target or {}).get("take")
     if take is None:
         return Refused("Highlight a take in the takes table (Tab) to start from its settings")
-    return (yield from _change_voice(ctl, ctl.settings_of(row, take)))
+    row = ctl.settings_of(row, take)
+    return (yield from (_modify if row.get("modifies") else _change_voice)(ctl, row))
+
+
+@_refusing
+def modify(ctl, target):
+    """A new take made from this one's own recording, in every way a changed voice can be made from its main voice."""
+    row, take = _row(ctl, target), (target or {}).get("take")
+    if take is None:
+        return Refused("Highlight a take in the takes table (Tab) to modify it")
+    return (yield from _modify(ctl, ctl.modifying(row, take)))
+
+
+def _modify(ctl, row):
+    made = yield from change_settings(ctl, row)
+    if made is None:
+        return Cancelled()
+    return Run(lambda: ctl.modify(row, **made[1]))
 
 
 @_refusing
@@ -1173,7 +1195,20 @@ def _made_again(ctl, target):
 
 
 def _with_changed_take(ctl, target=None):
-    return _has_take(ctl, target) and _with(derived_from=True)(ctl, target)
+    """The take was made from another recording, which is still there to start from again."""
+    if not target:
+        return True
+    if not _has_take(ctl, target):
+        return False
+    try:
+        return bool(ctl.settings_of(ctl.row(target["voice_id"]), target["take"]))
+    except ValueError:
+        return False
+
+
+def _with_own_take(ctl, target=None):
+    return not target or (_has_take(ctl, target)
+                          and ctl.modify_refused(ctl.row(target["voice_id"]), target["take"]) is None)
 
 
 def _with_others(ctl, target=None):
@@ -1202,9 +1237,13 @@ FLOWS = registry(
              label_on=_made_again),
     FlowSpec("accept", "Accept", accept, scope="take", keys="a",
              help="Accept the highlighted take, a failed one too (Verified \"no\")", available=_has_take),
+    FlowSpec("modify", "Modify", modify, button="Modify this take", scope="take", keys="y", show=False,
+             help="Make a new take from this take's own recording, changed with Drama 3, ZONOS3-Mini's dials or an "
+                  "instruction to ZONOS3-Small; nothing else changes until you accept it", available=_with_own_take),
     FlowSpec("again", "Try from this", again, button="Change and try again", scope="take", keys="u", show=False,
-             help="Make another take of a changed voice starting from this take's settings; it is made from the main "
-                  "voice's own recording again, never from this take", available=_with_changed_take),
+             help="Make another take starting from this take's settings, from the same recording this one was made from "
+                  "(a changed voice's original, or the take it modified), never from this take",
+             available=_with_changed_take),
     FlowSpec("discard", "Discard", discard, scope="take", keys="z", show=False,
              help="Delete this take for good (never the one in use)", available=_has_take),
     FlowSpec("discard_others", "Discard others", discard_others, button="Discard the other takes", scope="voice",

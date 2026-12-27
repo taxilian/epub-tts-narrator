@@ -244,6 +244,8 @@ class CastSurface(Surface):
             row = ctl.row(voice_id)
             status, note = ctl.status(row)
             takes = candidate_rows(row)
+            actions = {item["candidate_id"]: self.flow_rows(ctl, scope="take", target={
+                "scope": "take", "voice_id": voice_id, "take": item["candidate_id"]}) for item in takes}
             return {"voice_id": voice_id, "label": label(row), "earlier_book": row.get("earlier_book") or None,
                     "status": status, "note": note, "ready": bool(self._sample(row)),
                     "details": [{"title": title, "text": str(value), "key": key or "",
@@ -252,13 +254,15 @@ class CastSurface(Surface):
                     "takes": [{"take": item["candidate_id"], "accepted": item["accepted"], "created": item["created"],
                                "designer": item["designer"], "clips": item["clips"], "verified": item["verified"],
                                "audio": references(item.get("audio"), self.audio_ref),
-                               "marked": ctl.compare == (voice_id, item["candidate_id"])}
+                               "marked": ctl.compare == (voice_id, item["candidate_id"]),
+                               "actions": [flow["id"] for flow in actions[item["candidate_id"]] if flow["available"]]}
                               for item in takes],
                     "flows": [*(flow for flow in self.flow_rows(ctl, target={"scope": "voice", "voice_id": voice_id})
                                 if flow["scope"] != "take"),
-                              *self.flow_rows(ctl, scope="take", target={
-                                  "scope": "take", "voice_id": voice_id,
-                                  "take": takes[0]["candidate_id"] if takes else None})]}
+                              # Offered when any take can use it; each take names its own (``actions``).
+                              *({**flow, "available": any(flow["id"] == one["id"] and one["available"]
+                                                          for rows in actions.values() for one in rows)}
+                                for flow in self.flow_rows(ctl, scope="take"))]}
 
     def view(self, change):
         """A list setting (not saved): status filter, text filter, sort by status, show every series voice."""

@@ -181,6 +181,12 @@ class RecordedVoiceTests(RecordedVoiceFixture):
             session.reconcile()
             made = self.shared_voice("Old innkeeper")
             self.assertEqual((made["accent"], made["source"]), ("Texan accent", {"kind": "recorded"}))
+            spoken, = next(row for row in session.rows() if row["voice_id"] == voice_id)["candidates"]
+            changed = session.modify_take(voice_id, spoken["candidate_id"], instruction="gruff")
+            self.assertEqual((changed["creation"]["modified_from"]["candidate_id"], scripts(changed)),
+                             (spoken["candidate_id"], WORDS[:1]))
+            self.assertFalse(recorded_voices.is_recorded(changed), "a person's recording changed is no recording")
+            session.discard_takes(voice_id, [changed["candidate_id"]])
             take = session.regenerate(voice_id, voice_designer="local")
             session.reconcile()
             self.assertEqual(self.shared_voice("Old innkeeper"), made, "a try leaves the recording in use")

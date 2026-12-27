@@ -2479,19 +2479,16 @@ class CastingSession:
         return directory, previous
 
     @_about_voice
-    def _clone_locked(self, voice_id, profile):
-        """A changed voice: cloned from its base voice's selected reference."""
+    def _clone_locked(self, voice_id, profile, change=None):
+        """A changed voice: cloned from its base voice's selected reference (or a take modified: ``change``)."""
         from .workflow import derive_voice_take
-        base_id = profile["derived_from"]["voice_id"]
-        base = self.store.load(base_id)
-        if base is None:
-            raise RenderBlocked(f"Voice {voice_id} is cloned from {base_id}; cast {base_id} first.")
-        draft = self._draft(voice_id, self.store.load(voice_id))
-        from .samples import as_spoken
-        text = _validate_text(as_spoken(self.bundle, draft["reference_text"]), "Sample text", MAX_REFERENCE_CHARACTERS)
+        draft = None if change else self._draft(voice_id, self.store.load(voice_id))
+        base, text, _extra = self._changed_from(voice_id, profile, draft, change)
+        instruction, pitch = (change["instruction"], change["pitch"]) if change else (draft["prompt"], draft.get("pitch"))
         engine, verifier = self._get_engine(), self._get_verifier()
         binding_identity = getattr(engine, "voice_binding_identity", engine.identity)
-        self._save_draft(voice_id, draft)
+        if draft is not None:
+            self._save_draft(voice_id, draft)
         voice_id = self.store.canonical_id(voice_id)
         nonce = uuid.uuid4().hex
         from .speech_traits import accent_cues
@@ -2500,14 +2497,80 @@ class CastingSession:
         except (ValueError, OSError):
             accent = None
         wav, accepted, _request, metadata = derive_voice_take(
-            engine, verifier, self.config, base, profile, text,
+            engine, verifier, self.config, base, change["profile"] if change else profile, text,
             Path(self.config["render"]["work_dir"]) / "casting-candidates",
             series_id=self.store.series_id, voice_id=voice_id, notify=self.notify, nonce=nonce,
-            instruction=draft["prompt"], accent=accent, pitch=draft.get("pitch"))
+            instruction=instruction, accent=accent, pitch=pitch)
         metadata.update(candidate_id=nonce, created_at=datetime.now(timezone.utc).isoformat(),
-                        sample_source=deepcopy(draft["sample_source"]))
+                        **({} if change else {"sample_source": deepcopy(draft["sample_source"])}))
+        self._say_modified(metadata, change)
         return self.store.publish_candidate(voice_id, deepcopy(profile), wav, metadata["reference_text"],
                                             binding_identity, accepted["report"], metadata, candidate_id=nonce)
+
+    def _changed_from(self, voice_id, profile, draft, change=None):
+        """What a changed voice's take is made from: ``(recording, first script, the others as {"text", "source"})``.
+
+        Its main voice's accepted recording, read in this voice's next scripts; for a take a person
+        modifies (``change``, see ``modify_take``), that take's own recording and the words it reads.
+        """
+        if change:
+            first, *others = voice_scripts(change["source"])
+            source = (change["source"].get("creation") or {}).get("sample_source") or {"kind": "fallback"}
+            return change["source"], first, [{"text": text, "source": deepcopy(source)} for text in others]
+        base_id = profile["derived_from"]["voice_id"]
+        base = self.store.load(base_id)
+        if base is None:
+            raise RenderBlocked(f"Voice {voice_id} is made from {base_id}; cast {base_id} first.")
+        from .samples import as_spoken, scripts_as_spoken
+        return (base,
+                _validate_text(as_spoken(self.bundle, draft["reference_text"]), "Sample text", MAX_REFERENCE_CHARACTERS),
+                scripts_as_spoken(self.bundle, self._next_extra_scripts(voice_id, draft)))
+
+    @staticmethod
+    def _say_modified(metadata, change):
+        """Record a take made from another take as that (``modified_from``), leaving what its voice is as it was.
+
+        A changed voice's keeps the main voice and change its source was made with (``derived_from``: every
+        line is directed with that change), and any other voice's stays a voice of its own.
+        """
+        if not change:
+            return
+        source = change["source"].get("creation") or {}
+        made = metadata.pop("derived_from")
+        metadata["modified_from"] = {
+            "candidate_id": change["source"]["candidate_id"],
+            **{key: value for key, value in made.items() if key not in ("voice_id", "kind")}}
+        metadata["note"] = "Made from another take of this voice; listening determines suitability."
+        for key in ("derived_from", "requested_description", "sample_source"):
+            metadata.pop(key, None)
+            if key in source:
+                metadata[key] = deepcopy(source[key])
+
+    @_about_voice
+    def modify_take(self, voice_id, take_id, *, instruction, pitch=None, tuning=None):
+        """Make another take of this voice by changing one of its own takes, whatever kind of voice it is.
+
+        The same ways a changed voice is made from its main voice (Drama 3 with a direction and a pitch shift,
+        or ``tuning``: ZONOS3), started from the take's recording. The new take only joins the others, in a
+        book too: it is used when a person accepts it. The voice's own settings stay as they are.
+        """
+        profile = self._profile(voice_id)
+        self._require_heard(voice_id)
+        if self.store.canonical_id(voice_id) != voice_id:
+            raise ValueError("This voice uses another voice's recording: modify that voice's takes, or stop sharing it "
+                             "first")
+        instruction = _validate_text(instruction, "Voice prompt", MAX_PROMPT_CHARACTERS)
+        if tuning:
+            from .zonos_voice import make_tuning
+            tuning = make_tuning(tuning["values"], tuning["engine"])
+        self.prepare_models(generation=True)
+        if tuning:
+            self._maker(tuning)
+        with self._locked():
+            source = self.store.load_candidate(voice_id, take_id)
+            change = {"source": source, "instruction": instruction, "pitch": pitch, "tuning": tuning, "profile": {
+                **profile, "derived_from": {"voice_id": voice_id, "kind": "modified", "instruction": instruction}}}
+            return (self._tune_locked if tuning else self._clone_locked)(voice_id, profile, change)
 
     def _maker(self, tuning, clips=()):
         """What makes a changed voice's clips with ZONOS3 (``zonos_voice.Maker``); refused when it cannot be used."""
@@ -2525,36 +2588,34 @@ class CastingSession:
                 self._maker(tuning)
 
     @_about_voice
-    def _tune_locked(self, voice_id, profile):
+    def _tune_locked(self, voice_id, profile, change=None):
         """A changed voice made with ZONOS3 (``draft["tuning"]``): its own scripts, read in its base voice, changed.
 
         The model only hears the base voice's clips; what is read is this voice's scripts (``next_scripts``, cast
         ``s``). Each becomes a clip of this voice, checked like any designed voice's (``reference_clips.add_clips``:
-        one that fails is left out, their levels are matched).
+        one that fails is left out, their levels are matched). ``change``: a take modified (``modify_take``).
         """
         from . import reference_clips
         from .reference_levels import read_samples
-        from .samples import as_spoken, scripts_as_spoken
+        from .samples import as_spoken
         from .workflow import derived_direction
         from .zonos_voice import maker_name
-        draft = self._draft(voice_id, self.store.load(voice_id))
-        tuning, model = draft["tuning"], maker_name(draft["tuning"])
-        base_id = profile["derived_from"]["voice_id"]
-        base = self.store.load(base_id)
-        if base is None:
-            raise RenderBlocked(f"Voice {voice_id} is made from {base_id}; cast {base_id} first.")
+        draft = None if change else self._draft(voice_id, self.store.load(voice_id))
+        tuning = change["tuning"] if change else draft["tuning"]
+        model, instruction = maker_name(tuning), change["instruction"] if change else draft["prompt"]
+        made_as = change["profile"] if change else profile
+        base, text, extra_scripts = self._changed_from(voice_id, profile, draft, change)
         heard = []
         for clip, script in zip(voice_clips(base), voice_scripts(base), strict=True):
             samples, rate = read_samples(clip["reference_audio"])
             heard.append({"audio": clip["reference_audio"], "seconds": len(samples) / rate,
                           "text": _validate_text(as_spoken(self.bundle, script), "Sample text",
                                                  MAX_REFERENCE_CHARACTERS)})
-        text = _validate_text(as_spoken(self.bundle, draft["reference_text"]), "Sample text", MAX_REFERENCE_CHARACTERS)
-        extra_scripts = scripts_as_spoken(self.bundle, self._next_extra_scripts(voice_id, draft))
         maker = self._maker(tuning, heard)
         engine, verifier = self._get_engine(), self._get_verifier()
         binding_identity = getattr(engine, "voice_binding_identity", engine.identity)
-        self._save_draft(voice_id, draft)
+        if draft is not None:
+            self._save_draft(voice_id, draft)
         voice_id = self.store.canonical_id(voice_id)
         nonce = uuid.uuid4().hex
         request = {"kind": "tune_voice", "engine": maker.identity, "series_id": self.store.series_id, "voice_id": voice_id,
@@ -2565,7 +2626,7 @@ class CastingSession:
             request["reference_clips"] = extra_scripts
         directory = Path(self.config["render"]["work_dir"]) / "casting-candidates" / digest(request)
         self.notify(f"Making {voice_id} with {model}: {1 + len(extra_scripts)} script(s) read in "
-                    f"{base['voice_id']}'s voice")
+                    + ("the voice of one of its takes" if change else f"{base['voice_id']}'s voice"))
         try:
             wav, accepted = verified_take(
                 text, lambda path, seed: maker.speak_clip(None, text, path, seed=seed),
@@ -2582,11 +2643,11 @@ class CastingSession:
             "method": "tuned_clips", "candidate_id": nonce, "created_at": datetime.now(timezone.utc).isoformat(),
             "description_applied": True, "designer": maker.identity, "engine": deepcopy(engine.identity),
             "derived_from": {"voice_id": base["voice_id"], "reference_sha256": recording_sha256(base),
-                             "kind": profile["derived_from"]["kind"], "instruction": draft["prompt"],
-                             "direction": derived_direction(profile["derived_from"], draft["prompt"]),
+                             "kind": made_as["derived_from"]["kind"], "instruction": instruction,
+                             "direction": derived_direction(made_as["derived_from"], instruction),
                              "tuning": deepcopy(tuning)},
             "requested_description": profile["description"], "requested_reference_text": text,
-            "sample_source": deepcopy(draft["sample_source"]),
+            **({} if change else {"sample_source": deepcopy(draft["sample_source"])}),
             **({"reference_text": reference_text} if len(recording) == 1 else {}),
             "note": f"{model} read this voice's scripts in the base voice with these settings; listening determines "
                     "suitability.",
@@ -2594,6 +2655,7 @@ class CastingSession:
             "verifier": deepcopy(verifier.identity), "quality": deepcopy(self.config["quality"]),
             "validation_key": validation_key(reference_text, verifier, self.config["quality"], purpose="reference"),
         }
+        self._say_modified(metadata, change)
         candidate = self.store.publish_candidate(voice_id, deepcopy(profile), recording, None, binding_identity,
                                                  accepted["report"], metadata, candidate_id=nonce)
         store_casting_workspace(directory)

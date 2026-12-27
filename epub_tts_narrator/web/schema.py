@@ -957,6 +957,7 @@ class CastTake(TypedDict):
     verified: str
     audio: list[str]          # played in order: one recording, or a voice's clips
     marked: bool
+    actions: list[str]        # the flows of scope "take" that can be used on this one
 
 
 class CastVoice(TypedDict):

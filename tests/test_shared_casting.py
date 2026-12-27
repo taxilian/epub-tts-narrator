@@ -301,6 +301,65 @@ class SharedCastFlowTests(SharedCastFixture):
             self.assertEqual(len(self.row(controller, "Deep one")["candidates"]), 1)
             self.assertEqual(self.shared_voice("Deep one"), shared)
 
+    def test_any_take_can_be_modified_into_another_and_that_one_again(self):
+        voice_id = cast_id(self.published["id"])
+        with self.controller() as controller:
+            before, first = self.shared_voice("Dry contralto"), controller.row(voice_id)["selected"]
+            asked, _ = self.answer(controller, "modify", ["drama3", "gruff", "-3"], voice_id, first["candidate_id"])
+            self.assertIn("from this take with", asked[0].title)
+            self.assertIn("one clip, where this take has 3", next(o.detail for o in asked[0].choices if o.value == "drama3"))
+            self.assertIn("this recording only", asked[1].help)
+            self.assertEqual((asked[1].initial, asked[2].initial), ("speaking naturally", "0"))
+            row = controller.row(voice_id)
+            second = row["candidates"][-1]
+            self.assertEqual(row["selected"]["candidate_id"], first["candidate_id"], "it is only another take")
+            self.assertEqual(self.shared_voice("Dry contralto"), before)
+            made = second["creation"]
+            self.assertEqual((made["modified_from"]["candidate_id"], made["modified_from"]["reference_sha256"],
+                              made["modified_from"]["instruction"], made["modified_from"]["pitch"]),
+                             (first["candidate_id"], recording_sha256(first), "gruff", -3))
+            self.assertNotIn("derived_from", made, "it is still a voice of its own")
+            self.assertEqual(scripts(second), SCRIPTS[:1], "the words of the take it is from")
+            self.assertEqual((row["prompt"], row["pitch"], row["derived_from"]), (self.published["description"], None, None))
+            shown = candidate_rows(row)
+            self.assertEqual(shown[-1]["designer"], f"from the take of {shown[0]['created']}, Drama 3: gruff, "
+                                                    "3 semitones lower")
+            # A modified take can be modified again, and its settings tried again from the take it is from.
+            self.answer(controller, "modify", ["drama3", "slower", "0"], voice_id, second["candidate_id"])
+            asked, _ = self.answer(controller, "again", ["drama3", "very gruff", lambda ask: ask.initial], voice_id,
+                                   second["candidate_id"])
+            self.assertEqual((asked[1].initial, asked[2].initial), ("gruff", "-3"))
+            third, fourth = [take["creation"]["modified_from"] for take in controller.row(voice_id)["candidates"][-2:]]
+            self.assertEqual((third["candidate_id"], fourth["candidate_id"]),
+                             (second["candidate_id"], first["candidate_id"]))
+            # Used, it is the shared voice; the one it came from may go, and it says so.
+            self.answer(controller, "accept", ["discard"], voice_id, second["candidate_id"])
+            row = controller.row(voice_id)
+            self.assertEqual([take["candidate_id"] for take in row["candidates"]], [second["candidate_id"]])
+            self.assertIn("from a take since discarded, Drama 3: gruff", candidate_rows(row)[0]["designer"])
+            now = self.shared_voice("Dry contralto")
+            self.assertEqual(recording_sha256(now), recording_sha256(second))
+            self.assertEqual(now["description"], before["description"])
+            _, ending = self.answer(controller, "again", [], voice_id, second["candidate_id"])
+            self.assertIn("is gone", ending.reason)
+
+    def test_a_changed_voices_modified_take_still_belongs_to_its_original(self):
+        base = cast_id(self.published["id"])
+        with self.controller() as controller:
+            self.answer(controller, "new_voice", ["voice", base, "Deep one", "Texan accent", "Deeper.", "drama3",
+                                                  "older, rougher", "-2"])
+            voice_id = self.row(controller, "Deep one")["voice_id"]
+            first, = self.row(controller, "Deep one")["candidates"]
+            self.answer(controller, "modify", ["drama3", "slower", "0"], voice_id, first["candidate_id"])
+            second = self.row(controller, "Deep one")["candidates"][-1]
+            self.assertEqual(second["creation"]["derived_from"], first["creation"]["derived_from"])
+            self.assertEqual(second["creation"]["modified_from"]["reference_sha256"], recording_sha256(first))
+            self.use_newest(controller, "Deep one", "keep")
+            row = self.row(controller, "Deep one")
+            self.assertEqual((row["selected"]["candidate_id"], row["clone_stale"], row["prompt"], row["pitch"]),
+                             (second["candidate_id"], False, "older, rougher", -2),
+                             "g still starts from the original, with the settings that made it")
+
     def test_a_shifted_recording_keeps_the_take_it_was_shifted_from(self):
         voice_id = cast_id(self.published["id"])
         with self.controller() as controller:
@@ -453,6 +512,18 @@ class SharedCastFlowTests(SharedCastFixture):
             asked, _ = self.answer(controller, "discard_others", [True], voice_id, flows=cast_flows.FLOWS)
             self.assertIn("1 other take", asked[0].message)
             self.assertEqual([take["candidate_id"] for take in controller.row(voice_id)["candidates"]], [newest])
+            # Modifying one is a try in a book too, and changes no line's direction.
+            from epub_tts_narrator.renderer.workflow import line_cues
+            cues = line_cues(session.bundle, session.config, store=session.store)
+            self.answer(controller, "modify", ["drama3", "gruff", "0"], voice_id, newest, flows=cast_flows.FLOWS)
+            row = controller.row(voice_id)
+            self.assertEqual((len(row["candidates"]), row["selected"]["candidate_id"]), (2, newest))
+            self.assertIn("not in use yet", controller.messages[-1][2] + controller.messages[-2][2])
+            session.accept(voice_id, row["candidates"][-1]["candidate_id"])
+            self.assertEqual(line_cues(session.bundle, session.config, store=session.store), cues)
+            controller.refresh()
+            row = controller.row(voice_id)
+            self.assertIn("uses another voice's", controller.modify_refused({**row, "canonical_voice_id": "other"}))
             controller.close()
 
     def test_a_failed_take_is_discarded_with_its_audio(self):
@@ -466,6 +537,8 @@ class SharedCastFlowTests(SharedCastFixture):
             controller.refresh()
             failed = controller.row(voice_id)["rejected"]
             self.assertTrue(failed)
+            _, ending = self.answer(controller, "modify", [], voice_id, failed[0]["take_id"])
+            self.assertIn("failed verification", ending.reason)
             folder = Path(failed[0]["attempt_file"]).parent
             self.answer(controller, "discard_others", [True], voice_id)
             self.assertEqual(controller.row(voice_id)["rejected"], [])
@@ -517,7 +590,7 @@ class SharedCastScreenTests(SharedCastFixture, unittest.IsolatedAsyncioTestCase)
                 keys = dict(app.screen.rows)
                 self.assertTrue(keys["n"].startswith("New voice"))
                 self.assertTrue(keys["d"].startswith("Remove"))
-                self.assertTrue({"u", "z", "Z", "O"} <= set(keys))
+                self.assertTrue({"y", "u", "z", "Z", "O"} <= set(keys))
                 self.assertFalse({"J", "K", "H", "w"} & set(keys))
                 await pilot.press("escape")
                 await pilot.press("n")
@@ -617,6 +690,8 @@ class SharedCastWebTests(SharedCastFixture):
             self.assertEqual((labels["generate"], labels["remove_voice"], labels["discard"]),
                              ("Make another take", "Remove this voice", "Discard"))
             self.assertFalse({"original", "again", "discard_others"} & set(labels), "made from no other voice, one take")
+            self.assertIn("modify", voice["takes"][0]["actions"])
+            self.assertNotIn("again", voice["takes"][0]["actions"])
             made = session.add_changed(voice["voice_id"], name="Deep one", description="Deeper.", direction="slower",
                                        accent="Texan accent")
             session.regenerate(made)

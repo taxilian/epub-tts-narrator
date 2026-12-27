@@ -132,6 +132,8 @@ generate more, and change how it is described and sounds.
 - **Trying until a shared voice is right.** Every take you make there is only a try, listed under **Takes** with how
   it was made. For a voice made from another, **Try again from Barnes** starts from Barnes's own recording each time,
   **▶ The original** plays Barnes to compare, and **Change and try again** on a take starts from that take's settings.
+  **Modify this take**, on any take of any voice (in a book's cast too), makes a new take from that take's own
+  recording, with Drama 3 or either ZONOS3 ([RENDERER.md](RENDERER.md#modifying-a-take)); you use it or ignore it.
   **Use this one** makes a take the shared voice and offers to discard the others. **Discard** deletes one take,
   **Discard the other takes** all but the one in use, and **Remove this voice** the whole voice.
 - When a filter hides every voice, the page says which and offers to clear it.

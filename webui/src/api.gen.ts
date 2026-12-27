@@ -913,6 +913,7 @@ export interface CastTake {
   verified: string;
   audio: string[];
   marked: boolean;
+  actions: string[];
 }
 
 export interface CastVoice {

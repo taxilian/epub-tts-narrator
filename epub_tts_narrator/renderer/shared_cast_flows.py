@@ -192,7 +192,7 @@ FLOWS = registry(
                "its original's recording each time)"),
     _kept("accept", label="Keep", button="Use this one",
           help="Use this take as the shared voice (a failed one too), and discard the others if you want"),
-    _kept("discard", show=True), _kept("again", show=True), _kept("discard_others"), _kept("original"),
+    _kept("discard", show=True), _kept("modify", show=True), _kept("again", show=True), _kept("discard_others"), _kept("original"),
     _kept("mark"), _kept("compare"),
     FlowSpec("new_voice", "New voice", new_voice, button="Make a new voice", scope="cast", keys="n",
              help="Make a new shared voice: from a description, from another shared voice with another accent, age or "

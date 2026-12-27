@@ -38,7 +38,7 @@ import uuid
 from epub_tts_narrator.tui_jobs import described
 from epub_tts_narrator.ui_flows import act
 
-from .cast_tui_model import ASK_LANE, PLAYBACK_LANE, SAVE_LANE, CastController, EffectsDraft, display, label
+from .cast_tui_model import ASK_LANE, PLAYBACK_LANE, SAVE_LANE, CastController, EffectsDraft, START_DIRECTION, display, label
 from .casting import CastingSession, MAX_REFERENCE_CHARACTERS, _validate_text
 from .common import digest, read_json, write_json
 from .reference_parts import clip_count, recording_sha256
@@ -535,7 +535,6 @@ EMPTY = "There are no shared voices yet: {n} makes one, and Publish, on a voice 
 # What a book's cast says about a voice that means nothing here.
 _BOOK_DETAILS = {"Voice ID", "Characters", "Passages", "Created from", "Your notes", "Pronunciations", "Sharing", "Shared",
                  "Several voices", "Crowd murmur", "Effects", "Recording from"}
-START_DIRECTION = "speaking naturally"   # Drama 3 is always told something; this changes nothing
 
 
 class PitchDraft(EffectsDraft):

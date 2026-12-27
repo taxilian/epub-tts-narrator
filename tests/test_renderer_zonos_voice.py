@@ -193,6 +193,30 @@ class TunedVoiceCastingTests(unittest.TestCase):
                 self.assertEqual(len(FakeMaker.made[-1].clips), 3)
                 self.assertEqual(self.row(session)["base_clips"], 3)
 
+    def test_a_voices_own_take_is_changed_with_either_model_clip_by_clip_and_only_joins_its_takes(self):
+        from epub_tts_narrator.renderer.cast_tui_model import candidate_rows
+        from epub_tts_narrator.renderer.reference_parts import recording_sha256, scripts
+        session = self.ready()
+        texts = self.several_clips(session)
+        draft = session._draft("voice_mara", session.store.load("voice_mara"))
+        for engine, values, words in ((MINI, {"age": 2}, "ZONOS3-Mini: 2 older"),
+                                      (SMALL, {"instruction": "Much older."}, "ZONOS3-Small: “Much older.”")):
+            with self.subTest(engine=engine):
+                tuning = make_tuning(values, engine)
+                take = session.modify_take("voice_mara", "c" * 32, instruction="speaking naturally", tuning=tuning)
+                maker = FakeMaker.made[-1]
+                self.assertEqual((maker.said, [clip["text"] for clip in maker.clips], scripts(take)), (texts,) * 3)
+                made = take["creation"]
+                self.assertEqual((made["modified_from"]["candidate_id"], made["modified_from"]["tuning"],
+                                  made["modified_from"]["reference_sha256"]),
+                                 ("c" * 32, tuning, recording_sha256(self.base)))
+                self.assertNotIn("derived_from", made)
+                self.assertEqual(session.store.load("voice_mara")["candidate_id"], "c" * 32)
+                self.assertIn(words, candidate_rows(self.row(session, "voice_mara"))[-1]["designer"])
+        self.assertEqual(session._draft("voice_mara", session.store.load("voice_mara")), draft)
+        with self.assertRaisesRegex(ValueError, "does not exist"):
+            session.modify_take("voice_mara", "d" * 32, instruction="older")
+
     def test_a_changed_main_voice_makes_a_tuned_voice_stale_too(self):
         session = self.ready()
         session.update_prompt("voice_mara_young", tuning=make_tuning({"age": -2}))
