@@ -769,6 +769,7 @@ class EffectsDraft:
 class CastController(LoggedJobs):
     """Casting state for a screen: rows, statuses, filtering, and job-backed actions."""
 
+    _trial_book = None  # the book as last read for a trial (``_saved_book``)
     in_book = True     # the shared voices' cast (``shared_casting``) has no book: no lines, no accent plan
     open_next = None   # the cast to open once this one closes ("shared", or "book" from there)
 
@@ -1904,6 +1905,49 @@ class CastController(LoggedJobs):
                  (row["voice_id"], "murmur" if murmur else "ensemble"))
         return self.jobs.submit(f"Hear {label(row)}'s " + ("murmur" if murmur else "voices"), run,
                                 scope={"voice": [row["voice_id"]]})
+
+    # Trying a voice on lines of the book (``voice_trial``) ------------------------
+
+    def trial_lines(self, *, voice_id=None, chapter=None):
+        """The book's lines a trial may speak (``voice_trial.book_lines``)."""
+        from .voice_trial import book_lines
+        return book_lines(self._saved_book(), voice_id=voice_id, chapter=chapter)
+
+    def _saved_book(self):
+        """The book as saved now, kept until it is saved again (``voice_trial.saved_book``)."""
+        from .voice_trial import saved_book
+        self._trial_book = saved_book(self._trial_book or self.session.bundle)
+        return self._trial_book
+
+    def voice_trial(self, row, source, segments):
+        """A trial of ``source`` (``voice_trial.tried_voice``) on ``segments``, its lines already queued to be made."""
+        from .voice_trial import Trial, tried_voice
+        trial = Trial(self.session, row["voice_id"], tried_voice(self.session, row["voice_id"], source), segments,
+                      bundle=self._saved_book())
+        self.make_trial(trial)
+        return trial
+
+    def make_trial(self, trial):
+        """Make the trial's missing lines as a job; one that makes them already takes in whatever is missing."""
+        if trial.begin():
+            trial.job = self.jobs.submit(f"Try {trial.tried['name']} on {len(trial.unmade)} line(s) of the book",
+                                         lambda: trial.make(self.session), scope={"voice": [], "voice_id": trial.voice_id})
+            trial.changed()
+        return trial.job
+
+    def redo_trial(self, trial, position):
+        trial.redo(position)
+        return self.make_trial(trial)
+
+    def stop_trial(self, trial):
+        """No more lines after the one being spoken; a trial still waiting its turn is taken out of the queue."""
+        trial.stop()
+        if trial.job is not None and trial.job.active:
+            try:
+                self.cancel(job_id=trial.job.job_id)
+            except ValueError:
+                pass  # it is speaking a line, which is finished first
+        trial.changed()
 
     def session_for(self, directory):
         """A casting session on the saved book at ``directory`` (after a change this screen published)."""

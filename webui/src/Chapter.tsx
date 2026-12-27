@@ -66,7 +66,7 @@ export const Chapter = memo(function Chapter(props: ChapterProps) {
   }, [target, rows, onTargetShown]);
 
   return (
-    <article className="chapter" ref={container} aria-label={row.title}>
+    <article className="chapter" data-chapter={row.chapter} ref={container} aria-label={row.title}>
       <h2 className="chapter-title">
         <span className="number">{row.chapter + 1}</span> {row.title}
         {page.data && page.data.state !== "rendered" && !liveState && <span className="badge">{page.data.state}</span>}

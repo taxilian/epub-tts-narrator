@@ -1321,6 +1321,37 @@ class RecordingSnapshot(TypedDict):
     wanted_seconds: list[int]
 
 
+class TrialLine(TypedDict):
+    position: int
+    place: str                         # "Chapter 3"
+    who: str
+    text: str
+    direction: str
+    state: Literal["waiting", "making", "ready", "failed"]
+    said: str                          # its state in words, or why it failed
+    ready: bool
+    book: bool                         # the book has a take of its own to compare with
+    book_note: str
+
+
+class TrialSnapshot(TypedDict):
+    """A voice tried on lines of the book: ``web/editor_surfaces.TrialEditor``."""
+    surface_id: str
+    kind: str
+    version: Version
+    title: str
+    note: str
+    summary: str
+    left_out: str
+    problem: str
+    lines: list[TrialLine]
+    making: bool
+    missing: int
+    usable: bool                       # false: it is the character's voice already
+    use: str
+    delete_question: str
+
+
 class RevisionVoice(TypedDict):
     voice_id: str
     name: str
@@ -1362,6 +1393,6 @@ EXPORTED = (Version, RenderMark, Cue, PassageRow, FlowRow, FlowList, ChapterPage
             PronounceTag, QueueEntry, PronounceSnapshot, PartOption, PronounceNeeds, ToneLine, QueueDetail,
             WordRow, WordsSnapshot, NoteRow, NotesSnapshot, NoteDetail, AccentGroupRow, AccentsSnapshot, AccentVoice, AccentMember, AccentsBeside, AccentGroup,
             AccentPickerRow, AccentPickerSnapshot, EffectsField, EffectsSnapshot, TuningField, TuningSnapshot, SampleClip, SampleSnapshot,
-            RecordingClip, RecordingProcessing, RecordingSnapshot, RevisionVoice, RevisionSnapshot, EditorResult)
+            RecordingClip, RecordingProcessing, RecordingSnapshot, TrialLine, TrialSnapshot, RevisionVoice, RevisionSnapshot, EditorResult)
 UNIONS = {"FlowAsk": FlowAsk}
 

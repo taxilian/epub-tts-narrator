@@ -98,6 +98,14 @@ class CastSurfaceTests(unittest.TestCase):
         self.assertTrue(snapshot["flows"])
         self.assertEqual({flow["scope"] for flow in snapshot["flows"]} - {"cast", "voice", "take", "job"}, set())
 
+    def test_lines_chosen_on_the_read_page_reach_the_flow(self):
+        spec, target = self.surface.flows["try"], {"voice_id": "v-ava", "segments": ["s1", "s2"]}
+        self.assertEqual(self.surface.flow_arguments(spec, self.controller, target)[1]["segments"], ["s1", "s2"])
+        self.assertIsNone(self.surface.flow_arguments(spec, self.controller, {"voice_id": "v-ava"})[1]["segments"])
+        for wrong in ("s1", [], [1]):
+            with self.assertRaises(ValueError):
+                self.surface.flow_arguments(spec, self.controller, {"voice_id": "v-ava", "segments": wrong})
+
     def test_a_voice_shows_its_details_and_takes_with_audio_references(self):
         voice = self.surface.voice("v-ava")
         details = self.controller.details(self.controller.row("v-ava"))

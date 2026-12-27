@@ -163,7 +163,7 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
         Binding("space", "stop", "Stop", show=False, tooltip="Stop playback"),
         Binding("greater_than_sign", "speed", "Speed",
                 tooltip="Play at 2x or 1x (pitch unchanged); also in every other listening screen"),
-        *flow_bindings(FLOWS, "generate", "accept"),
+        *flow_bindings(FLOWS, "generate", "accept", "try"),
         # Every other key is a flow (cast_flows): the same actions, words and refusals the web page offers.
         *flow_bindings(FLOWS, "mark", "compare", "description", "script", "sample_text", "pitch", "traits", "effects",
                        "accent", "notes", "accents", "share", "stop_sharing", "from_book", "publish", "import_voice",
@@ -515,6 +515,10 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
             from .recording_tui import RecordingScreen
             return RecordingScreen(self.controller, ask.args["recording"], self.playback, title=ask.title)
 
+        def trial(ask):
+            from .trial_tui import TrialScreen
+            return TrialScreen(self.controller, ask.args["trial"], self.playback, title=ask.title)
+
         def revision(ask):
             return RevisionScreen(ask.args["changes"], ask.args["names"], ask.args["instructions"])
 
@@ -523,7 +527,7 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
             self.playback.stop()
             return TakesScreen(ask.title, ask.args["review"], self.controller.player)
         return {"effects": effects, "tuning": tuning, "scripts": scripts, "sample_text": sample_text, "recording": recording,
-                "revision": revision,
+                "trial": trial, "revision": revision,
                 "murmur_takes": murmur_takes}
 
     def _flow_ended(self, target, ending, result):

@@ -194,6 +194,62 @@ def scripts_unsaved(draft):
     return "Unsaved sample scripts: " + " ".join(draft.summary())
 
 
+# A voice tried on lines of the book (y) -------------------------------------------------------------------
+
+TRIAL_NOTE = ("Each line is spoken as a render would speak it: with the book's direction, the pronunciations you chose and "
+              "this voice's accent and effects, after hearing the trial's lines before it. Only the check of what was said is "
+              "left out, so listen for wrong words. The audiobook never uses this audio.")
+TRIAL_KEYS = ("↑/↓ choose a line · p plays it · b plays the book's own take · a plays every line in turn · B every line of the "
+              "book's own · n makes another take · m makes the missing lines · x stops making them · Space stops · {speed} · "
+              "u uses this voice · D deletes this audio · Escape closes")
+TRIAL_DELETE = "Delete this trial's audio? The book and the voice are not changed."
+TRIAL_STATES = {"waiting": "not made yet", "making": "being made…", "ready": "", "failed": "failed"}
+
+
+def trial_view(trial):
+    """A voice trial (``voice_trial.Trial``) as both screens draw it."""
+    from .voice_trial import READY, WAITING
+    made, making, job = sum(line["state"] == READY for line in trial.lines), trial.making, trial.job
+    summary = f"{made} of {len(trial.lines)} line(s) made"
+    if making and job.state == "queued":
+        summary += " · waits for the work before it"
+    elif making and job.waiting:
+        summary += f" · {job.waiting}"
+    elif making:
+        summary += " · making the rest"
+    lines = []
+    for position, line in enumerate(trial.lines):
+        said = line["problem"] or ("waits its turn" if making and line["state"] == WAITING else TRIAL_STATES[line["state"]])
+        if line["stopped"]:
+            said = "It went quiet before it was finished, so its end may be missing: try another take"
+        lines.append({"position": position, "place": f"Chapter {line['chapter']}", "who": line["who"], "text": line["text"],
+                      "direction": line["direction"], "state": line["state"], "said": said, "ready": line["state"] == READY,
+                      "book": bool(line["book"]),
+                      "book_note": "the book's take is of its whole paragraph" if line["book_whole"] else ""})
+    left_out = (f"Left out: {trial.left_out} of the lines you chose (ignored in this book, or with no words to say)."
+                if trial.left_out else "")
+    problem = trial.problem or (job.error if job is not None and job.state == "failed" and not made else "") or ""
+    return {"note": TRIAL_NOTE, "summary": summary, "left_out": left_out, "problem": problem, "lines": lines,
+            "making": making, "missing": len(trial.lines) - made, "usable": trial.usable, "use": "Use this voice"}
+
+
+def trial_audio(trial, position=None, *, book=False):
+    """The files to play: one line's, or (None) every line's in turn; ``book``: the book's own takes."""
+    field = "book" if book else "audio"
+    if position is not None and (type(position) is not int or not 0 <= position < len(trial.lines)):
+        raise ValueError("Choose a line")
+    lines = trial.lines if position is None else [trial.lines[position]]
+    paths = [path for line in lines for path in line[field]]
+    if not paths:
+        raise ValueError("The book has no audio of its own for " + ("these lines" if position is None else "this line") + " yet"
+                         if book else "Nothing is made yet" if position is None else "This line is not made yet")
+    return paths
+
+
+def trial_title(trial, position=None, *, book=False):
+    return ("The book's own" if book else trial.tried["name"]) + (f", line {position + 1}" if position is not None else "")
+
+
 # A person's recordings (the shared voices' n) ----------------------------------------------------------
 
 RECORDING_NOTE = ("Read each text aloud as if to somebody beside you, all of them in the same quiet place and at the same "

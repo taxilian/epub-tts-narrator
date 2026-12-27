@@ -78,7 +78,17 @@ class CastSurface(Surface):
 
     def flow_arguments(self, spec, model, target):
         target = dict(target or {})
-        return (model, {"voice_id": target.get("voice_id"), "take": target.get("take"), "job": target.get("job")})
+        return (model, {"voice_id": target.get("voice_id"), "take": target.get("take"), "job": target.get("job"),
+                        "segments": self._segments(target.get("segments"))})
+
+    @staticmethod
+    def _segments(value):
+        """The lines chosen on the Read page to hear in another voice (the ``try`` flow), or None."""
+        if value is None:
+            return None
+        if not isinstance(value, list) or not value or not all(isinstance(item, str) for item in value):
+            raise ValueError("The lines to hear are a list of the book's lines")
+        return value
 
     def opening(self):
         """The cast is read here: a ``CastController`` lists nothing until it is. Takes play in the browser from

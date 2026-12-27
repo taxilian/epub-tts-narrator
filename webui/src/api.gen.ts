@@ -1261,6 +1261,36 @@ export interface RecordingSnapshot {
   wanted_seconds: number[];
 }
 
+export interface TrialLine {
+  position: number;
+  place: string;
+  who: string;
+  text: string;
+  direction: string;
+  state: "waiting" | "making" | "ready" | "failed";
+  said: string;
+  ready: boolean;
+  book: boolean;
+  book_note: string;
+}
+
+export interface TrialSnapshot {
+  surface_id: string;
+  kind: string;
+  version: Version;
+  title: string;
+  note: string;
+  summary: string;
+  left_out: string;
+  problem: string;
+  lines: TrialLine[];
+  making: boolean;
+  missing: number;
+  usable: boolean;
+  use: string;
+  delete_question: string;
+}
+
 export interface RevisionVoice {
   voice_id: string;
   name: string;

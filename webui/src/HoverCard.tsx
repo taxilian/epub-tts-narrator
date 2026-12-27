@@ -34,12 +34,14 @@ interface HoverCardProps {
   flows?: readonly FlowRow[] | undefined;
   onFlow?: (flow: string) => void;
   onListen?: () => void;
+  /** Hear this passage in another voice (the cast's trial). */
+  onTry?: () => void;
   /** The take a web render accepted for it just now, before its chapter is assembled. */
   live?: LiveTake | undefined;
   onPlayLive?: (take: LiveTake) => void;
 }
 
-export function HoverCard({ hovered, pinned, palette, onClose, flows, onFlow, onListen, live, onPlayLive }: HoverCardProps) {
+export function HoverCard({ hovered, pinned, palette, onClose, flows, onFlow, onListen, onTry, live, onPlayLive }: HoverCardProps) {
   const { row, rect } = hovered;
   const below = rect.bottom + 8;
   const height = pinned ? 380 : 220;
@@ -76,6 +78,8 @@ export function HoverCard({ hovered, pinned, palette, onClose, flows, onFlow, on
           {onListen && row.render.state !== "none" && (
             <button type="button" className="small" onClick={onListen}>Listen from here <kbd>l</kbd></button>
           )}
+          {onTry && <button type="button" className="small" onClick={onTry}
+                            title="Select several passages to hear them together">Hear it in another voice</button>}
         </div>
       )}
     </div>

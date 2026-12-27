@@ -13,6 +13,7 @@ import { Problem } from "./Problem";
 import { slotColour } from "./colours";
 import { rememberedChapter, rememberChapter } from "./remembered";
 import { navigate, viewHref } from "./route";
+import { giveLines, selectedPassages, type SelectedPassage } from "./tryLines";
 
 const ESTIMATED_CHAPTER_HEIGHT = 2400;
 
@@ -26,6 +27,8 @@ export function Read({ book, item }: { book: LibraryBook; item: string | null })
   if (!open.data) return <p className="quiet">Opening the book…</p>;
   return <Book surface={open.data.surface_id} book={book} item={item} />;
 }
+
+const segmentsOf = (passages: readonly SelectedPassage[]) => passages.map((one) => one.segment);
 
 const NO_TAKES: Readonly<Record<string, LiveTake>> = {};
 
@@ -215,6 +218,7 @@ function BookPage({ surface, data, view, setView, live, slug, item }: BookPagePr
     setHovered(row && element ? { row, rect: element.getBoundingClientRect(), chapter } : null);
   }, []);
   const onPick = useCallback((row: PassageRow, element: HTMLElement, chapter: number) => {
+    if (window.getSelection()?.isCollapsed === false) return;  // the end of selecting text, not a click
     setPinned({ row, rect: element.getBoundingClientRect(), chapter });
   }, []);
   const onPinnedRow = useCallback((row: PassageRow) => {
@@ -225,6 +229,41 @@ function BookPage({ surface, data, view, setView, live, slug, item }: BookPagePr
   const startPassageFlow = useCallback((flow: string) => {
     if (pinned) start(flow, { segment_id: pinned.row.segment_id });
   }, [pinned, start]);
+
+  // Passages to hear in another voice: the selected ones, or the pinned one. The book's cast tries them.
+  const [selected, setSelected] = useState<SelectedPassage[]>([]);
+  useEffect(() => {
+    const onSelection = () => {
+      const now = selectedPassages(window.getSelection(), scroller.current);
+      setSelected((before) => segmentsOf(before).join() === segmentsOf(now).join() ? before : now);
+    };
+    document.addEventListener("selectionchange", onSelection);
+    return () => document.removeEventListener("selectionchange", onSelection);
+  }, []);
+  const tryPassages = async (passages: readonly SelectedPassage[]) => {
+    const segments = segmentsOf(passages);
+    let rows: PassageRow[];
+    try {
+      const pages = await Promise.all([...new Set(passages.map((one) => one.chapter))]
+        .map((chapter) => api.chapter(surface, chapter, view, "")));
+      rows = pages.flatMap((page) => page.rows).filter((row) => segments.includes(row.segment_id));
+    } catch (error) {
+      notify(error instanceof Error ? error.message : String(error), "error");
+      return;
+    }
+    // Selecting what somebody says takes the narration between it along: their voice is the one meant.
+    const voice = [...rows.filter((row) => row.reader === null), ...rows].flatMap((row) => row.role_ids)
+      .map((role) => data.legend.find((one) => one.role_id === role)?.voice_id).find(Boolean);
+    if (!voice) {
+      notify("Nobody speaks these lines yet: choose their speaker first.", "warning");
+      return;
+    }
+    if (rows.some((row) => row.pending)) {
+      notify("Your unsaved changes to these lines are not heard until you save them.", "warning");
+    }
+    giveLines({ slug, voiceId: voice, segments });
+    navigate(viewHref(slug, "cast"));
+  };
 
   const shown = pinned ?? hovered;
   return (
@@ -278,8 +317,17 @@ function BookPage({ surface, data, view, setView, live, slug, item }: BookPagePr
       {shown && <HoverCard hovered={shown} pinned={pinned !== null} palette={data.palette}
                            onClose={() => setPinned(null)} flows={passageFlows.data?.flows} onFlow={startPassageFlow}
                            onListen={() => { if (pinned) listen(pinned.chapter, pinned.row.segment_id); }}
+                           onTry={() => { if (pinned) void tryPassages([{ chapter: pinned.chapter, segment: pinned.row.segment_id }]); }}
                            live={live?.takes[shown.row.segment_id]}
                            onPlayLive={(take) => { if (take.audio) player.play([{ audio: take.audio, label: shown.row.speaker, segmentId: shown.row.segment_id }]); }} />}
+      {selected.length > 0 && !runner.running && (
+        <div className="selected-lines" role="region" aria-label="Selected passages">
+          {/* Pressing it must not end the selection it acts on. */}
+          <button type="button" className="primary" onPointerDown={(event) => event.preventDefault()}
+                  onClick={() => void tryPassages(selected)}>
+            Hear {selected.length === 1 ? "this passage" : `these ${selected.length} passages`} in another voice</button>
+        </div>
+      )}
       {runner.element}
     </div>
   );

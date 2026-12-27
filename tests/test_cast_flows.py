@@ -286,6 +286,103 @@ class CastFlowTests(unittest.TestCase):
         self.assertFalse(self.controller.toggle_sort())
 
 
+
+class _Trial:
+    """What the ``try`` flow needs of a ``voice_trial.Trial``."""
+    usable = True
+
+    def __init__(self, name="Tried"):
+        self.tried = {"name": name}
+
+
+class TryVoiceTests(unittest.TestCase):
+    """The ``try`` flow: which voice, which lines, and what "Use this voice" does; the trial itself is ``test_voice_trial``."""
+
+    def setUp(self):
+        self.session = FakeSession()
+        self.controller = CastController(self.session, FakePlayer(), describe_error=str)
+        self.addCleanup(self.controller.close)
+        self.controller.refresh()
+        self.trials = []
+        self.lines = [{"segment_id": f"s{number}", "chapter": 1, "text": f"Line {number}.",
+                       "row": {"id": f"s{number}", "kind": "dialogue"}} for number in range(1, 46)]
+
+        def voice_trial(row, source, segments):
+            self.trials.append((row["voice_id"], source, list(segments), _Trial()))
+            return self.trials[-1][3]
+        self.controller.trial_lines = lambda **where: self.lines
+        self.controller.voice_trial = voice_trial
+
+    def begin(self, flow_id, **where):
+        flow, ask = ui_flows.begin(cast_flows.FLOWS[flow_id].flow, self.controller, where)
+        return flow, self.waited(flow, ask)
+
+    @staticmethod
+    def waited(flow, ask):
+        while isinstance(ask, ui_flows.Wait):
+            ask = flow.answer(ask.compute())
+        return ask
+
+    def answer(self, flow, value):
+        return self.waited(flow, flow.answer(value))
+
+    def test_a_take_is_tried_on_the_suggested_lines_and_accepted_as_accept_does(self):
+        spare = next(item["candidate_id"] for item in cast_flows.candidate_rows(self.controller.row("v-ava"))
+                     if not item["accepted"])
+        flow, ask = self.begin("try_take", voice_id="v-ava", take=spare)
+        self.assertEqual([option.value for option in ask.choices], ["suggested", "own", "other", "chapter"])
+        ask = self.answer(flow, "suggested")
+        self.assertIsInstance(ask, ui_flows.Open)
+        voice_id, source, segments, trial = self.trials[0]
+        self.assertEqual((voice_id, source["take"], len(segments), trial.usable), ("v-ava", spare, 6, True))
+        self.assertEqual(self.session.calls, [], "trying it changes nothing")
+        ending = self.answer(flow, "use")
+        while not isinstance(ending, (ui_flows.Run, ui_flows.Done)):
+            ending = self.answer(flow, True)
+        ending.work()
+        self.controller.jobs.wait_idle(5)
+        self.assertIn(("accept", ("v-ava", spare), {}), self.session.calls)
+
+    def test_closing_the_trial_leaves_everything(self):
+        flow, _ = self.begin("try_take", voice_id="v-ava", take=cast_flows._accepted(self.controller.row("v-ava")))
+        self.answer(flow, "suggested")
+        self.assertFalse(self.trials[0][3].usable, "it is the character's voice already")
+        self.assertIsInstance(self.answer(flow, None), ui_flows.Cancelled)
+        self.assertEqual(self.session.calls, [])
+
+    def test_y_asks_which_voice_with_the_highlighted_take_first(self):
+        takes = [item["candidate_id"] for item in cast_flows.candidate_rows(self.controller.row("v-ava"))]
+        _flow, ask = self.begin("try", voice_id="v-ava", take=takes[-1])
+        self.assertEqual(ask.choices[0].value, ("take", takes[-1]))
+        self.assertEqual([option.value[0] for option in ask.choices[-3:]], ["shared", "cast", "book"])
+
+    def test_lines_chosen_on_the_read_page_are_not_asked_again(self):
+        flow, ask = self.begin("try", voice_id="v-ava", segments=["s3", "s4"])
+        ask = self.answer(flow, ask.choices[0].value)
+        self.assertIsInstance(ask, ui_flows.Open)
+        self.assertEqual(self.trials[0][2], ["s3", "s4"])
+        _flow, ending = self.begin("try", voice_id="v-ava", segments=[line["segment_id"] for line in self.lines])
+        self.assertEqual(ending.reason, "A trial speaks at most 40 lines; you chose 45", "said before a voice is asked for")
+
+    def test_more_lines_than_a_trial_speaks_are_asked_again_with_those_kept(self):
+        flow, _ = self.begin("try_take", voice_id="v-ava", take=cast_flows._accepted(self.controller.row("v-ava")))
+        ask = self.answer(flow, "own")
+        self.assertIsInstance(ask, ui_flows.Multi)
+        every = [line["segment_id"] for line in self.lines]
+        ask = self.answer(flow, every)
+        self.assertTrue(ask.help.startswith("You chose 45."))
+        self.assertEqual(list(ask.selected), every)
+        self.assertIsInstance(self.answer(flow, ["s1"]), ui_flows.Open)
+
+    def test_a_voice_that_cannot_be_tried_says_why(self):
+        def refuse(*_):
+            raise ValueError("That voice has no recording")
+        self.controller.voice_trial = refuse
+        flow, _ = self.begin("try_take", voice_id="v-ava", take=cast_flows._accepted(self.controller.row("v-ava")))
+        ending = self.answer(flow, "suggested")
+        self.assertIsInstance(ending, ui_flows.Refused)
+        self.assertEqual(ending.reason, "That voice has no recording")
+
 class AccentFlowTests(unittest.TestCase):
     def setUp(self):
         from test_renderer_accent_review import PlannerCase, split

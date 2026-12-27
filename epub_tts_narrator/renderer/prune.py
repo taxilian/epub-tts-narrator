@@ -55,6 +55,7 @@ _LABELS = {
     "voices.casting_takes": "casting takes",
     "voices.casting_intermediates": "casting raw audio",
     "voices.previews": "previews",
+    "voices.voice_trials": "voices tried on the book",
     "chapters.superseded": "older versions",
     "chapters.interrupted_chapters": "interrupted assembly",
     "clips.unused_takes": "unused take folders",
@@ -545,6 +546,15 @@ def _prune_voices(bundle, store, work, plan):
                 continue
             if identity["source_sha256"] not in references:
                 plan.remove_tree(directory, "previews")
+    # Voices tried on lines of the book (``voice_trial``): only its own screen plays them, and makes them again.
+    trials = work / "voice-trials"
+    if _present(trials):
+        _directory(trials)
+        for directory in sorted(trials.iterdir()):
+            if _HEX24.fullmatch(directory.name) and not directory.is_symlink() and directory.is_dir():
+                plan.remove_tree(directory, "voice_trials")
+            else:
+                plan.keep(directory, "unrecognized voice trial")
 
 
 # Entry points --------------------------------------------------------------------------------------
