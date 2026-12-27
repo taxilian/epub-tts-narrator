@@ -173,12 +173,12 @@ class LazyServedEngineTests(unittest.TestCase):
         served.close()
         resolve.assert_not_called()
 
-    def test_an_older_worker_without_voice_design_asks_for_a_restart(self):
+    def test_an_older_worker_without_voice_design_is_said_and_replaced_once_unused(self):
         from epub_tts_narrator.renderer.fish_http import FishHTTPError
         client = Mock(url="http://127.0.0.1:8080/v1/tts")
         client._get_json.side_effect = FishHTTPError("Fish HTTP 404", status=404)
         served = ServedDrama3(ConfiguredEngine(), {}, resolve=lambda config, notify=None: client)
-        with self.assertRaisesRegex(EngineError, "just server restart"):
+        with self.assertRaisesRegex(EngineError, "replaced by itself once nothing has used it"):
             served.create_voice("A voice.", "A line.", Path("unused-sample.wav"), seed=1)
         self.assertIn("older code", OLDER_SERVER)
 

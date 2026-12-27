@@ -211,7 +211,7 @@ uv pip install --python .venv-renderer/bin/python -r renderer.requirements.txt
 
 Existing saved Drama 3 references work with either runtime. MLX-Audio does not
 create voices from descriptions: use saved voices, import recordings, or configure
-Gemini, ElevenLabs, or Qwen3 VoiceDesign for missing voices. The normal `auto`
+Gemini, ElevenLabs, or a [local voice designer](#local-voice-designers) for missing voices. The normal `auto`
 setting uses Gemini when its key is present. Switching models invalidates generated
 speech caches by default while retaining the saved voices. Updating the runtime or
 adapter does not invalidate verified speech or completed chapters; their versions
@@ -696,13 +696,42 @@ the same design an in-process engine makes; `GET /v1/engine` describes the
 worker's engine). It reaches the worker only when it makes audio: choosing a
 hosted designer (Gemini, ElevenLabs) or browsing the cast starts nothing. A
 worker running different model weights than the configuration is refused, and
-one running older code without voice design is replaced when idle or asked to
-be restarted (`just server restart`).
+one running older code is replaced once nothing has used it for a minute.
+
+**The server owns this machine's speech models.** It can run Drama 3 and every
+[local voice designer](#local-voice-designers) installed, one at a time:
+
+- It starts with nothing loaded. Each model loads when it is first asked for.
+- A model unused for `server.model_idle_seconds` (60; 0 keeps it) is unloaded,
+  and the server goes on running. The speech recognizer in a `serve` that
+  offers recognition does the same on its own; it is small enough to sit beside
+  a speech model.
+- It switches models only when the loaded one is not in use. In use means: a
+  request for it runs, a voice is being made with it, or less than
+  `model_idle_seconds` passed since its last request, because a render or a
+  cast is probably between two of them. The old model is out of memory before
+  the next one loads.
+- Whoever needs another model waits its turn, in the order asked, and sees what
+  it waits for: in cast (cancel it with `X`), in the render's Nodes view, and in
+  the log. Nothing under way is cut off. A render that never pauses for a
+  minute therefore keeps a designer waiting until it ends. The other way round
+  a waiting render goes next after the voice being made, however many voices
+  are still listed.
+- `just server unload` (cast `U`) unloads it at once. It is refused only while
+  a request runs, a voice is being made or something waits.
+- `/health` `models` says which model is loaded, whether it is in use, who
+  waits and what is installed. A server without it is too old to switch.
+
+A `serve` you start yourself, on this Mac or a second one, works the same way
+with the models installed there. Casting asks only this Mac's server for the
+local designers. Rented GPU servers (`fish_speech_cuda`) load their model at
+the start and keep it, because the machine itself stops when idle.
 
 `just server` (`audiobook-render local-server`) says whether that server is
-running: its process, when it started, its batch rows, what it is working on
+running: its process, when it started, its batch rows, which speech model it
+has loaded, what it is working on
 or how long it has been idle, whether its code is still this checkout's, and
-its log. `just server stop` stops it (refused while it is working; `--force`
+its log. `just server unload` frees its model's memory. `just server stop` stops it (refused while it is working; `--force`
 stops it anyway, and a running render starts it again) and `just server
 restart` replaces it. The server outlives the commands that start it, so a
 code change does not reach it until it restarts: its `/health` lists the
@@ -718,7 +747,7 @@ they say so.
 - When nothing is listening, the job starts `audiobook-render serve` itself as
   a detached child (under an exclusive lock, so concurrent jobs spawn one
   worker), waits up to 300 seconds for readiness, and connects. A worker that
-  is still loading its model is waited for, never duplicated.
+  is still starting is waited for, never duplicated.
 - The spawned worker binds loopback and uses the local worker's configured
   batch width. It exits after `server.idle_timeout_seconds` without requests,
   using 600 seconds when that setting is zero. Explicit `serve` invocations
@@ -974,9 +1003,9 @@ Without Textual, with `--plain`, or when input or output is not a terminal, `cas
 - **Voices:** every voice with its status (`accepted`, `missing`, `pending` (takes but none accepted), `inherited`, `derived`, `shared`, `failed` with its saved error, `needs regeneration`, and `queued`/`generating` while a job runs). The voices that speak in the most passages come first (a group's voices stay under the group, the busiest first); the details show each voice's passage count. `/` filters by name, voice ID or description; `f` cycles a status filter; `o` sorts what needs attention first instead.
 - **Detail:** your notes about the character, the voice description (the clone direction for a derived voice), audition script and its source, speech traits, sharing, and reference clip count, each with the key that edits it. When your notes give a gender and the description reads as the other one, a **Check** line says so. **Created from** says where the voice came from, so an unfamiliar voice ("silver-eyed Crone", "lead Guard", a group's pool voice) can be found in the book: the display chapter (numbered and titled as in `review-ui` and the rendered chapters), the paragraph within it, the start of the passage that made it, what made it (the narrator read found the character speaking, casting found it, a check gave it a line or split it from another entry, you made it choosing a speaker, a changed voice, one of a group's voices, a narration teller) and who it was for, e.g. `Chapter 7 “The Gate”, paragraph 4: ““Halt!”” (the narrator read found this character speaking here) — New character lead Guard.` A voice carried from an earlier book says which book; a book analyzed before voices recorded this says "Not recorded" and shows the voice's first line instead (`voice_origins.describe`, from the voice's `origin`, FORMAT.md).
 - **Takes:** every saved take of the voice, with the accepted one marked. `Enter`/`p` plays the highlighted take, or the accepted take from the voice list; `Space` stops. `m` marks a take as A and `x` alternates between A and the highlighted take for comparison; `a` accepts the highlighted take after confirmation. Samples that failed verification are listed after them, newest first, with Verified `no: <reasons>` (`CastingSession.rejected_takes`: this voice's saved casting attempts for its current character profile whose audio is still there). Listen to one, and `a` accepts it after a confirmation that says why it failed (for example which words were heard differently). It is checked once more under the current rules: if it passes it is saved as an ordinary recovered take; otherwise it is saved as your choice (`manual_casting_acceptance`: the report keeps the original failure and says ordinary verification did not pass, and the script stays the sample's text). Your choice is never rechecked or vetoed again, here or when another book imports the voice (`import-voices` checks only its audio). Audio with no usable voice in it (silent, empty, too short or quiet, or corrupt) cannot be accepted. A sample made for several reference clips becomes a one-clip voice. Takes you accepted this way show Verified `chosen`.
-- **Log and jobs:** generation, acceptance and every save run one at a time on a background worker, so the screen stays responsive. A failed job stays listed with why it failed on one line, a hosted designer's own message included (`Enter` shows the whole error), and `R` retries it while other jobs keep running. The voice says it too: `failed` with the reason when it has no take, else a note beside its status, until a generation succeeds. When Gemini or ElevenLabs refuses the account itself (no credit left, a bad key), the request is not repeated, that designer's queued voices are cancelled and the log says why once; put it right, then `B` queues every voice still missing.
+- **Log and jobs:** generation, acceptance and every save run one at a time on a background worker, so the screen stays responsive. A failed job stays listed with why it failed on one line, a hosted designer's own message included (`Enter` shows the whole error), and `R` retries it while other jobs keep running. The voice says it too: `failed` with the reason when it has no take, else a note beside its status, until a generation succeeds. When Gemini or ElevenLabs refuses the account itself (no credit left, a bad key), the request is not repeated, that designer's queued voices are cancelled and the log says why once; put it right, then `B` queues every voice still missing. A local voice designer that cannot be loaded (not installed, or another speech model is loaded) stops its queued voices the same way.
 
-Keys: `L` lists the highlighted voice's lines in the book, chapter by chapter with each line's paragraph (where the speech tag says who speaks); for a group it says how each line is heard (all together, taking turns, one of its voices), which lines have their own mode, how many lines are heard each way and the tags the analysis proposed the group from, so you can see whether the group's mode (`C`) fits the book; a group voice lists the lines it is heard in, and a long list is spread across the book. `n` edits your notes about the character (see [Your notes about a character](#your-notes-about-a-character)), `v` switches to the book's accent plan and back (the `accents BOOK` review, see [Accent cues](#accent-cues)), `g` generates a new voice (choose local, Gemini or ElevenLabs; replacing an accepted, shared or inherited voice asks first), `e`/`s`/`t` edit the description, script and traits and `A` the accent cue (pre-filled with the cue the description suggests; empty means no cue; on a voice using an earlier book's recording it changes the accent in that book, see [Accent cues](#accent-cues)), all validated before saving, `d` shares another voice's recording (every voice of the series is offered, see below) and `D` gives a voice that uses another's recording its own again, after saying what tied it: a link chosen with `d` in this book is removed; any other tie is kept and your choice is saved instead (`voice-aliases.json` `own_voices`), such as the book tying a character's narration to that character's own voice, or a link an earlier book made; the voice keeps its accent cue as its own choice and then needs a voice of its own (`g`), its details say "Its own recording: your choice", and `d` shares it again (the shared voice starts with that voice's accent cue, saved as its own choice so `A` can still change it on its own; an accent you already chose for it is kept; both sides of a shared recording are marked `⇄` after the name in the list and named in its note, "uses Ava's voice" and "also voices Fay", even before the recording has a take; the details show it right under the status, and the text filter finds a voice by the name it shares with; `/` also finds voices by their accent cue as the details show it, e.g. "Scottish"), `E` edits the voice's pitch, effect and space and plays one of its takes with them (see [A voice's own sound and pitch](#a-voices-own-sound-and-pitch-cast-e)), `K` (Derive from) derives this voice from another, cloning that voice's recording with your own direction (see [Changing voices](#changing-voices-and-equipment-effects) and the derived-voice entry there), `F` makes this entry a character another book of the series has, in that book's voice, which moves into this book (see [A voice from another book](#a-voice-from-another-book)), `S` publishes this voice to the shared voices, `I` gives this character one of them and `V` opens them (see [Shared voices](#shared-voices)), `c` sets this voice's reference clip count (see [Reference clips](#reference-clips)), `r` rewrites the description and script with the analysis model after confirmation, `i` revises descriptions as you instruct (choose this voice, voices you mark with Space ("Voices I choose…", sent together so the model considers them as a group), every voice without an accepted take, or every voice, then type what should change; a cloned voice is revised too, as its change from the voice it is cloned from ("older and rougher", at most 240 characters), with that voice named; a voice sharing another's recording is revised through that voice, e.g. "remove every mention of accent or regional speech; the accent cue adds it"; the analysis model receives each voice's name, current description and the accent cue the application adds when the voice is designed, plus every other voice's name, description and accent cue for reference, so the instructions can name other characters ("deeper than Ben") and a revised voice does not drift toward another's, and returns only the descriptions that change; a review lists them with added words green and removed words struck through, Space unmarks one, and Enter saves the marked ones as drafts, which apply the next time those voices are generated; recordings are unchanged; asking the model waits for no other job), `B` generates many voices at once (every voice with no voice yet, every voice without an accepted take with saved verified takes used first, or voices you mark with Space; then the designer and a confirmation; it refuses until those voices' accents are decided, so fix accents with `v` first), `w` chooses how one of the character's names is said (see below), `X` cancels a queued job (the one highlighted in the Jobs table, else this voice's queued jobs; a running job finishes), and `?` lists every key. A voice with no recording at all shows a yellow `missing` badge with "no voice yet; g generates one", and the summary line counts them (`f` shows only them). Playing a voice that has nothing to play, or any playback failure, is reported in the log and a notice; it never closes the screen. Wherever the screen lets you choose a voice (`d` share, `K` derive from, and the voices a group is heard as under `C`), every voice of the series is offered: this book's voices in the list, then this book's characters with no line in it, then the characters only earlier books have, each under its own name with the nearest such book beside it ("from Seventh Tower 4"). Choosing one of those takes it into this book first, with that book's character and voice (revision scope `earlier-characters`, or within the group's `ensembles` save; `earlier_cast.py`), and the screen reopens; it has no lines of its own, so the list shows it once something uses it. `H` lists every voice of the series too: after this book's voices, the ones it has with no line in it ("no line in this book"; every key works on them) and the characters only earlier books have, marked with their book, which you can play and look at; they are not counted in the summary or generated by `B`. An inherited voice's status and its details ("Recording from") say which book its recording comes from. Opening the screen does the same preparation as the line menu (default drafts, voices without an accepted take, playback copies), shown as jobs. A model download question appears as a dialog. Gemini and ElevenLabs generations each run up to three at once (at most that designer's `casting.gemini_concurrency` / `casting.elevenlabs_concurrency`): press `g` on several voices and they start together, sharing one verifier, and the next starts as one finishes. The two designers run beside each other, each up to its own limit, so ElevenLabs voices never wait for Gemini voices queued before them (or the reverse). Local generations, cloned (changed) voices, and every other job still run one at a time, never beside them. Saving a description, script, traits, accent cue or clip count happens at once, even while other voices generate; only a save for a voice that has its own work queued or running waits for that work, which would otherwise write its older draft over the edit. Quitting while a job runs cancels queued ones and waits for the running job in a dialog that shows it; Quit now (`Q`) there ends at once (that job's work, such as a voice being generated, is lost). The screen acts only on your keys: it never accepts a take or regenerates a voice on its own.
+Keys: `L` lists the highlighted voice's lines in the book, chapter by chapter with each line's paragraph (where the speech tag says who speaks); for a group it says how each line is heard (all together, taking turns, one of its voices), which lines have their own mode, how many lines are heard each way and the tags the analysis proposed the group from, so you can see whether the group's mode (`C`) fits the book; a group voice lists the lines it is heard in, and a long list is spread across the book. `n` edits your notes about the character (see [Your notes about a character](#your-notes-about-a-character)), `v` switches to the book's accent plan and back (the `accents BOOK` review, see [Accent cues](#accent-cues)), `g` generates a new voice (choose Drama 3, Gemini, ElevenLabs or a [local voice designer](#local-voice-designers); replacing an accepted, shared or inherited voice asks first), `e`/`s`/`t` edit the description, script and traits and `A` the accent cue (pre-filled with the cue the description suggests; empty means no cue; on a voice using an earlier book's recording it changes the accent in that book, see [Accent cues](#accent-cues)), all validated before saving, `d` shares another voice's recording (every voice of the series is offered, see below) and `D` gives a voice that uses another's recording its own again, after saying what tied it: a link chosen with `d` in this book is removed; any other tie is kept and your choice is saved instead (`voice-aliases.json` `own_voices`), such as the book tying a character's narration to that character's own voice, or a link an earlier book made; the voice keeps its accent cue as its own choice and then needs a voice of its own (`g`), its details say "Its own recording: your choice", and `d` shares it again (the shared voice starts with that voice's accent cue, saved as its own choice so `A` can still change it on its own; an accent you already chose for it is kept; both sides of a shared recording are marked `⇄` after the name in the list and named in its note, "uses Ava's voice" and "also voices Fay", even before the recording has a take; the details show it right under the status, and the text filter finds a voice by the name it shares with; `/` also finds voices by their accent cue as the details show it, e.g. "Scottish"), `E` edits the voice's pitch, effect and space and plays one of its takes with them (see [A voice's own sound and pitch](#a-voices-own-sound-and-pitch-cast-e)), `K` (Derive from) derives this voice from another, cloning that voice's recording with your own direction (see [Changing voices](#changing-voices-and-equipment-effects) and the derived-voice entry there), `F` makes this entry a character another book of the series has, in that book's voice, which moves into this book (see [A voice from another book](#a-voice-from-another-book)), `S` publishes this voice to the shared voices, `I` gives this character one of them and `V` opens them (see [Shared voices](#shared-voices)), `c` sets this voice's reference clip count (see [Reference clips](#reference-clips)), `r` rewrites the description and script with the analysis model after confirmation, `i` revises descriptions as you instruct (choose this voice, voices you mark with Space ("Voices I choose…", sent together so the model considers them as a group), every voice without an accepted take, or every voice, then type what should change; a cloned voice is revised too, as its change from the voice it is cloned from ("older and rougher", at most 240 characters), with that voice named; a voice sharing another's recording is revised through that voice, e.g. "remove every mention of accent or regional speech; the accent cue adds it"; the analysis model receives each voice's name, current description and the accent cue the application adds when the voice is designed, plus every other voice's name, description and accent cue for reference, so the instructions can name other characters ("deeper than Ben") and a revised voice does not drift toward another's, and returns only the descriptions that change; a review lists them with added words green and removed words struck through, Space unmarks one, and Enter saves the marked ones as drafts, which apply the next time those voices are generated; recordings are unchanged; asking the model waits for no other job), `B` generates many voices at once (every voice with no voice yet, every voice without an accepted take with saved verified takes used first, or voices you mark with Space; then the designer and a confirmation; it refuses until those voices' accents are decided, so fix accents with `v` first), `w` chooses how one of the character's names is said (see below), `X` cancels a queued job (the one highlighted in the Jobs table, else this voice's queued jobs; a running job finishes), and `?` lists every key. A voice with no recording at all shows a yellow `missing` badge with "no voice yet; g generates one", and the summary line counts them (`f` shows only them). Playing a voice that has nothing to play, or any playback failure, is reported in the log and a notice; it never closes the screen. Wherever the screen lets you choose a voice (`d` share, `K` derive from, and the voices a group is heard as under `C`), every voice of the series is offered: this book's voices in the list, then this book's characters with no line in it, then the characters only earlier books have, each under its own name with the nearest such book beside it ("from Seventh Tower 4"). Choosing one of those takes it into this book first, with that book's character and voice (revision scope `earlier-characters`, or within the group's `ensembles` save; `earlier_cast.py`), and the screen reopens; it has no lines of its own, so the list shows it once something uses it. `H` lists every voice of the series too: after this book's voices, the ones it has with no line in it ("no line in this book"; every key works on them) and the characters only earlier books have, marked with their book, which you can play and look at; they are not counted in the summary or generated by `B`. An inherited voice's status and its details ("Recording from") say which book its recording comes from. Opening the screen does the same preparation as the line menu (default drafts, voices without an accepted take, playback copies), shown as jobs. A model download question appears as a dialog. Gemini and ElevenLabs generations each run up to three at once (at most that designer's `casting.gemini_concurrency` / `casting.elevenlabs_concurrency`): press `g` on several voices and they start together, sharing one verifier, and the next starts as one finishes. The two designers run beside each other, each up to its own limit, so ElevenLabs voices never wait for Gemini voices queued before them (or the reverse). Local generations, cloned (changed) voices, and every other job still run one at a time, never beside them. Saving a description, script, traits, accent cue or clip count happens at once, even while other voices generate; only a save for a voice that has its own work queued or running waits for that work, which would otherwise write its older draft over the edit. Quitting while a job runs cancels queued ones and waits for the running job in a dialog that shows it; Quit now (`Q`) there ends at once (that job's work, such as a voice being generated, is lost). The screen acts only on your keys: it never accepts a take or regenerates a voice on its own.
 
 The casting screen generates nothing when it opens: it saves the default drafts, prepares playback copies and says how many voices still have no accepted take. Voices are designed with their accents, so while any voice in the book has no accent decided (or a character's notes changed since its accent was set) the screen opens on the accent plan instead of the cast; settle the accents there, press `v` for the cast, then generate one voice with `g` or many with `B`.
 
@@ -1014,7 +1043,7 @@ There is one menu, arranged in as many columns as the terminal width allows. Lon
 | `N 5` or `N5` | Your notes about voice 5's character (other or later names, gender, origin, free notes; see [Your notes about a character](#your-notes-about-a-character)): each field shows its current value; Enter keeps it, `-` clears it, `B` cancels. After saving, `y` asks the analysis model for a description that agrees with them, which you see beside the current one and save only with `y`. |
 | `W 5` or `W5` | List voice 5's names with how each is said, then open `pronounce --plain` for one (its number) or for a typed word, with the test sentence in that voice; the menu returns when it closes. |
 | `A` | Review this book's accent plan as `accents BOOK --plain` does: a saved plan is shown as it is and a book without one gets a proposal; then `A` saves, `I` revises with your instructions, `N` asks for a new plan, `L` leaves. It says whose notes changed since their accents were assigned. |
-| `B` | Generate many voices: `M` every voice with no voice yet, `U` every voice without an accepted take (saved verified takes are used first), or voice numbers such as `3 5 8-10`; then, for `M` and numbers, the designer (`L`/`G`/`E`, Enter for the configured one; `U` uses the configured one), and `y` to confirm. Voices are generated one after another; a model or verification outage stops the rest. It refuses until those voices' accents are decided. |
+| `B` | Generate many voices: `M` every voice with no voice yet, `U` every voice without an accepted take (saved verified takes are used first), or voice numbers such as `3 5 8-10`; then, for `M` and numbers, the designer (`L` Drama 3, `G` Gemini, `E` ElevenLabs, `Q` Qwen3-TTS, `F` FireRedTTS3, `M` MOSS-VoiceGenerator, `Z` ZONOS3-Small; Enter for the configured one; `U` uses the configured one), and `y` to confirm. Voices are generated one after another; a model or verification outage stops the rest. It refuses until those voices' accents are decided. |
 | `D 5 2` | Mark voice 5 as using voice 2's saved voice. `D 5` asks for the target; `D` uses the last selected source. |
 | `G` | Edit and regenerate the last voice played locally. If none has been played, asks for a voice number. |
 | `G 5` or `G5` | Edit and regenerate voice 5 with the local speech engine. |
@@ -1022,12 +1051,13 @@ There is one menu, arranged in as many columns as the terminal width allows. Lon
 | `GG` | Use Gemini for the last voice played, or ask for a voice number. |
 | `G11 5` or `G115` | Edit and regenerate voice 5 with ElevenLabs. |
 | `G11` | Use ElevenLabs for the last voice played, or ask for a voice number. |
+| `GQ`, `GF`, `GM`, `GZ`, each with or without a number | The same with a [local voice designer](#local-voice-designers): Qwen3-TTS, FireRedTTS3, MOSS-VoiceGenerator or ZONOS3-Small. |
 | `>` | Switch playback between 1x and 2x (pitch unchanged); the menu shows the current speed. |
 | `Q` | Quit. |
 
 All edit and regeneration commands offer four fields: the voice description, the spoken sample script, vocal traits (accent, articulation, cadence, and other stable speech behavior), and the accent cue (see below). Press Enter to keep a value, or enter `-` in the traits or accent field to clear it. `E` saves without generating. Description/script edits take effect when a sample is regenerated; traits condition the next render and do not change the saved sample. Keep the accent in the description and vocal traits consistent when editing both.
 
-Regeneration verifies, saves, selects, and plays the new voice immediately. If generation fails, the previous voice stays selected. Inputs are case-insensitive. `G` chooses the local speech engine, `GG` chooses Gemini, and `G11` chooses ElevenLabs for that action; none changes the session's startup setting or global configuration. Use `G 11` with a space to regenerate voice 11 locally, since `G11` is the ElevenLabs command.
+Regeneration verifies, saves, selects, and plays the new voice immediately. If generation fails, the previous voice stays selected. Inputs are case-insensitive. `G` chooses the local speech engine, `GG` Gemini, `G11` ElevenLabs, and `GQ`/`GF`/`GM`/`GZ` a local voice designer for that action; none changes the session's startup setting or global configuration. Use `G 11` with a space to regenerate voice 11 locally, since `G11` is the ElevenLabs command.
 
 If you choose the wrong voice, enter `B` or `/cancel` at any description, sample-script, or vocal-traits prompt to return to the menu. Ctrl-C during these edit prompts also cancels only that edit. All fields are staged until the edit completes: cancellation discards the staged changes, preserves the selected recording, and makes no generation request. Enter still keeps the current field and continues.
 
@@ -1171,7 +1201,7 @@ Requests without notes are byte-for-byte the same as before, so their cached ans
 
 ### Reference clips
 
-Drama 3 clones a voice more closely from more reference speech: its technical report measures speaker similarity 0.605 from one clip and 0.633 from three, and Fish recommends two or three clips of 15–20 seconds. With the Gemini or ElevenLabs designer, a new voice (from `cast`, `G`/`GG`/`G11`, bulk casting, or automatic creation during `render`) is therefore recorded as up to three clips of the same hosted voice:
+Drama 3 clones a voice more closely from more reference speech: its technical report measures speaker similarity 0.605 from one clip and 0.633 from three, and Fish recommends two or three clips of 15–20 seconds. With every designer but Drama 3 itself, a new voice (from `cast`, bulk casting or `create-voices`) is therefore recorded as up to three clips of the same voice:
 
 ```toml
 [casting]
@@ -1180,7 +1210,7 @@ reference_clips = 3  # 1 through 3; 1 records a single clip as before
 
 The first clip speaks the voice's audition script (the one `E` edits). Each further clip speaks other book speech by the same character, chosen by the same audition rules and never repeating a passage already used. When the book has too little suitable speech by that character, the configured text model writes the remaining scripts. It sees the character's description, a few of their lines and the scripts already chosen, and writes new speech in the same style, following the audition script rules. These invented scripts are prepared along with the audition scripts, before any speech model loads, and saved under `extra_scripts` in `audition-scripts.json`, so later runs reuse them. Like an invented audition, they never enter the audiobook. Every clip is verified like any reference, and the voice store keeps every clip as its own file, with the script it read (`voice.json` `clips`: file, checksum and script per clip, in order); nothing is ever saved joined into one recording. A voice of one clip keeps its one recording as before. Each clip, at its matched level, passes the same audio checks as any take (length, silences, level, clipping); its words were verified when it was made and are not transcribed again. The verification record says `verified_clips` and lists each clip's audio checksum, take request, gain and audio measurements. Later checks of the clips, when you accept the voice after verification settings changed, shift its pitch or `import-voices` copies it to another book, check each clip's audio and keep the clips' evidence. After `G`/`GG`/`G11` and `--action generate`, casting says how many clip files the new voice kept, and says so when a Gemini voice kept fewer than `reference_clips`. Its creation metadata lists each clip (`reference_clips`: script, audio checksum, take request, gain and book source). The cast screen's takes list and details count a take's clip files, so a voice shown with 3 clips has 3 files.
 
-One voice can record a different number of clips than the default. The full-screen casting screen (`c` on a voice) saves that choice in the book's `voice-clips.json`, keyed by the shared voice; a continued book inherits it unless it saves its own, and clearing it returns the voice to `casting.reference_clips`. The choice applies the next time that voice is generated and never changes an existing recording. Books without the file prepare exactly the same audition and extra scripts as before. Only the Gemini and ElevenLabs designers record more than one clip (they keep one voice across several scripts), so the choice has no effect with other designers.
+One voice can record a different number of clips than the default. The full-screen casting screen (`c` on a voice) saves that choice in the book's `voice-clips.json`, keyed by the shared voice; a continued book inherits it unless it saves its own, and clearing it returns the voice to `casting.reference_clips`. The choice applies the next time that voice is generated and never changes an existing recording. Books without the file prepare exactly the same audition and extra scripts as before. Every designer but Drama 3 itself records more than one clip (they keep one voice across several scripts), so the choice has no effect with Drama 3.
 
 Rendering sends a voice of several clips as those clips, each its own reference (one `[Reference N]` block each, in order, all with the voice's speaker tag), on every path: local engines, `serve` workers, the streaming layout and a remote chapter service (which registers each clip file as its own asset); Drama 3 was trained on both joined clips and separate ones (its technical report, Appendix A), and in a listening test on a voice that kept losing its accent (2026-12-20) separate clips did no worse than one joined recording and often better (`renderer/reference_parts.py`). Every clip's file and script are part of each take's identity. A pitch shift (cast `P`, or a changed voice's `derived_from.pitch`) shifts each clip as its own file, all from one middle pitch measured over every clip. Every `serve` worker must be updated and restarted first: a worker that does not say it takes several references for one voice (`/health` `references_per_speaker`) is refused with that message, and so is a chapter service that does not advertise `reference_clips` 1.
 
@@ -1212,7 +1242,7 @@ Fewer clips are kept in these cases:
 - **A clip fails verification:** that clip is left out.
 - **A clip fails an audio check at its matched level:** that clip is left out; when it is the first clip, the voice keeps its first clip alone, as made.
 
-Gemini and ElevenLabs keep one voice across several scripts within one creation. Gemini creates a hosted voice for the creation. ElevenLabs uses its chosen preview as the first clip, then saves that preview as a temporary voice in your ElevenLabs account, speaks the other clips with it (`eleven_v4` for `eleven_ttv_v4`, `eleven_v3` for `eleven_ttv_v3`, `eleven_multilingual_v2` for `eleven_multilingual_ttv_v2`), and deletes it once the clips are made. This needs the API key's `voices_read` and `voices_write` permissions (plus Text to Speech and Voice Generation); a key without them keeps one clip and says why before anything is saved to the account. A crash can leave the temporary voice behind (named `Audiobook voice …`): the next ElevenLabs creation in the same book deletes leftovers more than an hour old. The local designer would design a different voice for each clip, so its voices keep one clip. A creation interrupted after its hosted voice was deleted cannot add matching clips, so the next run starts that voice again with a fresh hosted voice and records every clip from it. Derived voices (age or condition changes) are cloned from their main voice's saved reference, so they hear all of its clips.
+Gemini and ElevenLabs keep one voice across several scripts within one creation. Gemini creates a hosted voice for the creation. ElevenLabs uses its chosen preview as the first clip, then saves that preview as a temporary voice in your ElevenLabs account, speaks the other clips with it (`eleven_v4` for `eleven_ttv_v4`, `eleven_v3` for `eleven_ttv_v3`, `eleven_multilingual_v2` for `eleven_multilingual_ttv_v2`), and deletes it once the clips are made. This needs the API key's `voices_read` and `voices_write` permissions (plus Text to Speech and Voice Generation); a key without them keeps one clip and says why before anything is saved to the account. A crash can leave the temporary voice behind (named `Audiobook voice …`): the next ElevenLabs creation in the same book deletes leftovers more than an hour old. A [local voice designer](#local-voice-designers) carries on from its first clip. Drama 3 would design a different voice for each clip, so its voices keep one clip. A creation interrupted after its hosted voice was deleted cannot add matching clips, so the next run starts that voice again with a fresh hosted voice and records every clip from it. Derived voices (age or condition changes) are cloned from their main voice's saved reference, so they hear all of its clips.
 
 With `[voice_design] type = "engine"`, the character description conditions Drama 3's scene system prompt and the sample script supplies its single named line. Several sentences may occupy that line. No reference recording is required to create the initial voice; later synthesis clones the saved recording. State vocal presentation, age range, accent, pitch, and a few stable traits clearly. Keep the reference at an ordinary speaking pace with one clean, dry voice, and avoid conflicting performances in one description. Word verification cannot judge whether every vocal trait sounds right; use the audition menu for that.
 
@@ -1251,7 +1281,7 @@ An API error or failed verification is reported. Individual `G`/`GG`/`G11`
 replacements preserve any existing selection on failure; `regenerate-all` clears
 its target selections first, so failed replacements have no active voice.
 Automatic selection does not silently switch providers after a failure.
-Use `G` in the menu for an explicit local replacement, `GG` for Gemini, or `G11` for ElevenLabs.
+Use `G` in the menu for an explicit local replacement, `GG` for Gemini, `G11` for ElevenLabs, or a [local voice designer](#local-voice-designers).
 
 To enable `G11`, add an ElevenLabs key to the same ignored global
 `epub-tts-narrator.toml` file. ElevenLabs requires a paid plan for voice design
@@ -1344,22 +1374,89 @@ after one year of inactivity. Automatic cleanup releases this quota after voice
 creation; local saved recordings remain usable after remote deletion or expiration.
 See [Google's voice design documentation](https://ai.google.dev/gemini-api/docs/voice-design).
 
-To use Qwen3 VoiceDesign instead, download its local checkpoint and configure the separate designer:
+### Local voice designers
 
-```sh
-.venv-renderer/bin/hf download mlx-community/Qwen3-TTS-12Hz-1.7B-VoiceDesign-bf16 \
-  --revision 7d3824abff87e49756bb0f83fb5411de75d160c4 \
-  --local-dir "./models/qwen3-voice-design"
-```
+Four models can design voices on this Mac, beside Drama 3 itself, Gemini and ElevenLabs. Each makes a voice from the
+same description and scripts, its clips are verified and kept like any other voice's, and Drama 3 clones them. Nothing
+leaves the Mac and there is no account.
+
+| Designer | `type`, `--voice-designer` | Cast line menu | Download | Memory it asks for |
+| --- | --- | --- | --- | --- |
+| Qwen3-TTS VoiceDesign | `qwen3` | `GQ` | 4.5 GB | 11 GB |
+| FireRedTTS3-Instruct | `fireredtts3` | `GF` | 12.3 GB | 16 GB |
+| MOSS-VoiceGenerator | `moss` | `GM` | 11.4 GB | 14 GB |
+| ZONOS3-Small (4-bit) | `zonos3` | `GZ` | 40.4 GB | 46 GB |
+
+Choose one for a single generation in cast (`g`, `B`; the web page's Cast offers the same choices), or for every new
+voice:
 
 ```toml
 [voice_design]
-type = "qwen3_mlx"
-checkpoint = "./models/qwen3-voice-design"
+type = "fireredtts3"   # auto, engine (Drama 3), gemini, elevenlabs, qwen3, fireredtts3, moss or zonos3
+```
+
+**Installing.** Choosing a designer that is not installed changes nothing: cast says so and lists the exact commands
+for what is missing. `doctor` lists the same under `local_voice_designers`. Qwen3-TTS uses the renderer's own Python
+packages. The others need an environment of their own, never `.venv-renderer`:
+
+```sh
+# MOSS-VoiceGenerator and ZONOS3-Small. mlx-audio here is an unofficial port, pinned to one commit of
+# github.com/cguldogan/mlx-audio (its ZONOS3-Small support is not in a release yet).
+uv venv --python 3.12 .venv-voice-designers
+uv pip install --python .venv-voice-designers/bin/python -r voice-designers-mlx.requirements.txt
+
+# FireRedTTS3: PyTorch, and FireRed's own program, which is not a package.
+uv venv --python 3.12 .venv-voice-fireredtts3
+uv pip install --python .venv-voice-fireredtts3/bin/python -r voice-designers-fireredtts3.requirements.txt
+git clone https://github.com/FireRedTeam/FireRedTTS3 models/fireredtts3-source
+git -C models/fireredtts3-source checkout 7a1f3a7282ff184cc1c7f070556baaf5f08b5216
+```
+
+Each has its own optional section; paths are relative to the TOML and these are the defaults:
+
+```toml
+[qwen3]
+checkpoint = "models/qwen3-voice-design"
 language = "English"
 temperature = 0.7
 max_tokens = 2048
+
+[fireredtts3]
+checkpoint = "models/fireredtts3-instruct"
+source = "models/fireredtts3-source"
+python = ".venv-voice-fireredtts3/bin/python"
+
+[moss]
+checkpoint = "models/moss-voice-generator"
+audio_tokenizer = "models/moss-audio-tokenizer"
+python = ".venv-voice-designers/bin/python"
+
+[zonos3]
+checkpoint = "models/zonos3-small-nvfp4"
+python = ".venv-voice-designers/bin/python"
+temperature = 0.75   # how freely it reads; above 0, at most 2
 ```
+
+The older `type = "qwen3_mlx"` with its settings in `[voice_design]` still works and is the same designer as `qwen3`.
+
+**One speech model at a time.** Two large speech models in memory have crashed a Mac, so a local designer never loads
+beside Drama 3 or another designer. The local speech server runs them all and switches between them when the loaded one
+is not in use (see "The server owns this machine's speech models" above), so a voice may first wait for a render or
+another cast; cancel it with `X`. Behind that is a lock every program of ours shares (`renderer/speech_memory.py`): a
+program that loads its models itself (`server.auto_start = false`) is refused, with the reason, while another has one.
+A designer is refused too when the Mac has less free memory than the model needs and 6 GB to spare.
+
+**The same voice in every clip.** The first clip is designed from the description. Qwen3-TTS and MOSS-VoiceGenerator
+carry on from that clip to speak the others; FireRedTTS3 and ZONOS3-Small use it as their voice reference. FireRed's
+README limits its cloning to academic research (the model itself is Apache-2.0); here it only repeats a voice the
+model invented itself. A recording that reaches the model's length limit fails and is tried again, never cut short. So does one with noise or a hum under
+the whole voice, and a very quiet recording is raised to an ordinary level.
+
+**What to expect.** One voice of three clips took, on an M5 Max, about 10–15 seconds with Qwen3-TTS (9 GB of memory at
+most) or MOSS-VoiceGenerator (13 GB), about 40 seconds with FireRedTTS3 (9 GB on the graphics side, plus its audio
+codec) and about 30 seconds with ZONOS3-Small (42 GB), loading included. ZONOS3-Small needed the most retries: some of
+its takes hum, misread words or never end. MOSS-VoiceGenerator sometimes skips a sentence. The checks refuse these and
+the voice is tried again, up to three times for each clip.
 
 Changing the designer affects future creations and regenerations. Existing voice selections stay fixed. All designers retain the same persistent reference format and shared-character bindings.
 

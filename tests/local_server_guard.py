@@ -15,6 +15,8 @@ before discovery) wraps auto_serve's real contact points:
 * starting ``serve`` (``subprocess.Popen``), refused even with permission: no
   test may start a real model.
 
+It also gives tests a ``speech_memory`` lock folder of their own.
+
 Each is refused with ``SharedServerRefused`` naming the test and what it tried,
 and the test is failed even if the program caught the error. A test that stands
 in for these on purpose (``server.auto_start = false``, or patching
@@ -26,12 +28,14 @@ or ``with local_server_guard.allowed("why"):``. Production behaviour is untouche
 
 from contextlib import contextmanager
 import functools
+from pathlib import Path
 import subprocess
+import tempfile
 import threading
 import types
 import unittest
 
-from epub_tts_narrator.renderer import auto_serve
+from epub_tts_narrator.renderer import auto_serve, speech_memory
 
 
 class SharedServerRefused(RuntimeError):
@@ -190,6 +194,14 @@ def install():
         auto_serve.subprocess = proxy
     if not getattr(auto_serve._client_settings, "local_server_guarded", False):
         auto_serve._client_settings = _guard_client_settings(auto_serve._client_settings)
+    if not getattr(speech_memory.directory, "local_server_guarded", False):
+        # The lock that keeps one speech model in memory: tests take their own, never the person's.
+        folder = tempfile.TemporaryDirectory(prefix="speech-memory-tests-")
+
+        def directory():
+            return Path(folder.name)
+        directory.local_server_guarded = True
+        speech_memory.directory = directory
     _guard_test_runs()
 
 

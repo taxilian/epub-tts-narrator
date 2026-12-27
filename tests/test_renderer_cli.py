@@ -549,6 +549,18 @@ class RendererCLITests(unittest.TestCase):
         self.assertFalse(json.loads(output)["ready"])
         factory.assert_not_called()
 
+    def test_doctor_says_which_local_voice_designers_are_missing_and_needs_only_the_chosen_one(self):
+        status, output, _ = self.run_cli("doctor", "--config", self.config)
+        report = json.loads(output)
+        self.assertEqual(set(report["local_voice_designers"]), {"qwen3", "fireredtts3", "moss", "zonos3"})
+        self.assertIn("hf download", report["local_voice_designers"]["moss"])
+        self.assertNotIn("voice_designer", report["checks"])
+        with self.config.open("a") as stream:
+            stream.write('[voice_design]\ntype="moss"\n')
+        status, output, _ = self.run_cli("doctor", "--config", self.config)
+        self.assertEqual(status, 2)
+        self.assertIs(json.loads(output)["checks"]["voice_designer"], False)
+
     def test_preset_plugin_can_have_options_without_a_checkpoint(self):
         self.config.write_text(
             '[engine]\ntype="future-plugin"\n[engine.options]\nvoice="stock-a"\n'

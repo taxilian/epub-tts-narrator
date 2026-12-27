@@ -25,10 +25,10 @@ from .common import digest, file_hash, read_json, write_json
 from .diagnostics import configured_secrets, safe_error_text
 from .quality import validate_audio, validation_key, text_confirmation_unavailable
 from .take_selection import attempt_paths
-from .voice_bindings import design_voice, designer_identity, require_designer
+from .voice_bindings import design_voice, designer_identity, make_room_for_designer, require_designer
 from .voice_prompts import (MAX_PROMPT_CHARACTERS, audiobook_voice_prompt,
                            default_voice_prompt as _default_voice_prompt,
-                           designer_prompt, voice_prompt_description)
+                           designer_prompt, voice_prompt_description, wants_strong_accent)
 from .workflow import RenderBlocked, SpeechVerificationFailed, VerificationUnavailable, _seed, verified_take
 from ..contracts import SPOKEN_KINDS
 
@@ -322,6 +322,10 @@ class CastingSession:
         if self.config.get("voice_design", {}).get("type") == "gemini":
             return ("Gemini creates new voices remotely from the description and sample script; "
                     "the audiobook engine reuses their verified saved recordings locally.")
+        from .local_designers import SPECS
+        if self.config.get("voice_design", {}).get("type") in SPECS:
+            return (f"{SPECS[self.config['voice_design']['type']].label} designs this voice on this Mac from the "
+                    "description and sample script; the audiobook engine reuses the verified saved recording.")
         if (self.config.get("voice_design", {}).get("type", "engine") == "engine"
                 and self.config.get("engine", {}).get("type") == "drama3_mlx"):
             return "Local Fish Audio Drama 3 designs this voice from the prompt, then reuses the saved recording."
@@ -1725,12 +1729,19 @@ class CastingSession:
     def prepare_models(self, *, generation=False):
         """CLI-only setup happens before changing selections or calling a designer."""
         from epub_tts_narrator.tui_support import claim_speech_model
-        claim_speech_model()
+        with self._sharing():
+            claim_speech_model()
         if self._model_setup is not None:
             self._model_setup.ensure("engine")
             self._model_setup.ensure("verification")
             if generation:
                 self._model_setup.ensure("voice_design")
+
+    def _sharing(self):
+        """Whether this cast's speech is made on the shared speech server, so it claims no model place of its own."""
+        from epub_tts_narrator.tui_support import shares_speech_server
+        from .served_design import uses_served_engine
+        return shares_speech_server(self._engine_factory is None and uses_served_engine(self.config))
 
     def _get_engine(self):
         if self._engine is None:
@@ -1741,7 +1752,8 @@ class CastingSession:
                 from .served_design import served_engine, uses_served_engine
                 if uses_served_engine(self.config):
                     # The shared local worker (started if none runs), never a second copy of the model.
-                    self._engine = served_engine(self.config, notify=self.notify)
+                    with self._sharing():
+                        self._engine = served_engine(self.config, notify=self.notify)
                     return self._engine
                 from .engines import create_engine
                 factory = create_engine
@@ -1751,8 +1763,9 @@ class CastingSession:
     def _create_verifier(self):
         if self._verifier_factory is None:
             from .verification import create_verifier
-            return create_verifier(
-                self.config["verification"], self.config.get("jev"), self.config.get("provider"))
+            with self._sharing():
+                return create_verifier(
+                    self.config["verification"], self.config.get("jev"), self.config.get("provider"))
         return self._verifier_factory(
             self.config["verification"]["model"], language=self.config["verification"]["language"])
 
@@ -1794,15 +1807,26 @@ class CastingSession:
         if self._designer is None:
             if self._model_setup is not None:
                 self._model_setup.ensure("voice_design")
-            factory = self._designer_factory
-            if factory is None:
+            if self._designer_factory is not None:
+                self._designer = self._designer_factory(deepcopy(settings))
+            else:
                 from .voice_design import create_designer
-                factory = create_designer
-            self._designer = factory(deepcopy(settings))
+                self._designer = create_designer(deepcopy(settings), self.config, notify=self.notify)
         try:
             return require_designer(engine, self._designer)
         except ValueError as exc:
             raise RenderBlocked(str(exc)) from exc
+
+    def _check_designer(self):
+        """Refuse before any selection changes when a local designer cannot be used at all."""
+        from .local_designers import is_local
+        if not is_local(self.config.get("voice_design", {}).get("type")):
+            return
+        designer = self._get_designer()
+        make_room_for_designer(designer, self._get_engine())
+        check = getattr(designer, "check", None)
+        if callable(check):
+            check()
 
     # A group's crowd murmur: made, remade and looked into here, never by render (``murmur``) -----------
 
@@ -2565,10 +2589,11 @@ class CastingSession:
         text = _validate_text(as_spoken(self.bundle, draft["reference_text"]), "Sample text", MAX_REFERENCE_CHARACTERS)
         engine, designer = self._get_engine(), self._get_designer()
         # The voice is designed with the accent its lines will be cued with, so the recording and the cue agree;
-        # Gemini is asked for a strong one, since a subtle accent is lost when Drama 3 clones its voice.
+        # Gemini and the local designers are asked for a strong one, since a subtle accent is lost when Drama 3
+        # clones the voice.
         from .speech_traits import accent_cues, with_accent
         accented = with_accent(prompt, accent_cues(self.bundle, self.config, store=self.store).get(voice_id, ""),
-                               strong=designer_identity(designer).get("engine") == "gemini_voice_design")
+                               strong=wants_strong_accent(designer_identity(designer)))
         # A description already at the length limit is designed as written; the cue still opens every line.
         prompt = accented if len(accented) <= MAX_PROMPT_CHARACTERS else prompt
         # Hosted design receives a description it can accept for any character;
@@ -2636,6 +2661,7 @@ class CastingSession:
                     raise RenderBlocked("Invalid Gemini voice cleanup record")
                 take_config = deepcopy(self.config)
                 take_config["render"]["max_attempts"] = resume_attempt
+            make_room_for_designer(designer, engine)
             try:
                 wav, accepted = verified_take(
                     text, lambda path, seed: design_voice(designer, prompt, text, path, seed=seed),
@@ -2692,6 +2718,9 @@ class CastingSession:
             if self.config.get("voice_design", {}).get("type") == "gemini":
                 self._release_gemini_voice(designer, directory, request,
                                            preserve_error=sys.exception() is not None)
+            release_model = getattr(designer, "release_model", None)
+            if callable(release_model):
+                release_model()  # a local designer's memory is free again before anything else loads
             self._creations_in_progress.discard(directory.name)
 
     @_about_voice
@@ -2716,7 +2745,7 @@ class CastingSession:
             if regeneration is not None:
                 raise RenderBlocked(
                     f"Voice {voice_id} regeneration is {regeneration['state']}; no active voice. "
-                    "Use G, GG, or G11 in the casting menu to retry."
+                    "Generate it again in cast (G)."
                 )
             candidates = self.store.list_candidates(voice_id)
             designed = [candidate for candidate in candidates if candidate.get("description_applied") is True]
@@ -2825,6 +2854,8 @@ class CastingSession:
     def begin_regeneration(self, voice_ids):
         """Clear all bulk targets before synthesis, preserving their casting edits."""
         self.prepare_models(generation=True)
+        if any(not isinstance(self._profile(voice_id).get("derived_from"), dict) for voice_id in voice_ids):
+            self._check_designer()
         with self._locked():
             self._invalidate_regeneration_targets(voice_ids)
 
@@ -2856,6 +2887,8 @@ class CastingSession:
         # change their status. Resolve temporary G/GG/G11 settings first.
         with self._using_voice_designer(voice_designer):
             self.prepare_models(generation=True)
+            if not isinstance(self._profile(voice_id).get("derived_from"), dict):  # a changed voice is cloned instead
+                self._check_designer()
             with self._locked():
                 if self._batch_lease is None:
                     self._retry_gemini_cleanup(voice_id)

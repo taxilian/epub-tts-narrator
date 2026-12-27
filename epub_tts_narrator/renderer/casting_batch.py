@@ -9,7 +9,9 @@ from .elevenlabs_voice_design import ElevenLabsVoiceError
 from .gemini_voice_design import GeminiVoiceError
 from .local_runtime import LocalRuntime, requires_mlx
 from .model_setup import ModelSetupError
-from .workflow import ProviderAccountRefused, RenderBlocked, SpeechVerificationFailed, VerificationUnavailable
+from .workflow import (
+    DesignerUnavailable, ProviderAccountRefused, RenderBlocked, SpeechVerificationFailed, VerificationUnavailable,
+)
 
 
 _ORDINARY_ERRORS = (
@@ -33,7 +35,8 @@ def concurrency(config, designer):
 
 def ordinary_error(error):
     """Classify per-voice failures without hiding batch-fatal prerequisites."""
-    return (not isinstance(error, (ModelSetupError, VerificationUnavailable, ProviderAccountRefused))
+    return (not isinstance(error, (ModelSetupError, VerificationUnavailable, ProviderAccountRefused,
+                                       DesignerUnavailable))
             and isinstance(error, _ORDINARY_ERRORS))
 
 

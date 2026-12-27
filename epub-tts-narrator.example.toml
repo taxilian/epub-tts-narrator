@@ -134,6 +134,28 @@ bracketed_text = "Give this bracketed text a slight, audible change in delivery 
 # port = 8080
 # auto_start = true
 # idle_timeout_seconds = 600  # 0 keeps the spawned server until interrupted
+# model_idle_seconds = 60     # a speech model unused this long is unloaded; the server goes on (0 keeps it)
+
+# Who designs new voices: auto (Gemini when its key is set, else Drama 3), engine
+# (Drama 3), gemini, elevenlabs, or one that runs on this Mac: qwen3, fireredtts3,
+# moss, zonos3 (RENDERER.md, "Local voice designers", says how to install them).
+# [voice_design]
+# type = "auto"
+#
+# Only when a model or its Python environment is somewhere else (these are the defaults):
+# [fireredtts3]
+# checkpoint = "models/fireredtts3-instruct"
+# source = "models/fireredtts3-source"
+# python = ".venv-voice-fireredtts3/bin/python"
+# [moss]
+# checkpoint = "models/moss-voice-generator"
+# audio_tokenizer = "models/moss-audio-tokenizer"
+# python = ".venv-voice-designers/bin/python"
+# [zonos3]
+# checkpoint = "models/zonos3-small-nvfp4"
+# python = ".venv-voice-designers/bin/python"
+# [qwen3]
+# checkpoint = "models/qwen3-voice-design"
 
 # Gemini and ElevenLabs bulk casting overlap remote voice jobs, each designer up
 # to its own limit; local verification stays serial. Merge into your existing

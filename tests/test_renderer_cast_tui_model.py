@@ -453,6 +453,31 @@ class ParallelAndImmediateTests(unittest.TestCase):
         self.assertEqual(opened, [(3, "gemini"), "closed"])  # one pool for the run of Gemini voices
         self.assertEqual([call[0] for call in session.calls], ["regenerate"])  # only the local one
 
+    def test_a_local_designer_that_cannot_be_used_leaves_its_queued_voices_unstarted(self):
+        import threading
+        from epub_tts_narrator.renderer.workflow import DesignerUnavailable
+        session = FakeSession(config={"casting": {"reference_clips": 3}, "voice_design": {"type": "engine"}})
+        asked, queued = [], threading.Event()
+
+        def regenerate(voice_id, *, voice_designer=None):
+            asked.append((voice_id, voice_designer))
+            if len(asked) == 1:
+                queued.wait(5)
+            if voice_designer == "zonos3":
+                raise DesignerUnavailable("ZONOS3-Small was not started: the local Drama 3 server is running on port 8080")
+        session.regenerate = regenerate
+        controller = self.controller(session)
+        jobs = [controller.regenerate(controller.row(voice_id), designer)
+                for voice_id, designer in (("v-ben", "zonos3"), ("v-cole", "zonos3"), ("v-ava", "local"))]
+        queued.set()
+        self.assertTrue(controller.jobs.wait_idle(5))
+        self.assertEqual([job.state for job in jobs], ["failed", "cancelled", "done"])
+        self.assertEqual(asked, [("v-ben", "zonos3"), ("v-ava", "local")])
+        stopped = [text for _, _, text in controller.messages if text.startswith("Stopped:")]
+        self.assertEqual(len(stopped), 1)
+        self.assertIn("1 queued voice(s) locally with ZONOS3-Small were not started, because it cannot be used now",
+                      stopped[0])
+
     def test_a_refused_account_leaves_that_designers_queued_voices_unstarted_and_says_so_once(self):
         import threading
         from unittest.mock import patch

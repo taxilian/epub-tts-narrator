@@ -7,7 +7,9 @@ reuse a running local ``serve`` worker on ``server.port`` and, when none is
 running, start one as a detached loopback child (``--host 127.0.0.1``, so a
 config whose ``server.host`` is broader never widens the auto-spawned bind)
 that exits itself after ``server.idle_timeout_seconds`` (see
-``server._idle_watchdog``).
+``server._idle_watchdog``). It starts with nothing loaded: each model loads when
+it is first asked for (``model_seat``). ``switching_server`` finds or starts it
+for a job on another model than Drama 3.
 
 Caveat: ``/health`` advertises the wire protocol and the model family but not
 the full engine identity, so protocol + model is the accepted compatibility
@@ -35,7 +37,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 from .engines import EngineError
 
 
-SPAWN_READY_SECONDS = 300.0  # a cold model load and quantization can take minutes
+SPAWN_READY_SECONDS = 300.0  # its imports and, on an older server, a cold model load
 STOP_WAIT_SECONDS = 120.0  # requests already accepted finish before the process exits
 # A server idle this long is not between two requests of a running render, so
 # it can be replaced when it runs older code.
@@ -334,6 +336,39 @@ def stop_server(config, *, force=False, wait=STOP_WAIT_SECONDS, notify=None):
     return True
 
 
+def unload_models(config):
+    """Have the local server free its models' memory while it goes on running; what it unloaded, by name.
+
+    ``AutoServeError`` says why not: something uses the model, or the server is too old. None running: nothing.
+    """
+    port, api_key = _port_and_key(config)
+    health = _probe(port, api_key=api_key)
+    if health == _ABSENT:
+        return []
+    if not isinstance(health, dict):
+        raise AutoServeError(f"The server on port {port} is still starting")
+    if not isinstance(health.get("models"), dict):
+        raise AutoServeError("The local speech server runs older code that cannot unload its model; it is replaced "
+                             "when a render, cast or preview next needs it and nothing has used it for a minute")
+    request = Request(f"http://127.0.0.1:{port}/v1/models/unload", data=b"", method="POST")
+    if api_key:
+        request.add_header("Authorization", f"Bearer {api_key}")
+    try:
+        with _PROBE_OPENER.open(request, timeout=STOP_WAIT_SECONDS) as response:
+            return list(json.loads(response.read(_MAX_HEALTH_BYTES)).get("unloaded") or [])
+    except HTTPError as exc:
+        try:
+            words = str(json.loads(exc.read(_MAX_HEALTH_BYTES))["error"]["message"])
+        except (OSError, ValueError, KeyError, TypeError):
+            words = f"HTTP {exc.code}"
+        finally:
+            exc.close()
+        raise AutoServeError("Not unloaded: " + words if exc.code == 409 else
+                             f"The local speech server could not unload its model: {words}") from None
+    except (OSError, ValueError) as exc:
+        raise AutoServeError(f"The local speech server gave no answer ({type(exc).__name__})") from None
+
+
 def _replace_if_older(config, port, health, api_key, notify):
     """Stop an idle server running older code; True when it was stopped (the caller starts a fresh one)."""
     if not older_code(health):
@@ -375,8 +410,6 @@ def resolve_small_job_engine(config, notify=None):
     if (config.get("engine") or {}).get("type", "drama3_mlx") != "drama3_mlx":
         raise AutoServeError("server.auto_start reuses the local Drama 3 serve worker, so it requires "
                              "engine.type = drama3_mlx")
-    from epub_tts_narrator.tui_support import claim_speech_model
-    claim_speech_model()
     port, api_key = _port_and_key(config)
     health = _probe(port, api_key=api_key)
     if isinstance(health, dict) and not older_code(health):
@@ -397,6 +430,59 @@ def resolve_small_job_engine(config, notify=None):
                                  f"{SPAWN_READY_SECONDS:g}s; start it manually with audiobook-render serve "
                                  "to see its startup error")
         return _spawn_and_connect(config, port, notify=notify)
+
+
+def _say_waiting(words):
+    """One step of waiting: ``words`` shown with the cast's job, which a person can cancel; Ctrl-C stops it too."""
+    from epub_tts_narrator.tui_jobs import waiting_for
+    from .interrupts import stop_if_requested
+    stop_if_requested()
+    waiting_for(words)
+
+
+OLD_SERVER_WORDS = (f"The local speech server runs older code that cannot switch models, and it is in use. It is "
+                    f"replaced by itself once nothing has used it for {REPLACE_IDLE_SECONDS:g} seconds.")
+
+
+def switching_server(config, notify=None):
+    """``(url, api_key)`` of the local server that loads any installed speech model, started if none runs.
+
+    One too old to switch models says nothing of ``models`` in ``/health``. It is
+    replaced once nothing has used it for ``REPLACE_IDLE_SECONDS``, and waited
+    for until then: never used, and never stopped while it works.
+    """
+    from .fish_http import PROTOCOL
+    port, api_key = _port_and_key(config)
+    told = False
+    try:
+        while True:
+            health = _probe(port, api_key=api_key)
+            if not isinstance(health, dict):
+                engine = resolve_small_job_engine(config, notify=notify)
+                return engine.url.rsplit("/v1/", 1)[0], engine.api_key
+            if health.get("protocol") != PROTOCOL:
+                raise AutoServeError(f"Port {port} answers but is not a renderer serve worker "
+                                     f"(protocol {health.get('protocol')!r}); free the port or change server.port")
+            if isinstance(health.get("models"), dict):
+                return f"http://127.0.0.1:{port}", api_key
+            idle = health.get("idle_seconds")
+            if not (health.get("work") or {}).get("requests") and not (
+                    isinstance(idle, (int, float)) and idle < REPLACE_IDLE_SECONDS):
+                if notify is not None:
+                    notify(f"The local speech server on port {port} runs older code; starting a fresh one.")
+                with _exclusive_spawn_lock(port):
+                    if "models" not in (_probe(port, api_key=api_key) or {}):
+                        stop_server(config)
+                continue
+            if notify is not None and not told:
+                notify(OLD_SERVER_WORDS)
+                told = True
+            _say_waiting(OLD_SERVER_WORDS)
+            time.sleep(SPAWN_POLL_SECONDS)
+    finally:
+        if told:
+            from epub_tts_narrator.tui_jobs import waiting_for
+            waiting_for(None)
 
 
 def shared_worker_config(config):

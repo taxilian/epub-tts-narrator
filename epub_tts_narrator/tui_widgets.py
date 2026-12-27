@@ -1359,5 +1359,5 @@ class JobsTable(DataTable):
         for job in jobs:
             state = Text(job.state, style=JOB_STYLES.get(job.state, ""))
             rows.append((str(job.job_id), (state, format_seconds(job.elapsed(now)), job.label,
-                                           error_headline(job.error, 200))))
+                                           error_headline(job.error or job.waiting, 200))))
         return sync_table(self, rows)

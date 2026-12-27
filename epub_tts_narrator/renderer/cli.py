@@ -13,7 +13,7 @@ import sys
 from epub_tts_narrator.provider import ProviderError
 
 from .bundle import load_bundle, make_plan
-from .config import load_config, select_voice_designer
+from .config import VOICE_DESIGNERS, load_config, select_voice_designer
 from .book_context import earlier_stores, resolve_book_config, voice_store
 from .diagnostics import configured_secrets, format_fatal
 from .runpod_api import RunpodAmbiguousOutcome
@@ -233,8 +233,9 @@ def parser():
         if name == "cast":
             from epub_tts_narrator.tui_support import add_plain_option
             add_plain_option(command)
-            command.add_argument("--voice-designer", choices=("local", "gemini", "elevenlabs"),
-                                 help="Override voice creation (default: Gemini when configured, otherwise local)")
+            command.add_argument("--voice-designer", choices=VOICE_DESIGNERS,
+                                 help="Override voice creation (default: Gemini when configured, otherwise local, "
+                                      "which is Drama 3; qwen3, fireredtts3, moss and zonos3 also run on this Mac)")
             command.add_argument("--action", default="interactive",
                                  choices=("interactive", "list", "prepare-samples", "refresh-prompts", "normalize-samples", "generate", "generate-missing", "regenerate-all", "edit", "play", "accept", "recover"),
                                  help="Default: interactive voice casting; refresh-prompts rewrites draft descriptions and scripts using the analysis model")
@@ -294,8 +295,8 @@ def parser():
     serve.add_argument("--batch-rows", type=int, help="Concurrent decode rows for this server invocation")
     serve.add_argument("--idle-timeout", type=float, help="Idle seconds before this server invocation exits")
     local_server = commands.add_parser(
-        "local-server", help="Show, stop or restart the local speech server that render and pronounce share")
-    local_server.add_argument("action", nargs="?", choices=("status", "stop", "restart"), default="status")
+        "local-server", help="Show, unload, stop or restart the local speech server that render, cast and pronounce share")
+    local_server.add_argument("action", nargs="?", choices=("status", "unload", "stop", "restart"), default="status")
     local_server.add_argument("--force", action="store_true", help="Stop it even while it is working")
     local_server.add_argument("--config", type=Path, help="Global TOML file (default: ./epub-tts-narrator.toml; legacy fallback: ./epub-audiobook.toml)")
     chapters = commands.add_parser("serve-chapters", help="Serve resumable chapter jobs with compressed audio artifacts")
@@ -435,8 +436,15 @@ def doctor(config):
             dependencies["msgpack"] = metadata.version("msgpack")
         except metadata.PackageNotFoundError:
             dependencies["msgpack"] = None
+    # Voice designers that run on this Mac are optional: each is ready, or says how to install it.
+    from .local_designers import SPECS, not_installed
+    designers = {name: not_installed(name, {**spec.settings, **config.get(name, {})}) or "installed"
+                 for name, spec in SPECS.items()}
+    chosen = config.get("voice_design", {}).get("type")
+    if chosen in designers:
+        checks["voice_designer"] = designers[chosen] == "installed"
     return {"ready": all(checks.values()) and all(dependencies.values()),
-            "checks": checks, "packages": dependencies,
+            "checks": checks, "packages": dependencies, "local_voice_designers": designers,
             "model_problem": model_problem,
             "reference_verification": reference_verification,
             "note": ("Checks installed files; a real generation test is still needed to exercise the configured inference backends."
@@ -1055,7 +1063,8 @@ def _main(argv=None, *, in_shell=False):
                 if remote_only:
                     from .config import resolve_voice_design
                     if resolve_voice_design(config)["type"] == "engine":
-                        raise ValueError("Missing voices need a voice designer: configure Gemini/ElevenLabs, "
+                        raise ValueError("Missing voices need a voice designer: configure Gemini, ElevenLabs or one that runs "
+                                         "on this Mac ([voice_design] type), "
                                          "add a local renderer, or prepare the voices with cast first")
                 setup.ensure("voice_design")
                 from epub_tts_narrator.audition_scripts import ensure_bundle_scripts

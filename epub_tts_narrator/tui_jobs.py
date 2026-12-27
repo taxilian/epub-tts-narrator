@@ -20,6 +20,7 @@ decides anything on a person's behalf: it only runs what was submitted.
 from __future__ import annotations
 
 from collections import deque
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 import itertools
 import json
@@ -29,6 +30,34 @@ from typing import Any, Callable
 
 
 QUEUED, RUNNING, DONE, FAILED, CANCELLED = "queued", "running", "done", "failed", "cancelled"
+
+_CURRENT = ContextVar("tui_job", default=None)   # (queue, job) of the job this code runs in
+
+
+class JobCancelled(Exception):
+    """A person cancelled the running job while it only waited; it changed nothing."""
+
+
+def waiting_for(words):
+    """The running job waits for something, in plain ``words`` (``None``: it goes on). Outside a job, nothing.
+
+    While it waits it can be cancelled like a queued one: call this again now and
+    then, and ``JobCancelled`` is raised here once a person has.
+    """
+    current = _CURRENT.get()
+    if current is None:
+        return
+    queue, job = current
+    with queue._lock:
+        cancelled = (job.cancel_asked or queue._closed) and words is not None
+        changed = job.waiting != words
+        job.waiting = words
+        if words is None:
+            job.cancel_asked = False
+    if cancelled:
+        raise JobCancelled("Cancelled while it waited")
+    if changed:
+        queue._changed(job)
 
 
 @dataclass
@@ -48,6 +77,9 @@ class Job:
     error_type: str | None = None
     retry_of: int | None = None
     lane: str | None = None
+    waiting: str | None = None    # what a running job waits for (``waiting_for``)
+    cancel_asked: bool = False
+    announced: bool = False       # its start is in the log (``LoggedJobs``)
 
     @property
     def active(self):
@@ -158,6 +190,14 @@ class JobQueue:
             self._changed(job)
         return cancelled
 
+    def cancel_waiting(self, predicate=lambda job: True):
+        """Cancel running jobs that only wait for something (``waiting_for``); each ends within a moment."""
+        with self._lock:
+            waiting = [job for job in self._jobs.values() if job.state == RUNNING and job.waiting and predicate(job)]
+            for job in waiting:
+                job.cancel_asked = True
+        return waiting
+
     def jobs(self):
         """Snapshot of known jobs, oldest first (finished ones beyond history dropped)."""
         with self._lock:
@@ -199,8 +239,9 @@ class JobQueue:
             return True
 
     def close(self):
-        """Cancel queued jobs and stop accepting new ones; a running job finishes."""
+        """Cancel queued jobs, and running ones that only wait, and stop accepting new ones; a running job finishes."""
         self.cancel_queued()
+        self.cancel_waiting()
         with self._lock:
             self._closed = True
             self._lock.notify_all()
@@ -354,17 +395,26 @@ class JobQueue:
 
     def _execute(self, job):
         """Run one job and record its outcome; False when it was interrupted."""
+        token = _CURRENT.set((self, job))
         try:
             result = job.run()
+        except JobCancelled:
+            with self._lock:
+                job.state, job.finished, job.waiting = CANCELLED, self._clock(), None
+                self._lock.notify_all()
+            self._changed(job)
+            return True
         except BaseException as error:  # noqa: BLE001 - every outcome is recorded
             with self._lock:
-                job.state, job.finished = FAILED, self._clock()
+                job.state, job.finished, job.waiting = FAILED, self._clock(), None
                 job.error, job.error_type = self._describe(error), type(error).__name__
                 self._lock.notify_all()
             self._changed(job)
             return isinstance(error, Exception)
+        finally:
+            _CURRENT.reset(token)
         with self._lock:
-            job.state, job.finished, job.result = DONE, self._clock(), result
+            job.state, job.finished, job.result, job.waiting = DONE, self._clock(), result, None
             self._lock.notify_all()
         self._changed(job)
         return True
@@ -405,6 +455,13 @@ class LoggedJobs:
 
     def _job_changed(self, job):
         if job.state == RUNNING:
+            if job.announced:
+                if job.waiting:
+                    self.log(f"Waiting: {job.label}: {job.waiting}")
+                else:
+                    self._on_change()
+                return
+            job.announced = True
             self.log("Started: " + job.label)
         elif job.state == FAILED:
             self.log(f"Failed: {job.label}: {error_headline(job.error) or job.error_type}", "error")

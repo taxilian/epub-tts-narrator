@@ -105,7 +105,7 @@ class ElevenLabsSelectionTests(unittest.TestCase):
         self.assertNotIn("private-value", diagnostic.getvalue())
 
     def test_parser_exposes_designer_on_cast(self):
-        for choice in ("local", "gemini", "elevenlabs"):
+        for choice in ("local", "gemini", "elevenlabs", "qwen3", "fireredtts3", "moss", "zonos3"):
             args = parser().parse_args(["cast", "book", "--voice-designer", choice])
             self.assertEqual(args.voice_designer, choice)
 

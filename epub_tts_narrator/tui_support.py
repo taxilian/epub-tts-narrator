@@ -10,6 +10,7 @@ output exactly, so scripts, pipes and logs see what they always have.
 from __future__ import annotations
 
 from contextlib import contextmanager
+from contextvars import ContextVar
 import importlib.util
 import os
 import sys
@@ -180,9 +181,23 @@ def model_host(claim):
         _MODEL_HOST = previous
 
 
+_SHARES_SERVER = ContextVar("shares_speech_server", default=False)
+
+
+@contextmanager
+def shares_speech_server(shares=True):
+    """While this runs, speech is made by the shared speech server, which gives its one model to whoever's turn it
+    is (``renderer/model_seat.py``): there is no model place to claim, only a recognizer beside it to load."""
+    token = _SHARES_SERVER.set(bool(shares))
+    try:
+        yield
+    finally:
+        _SHARES_SERVER.reset(token)
+
+
 def claim_speech_model():
-    """Called before a speech or recognition model loads; does nothing on the terminal."""
-    if _MODEL_HOST is not None:
+    """Called before a speech or recognition model loads in this process; does nothing on the terminal."""
+    if _MODEL_HOST is not None and not _SHARES_SERVER.get():
         _MODEL_HOST()
 
 

@@ -119,6 +119,16 @@ def require_designer(engine, designer=None):
     return source
 
 
+def make_room_for_designer(designer, engine):
+    """Unload this program's own Drama 3 before a local designer loads its model (``speech_memory``).
+
+    It loads again when it is next used. The shared local server is another
+    program and is never stopped for this: the designer says it is in the way.
+    """
+    if hasattr(designer, "release_model") and getattr(engine, "_memory_hold", None) is not None:
+        engine.close()
+
+
 def design_voice(designer, prompt, text, path, *, seed):
     metadata = designer.create_voice(prompt, text, path, seed=seed)
     if not isinstance(metadata, dict) or metadata.get("description_applied") is not True:

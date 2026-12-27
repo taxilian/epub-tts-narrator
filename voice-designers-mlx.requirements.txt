@@ -1,0 +1,11 @@
+# Optional, for the local voice designers MOSS-VoiceGenerator and ZONOS3-Small (Apple Silicon).
+# In an environment of its own, never .venv-renderer (RENDERER.md, "Local voice designers"):
+#
+#   uv venv --python 3.12 .venv-voice-designers
+#   uv pip install --python .venv-voice-designers/bin/python -r voice-designers-mlx.requirements.txt
+#
+# mlx-audio from github.com/cguldogan/mlx-audio (branch zonos3-small, pull request 1360 to
+# Neywa-Labs/mlx-audio), an unofficial port not released yet: ZONOS3-Small exists only there. It is
+# mlx-audio 0.6.13 otherwise, whose MOSS-VoiceGenerator support came after the renderer's own 0.6.1.
+mlx-audio @ https://github.com/cguldogan/mlx-audio/archive/c302cc23438b1d43b7c1b492f33b5b85ce422bee.tar.gz
+soundfile==0.13.1

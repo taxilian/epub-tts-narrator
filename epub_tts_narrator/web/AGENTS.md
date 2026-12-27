@@ -10,7 +10,7 @@ Root `AGENTS.md` owns the map; this file owns the web server's details.
   (`Jobs.open_view`) and is the open one when there is one.
 - **An open view is only in the way while it works.** `_check_beside`/`_make_room` decide what may start; a view's
   or held render's work claims the one model place first (`tui_support.claim_speech_model` → `Worker.claim_model` →
-  `Jobs._claim`). A new path that loads a speech or recognition model must call `claim_speech_model`. A refusal is `InTheWay`,
+  `Jobs._claim`). A new path that loads a speech or recognition model must call `claim_speech_model`, inside `tui_support.shares_speech_server` when its speech is made on the shared server (then it claims nothing: the server gives its one model to each in turn, `renderer/model_seat.py`). A refusal is `InTheWay`,
   whose `blocker` the page turns into a button (409).
 - **Opening a view starts nothing paid and loads no model.** What a screen would ask a model for on opening waits for an
   action (`audition._leave_scripts_missing`).

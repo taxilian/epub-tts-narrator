@@ -1,4 +1,4 @@
-"""``audiobook-render local-server [status|stop|restart]``: see and control the local speech server.
+"""``audiobook-render local-server [status|unload|stop|restart]``: see and control the local speech server.
 
 ``render`` and ``pronounce`` share one auto-started loopback ``serve`` process
 (``auto_serve``). It outlives them, so this command shows whether it is
@@ -31,13 +31,21 @@ def describe(status):
         lines.append(f"Local speech server (port {port}): not running.")
         lines.append("  render and pronounce start it when they need it; just server restart starts it now.")
     elif status["state"] == "loading":
-        lines.append(f"Local speech server (port {port}): starting (loading Drama 3).")
+        lines.append(f"Local speech server (port {port}): starting.")
     else:
         health = status["health"]
         lines.append(f"Local speech server (port {port}): running.")
         facts = [f"process {health['pid']}" if health.get("pid") else None, _ago(health.get("started_at")) or None,
                  f"model {health.get('model')}", f"{health.get('concurrent_requests', 1)} batch row(s)"]
         lines.append("  " + ", ".join(fact for fact in facts if fact))
+        models = health.get("models")
+        if isinstance(models, dict):
+            lines.append(f"  memory: {models.get('words')}"
+                         + (f"; a model is unloaded after {models['idle_seconds']:g}s without use"
+                            if models.get("idle_seconds") else ""))
+            lines.append(f"  can load: {', '.join(models.get('available') or [])}")
+        else:
+            lines.append("  memory: this older server keeps Drama 3 loaded and cannot switch models")
         work = health.get("work") or {}
         if work.get("requests"):
             rows = [f"{work[key]} {key}" for key in ("decoding", "prefilling", "waiting") if work.get(key)]
@@ -58,17 +66,21 @@ def describe(status):
             lines.append("  code: current")
     lines.append(f"  log: {status['log']}")
     if status["state"] != "absent":
-        lines.append("just server restart replaces it; just server stop stops it (--force while it is working).")
+        lines.append("just server unload frees the model's memory; just server restart replaces the server; "
+                     "just server stop stops it (--force while it is working).")
     return lines
 
 
 def run(args, config, *, notify=print):
-    from .auto_serve import AutoServeError, resolve_small_job_engine, server_status, stop_server
+    from .auto_serve import AutoServeError, resolve_small_job_engine, server_status, stop_server, unload_models
     action = args.action or "status"
     try:
         if action == "stop":
             stopped = stop_server(config, force=args.force, notify=notify)
             notify("Stopped." if stopped else "The local speech server was not running.")
+        elif action == "unload":
+            unloaded = unload_models(config)
+            notify(f"Unloaded: {', '.join(unloaded)}." if unloaded else "No speech model was loaded.")
         elif action == "restart":
             stop_server(config, force=args.force, notify=notify)
             resolve_small_job_engine(config, notify=notify)

@@ -1,0 +1,13 @@
+# Optional, for the local voice designer FireRedTTS3-Instruct (PyTorch on Apple's GPU).
+# In an environment of its own (RENDERER.md, "Local voice designers"):
+#
+#   uv venv --python 3.12 .venv-voice-fireredtts3
+#   uv pip install --python .venv-voice-fireredtts3/bin/python -r voice-designers-fireredtts3.requirements.txt
+#
+# The versions FireRedTTS3's own requirements.txt pins, without what only its NVIDIA attention, text
+# normalizer and demo pages need (flash_attn, torchcodec, wetext, fasttext, faster-whisper, dotenv).
+torch==2.8.0
+torchaudio==2.8.0
+transformers==5.6.2
+einops==0.8.2
+soundfile==0.13.1

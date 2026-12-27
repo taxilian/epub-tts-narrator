@@ -40,7 +40,7 @@ def work_result(ending, value):
 def job_rows(controller):
     """A controller's jobs (``tui_jobs``), as the page's jobs table shows them."""
     return [{"job_id": str(job.job_id), "label": job.label, "state": job.state, "lane": job.lane or "",
-             "error": job.error or "", "error_type": job.error_type or "",
+             "error": job.error or job.waiting or "", "error_type": job.error_type or "",
              "voice_id": (job.scope or {}).get("voice")} for job in controller.jobs.jobs()]
 
 
@@ -88,6 +88,7 @@ class CastSurface(Surface):
         """The cast is read here: a ``CastController`` lists nothing until it is. Takes play in the browser from
         their own files, so no playback copies are made for this machine's player."""
         self.ctl.startup(playback_copies=False)
+        self.ctl.watch_speech_model()
         self._read_accents()
         self.files = self._files()
 
@@ -166,6 +167,8 @@ class CastSurface(Surface):
         return [job.label for job in self.ctl.jobs.jobs() if job.active]
 
     def request_close(self, *, now=False):
+        self.ctl.stop_watching()
+        self.ctl.jobs.cancel_waiting()
         self.closed.set()
 
     # What the page draws ------------------------------------------------------------------------
@@ -189,6 +192,8 @@ class CastSurface(Surface):
                 summary.append(f"{counts['failed']} failed")
             if ctl.show_all:
                 summary.append("all voices of the series")
+            if ctl.speech_model:
+                summary.append("speech model: " + ctl.speech_model)
             jobs = job_rows(ctl)
             slugs = self.slugs()
             for shown, (row, _, _) in zip(rows, ctl.visible()):

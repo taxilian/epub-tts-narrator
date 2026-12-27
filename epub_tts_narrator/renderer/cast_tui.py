@@ -168,7 +168,7 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
                        "accent", "notes", "accents", "share", "stop_sharing", "from_book", "publish", "import_voice",
                        "shared_library", "clone", "merge", "rename",
                        "lines", "clips", "ensemble", "instruct", "refresh_prompt", "bulk", "pronounce", "retry",
-                       "cancel_job"),
+                       "unload_model", "cancel_job"),
     ]
 
 
@@ -226,6 +226,7 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
         self.render_all()
         voices.focus()
         self.set_interval(0.5, self._tick)
+        self.controller.watch_speech_model()
         if self.run_startup:
             self._accents_first()
 
@@ -288,6 +289,8 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
             summary += " · sorted by status"
         if controller.show_all:
             summary += " · all voices of the series (H hides those without lines here)"
+        if controller.speech_model:
+            summary += " · speech model: " + controller.speech_model
         if self.playback.status():
             summary += " · " + self.playback.status()
         summary += " · " + self.playback.help()
@@ -655,7 +658,7 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
                 self.exit()
             return
         from epub_tts_narrator.tui_support import quit_when_idle
-        cancelled = self.controller.jobs.cancel_queued()
+        cancelled = self.controller.jobs.cancel_queued() + self.controller.jobs.cancel_waiting()
         quit_when_idle(
             self, self._running_work, on_now=self._quit_now,
             waiting="Casting closes when this finishes" + (
@@ -675,7 +678,8 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
     def _quit_now(self):
         from epub_tts_narrator.tui_support import quit_now
         accents = self._accents["controller"] if isinstance(self._accents, dict) else None
-        quit_now(self, cleanup=[self.controller.jobs.cancel_queued, self.playback.stop_now,
+        quit_now(self, cleanup=[self.controller.jobs.cancel_queued, self.controller.jobs.cancel_waiting,
+                                self.controller.stop_watching, self.playback.stop_now,
                                 *([accents.close] if accents is not None else [])])
 
 
