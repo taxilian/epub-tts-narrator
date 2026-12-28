@@ -48,6 +48,33 @@ class CastAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("A calm voice for Ava.", detail)
             self.assertEqual(self.app.query_one("#takes", DataTable).row_count, 2)
 
+    async def test_many_changes_read_the_cast_again_one_at_a_time_and_end_with_the_newest(self):
+        import threading
+        async with self.app.run_test(size=(160, 45)) as pilot:
+            await self.settle(pilot)
+            refresh, gate = self.controller.refresh, threading.Event()
+            self.addCleanup(gate.set)
+            reading, most, readings = [0], [0], [0]
+
+            def slow():
+                reading[0] += 1
+                readings[0] += 1
+                most[0] = max(most[0], reading[0])
+                gate.wait(5)
+                refresh()
+                reading[0] -= 1
+            self.controller.refresh = slow
+            for _ in range(20):
+                self.app._schedule_reload()
+            await pilot.pause()
+            self.session._rows[1]["label"] = "Benjamin"
+            gate.set()
+            await self.app.workers.wait_for_complete()
+            await self.settle(pilot)
+            await self.app.workers.wait_for_complete()
+            self.assertEqual((most[0], readings[0]), (1, 2))
+            self.assertEqual(self.controller.row("v-ben")["label"], "Benjamin")
+
     async def test_the_log_keeps_going_once_its_kept_messages_are_full(self):
         from epub_tts_narrator.tui_widgets import MessageLog
         async with self.app.run_test(size=(160, 45)) as pilot:

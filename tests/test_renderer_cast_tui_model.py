@@ -255,21 +255,100 @@ class ControllerTests(unittest.TestCase):
         self.controller.set_clips(ava, None)
         self.controller.refresh_prompt(ava)
         self.settle()
-        saves = {"update_prompt", "set_reference_clips"}  # quick saves may run beside the queue
-        self.assertEqual([call for call in self.session.calls if call[0] not in saves], [
+        # Only one voice's own work keeps an order; what other voices' saves do runs beside it.
+        self.assertEqual(sorted(self.session.calls, key=repr), sorted([
             ("regenerate", ("v-ava",), {"voice_designer": "gemini"}),
             ("accept", ("v-ava", "c-ava-1"), {}),
             ("share_voice", ("v-ben", "v-ava"), {}),
             ("stop_sharing", ("v-fay",), {}),
             ("refresh_prompts", (), {"voice_ids": ["v-ava"], "config_path": "config.toml"}),
-        ])
-        self.assertEqual([call for call in self.session.calls if call[0] in saves], [
             ("update_prompt", ("v-ava",), {"speech_traits": ""}),
             ("set_reference_clips", ("v-ava", 2), {}),
             ("set_reference_clips", ("v-ava", None), {}),
-        ])
+        ], key=repr))
+        names = [call[0] for call in self.session.calls]
+        self.assertLess(names.index("regenerate"), names.index("accept"))
+        self.assertLess(names.index("accept"), names.index("refresh_prompts"))
         self.assertTrue(any(text.startswith("Done: Generate Ava with Gemini")
                             for _, _, text in self.controller.messages))
+
+    def generating(self, voice_id="v-dee"):
+        """Hold ``voice_id``'s generation open; returns the event that lets it finish."""
+        import threading
+        started, gate = threading.Event(), threading.Event()
+        regenerate = self.session.regenerate
+
+        def held(voice, **options):
+            if voice == voice_id and not started.is_set():
+                started.set()
+                gate.wait(10)
+            return regenerate(voice, **options)
+        self.session.regenerate = held
+        self.addCleanup(gate.set)
+        self.controller.regenerate(self.row(voice_id), "local")
+        self.assertTrue(started.wait(5))
+        return gate
+
+    def finished(self, *jobs):
+        import time
+        deadline = time.monotonic() + 5
+        while any(job.active for job in jobs) and time.monotonic() < deadline:
+            time.sleep(0.005)
+        return [job.state for job in jobs]
+
+    def test_other_voices_saves_do_not_wait_for_generations(self):
+        self.generating("v-dee")
+        self.controller.regenerate(self.row("v-eli"), "local")   # and more of them queued
+        ava, cole, fay, old = (self.row(voice) for voice in ("v-ava", "v-cole", "v-fay", "v-ava-old"))
+        shared = {"id": "s1", "name": "Shared", "sha256": "x"}
+        self.session.import_refused = lambda voice_id: None
+        self.session.import_shared_voice = lambda *args, **options: self.session._call("import_shared_voice", *args)
+        jobs = [self.controller.accept(ava, "c-ava-1"), self.controller.save_field(ava, "prompt", "Warmer."),
+                self.controller.save_notes(ava, "gender: female"), self.controller.set_clips(ava, 2),
+                self.controller.import_shared(cole, shared), self.controller.stop_sharing(fay),
+                self.controller.share(self.row("v-ben"), ava), self.controller.refresh_prompt(ava),
+                self.controller.save_field(old, "pitch", "-2")]
+        self.assertEqual(self.finished(*jobs), ["done"] * len(jobs))
+        self.assertEqual([job.state for job in self.controller.jobs.jobs()][:2], [RUNNING, QUEUED])
+
+    def test_a_voices_settings_are_saved_while_it_is_queued_or_being_made(self):
+        self.generating("v-dee")
+        self.controller.regenerate(self.row("v-eli"), "local")
+        jobs = [self.controller.save_field(self.row("v-eli"), "prompt", "Warmer."),
+                self.controller.save_field(self.row("v-dee"), "prompt", "Colder.")]
+        self.assertEqual(self.finished(*jobs), ["done", "done"])
+        said = " ".join(text for _, _, text in self.controller.messages)
+        self.assertIn("Dee is being made now with the settings it had", said)
+        self.assertNotIn("Eli is being made now", said)
+
+    def test_a_choice_of_recording_waits_only_for_its_own_voice_and_says_so(self):
+        gate = self.generating("v-dee")
+        self.controller.regenerate(self.row("v-ava"), "local")
+        choice = self.controller.accept(self.row("v-ava"), "c-ava-1")
+        self.assertEqual(choice.state, QUEUED)
+        self.assertTrue(any("once this voice's own work is done (Generate Ava" in text
+                            for _, _, text in self.controller.messages))
+        gate.set()
+        self.settle()
+        names = [call[:2] for call in self.session.calls]
+        self.assertGreater(names.index(("accept", ("v-ava", "c-ava-1"))), names.index(("regenerate", ("v-ava",))))
+
+    def test_settings_saved_by_a_generation_itself_are_not_put_over_a_later_change(self):
+        gate = self.generating("v-dee")
+        self.controller.regenerate(self.row("v-ava-old"), "local", pitch="-3")
+        later = self.controller.save_field(self.row("v-ava-old"), "pitch", "-1")
+        self.assertEqual(later.state, QUEUED)
+        gate.set()
+        self.settle()
+        self.assertEqual([call[2]["pitch"] for call in self.session.calls if call[0] == "update_prompt"], [-3, -1])
+
+    def test_a_take_can_be_used_while_its_voice_only_waits_to_be_prepared(self):
+        gate = self.generating("v-dee")
+        self.controller.bulk_generate("untaken")
+        choice = self.controller.accept(self.row("v-cole"), "c-cole-1")
+        self.assertEqual(self.finished(choice), ["done"])
+        gate.set()
+        self.settle()
 
     def test_a_queued_job_can_be_cancelled_by_job_or_by_voice_but_a_running_one_finishes(self):
         import threading
@@ -356,7 +435,7 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual([row["voice_id"] for row in self.controller.bulk_rows("untaken")], ["v-ben", "v-cole"])
         self.controller.bulk_generate("untaken")
         self.settle()
-        self.assertEqual(self.session.calls[-1], ("ensure_ready_many", (["v-ben", "v-cole"],), {}))
+        self.assertEqual(self.session.calls[-2:], [("ensure_ready", ("v-ben",), {}), ("ensure_ready", ("v-cole",), {})])
         self.controller.bulk_generate("chosen", ["v-cole", "v-ava"], "gemini")
         self.settle()
         regenerated = [call for call in self.session.calls if call[0] == "regenerate"]
@@ -578,7 +657,7 @@ class ParallelAndImmediateTests(unittest.TestCase):
         self.assertEqual(sorted(opened[2:]), [("elevenlabs", "closed"), ("gemini", "closed")])
         self.assertEqual(session.calls, [])  # nothing went through the serial session path
 
-    def test_a_save_runs_at_once_unless_its_own_voice_is_busy(self):
+    def test_a_save_runs_at_once_and_a_choice_of_recording_follows_its_own_voice(self):
         import threading
         gate = threading.Event()
         session = FakeSession()
@@ -587,15 +666,16 @@ class ParallelAndImmediateTests(unittest.TestCase):
         controller.regenerate(controller.row("v-ava"), "local")
         other = controller.save_field(controller.row("v-ben"), "speech_traits", "")
         own = controller.save_field(controller.row("v-ava"), "speech_traits", "")
+        choice = controller.accept(controller.row("v-ava"), "c-ava-1")
         for _ in range(100):
-            if other.state == "done":
+            if not (other.active or own.active):
                 break
             threading.Event().wait(0.02)
-        self.assertEqual(other.state, "done")  # another voice's save did not wait
-        self.assertEqual(own.state, QUEUED)    # this voice's save follows its generation
+        self.assertEqual((other.state, own.state), ("done", "done"))  # settings never wait for a generation
+        self.assertEqual(choice.state, QUEUED)    # its new take would replace the choice
         gate.set()
         self.assertTrue(controller.jobs.wait_idle(5))
-        self.assertEqual(own.state, "done")
+        self.assertEqual(choice.state, "done")
 
 
 class EffectsTests(unittest.TestCase):

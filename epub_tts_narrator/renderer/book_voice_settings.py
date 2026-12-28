@@ -120,7 +120,7 @@ def save_book_settings(setting, bundle, config, changes, *, replace=False):
     With ``replace`` this book's own values become exactly ``changes``.
     """
     from .common import write_json
-    from .run_locks import holding
+    from .run_locks import BRIEF_WAITS, holding
 
     allowed = {voice["id"] for voice in bundle["cast"]["voices"]}
     if set(changes) - allowed:
@@ -129,7 +129,7 @@ def save_book_settings(setting, bundle, config, changes, *, replace=False):
         if value is not None:
             setting.validate(value)
     directory = Path(bundle["directory"])
-    with holding(directory / setting.lock_name, busy=setting.busy_message):
+    with holding(directory / setting.lock_name, busy=setting.busy_message, waits=BRIEF_WAITS):
         series_id = config["voices"]["series_id"]
         values = {} if replace else read_book_setting(setting, bundle, series_id)
         for voice_id, value in changes.items():

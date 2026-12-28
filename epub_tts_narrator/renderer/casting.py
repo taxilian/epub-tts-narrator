@@ -268,6 +268,10 @@ def _pcm16_at(path, rate):
         return False
 
 
+# One voice's settings are read, changed and saved in one go, whichever session or thread does it.
+_DRAFTS = threading.RLock()
+
+
 def _about_voice(method):
     """Run a per-voice method with its log lines saying whose voice it is."""
     import functools
@@ -315,7 +319,8 @@ class CastingSession:
         self._creations_in_progress = set()
         self._batch_lease = batch_lease
         self._lock_guard = threading.Lock()
-        self._script_guard = threading.Lock()  # one request for missing sample scripts at a time
+        self._script_guard = threading.Lock()  # one request for sample scripts at a time
+        self._resource_guard = threading.RLock()  # the engine and the verifier are each made once
         self._lock_holders = 0
         self._held_lock = None
         # Temporary local/G11 choices must retain the session's verifier owner.
@@ -410,9 +415,10 @@ class CastingSession:
         """Hold the voice store's lease. Threads of this one session share it.
 
         The lease keeps other processes out; inside this session a screen
-        saves one voice's draft or sidecars while another voice generates, and
-        those writes touch different files (the screen keeps a voice's own
-        saves behind its generation).
+        saves while voices generate. A generation reads its voice's settings
+        once, as it starts, and never writes over a later change
+        (``_keep_draft``); what it would put its own take over (the take in
+        use, whose recording a voice uses) the screen saves after it.
         """
         if self._batch_lease is not None:
             self._batch_lease.require_active()
@@ -586,6 +592,12 @@ class CastingSession:
             draft["extra_scripts"] = list(extras)
         return {**draft, **{key: deepcopy(record[key]) for key in ("pitch", "tuning") if key in record}}
 
+    def _keep_draft(self, voice_id, draft):
+        """Save the settings a generation just read, unless a person changed them since: theirs stay."""
+        with _DRAFTS:
+            if self._draft(voice_id, self.store.load(voice_id)) == draft:
+                self._save_draft(voice_id, draft)
+
     def _save_draft(self, voice_id, draft):
         if not isinstance(self._profile(voice_id).get("derived_from"), dict):
             draft = {key: value for key, value in draft.items() if key not in ("pitch", "tuning")}
@@ -641,6 +653,11 @@ class CastingSession:
         from epub_tts_narrator.audition_scripts import ensure_bundle_scripts
         from .samples import MissingSampleScript
         from .voice_clip_counts import extra_clip_plan
+        try:
+            self._draft(voice_id, self.store.load(voice_id))
+            return False
+        except MissingSampleScript:
+            pass  # looked at again once no other request writes scripts
         with self._script_guard:
             try:
                 self._draft(voice_id, self.store.load(voice_id))
@@ -654,7 +671,8 @@ class CastingSession:
                 self.bundle = deepcopy(prepared)
                 self._samples.clear()
                 # Saved as a draft, so a pool's own sessions read it too.
-                self._save_draft(voice_id, self._draft(voice_id, self.store.load(voice_id)))
+                with _DRAFTS:
+                    self._save_draft(voice_id, self._draft(voice_id, self.store.load(voice_id)))
         return True
 
     def refresh_prompts(self, *, voice_ids=None, config_path=None):
@@ -669,7 +687,7 @@ class CastingSession:
                     if not isinstance(self._profiles.get(voice_id, {}).get("derived_from"), dict)]
         if not selected:
             raise ValueError("Choose at least one voice to refresh (cloned voices keep their directions)")
-        with self._locked():
+        with self._script_guard, self._locked():
             groups, current_prompts, previous = {}, {}, {}
             for voice_id in selected:
                 profile = self._profile(voice_id)
@@ -1115,16 +1133,16 @@ class CastingSession:
         if before[voice_id] == before[target_voice_id]:
             raise ValueError("These entries already share the same voice; reversing the link could create a cycle")
         require_valid_profiles(self.bundle["directory"])
-        # This operation acquires the book-policy and local voice-store locks
-        # itself. Wrapping it in _locked would attempt the same lock twice.
         from .speech_traits import accent_cues, accent_overrides, earlier_book, save_accent
         chosen = accent_overrides(self.bundle, self.config, include_cleared=True)
         if voice_id not in chosen and earlier_book(self.bundle, self.config, voice_id, store=self.store) is not None:
             # An earlier book's voice keeps that book's accent (inherited, or none): never this book's choice.
             chosen[voice_id] = accent_cues(self.bundle, self.config, store=self.store).get(voice_id) or ""
         target_cue = accent_cues(self.bundle, self.config, store=self.store).get(target_voice_id) or ""
-        result = edit_book_aliases(self.bundle, self.config,
-                                   assignments=((voice_id, target_voice_id),))
+        # The session's own hold on the voice store, which it shares with a voice being made here.
+        with self._locked():
+            result = edit_book_aliases(self.bundle, self.config, assignments=((voice_id, target_voice_id),),
+                                       store_held=True)
         self._samples.clear()
         accent = {"accent": chosen[voice_id], "accent_kept": True} if voice_id in chosen else None
         if accent is None:
@@ -1160,7 +1178,8 @@ class CastingSession:
         require_valid_profiles(self.bundle["directory"])
         local = dict(edit_book_aliases(self.bundle, self.config)["local"] or {})
         if voice_id in local:
-            result = edit_book_aliases(self.bundle, self.config, removals=(voice_id,))
+            with self._locked():
+                result = edit_book_aliases(self.bundle, self.config, removals=(voice_id,), store_held=True)
             accent = {}
         else:
             from .speech_traits import accent_cues, accent_overrides, earlier_book, save_accent
@@ -1168,7 +1187,8 @@ class CastingSession:
             cue = accent_cues(self.bundle, self.config, store=self.store).get(voice_id) or ""
             if voice_id not in chosen and earlier_book(self.bundle, self.config, voice_id, store=self.store) is not None:
                 chosen[voice_id] = cue   # an earlier book's voice keeps that book's accent: never this book's choice
-            result = edit_book_aliases(self.bundle, self.config, own=(voice_id,))
+            with self._locked():
+                result = edit_book_aliases(self.bundle, self.config, own=(voice_id,), store_held=True)
             if voice_id in chosen:
                 accent = {"accent": chosen[voice_id], "accent_kept": True}
             else:
@@ -1562,7 +1582,7 @@ class CastingSession:
         current = self.next_scripts(voice_id)["clips"]
         if len(texts) != len(current):
             raise ValueError("Give one script per clip")
-        with self._locked():
+        with self._locked(), _DRAFTS:
             draft = self._draft(voice_id, self.store.load(self.store.canonical_id(voice_id)))
             if texts[0] != draft["reference_text"]:
                 draft["reference_text"] = texts[0]
@@ -1748,7 +1768,7 @@ class CastingSession:
             _validate_text(prompt, "Voice prompt", MAX_PROMPT_CHARACTERS)
         if reference_text is not None:
             _validate_text(reference_text, "Sample text", MAX_REFERENCE_CHARACTERS)
-        with self._locked():
+        with self._locked(), _DRAFTS:
             from .speech_traits import save_speech_traits
             if (prompt is None and reference_text is None and speech_traits is not None and pitch is None
                     and tuning is None):
@@ -1805,7 +1825,16 @@ class CastingSession:
         from .served_design import uses_served_engine
         return shares_speech_server(self._engine_factory is None and uses_served_engine(self.config))
 
+    def verify_on_one_thread(self):
+        """A screen saves beside its generations, so whatever checks a recording does it on one shared thread."""
+        if self._verifier is None and self._batch_lease is None:
+            self._use_verifier_runtime = True
+
     def _get_engine(self):
+        with self._resource_guard:
+            return self._made_engine()
+
+    def _made_engine(self):
         if self._engine is None:
             if self._model_setup is not None:
                 self._model_setup.ensure("engine")
@@ -1832,6 +1861,10 @@ class CastingSession:
             self.config["verification"]["model"], language=self.config["verification"]["language"])
 
     def _get_verifier(self):
+        with self._resource_guard:
+            return self._made_verifier()
+
+    def _made_verifier(self):
         if self._verifier is None:
             if self._model_setup is not None:
                 self._model_setup.ensure("verification")
@@ -2531,7 +2564,7 @@ class CastingSession:
         engine, verifier = self._get_engine(), self._get_verifier()
         binding_identity = getattr(engine, "voice_binding_identity", engine.identity)
         if draft is not None:
-            self._save_draft(voice_id, draft)
+            self._keep_draft(voice_id, draft)
         voice_id = self.store.canonical_id(voice_id)
         nonce = uuid.uuid4().hex
         from .speech_traits import accent_cues
@@ -2658,7 +2691,7 @@ class CastingSession:
         engine, verifier = self._get_engine(), self._get_verifier()
         binding_identity = getattr(engine, "voice_binding_identity", engine.identity)
         if draft is not None:
-            self._save_draft(voice_id, draft)
+            self._keep_draft(voice_id, draft)
         voice_id = self.store.canonical_id(voice_id)
         nonce = uuid.uuid4().hex
         request = {"kind": "tune_voice", "engine": maker.identity, "series_id": self.store.series_id, "voice_id": voice_id,
@@ -2739,7 +2772,7 @@ class CastingSession:
         prompt = designer_prompt(prompt, designer_identity(designer))
         binding_identity = getattr(engine, "voice_binding_identity", engine.identity)
         verifier = self._get_verifier()
-        self._save_draft(voice_id, draft)
+        self._keep_draft(voice_id, draft)
         voice_id = self.store.canonical_id(voice_id)
         nonce = uuid.uuid4().hex
         request = {

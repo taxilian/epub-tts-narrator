@@ -88,6 +88,30 @@ class CastingAliasesTests(book_fixtures.BookFixture):
         self.assertEqual(reopened.store.load(narrator)["asset_hash"], target["asset_hash"])
         self.assertEqual(self.engine.calls, [])
 
+    def test_a_voice_is_shared_and_unshared_while_another_is_being_made(self):
+        book = self.publish(1)
+        narrator, character, _ = self.ids(book)
+        session = self.open_session(book)
+        self.save_reference(session, narrator)
+        target = self.save_reference(session, character)
+        with session._locked():   # what a generation holds from start to end
+            session.share_voice(narrator, character)
+            self.assertEqual(session.store.load(narrator)["asset_hash"], target["asset_hash"])
+            session.stop_sharing(narrator)
+            self.assertNotEqual(session.store.load(narrator)["asset_hash"], target["asset_hash"])
+        with self.open_session(load_bundle(book["directory"]))._locked():
+            with self.assertRaises(FileExistsError):
+                session.share_voice(narrator, character)   # another program's hold still refuses it
+
+    def test_a_generation_never_writes_its_settings_over_ones_saved_meanwhile(self):
+        book = self.publish(1)
+        narrator, _, _ = self.ids(book)
+        session = self.open_session(book)
+        read = session._draft(narrator, None)
+        session.update_prompt(narrator, prompt="A warmer voice.")
+        session._keep_draft(narrator, read)
+        self.assertEqual(session._draft(narrator, None)["prompt"], "A warmer voice.")
+
     def test_repointing_an_alias_leaves_its_former_target_and_recordings_unchanged(self):
         book = self.publish(1)
         narrator, character, alternate = self.ids(book)

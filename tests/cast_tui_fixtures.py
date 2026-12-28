@@ -186,9 +186,9 @@ class FakeSession:
     def refresh_prompts(self, *, voice_ids=None, config_path=None):
         self._call("refresh_prompts", voice_ids=voice_ids, config_path=config_path)
 
-    def ensure_ready_many(self, voice_ids):
-        self._call("ensure_ready_many", list(voice_ids))
-        return [{"voice_id": voice_id, "selected": {}, "error": None} for voice_id in voice_ids]
+    def ensure_ready(self, voice_id):
+        self._call("ensure_ready", voice_id)
+        return {}
 
 
 class FakePlayer:

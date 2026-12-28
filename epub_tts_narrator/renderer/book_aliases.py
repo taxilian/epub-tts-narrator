@@ -86,16 +86,17 @@ def alias_record(bundle, config, aliases, own_voices=()):
     return record
 
 
-def edit_book_aliases(bundle, config, *, assignments=(), removals=(), own=()):
+def edit_book_aliases(bundle, config, *, assignments=(), removals=(), own=(), store_held=False):
     """Validate a proposed local policy against the chain before publishing it.
 
     ``assignments`` make voices share another's recording, ``removals`` drop
     this book's own such links, and ``own`` gives voices their own recording
     although something else ties them to another voice (``own_voices``). A
-    voice a person makes share again leaves ``own_voices``.
+    voice a person makes share again leaves ``own_voices``. ``store_held``: the
+    caller already holds the voice store's lock (an open cast does while a voice is made).
     """
     from .book_context import voice_store
-    from .run_locks import holding
+    from .run_locks import BRIEF_WAITS, holding
     path = Path(bundle["directory"]) / "voice-aliases.json"
     store = voice_store(bundle, config)
     if not assignments and not removals and not own:
@@ -103,16 +104,17 @@ def edit_book_aliases(bundle, config, *, assignments=(), removals=(), own=()):
                 "effective": store._alias_mapping()}
     # Serialize policy commands in this book; no ancestor file is changed.
     with holding(path.with_name(".voice-aliases.lock"),
-                 busy="Book voice aliases are being edited; retry after the current edit"):
-        return _edit_aliases(bundle, config, store, path, assignments, removals, own)
+                 busy="Book voice aliases are being edited; retry after the current edit",
+                 waits=BRIEF_WAITS):
+        return _edit_aliases(bundle, config, store, path, assignments, removals, own, store_held)
 
 
-def _edit_aliases(bundle, config, store, path, assignments, removals, own=()):
+def _edit_aliases(bundle, config, store, path, assignments, removals, own=(), store_held=False):
     from .book_context import voice_store
     from .common import write_json
     voice_lock = None
     try:
-        voice_lock = store.lock()
+        voice_lock = None if store_held else store.lock()
         original = store.alias_loader()
         original_own = store.own_voices(local=True)
         aliases, own_now = dict(original), set(original_own)

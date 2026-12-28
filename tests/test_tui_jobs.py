@@ -1,6 +1,7 @@
 """The serial background job queue shared by full-screen interfaces."""
 
 import threading
+import time
 import unittest
 
 from epub_tts_narrator.tui_jobs import CANCELLED, DONE, FAILED, QUEUED, RUNNING, JobQueue
@@ -237,6 +238,53 @@ class LaneTests(unittest.TestCase):
         gate.set()
         self.assertTrue(self.queue.wait_idle(5))
         self.assertEqual(save.state, DONE)
+
+    def test_a_job_waits_only_for_the_earlier_jobs_it_names_and_others_pass_it(self):
+        self.queue.add_independent_lane("save")
+        order, gate = [], threading.Event()
+        long_job = self.queue.submit("generate a", lambda: (gate.wait(5), order.append("a")), scope={"voice": "a"})
+        same = lambda voice: lambda other: other.scope.get("voice") == voice  # noqa: E731
+        held = self.queue.submit("save a", lambda: order.append("save a"), lane="save", after=same("a"))
+        free = self.queue.submit("save b", lambda: order.append("save b"), lane="save", after=same("b"))
+        self.wait_for(free)
+        self.assertEqual((held.state, self.queue.followed(held), self.queue.followed(free)), (QUEUED, [long_job], []))
+        later = self.queue.submit("generate a again", lambda: order.append("later"), scope={"voice": "a"})
+        gate.set()
+        self.assertTrue(self.queue.wait_idle(5))
+        self.assertEqual(order[:2], ["save b", "a"])
+        self.assertEqual((held.state, later.state), (DONE, DONE), "a job never waits for later ones")
+
+    def wait_for(self, job):
+        deadline = time.monotonic() + 5
+        while job.active and time.monotonic() < deadline:
+            time.sleep(0.005)
+        self.assertEqual(job.state, DONE)
+
+    def test_cancelling_what_a_job_waits_for_lets_it_go(self):
+        self.queue.add_independent_lane("save")
+        gate = threading.Event()
+        self.queue.submit("long", lambda: gate.wait(5))
+        queued = self.queue.submit("generate a", lambda: None, scope={"voice": "a"})
+        save = self.queue.submit("save a", lambda: None, lane="save", after=lambda other: other.scope.get("voice") == "a")
+        self.assertEqual(self.queue.cancel_queued(lambda job: job is queued), [queued])
+        self.wait_for(save)
+        gate.set()
+
+    def test_an_independent_lane_with_a_limit_runs_several_at_once(self):
+        self.queue.add_independent_lane("recording", 2)
+        together, gate = threading.Barrier(2), threading.Event()
+        jobs = [self.queue.submit(str(number), lambda: together.wait(5), lane="recording") for number in range(2)]
+        for job in jobs:
+            self.wait_for(job)
+        running = [self.queue.submit(str(number), lambda: gate.wait(5), lane="recording") for number in range(3)]
+        time.sleep(0.05)
+        self.assertEqual([job.state for job in running], [RUNNING, RUNNING, QUEUED])
+        gate.set()
+        self.assertTrue(self.queue.wait_idle(5))
+
+    def test_only_an_independent_lane_takes_the_jobs_to_follow(self):
+        with self.assertRaisesRegex(ValueError, "independent lane"):
+            self.queue.submit("x", lambda: None, after=lambda other: True)
 
 
 if __name__ == "__main__":
