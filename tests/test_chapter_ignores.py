@@ -103,7 +103,7 @@ class ChapterIgnoreSidecarTests(unittest.TestCase):
         try:
             # It waits for another save of the book like every save, then the book is busy.
             with (patch("epub_tts_narrator.analysis_revision.LOCK_WAIT_SECONDS", 0.2),
-                  self.assertRaisesRegex(BookBusy, "Analysis revision is already active")):
+                  self.assertRaisesRegex(BookBusy, "Another running program is saving this book")):
                 self.set_ignored(1, True)
         finally:
             held.rmdir()

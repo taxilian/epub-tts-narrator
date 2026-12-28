@@ -1,4 +1,4 @@
-"""Kernel leases recover killed renders without guessing at legacy locks."""
+"""Only a running program holds a lock; whatever an ended one left is cleared by whoever takes it next."""
 
 import json
 from pathlib import Path
@@ -125,20 +125,82 @@ class DirectoryLockTests(unittest.TestCase):
         lock = acquire_directory_lock(self.path)
         lock.rmdir()
 
-    def test_legacy_empty_directory_is_never_reclaimed(self):
-        self.path.mkdir()
-        with self.assertRaises(FileExistsError):
-            acquire_directory_lock(self.path)
-        self.assertEqual(list(self.path.iterdir()), [])
+    def taken_and_freed(self):
+        self.assertIsNone(directory_lock_status(self.path))
+        lock = acquire_directory_lock(self.path)
+        self.assertIn("live process", directory_lock_status(self.path))
+        lock.rmdir()
+        self.assertFalse(self.path.exists())
 
-    def test_abandoned_directory_with_extra_content_is_not_reclaimed(self):
-        self.abandoned()
-        extra = self.path / "unrelated.txt"
-        extra.write_text("keep")
-        with self.assertRaises(FileExistsError):
-            acquire_directory_lock(self.path)
-        self.assertEqual(extra.read_text(), "keep")
-        self.assertTrue((self.path / "owner.json").exists())
+    def aside(self):
+        return [path for path in self.root.iterdir() if ".set-aside-" in path.name]
+
+    def test_whatever_an_ended_program_left_is_cleared(self):
+        lease = self.path.with_name(self.path.name + ".lease")
+
+        def empty():
+            self.path.mkdir()
+
+        def plain_file():
+            self.path.touch()
+
+        def half_written():
+            self.path.mkdir()
+            (self.path / ".owner.jsonab12cd").write_text("{")
+
+        def finder():
+            self.abandoned()
+            (self.path / ".DS_Store").write_bytes(b"x")
+
+        def damaged_record():
+            self.abandoned()
+            (self.path / "owner.json").write_text("{not json")
+
+        def no_lease():
+            self.abandoned()
+            lease.unlink()
+
+        def copied_with_its_book():
+            self.abandoned()
+            self.path.rename(self.root / "original")
+            __import__("shutil").copytree(self.root / "original", self.path)
+            lease.unlink()
+            lease.write_bytes(b"")
+            lease.chmod(0o644)
+        for leave in (empty, plain_file, half_written, finder, damaged_record, no_lease, copied_with_its_book):
+            with self.subTest(leave=leave.__name__):
+                leave()
+                self.taken_and_freed()
+                self.assertEqual(self.aside(), [])
+
+    def test_anything_else_in_a_locks_place_is_moved_aside_whole(self):
+        target = self.root / "target"
+        target.mkdir()
+        (target / "keep.txt").write_text("keep")
+
+        def extra_file():
+            self.abandoned()
+            (self.path / "keep.txt").write_text("keep")
+
+        def link():
+            self.path.symlink_to(target, target_is_directory=True)
+
+        def linked_record():
+            self.abandoned()
+            (self.path / "owner.json").unlink()
+            (self.path / "owner.json").symlink_to(target / "keep.txt")
+
+        def linked_lease():
+            self.path.with_name(self.path.name + ".lease").unlink()
+            self.path.with_name(self.path.name + ".lease").symlink_to(target / "keep.txt")
+        for number, leave in enumerate((extra_file, link, linked_record, linked_lease), 1):
+            with self.subTest(leave=leave.__name__):
+                leave()
+                self.taken_and_freed()
+                self.assertEqual(len(self.aside()), number)
+        self.assertEqual((target / "keep.txt").read_text(), "keep")
+        self.assertEqual([(path / "keep.txt").read_text() for path in self.aside()
+                          if (path / "keep.txt").is_file()], ["keep", "keep"])
 
     def test_status_probe_keeps_an_abandoned_marker_and_its_ownership_record(self):
         self.abandoned()
@@ -209,99 +271,8 @@ class DirectoryLockTests(unittest.TestCase):
             self.assertEqual(child.wait(timeout=15), 0)
         self.assertIsNone(directory_lock_status(self.path))
 
-    def test_status_probe_leaves_legacy_and_unverifiable_locks_untouched(self):
-        self.path.mkdir()
-        self.assertIn("manually", directory_lock_status(self.path))
-        self.assertEqual(list(self.path.iterdir()), [])
-        self.path.rmdir()
-        self.abandoned()
-        (self.path / "unrelated.txt").write_text("keep")
-        self.assertIn("manually", directory_lock_status(self.path))
-        self.assertTrue((self.path / "owner.json").is_file())
-        (self.path / "unrelated.txt").unlink()
-        (self.path / "owner.json").write_text("{not json")
-        self.assertIn("manually", directory_lock_status(self.path))
-        lease = self.path.with_name(self.path.name + ".lease")
-        lease.rename(self.root / "old-lease")
-        self.assertIn("manually", directory_lock_status(self.path))
-        self.assertTrue(self.path.is_dir())
-        target = self.root / "target"
-        target.mkdir()
-        (self.path / "owner.json").rename(target / "owner.json")
-        (self.path / "owner.json").symlink_to(target / "owner.json")
-        self.assertIn("manually", directory_lock_status(self.path))
-        self.assertTrue((self.path / "owner.json").is_symlink())
-
     def test_status_probe_without_any_lock_reports_none(self):
         self.assertIsNone(directory_lock_status(self.path))
-
-    def test_status_probe_never_reports_idle_for_an_existing_unverifiable_lease(self):
-        lease = self.path.with_name(self.path.name + ".lease")
-        target = self.root / "keep"
-        target.write_text("keep")
-        with self.subTest(lease="symlink"):
-            lease.symlink_to(target)
-            self.assertIn("manually", directory_lock_status(self.path))
-            lease.unlink()
-        with self.subTest(lease="directory"):
-            lease.mkdir()
-            self.assertIn("manually", directory_lock_status(self.path))
-            lease.rmdir()
-        with self.subTest(lease="unreadable"):
-            lease.write_bytes(b"")
-            lease.chmod(0o000)
-            self.assertIn("manually", directory_lock_status(self.path))
-            lease.chmod(0o600)
-            lease.unlink()
-        with self.subTest(lease="nonempty"):
-            lease.write_bytes(b"junk")
-            self.assertIn("manually", directory_lock_status(self.path))
-            lease.unlink()
-        with self.subTest(lease="group-readable"):
-            lease.write_bytes(b"")
-            lease.chmod(0o640)
-            self.assertIn("manually", directory_lock_status(self.path))
-            lease.unlink()
-        self.assertEqual(target.read_text(), "keep")
-        self.assertIsNone(directory_lock_status(self.path))
-
-    def test_replaced_directory_cannot_inherit_copied_ownership(self):
-        self.abandoned()
-        self.path.rename(self.root / "original")
-        self.path.mkdir()
-        (self.path / "owner.json").write_bytes((self.root / "original/owner.json").read_bytes())
-        with self.assertRaises(FileExistsError):
-            acquire_directory_lock(self.path)
-
-    def test_replaced_lease_does_not_prove_abandoned_ownership(self):
-        self.abandoned()
-        lease = self.path.with_name(self.path.name + ".lease")
-        lease.rename(self.root / "old-lease")
-        with self.assertRaises(FileExistsError):
-            acquire_directory_lock(self.path)
-        self.assertTrue(self.path.is_dir())
-
-    def test_symlinked_sentinel_marker_or_lease_is_refused(self):
-        target = self.root / "target"
-        target.mkdir()
-        self.path.symlink_to(target, target_is_directory=True)
-        with self.assertRaises(FileExistsError):
-            acquire_directory_lock(self.path)
-        self.path.unlink()
-        self.abandoned()
-        owner = self.path / "owner.json"
-        owner.rename(target / "owner.json")
-        owner.symlink_to(target / "owner.json")
-        with self.assertRaises(FileExistsError):
-            acquire_directory_lock(self.path)
-        lease = self.path.with_name(self.path.name + ".lease")
-        lease.unlink()
-        data = self.root / "keep"
-        data.write_text("keep")
-        lease.symlink_to(data)
-        with self.assertRaises(FileExistsError):
-            acquire_directory_lock(self.path)
-        self.assertEqual(data.read_text(), "keep")
 
     def test_release_does_not_remove_a_replacement_directory(self):
         lock = acquire_directory_lock(self.path)
@@ -346,15 +317,14 @@ class SharedLockTests(unittest.TestCase):
                        "source": {"book": {"id": "book-1"}}}
         self.config = {"voices": {"series_id": "series-1"}}
 
-    def test_a_plain_lock_directory_an_older_version_left_is_never_taken_for_free(self):
+    def test_a_plain_lock_directory_an_older_version_left_stops_no_save(self):
         from epub_tts_narrator.renderer.book_voice_settings import save_book_setting
         from epub_tts_narrator.renderer.voice_clip_counts import SETTING
         legacy = self.book / SETTING.lock_name
         legacy.mkdir()
-        with self.assertRaisesRegex(ValueError, "being edited"):
-            save_book_setting(SETTING, self.bundle, self.config, "voice_a", 2)
-        self.assertTrue(legacy.is_dir())
-        self.assertFalse((self.book / SETTING.filename).exists())
+        save_book_setting(SETTING, self.bundle, self.config, "voice_a", 2)
+        self.assertFalse(legacy.exists())
+        self.assertTrue((self.book / SETTING.filename).is_file())
 
     def test_a_save_holds_a_lease_an_older_version_cannot_slip_past_and_then_releases_it(self):
         from epub_tts_narrator.renderer.book_voice_settings import save_book_setting

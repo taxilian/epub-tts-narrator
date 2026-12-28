@@ -454,7 +454,7 @@ Each Textual app moves onto its surface in the phase its web page is built, and 
   - cast and accent readiness (the checks `doctor` and `accent_readiness` use)
   - render state (`render-work/status.json`, published M4B)
   - jobs of the book, and any question waiting
-  - locks held by another process, read from owner records only. Never the `flock` probe (`directory_lock_status`): its `LOCK_NB` attempt can make a render or cast starting at that moment fail.
+  - locks held by another process (`directory_lock_status`, a momentary shared probe that every taker retries past), never owner records, which a killed program leaves behind
 - **`GET /api/catalog`**: every subcommand of both CLIs, from `cli.parser()` and `renderer.cli.parser()`.
 - **Jobs**:
   - `POST /api/jobs {cli, command, fields: {dest: value}, request_id}`; the server builds the argv (§8)
@@ -596,12 +596,8 @@ The same book may be touched by in-process surfaces, a cast worker, job workers 
 - Paths that skip when a lock is held (`reference_levels.review_book`) keep skipping.
 - Before a render job starts, a series voice store held by an open cast is named, with an offer to wait. Today this fails in preflight with a raw `FileExistsError`.
 
-**Abandoned locks**: a worker that ended by `hard_exit`, out of memory or a kill may leave `.analysis-update.lock`, whose mere presence makes every render refuse. When a worker exits without `result.json`, or by a signal:
-1. The server first looks for unfinished journals of its books: an unfinished `.analysis-revisions/*`, a book update, `.analysis-pending` or `.analysis-publish`.
-2. If there are any, the lock stays, and the book shows "an interrupted save needs attention", with its backup path. A half-installed chain must not render.
-3. Otherwise, one non-waiting acquire-and-release of the update lock runs off the request thread, only where the lock directory exists. This is `run_locks`' own sanctioned reclaim of a lock proven abandoned; nothing is deleted.
+**Abandoned locks** need nothing from the server or a person: only a lock a running program holds counts, and whoever takes one clears what a killed worker left in its place. A save it was killed in is finished or undone by the next command that reads the book (`interrupted_saves`).
 
-Render locks are left to the next render's own acquire.
 
 **Requests**:
 - Every POST carries a client request ID, deduplicated per job and surface.

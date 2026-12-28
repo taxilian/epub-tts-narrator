@@ -576,11 +576,12 @@ class ReportTests(unittest.TestCase):
         from epub_tts_narrator.renderer.workflow import RenderBlocked
         echo = self.choice("e" * 64, " I know it works.")
         kept = self.choice("f" * 64, " Sal muttered quietly, mostly.")
-        (self.work / ".render.lock").mkdir()
+        from epub_tts_narrator.renderer.run_locks import acquire_directory_lock
+        rendering = acquire_directory_lock(self.work / ".render.lock")
         with self.assertRaisesRegex(RenderBlocked, "is using this book"):
             retire(self.work, {"ch0059": 58})
         self.assertTrue((echo / "accepted.json").exists())
-        (self.work / ".render.lock").rmdir()
+        rendering.rmdir()
         report = retire(self.work, {"ch0059": 58})
         self.assertTrue(report["retired"])
         self.assertEqual(len(report["echo_choices"][0]["retired_files"]), 2)

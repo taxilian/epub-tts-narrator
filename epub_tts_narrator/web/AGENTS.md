@@ -31,7 +31,7 @@ Root `AGENTS.md` owns the map; this file owns the web server's details.
 - **Book IDs** are `<root index>:<path within root>` (`library.book_id`/`resolve_book`): no absolute path ever
   reaches the page; `resolve_book` refuses `..`, links and non-books. An address uses the book's `slug`
   (`library.add_slugs`; a new top-level page goes into `library.RESERVED`).
-- **The library scan never takes or probes a lock.** "In use" comes from lock owner records alone (`library.LOCKS`).
+- **"In use" means a running program holds the lock** (`library.LOCKS` through `run_locks.directory_lock_status`); an owner record alone may be a killed program's. The probe is momentary and shared, and every taker retries past it (`run_locks.PROBE_WAITS`), so a scan never makes a render or cast fail.
 - **Every view setting is per request.** `ReviewSurface._view` sets the chapter, ignored/voice filter and search
   on the one `ReviewApp` under the surface lock, and puts them back afterwards.
 - **No audio plays on the server.** `ReviewSurface` gives `ReviewApp` a `BrowserPlayback` that refuses. The browser

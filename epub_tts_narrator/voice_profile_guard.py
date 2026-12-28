@@ -3,42 +3,47 @@
 from contextlib import contextmanager
 from pathlib import Path
 import shlex
+import sys
 
-from .voice_profile_state import FILENAME, LOCKNAME, read_state
+from .voice_profile_state import LOCKNAME, read_state
+
+
+_SAID = set()  # books whose unfinished refresh this process has mentioned
 
 
 def require_valid_profiles(directory):
+    """Refuse while a running program refreshes the voice profiles of ``directory`` or a book it continues.
+
+    A refresh that was started and stopped changes nothing until it publishes, so the saved profiles are whole
+    and used; it is only mentioned, with the command that finishes it."""
     from .analysis_directory import _continuation_entry, _saved_manifest, continuation_directories
-    directory = Path(directory).resolve()
-    current, chain = directory, []
-    # Find the durable owner before transient chain locks or publication checks.
+    current, chain = Path(directory).resolve(), []
     while current not in chain:
         chain.append(current)
-        _require_ready(current, marker_only=True)
+        _require_ready(current)
         link = _continuation_entry(_saved_manifest(current))
         if link is None:
             break
         current = (current / link["path"]).resolve()
     else:
         raise ValueError("Cycle in voice profile refresh continuation chain")
-    for path in chain:
-        _require_ready(path)
     continuation_directories(directory)
 
 
-def _require_ready(directory, *, marker_only=False):
-    for name in ((FILENAME,) if marker_only else (FILENAME, LOCKNAME)):
-        path = directory / name
-        if path.exists() or path.is_symlink():
+def _require_ready(directory):
+    from .analysis_revision import BookBusy
+    from .renderer.run_locks import directory_lock_status
+    directory = Path(directory)
+    if directory_lock_status(directory / LOCKNAME):
+        raise BookBusy(f"Another running program is saving this book or refreshing its voice profiles: {directory}. "
+                       "Let it finish, then rerun.")
+    if (state := read_state(directory)) is not None and directory not in _SAID:
+        _SAID.add(directory)
+        command = state.get("resume_command")
+        if not isinstance(command, str):
             command = f"epub-tts-narrator refresh-voice-profiles {shlex.quote(str(directory))}"
-            try:
-                state = read_state(directory)
-            except (OSError, ValueError):
-                state = None
-            if state and isinstance(state.get("resume_command"), str):
-                command = state["resume_command"]
-            raise ValueError(f"Voice profiles are invalid while refresh is pending: {directory}. "
-                             f"Resume: {command}")
+        print(f"A refresh of the voice profiles in {directory} was started and not finished; the saved profiles are "
+              f"used as they are. To finish it: {command}", file=sys.stderr)
 
 
 @contextmanager
@@ -56,10 +61,12 @@ def refresh_locks(directory, *, renders_in_chain=True):
     locks = []
     try:
         for path in paths:
-            locks.append(acquire_directory_lock(path / LOCKNAME))
+            try:
+                locks.append(acquire_directory_lock(path / LOCKNAME))
+            except FileExistsError as exc:
+                raise BookBusy(f"Another running program is saving this book or refreshing its voice profiles: {path}. "
+                               "Let it finish, then rerun.") from exc
         for path in paths:
-            if path != directory and ((path / FILENAME).exists() or (path / FILENAME).is_symlink()):
-                _require_ready(path)
             # Every lock is probed through its lease: a bare existence check would keep
             # blocking on a lock whose process is provably gone (a casting session that
             # was killed leaves its voice-store lock behind).

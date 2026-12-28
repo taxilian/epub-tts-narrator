@@ -615,7 +615,7 @@ class SpeakerDecisionTests(unittest.TestCase):
 
         with patch("epub_tts_narrator.cli.load_config", return_value=config), \
                 patch("epub_tts_narrator.cli.source_from", return_value=document["source"]), \
-                patch("epub_tts_narrator.cli.validate_output", side_effect=lambda path: path), \
+                patch("epub_tts_narrator.cli.validate_output", side_effect=lambda path, **_: path), \
                 patch("epub_tts_narrator.cli.fresh_registry", return_value={}), \
                 patch("epub_tts_narrator.cli.OpenAICompatibleClient", return_value=Client()), \
                 patch("epub_tts_narrator.cli.create_pending", return_value=Mock()), \
@@ -733,7 +733,7 @@ class SpeakerDecisionTests(unittest.TestCase):
             return doc
         with patch("epub_tts_narrator.cli.load_config", return_value=config), \
                 patch("epub_tts_narrator.cli.source_from", return_value=document["source"]), \
-                patch("epub_tts_narrator.cli.validate_output", side_effect=lambda path: path), \
+                patch("epub_tts_narrator.cli.validate_output", side_effect=lambda path, **_: path), \
                 patch("epub_tts_narrator.cli.fresh_registry", return_value={}), \
                 patch("epub_tts_narrator.cli.OpenAICompatibleClient", return_value=Client()), \
                 patch("epub_tts_narrator.cli.create_pending", return_value=Mock()), \

@@ -370,7 +370,7 @@ class AttributionVerificationLockTests(AttributionCLIHarness):
         "try:\n"
         "    lock = _lock_book_audio(bundle)\n"
         "except RenderBlocked as exc:\n"
-        "    sys.exit(17 if 'analysis is being updated' in str(exc) else 98)\n"
+        "    sys.exit(17 if 'saving this book' in str(exc) else 98)\n"
         "lock.rmdir()\n"
         "sys.exit(99)\n")
 

@@ -105,8 +105,8 @@ class CastingTraitTests(unittest.TestCase):
                 self.session.update_prompt(self.voice_id, speech_traits="new")
             self.assertEqual(target.read_bytes(), before)
         write_json(target, good)
-        lock = self.directory / ".voice-traits.lock"
-        lock.mkdir()
+        from epub_tts_narrator.renderer.run_locks import acquire_directory_lock
+        lock = acquire_directory_lock(self.directory / ".voice-traits.lock")
         try:
             with self.assertRaisesRegex(ValueError, "being edited"):
                 self.session.update_prompt(self.voice_id, speech_traits="new")
@@ -115,13 +115,13 @@ class CastingTraitTests(unittest.TestCase):
             lock.rmdir()
 
     def test_failed_combined_edit_restores_existing_or_absent_draft(self):
-        lock = self.directory / ".voice-traits.lock"
+        from epub_tts_narrator.renderer.run_locks import acquire_directory_lock
         for has_draft in (False, True):
             if has_draft:
                 self.session.update_prompt(self.voice_id, prompt="Original direction")
             path = self.session._draft_path(self.voice_id)
             before = path.read_bytes() if path.exists() else None
-            lock.mkdir()
+            lock = acquire_directory_lock(self.directory / ".voice-traits.lock")
             try:
                 with self.assertRaisesRegex(ValueError, "being edited"):
                     self.session.update_prompt(self.voice_id, prompt="Replacement direction", speech_traits=TRAITS)
@@ -159,16 +159,16 @@ class CastingTraitInheritanceTests(unittest.TestCase):
         self.assertEqual(speech_trait_overrides(books[1], configs[1])[voice_id], "Measured British accent")
         self.assertTrue(all((path / "cast.json").read_bytes() == data for path, data in originals.items()))
 
-    def test_parent_pending_marker_and_changed_cast_are_rejected_by_lightweight_lookup(self):
+    def test_parent_running_refresh_and_changed_cast_are_rejected_by_lightweight_lookup(self):
         first, third = load_bundle(self.first), load_bundle(self.third)
         first_config, third_config = [resolve_book_config(book, deepcopy(DEFAULTS)) for book in (first, third)]
         voice_id = first["cast"]["characters"][0]["voice_id"]
         save_speech_traits(first, first_config, voice_id, TRAITS)
-        marker = self.first / ".voice-profile-refresh.json"
-        marker.write_text("{}")
-        with self.assertRaisesRegex(ValueError, "refresh is pending"):
+        from epub_tts_narrator.renderer.run_locks import acquire_directory_lock
+        running = acquire_directory_lock(self.first / ".voice-profile-refresh.lock")
+        with self.assertRaisesRegex(ValueError, "Another running program"):
             speech_trait_overrides(third, third_config)
-        marker.unlink()
+        running.rmdir()
         with (self.first / "cast.json").open("a") as stream:
             stream.write(" ")
         with self.assertRaisesRegex(ValueError, "cast identity changed"):

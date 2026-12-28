@@ -37,8 +37,8 @@ def _parent_context(directory):
     from .common import file_hash, read_json, regular_file
 
     directory = Path(directory)
-    # resolve_book_config already validated the continuation chain. Reread its
-    # live pending markers without reloading the entire analysis and scripts.
+    # resolve_book_config already validated the continuation chain. Look again
+    # for a running refresh without reloading the entire analysis and scripts.
     _require_ready(directory)
     manifest = read_json(regular_file(directory / "manifest.json"))
     if (not isinstance(manifest, dict) or manifest.get("format") != "epub-audiobook-bundle" or manifest.get("version") != 2

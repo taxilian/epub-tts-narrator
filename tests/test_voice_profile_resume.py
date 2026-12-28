@@ -1,5 +1,7 @@
 """Offline refresh checkpoints survive transport and publication failures."""
 
+import contextlib
+import io
 import json
 from unittest.mock import patch
 import unittest
@@ -8,6 +10,7 @@ import test_voice_profile_refresh as fixtures
 from epub_tts_narrator.analysis_directory import continuation_directories
 from epub_tts_narrator.analysis_progress import CACHE_DIRNAME
 from epub_tts_narrator.renderer.bundle import load_bundle
+from epub_tts_narrator.renderer.run_locks import acquire_directory_lock
 
 
 class VoiceProfileResumeTests(unittest.TestCase):
@@ -24,7 +27,7 @@ class VoiceProfileResumeTests(unittest.TestCase):
             def complete(self, system, payload):
                 if not self.calls:
                     owner.assertEqual({row['status'] for row in owner.state()['voices'].values()}, {'invalid'})
-                    with owner.assertRaisesRegex(ValueError, 'refresh-voice-profiles.*book-1.*--config'):
+                    with owner.assertRaisesRegex(ValueError, 'Another running program is saving this book or refreshing'):
                         load_bundle(owner.paths[2])
                 return super().complete(system, payload)
 
@@ -32,8 +35,11 @@ class VoiceProfileResumeTests(unittest.TestCase):
         client = InspectingClient(fail_on=voices[1])
         self.assertEqual(self.invoke_refresh(client)[0], 1)
         self.assertEqual(self.state()['voices'][voices[0]]['status'], 'prepared')
-        with self.assertRaisesRegex(ValueError, 'refresh-voice-profiles'):
+        # Stopped: the saved profiles are whole, so the book is used, and how to finish is said.
+        said = io.StringIO()
+        with contextlib.redirect_stderr(said):
             load_bundle(self.paths[2])
+        self.assertRegex(said.getvalue(), 'started and not finished.*refresh-voice-profiles.*book-1.*--config')
         # Remove request-cache responses: the explicit checkpoint must suffice.
         self.clear_request_cache()
         resumed = fixtures.Client()
@@ -78,14 +84,15 @@ class VoiceProfileResumeTests(unittest.TestCase):
         self.assertFalse((self.paths[0] / '.voice-profile-refresh.json').exists())
 
     def test_active_descendant_render_refused_before_calls(self):
-        (self.paths[2] / '.audio-render.lock').mkdir()
+        self.addCleanup(acquire_directory_lock(self.paths[2] / '.audio-render.lock').rmdir)
         client = fixtures.Client()
         self.assertEqual(self.invoke_refresh(client)[0], 1)
         self.assertEqual(client.calls, [])
 
     def test_active_namespaced_casting_refused_before_invalidation_or_calls(self):
         lock = self.paths[1] / 'voices' / 'series-namespace' / '.lock'
-        lock.mkdir(parents=True)
+        lock.parent.mkdir(parents=True)
+        self.addCleanup(acquire_directory_lock(lock).rmdir)
         client = fixtures.Client()
 
         self.assertEqual(self.invoke_refresh(client)[0], 1)
@@ -120,38 +127,39 @@ class VoiceProfileResumeTests(unittest.TestCase):
             self.assertEqual(self.invoke_refresh(client)[0], 0)
         self.assertEqual(len(client.calls), len(self.documents[0]['cast']['voices']))
 
-    def test_pending_conflict_refused_and_lease_files_retained(self):
+    def test_another_books_stopped_refresh_holds_nothing_up_and_lease_files_stay(self):
         self.assertEqual(self.invoke_refresh(fixtures.DeadClient())[0], 1)
         lease = self.paths[0] / '.voice-profile-refresh.lock.lease'
         inode = lease.stat().st_ino
         self.assertFalse((self.paths[0] / '.voice-profile-refresh.lock').exists())
         (self.paths[2] / '.voice-profile-refresh.json').write_text('{}')
         client = fixtures.Client()
-        self.assertEqual(self.invoke_refresh(client)[0], 1)
-        self.assertEqual(client.calls, [])
+        self.assertEqual(self.invoke_refresh(client)[0], 0)
         self.assertEqual(lease.stat().st_ino, inode)
 
-    def test_preloaded_render_bundle_cannot_acquire_generation_lock_after_invalidation(self):
+    def test_a_render_starts_after_a_stopped_refresh_and_not_during_a_running_one(self):
         from epub_tts_narrator.renderer.workflow import _lock_book_audio
         bundle = load_bundle(self.paths[2])
         self.assertEqual(self.invoke_refresh(fixtures.DeadClient())[0], 1)
-        with self.assertRaisesRegex(ValueError, 'refresh-voice-profiles'):
+        _lock_book_audio(bundle).rmdir()
+        running = acquire_directory_lock(self.paths[0] / '.voice-profile-refresh.lock')
+        with self.assertRaisesRegex(ValueError, 'Another running program'):
             _lock_book_audio(bundle)
+        running.rmdir()
         self.assertFalse((self.paths[2] / '.audio-render.lock').exists())
 
-    def test_preloaded_casting_session_refuses_generation_after_invalidation(self):
+    def test_preloaded_casting_session_refuses_generation_during_a_running_refresh(self):
         from copy import deepcopy
         from epub_tts_narrator.renderer.casting import CastingSession
         from epub_tts_narrator.renderer.config import DEFAULTS
         (self.paths[0] / 'voice-aliases.json').unlink()
         session = CastingSession(load_bundle(self.paths[0]), deepcopy(DEFAULTS), notify=lambda _: None)
         self.addCleanup(session.close)
-        self.assertEqual(self.invoke_refresh(fixtures.DeadClient())[0], 1)
-        with self.assertRaisesRegex(ValueError, 'refresh-voice-profiles.*--config'):
+        self.addCleanup(acquire_directory_lock(self.paths[0] / '.voice-profile-refresh.lock').rmdir)
+        with self.assertRaisesRegex(ValueError, 'Another running program'):
             session.generate(self.documents[0]['cast']['voices'][0]['id'])
 
     def test_concurrent_refresh_is_refused_without_removing_owner_lease(self):
-        from epub_tts_narrator.renderer.run_locks import acquire_directory_lock
         lock = acquire_directory_lock(self.paths[0] / '.voice-profile-refresh.lock')
         try:
             client = fixtures.Client()
@@ -182,20 +190,16 @@ class VoiceProfileResumeTests(unittest.TestCase):
         self.clear_request_cache()
         self.assertEqual(self.invoke_refresh(fixtures.DeadClient(), argv_extra=('--workers', '5'))[0], 0)
 
-    def test_external_cast_modification_fails_closed(self):
+    def test_a_cast_changed_since_a_stopped_refresh_starts_it_again(self):
         from epub_tts_narrator.analysis_revision import revise_directories
         self.assertEqual(self.invoke_refresh(fixtures.DeadClient())[0], 1)
         revised = fixtures.VoiceProfileRefreshTests.revised(self)
-        # A cast change is refused while the refresh is pending (a gender fix, say) ...
-        with self.assertRaisesRegex(ValueError, 'refresh is pending'):
-            revise_directories({self.paths[0]: revised}, scope='voice-profiles', progress=lambda _: None)
-        # ... and one that bypassed the guard is still caught by the refresh.
-        revise_directories({self.paths[0]: revised}, scope='voice-profiles', progress=lambda _: None,
-                           profile_refresh=True)
+        revise_directories({self.paths[0]: revised}, scope='voice-profiles', progress=lambda _: None)
         client = fixtures.Client()
-        code, _, errors = self.invoke_refresh(client)
-        self.assertEqual(code, 1)
-        self.assertIn('Cast changed', errors)
-        self.assertEqual(client.calls, [])
+        code, output, errors = self.invoke_refresh(client)
+        self.assertEqual(code, 0, errors)
+        self.assertIn('The book changed since this refresh was started', output + errors)
+        self.assertEqual(len(client.calls), len(self.documents[0]['cast']['voices']))
+        self.assertFalse((self.paths[0] / '.voice-profile-refresh.json').exists())
 
     updates = fixtures.VoiceProfileRefreshTests.updates

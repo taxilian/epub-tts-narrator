@@ -108,7 +108,7 @@ class SidecarTests(unittest.TestCase):
         lock = acquire_directory_lock(self.directory / line_ignores.UPDATE_LOCK)
         try:
             with (patch("epub_tts_narrator.analysis_revision.LOCK_WAIT_SECONDS", 0.2),
-                  self.assertRaisesRegex(BookBusy, "already active")):
+                  self.assertRaisesRegex(BookBusy, "Another running program is saving this book")):
                 self.save(ignore=["s1_2"])
         finally:
             lock.rmdir()

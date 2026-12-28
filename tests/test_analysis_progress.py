@@ -10,8 +10,8 @@ from pathlib import Path
 
 from epub_tts_narrator.analysis_progress import (
     CACHE_DIRNAME, PENDING_DIRNAME, PROGRESS_VERSION, STAGES, _options_fingerprint,
-    analysis_options_fingerprint, create_pending, discard_pending, equivalent_options_fingerprints, inspect_pending, is_pending_directory,
-    pending_identity, resume_document)
+    analysis_options_fingerprint, analysis_running, create_pending, equivalent_options_fingerprints, inspect_pending,
+    is_pending_directory, is_unfinished_directory, pending_identity, resume_document)
 from epub_tts_narrator.contracts import validate_document
 from epub_tts_narrator.pipeline import fingerprint, write_json
 from test_contracts import valid_document
@@ -73,7 +73,7 @@ class AnalysisProgressTests(unittest.TestCase):
         self.assertEqual(resumed, document)
         self.assertEqual(next_stage, "speech-normalized-1")
 
-    def test_tampered_progress_record_fails_closed_naming_the_state_file(self):
+    def test_a_damaged_progress_record_is_never_trusted_and_the_run_starts_again(self):
         for mutate in ("completed_stages", "non-finite"):
             with self.subTest(mutate=mutate):
                 output = Path(self.temporary.name) / f"book-{mutate}"
@@ -91,8 +91,58 @@ class AnalysisProgressTests(unittest.TestCase):
                 with self.assertRaises(ValueError) as raised:
                     inspect_pending(output)
                 self.assertIn("state.json", str(raised.exception))
-                with self.assertRaises(ValueError):
-                    resume_document(output, run_identity())
+                said = []
+                self.assertEqual(resume_document(output, run_identity(), log=said.append), (None, "analyzed"))
+                self.assertIn("starts again", said[0])
+                self.assertEqual(inspect_pending(output)["completed_stages"], [])
+                archive = next((output / PENDING_DIRNAME / "archives").iterdir())
+                self.assertEqual((archive / "state.json").read_text(encoding="utf-8"), text)
+                self.assertTrue((archive / "snapshots" / "analyzed.json").is_file())
+
+    def test_whatever_an_ended_run_left_is_taken_up(self):
+        def empty(output):
+            output.mkdir()
+
+        def no_record(output):
+            (output / PENDING_DIRNAME).mkdir(parents=True)
+
+        def only_answers(output):
+            (output / CACHE_DIRNAME).mkdir(parents=True)
+
+        def finder(output):
+            output.mkdir()
+            (output / ".DS_Store").write_bytes(b"x")
+        for leave in (empty, no_record, only_answers, finder):
+            with self.subTest(leave=leave.__name__):
+                output = Path(self.temporary.name) / leave.__name__
+                leave(output)
+                self.assertTrue(is_unfinished_directory(output))
+                self.assertIn(resume_document(output, run_identity()), (None, (None, "analyzed")))
+                with create_pending(output, run_identity()) as handle:
+                    self.assertTrue(analysis_running(output))
+                    self.advance(handle, 1)
+                self.assertFalse(analysis_running(output))
+                self.assertEqual(resume_document(output, run_identity())[1], "speech-normalized-1")
+
+    def test_a_damaged_last_snapshot_gives_way_to_the_stage_before_it(self):
+        for damage in ("missing", "changed", "every"):
+            with self.subTest(damage=damage):
+                output = Path(self.temporary.name) / f"book-{damage}"
+                with create_pending(output, run_identity()) as handle:
+                    document = self.advance(handle, 3)
+                snapshots = output / PENDING_DIRNAME / "snapshots"
+                for stage in STAGES[:3] if damage == "every" else STAGES[2:3]:
+                    if damage == "missing":
+                        (snapshots / f"{stage}.json").unlink()
+                    else:
+                        (snapshots / f"{stage}.json").write_text("{", encoding="utf-8")
+                kept = 0 if damage == "every" else 2
+                resumed, stage = resume_document(output, run_identity())
+                self.assertEqual((resumed, stage), (document if kept else None, STAGES[kept]))
+                with create_pending(output, run_identity()) as handle:
+                    handle.begin_stage(stage)
+                    handle.complete_stage(stage, deepcopy(document))
+                self.assertEqual(resume_document(output, run_identity())[1], STAGES[kept + 1])
 
     def test_stage_sequence_enforces_ordered_begin_and_single_completion(self):
         with create_pending(self.output, run_identity()) as handle:
@@ -138,18 +188,20 @@ class AnalysisProgressTests(unittest.TestCase):
         record = inspect_pending(self.output)
         self.assertEqual(record["completed_stages"], ["analyzed", "speech-normalized-1"])
 
-    def test_resume_refuses_progress_from_different_options(self):
-        alternate = pending_identity(valid_document(), CLIENT_IDENTITY,
-                                     fingerprint({"chunk_chars": 1200}))
+    def test_progress_made_with_other_options_or_another_version_is_set_aside(self):
+        from unittest.mock import patch
         with create_pending(self.output, run_identity()) as handle:
-            handle.begin_stage("analyzed")
-            handle.complete_stage("analyzed", valid_document())
-        with self.assertRaises(ValueError) as raised:
-            resume_document(self.output, alternate)
-        message = str(raised.exception)
-        self.assertIn("different run configuration", message)
-        self.assertIn("options", message)
-        self.assertIn("state.json", message)
+            self.advance(handle, 1)
+        alternate = pending_identity(valid_document(), CLIENT_IDENTITY, fingerprint({"chunk_chars": 1200}))
+        said = []
+        self.assertEqual(resume_document(self.output, alternate, log=said.append), (None, "analyzed"))
+        self.assertIn("the book or the analysis settings changed", said[0])
+        with create_pending(self.output, alternate) as handle:
+            self.advance(handle, 1)
+        with patch("epub_tts_narrator.analysis_progress.ANALYZER_VERSION", "9"):
+            newer = pending_identity(valid_document(), CLIENT_IDENTITY, alternate["options_fingerprint"])
+        self.assertEqual(resume_document(self.output, newer), (None, "analyzed"))
+        self.assertEqual(len(list((self.output / PENDING_DIRNAME / "archives").iterdir())), 2)
 
     def test_source_change_archives_progress_and_restarts_from_current_source(self):
         for completed in (0, 1):
@@ -243,14 +295,12 @@ class AnalysisProgressTests(unittest.TestCase):
             resumed.complete_stage("analyzed", valid_document())
         self.assertEqual(inspect_pending(self.output)["completed_stages"], ["analyzed"])
 
-    def test_resume_rejects_a_snapshot_that_is_not_a_valid_analysis_document(self):
+    def test_resume_never_uses_a_snapshot_that_is_not_a_valid_analysis_document(self):
         self.assertEqual(validate_document(valid_document()), [])
         with create_pending(self.output, run_identity()) as handle:
             handle.begin_stage("analyzed")
             handle.complete_stage("analyzed", {"format": "bogus"})
-        with self.assertRaises(ValueError) as raised:
-            resume_document(self.output, run_identity())
-        self.assertIn("snapshots/analyzed.json", str(raised.exception))
+        self.assertEqual(resume_document(self.output, run_identity()), (None, "analyzed"))
 
     def test_recorded_snapshots_are_immutable_after_completion(self):
         document = valid_document()
@@ -318,22 +368,6 @@ class AnalysisProgressTests(unittest.TestCase):
         resumed, next_stage = resume_document(self.output, run_identity())
         self.assertEqual(resumed, document)
         self.assertIsNone(next_stage)
-
-    def test_discard_removes_only_the_pending_directory_and_refuses_foreign_content(self):
-        with create_pending(self.output, run_identity()) as handle:
-            handle.begin_stage("analyzed")
-            handle.complete_stage("analyzed", valid_document())
-        discard_pending(self.output)
-        self.assertFalse((self.output / PENDING_DIRNAME).exists())
-        self.assertTrue(self.output.is_dir())
-        discard_pending(self.output)  # Absent pending state is a no-op.
-        foreign = Path(self.temporary.name) / "foreign-book"
-        foreign.mkdir()
-        (foreign / "keep.txt").write_text("not ours", encoding="utf-8")
-        with self.assertRaises(ValueError) as raised:
-            discard_pending(foreign)
-        self.assertIn("Refusing to remove", str(raised.exception))
-        self.assertTrue((foreign / "keep.txt").exists())
 
     def test_failure_status_is_recorded_and_resume_still_offers_the_next_stage(self):
         for status, kwargs, message in (("failed", {}, "disk went away"),
@@ -426,8 +460,6 @@ class AnalysisProgressTests(unittest.TestCase):
         now = dict(old_settings, attribution_workers=3)
         wanted = pending_identity(valid_document(), CLIENT_IDENTITY, analysis_options_fingerprint(now, policy))
         equivalent = equivalent_options_fingerprints(now, policy)
-        with self.assertRaisesRegex(ValueError, "different run configuration"):
-            resume_document(self.output, wanted)
         document, next_stage = resume_document(self.output, wanted, equivalent)
         self.assertEqual(next_stage, "speech-normalized-1")
         with create_pending(self.output, wanted, equivalent):

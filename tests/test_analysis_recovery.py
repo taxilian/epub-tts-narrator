@@ -181,14 +181,14 @@ class AnalysisRecoveryTests(unittest.TestCase):
     def test_active_render_and_update_ownership_block_recovery(self):
         self.drift()
         before = self.managed(self.book)
-        (self.book / ".audio-render.lock").mkdir()
+        from epub_tts_narrator.renderer.run_locks import acquire_directory_lock
+        rendering = acquire_directory_lock(self.book / ".audio-render.lock")
         with self.assertRaisesRegex(ValueError, "Rendering is active"):
             recover_analysis_directory(self.book, self.baseline_source)
-        (self.book / ".audio-render.lock").rmdir()
-        from epub_tts_narrator.renderer.run_locks import acquire_directory_lock
+        rendering.rmdir()
         lock = acquire_directory_lock(self.book / ".analysis-update.lock")
         try:
-            with self.assertRaisesRegex(ValueError, "revision is active"):
+            with self.assertRaisesRegex(ValueError, "Another running program is saving this book"):
                 recover_analysis_directory(self.book, self.baseline_source)
         finally:
             lock.rmdir()

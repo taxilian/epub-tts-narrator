@@ -686,9 +686,8 @@ class EarlierChangedVoiceTests(unittest.TestCase):
         from epub_tts_narrator.config import DEFAULTS
         from epub_tts_narrator.renderer.cast_tui_model import CastController
         from test_cast_review import ReviewClient, Store
-        lock = self.paths[1] / ".audio-render.lock"
-        lock.mkdir()
-        self.addCleanup(lock.rmdir)
+        from epub_tts_narrator.renderer.run_locks import acquire_directory_lock
+        self.addCleanup(acquire_directory_lock(self.paths[1] / ".audio-render.lock").rmdir)
         bundle = load_bundle(self.paths[1])
         session = SimpleNamespace(bundle=bundle, config=None, store=self.store, rows=lambda: [])
         controller = CastController(session, SimpleNamespace(stop=lambda: None), describe_error=str)

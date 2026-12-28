@@ -8,7 +8,7 @@ import uuid
 
 from .analysis_directory import (_bundle_files, _completed_directory, _continuation_chain, _continuation_entry,
                                  _read_json, _regular_file, _validate_script_rows)
-from .analysis_revision import _hash, _install, related_directories
+from .analysis_revision import BookBusy, _hash, _install, related_directories
 from .contracts import review_items, validate_document
 from .pipeline import write_json
 
@@ -67,9 +67,8 @@ def _pending_recovery(directory):
             if (journal.get("version") == 1 and journal.get("scope") == "source-recovery"
                     and journal.get("status") in {"prepared", "applying"}):
                 pending.append(transaction)
-    if len(pending) > 1:
-        raise ValueError(f"Multiple interrupted analysis recoveries need attention: {root}")
-    return pending[0] if pending else None
+    # Each one stopped before it changed anything, or while it put the same saved baseline back: the newest will do.
+    return max(pending, key=lambda path: (path / "recovery.json").stat().st_mtime_ns) if pending else None
 
 
 def _find_baseline(directory, names, required_revision=None):
@@ -142,21 +141,16 @@ def _validate_drift(directory, baseline):
 def _require_idle(directory):
     from .voice_profile_guard import _require_ready
     from .analysis_revision import require_not_rendering
+    from .book_update import update_workspace
     require_not_rendering([directory], "recovering analysis")
-    for name in (".analysis-pending", ".analysis-update", ".analysis-publish"):
-        if (directory / name).exists() or (directory / name).is_symlink():
-            raise ValueError(f"Another analysis or update is pending; resume it before recovery: {directory / name}")
+    from .analysis_progress import analysis_running
+    from .renderer.run_locks import directory_lock_status
+    if analysis_running(directory) or analysis_running(update_workspace(directory)):
+        raise BookBusy(f"Another running program is analyzing this book; let it finish: {directory}")
     voice_locks = [directory / "voices" / ".lock", *(directory / "voices").glob("*/.lock")]
-    if any(path.exists() or path.is_symlink() for path in voice_locks):
-        raise ValueError(f"Casting is active; finish it before recovering analysis: {directory}")
+    if any(directory_lock_status(path) for path in voice_locks):
+        raise BookBusy(f"Casting is active; finish it before recovering analysis: {directory}")
     _require_ready(directory)
-    for journal in (directory / ".analysis-revisions").glob("*/revision.json"):
-        try:
-            status = _read_json(journal).get("status")
-        except (OSError, ValueError):
-            continue
-        if status in {"preparing", "prepared", "applying", "rollback_incomplete"}:
-            raise ValueError(f"An interrupted analysis revision needs attention before recovery: {journal.parent}")
 
 
 def _check_authoritative_source(source, baseline):
@@ -264,12 +258,17 @@ def recover_analysis_directory(directory: str | Path, authoritative_source: dict
     try:
         lock = acquire_directory_lock(lock_path)
     except FileExistsError as exc:
-        raise ValueError(f"Analysis revision is active or cannot be proven stale: {lock_path}") from exc
+        raise BookBusy(f"Another running program is saving this book; try again when it finishes: {directory}") from exc
     try:
         _require_idle(directory)
         transaction = _pending_recovery(directory)
         if transaction is not None:
-            return _resume_recovery(directory, transaction, authoritative_source)
+            try:
+                return _resume_recovery(directory, transaction, authoritative_source)
+            except ValueError:
+                # The book was saved or edited since it stopped: that recovery is over, and this one looks afresh.
+                journal = _read_json(_regular_file(transaction, "recovery.json"))
+                _write_journal(transaction, dict(journal, status="superseded"))
         try:
             _completed_directory(directory)
             return None

@@ -492,12 +492,9 @@ def ensure_bundle_scripts(bundle, config_path=None, *, canonical_id=lambda value
         else:
             if not stale:
                 return prepared_bundle(working, prepared)
-    lock = directory / ".audition-scripts.lock"
-    try:
-        lock.mkdir()
-    except FileExistsError as error:
-        raise ValueError(f"Audition script preparation is already running or interrupted: {lock}") from error
-    try:
+    from .renderer.run_locks import holding
+    with holding(directory / ".audition-scripts.lock",
+                 busy=f"Another program is writing this book's audition scripts; try again when it has: {directory}"):
         # A preceding writer may have completed between the fast path and lock.
         working = load_working()
         try:
@@ -518,5 +515,3 @@ def ensure_bundle_scripts(bundle, config_path=None, *, canonical_id=lambda value
                                        refresh=refresh, extra_clips=extra_clips)
         write_json(path, prepared, overwrite=True)
         return prepared_bundle(working, prepared)
-    finally:
-        lock.rmdir()

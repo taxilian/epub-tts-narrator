@@ -218,28 +218,32 @@ class ManualSpeakerRevisionTests(unittest.TestCase):
                 self.revise(speaker_input, candidate)
         self.assertEqual(self.managed(), before)
 
-    def test_pending_profile_refresh_blocks_publication_without_removing_its_lock(self):
+    def test_running_profile_refresh_blocks_publication_without_removing_its_lock(self):
         speaker_input, candidate = self.candidate()
-        lock = self.paths[0] / ".voice-profile-refresh.lock"
-        lock.mkdir()
+        from epub_tts_narrator.renderer.run_locks import acquire_directory_lock
+        lock = acquire_directory_lock(self.paths[0] / ".voice-profile-refresh.lock")
+        self.addCleanup(lock.rmdir)
         before = self.managed()
-        with self.assertRaisesRegex(ValueError, "Voice profiles are invalid"):
+        with self.assertRaisesRegex(ValueError, "Another running program"):
             self.revise(speaker_input, candidate)
         self.assertTrue(lock.is_dir())
         self.assertEqual(self.managed(), before)
 
-    def test_pending_refresh_created_between_precheck_and_lease_acquisition_is_rejected(self):
-        from epub_tts_narrator.voice_profile_state import FILENAME as PROFILE_STATE
+    def test_refresh_started_between_precheck_and_lease_acquisition_is_rejected(self):
+        from epub_tts_narrator.renderer.run_locks import acquire_directory_lock
+        from epub_tts_narrator.voice_profile_guard import refresh_locks
+        from epub_tts_narrator.voice_profile_state import LOCKNAME
         speaker_input, candidate = self.candidate()
         before = self.managed()
 
         @contextmanager
-        def refresh_became_pending(directory, **options):
-            (self.paths[0] / PROFILE_STATE).write_text("{}", encoding="utf-8")
-            yield
+        def refresh_started(directory, **options):
+            self.addCleanup(acquire_directory_lock(self.paths[0] / LOCKNAME).rmdir)
+            with refresh_locks(directory, **options):
+                yield
 
-        with patch("epub_tts_narrator.voice_profile_guard.refresh_locks", refresh_became_pending):
-            with self.assertRaisesRegex(ValueError, "Voice profiles are invalid"):
+        with patch("epub_tts_narrator.voice_profile_guard.refresh_locks", refresh_started):
+            with self.assertRaisesRegex(ValueError, "Another running program"):
                 self.revise(speaker_input, candidate)
         self.assertEqual(self.managed(), before)
 

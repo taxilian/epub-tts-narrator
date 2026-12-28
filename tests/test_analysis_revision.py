@@ -252,7 +252,7 @@ class AnalysisRevisionTests(unittest.TestCase):
         # A save between taking the receipt and reading must refuse the change, not be overwritten by it.
         from epub_tts_narrator import analysis_revision
         from epub_tts_narrator.analysis_revision import SaveFailed, publish, read_for_revision
-        real = analysis_revision._completed_directory
+        real = analysis_revision._check_completed_directory
 
         def saved_meanwhile(directory):
             loaded = real(directory)
@@ -260,7 +260,7 @@ class AnalysisRevisionTests(unittest.TestCase):
             manifest.write_bytes(manifest.read_bytes() + b" ")
             return loaded
 
-        with patch.object(analysis_revision, "_completed_directory", saved_meanwhile):
+        with patch.object(analysis_revision, "_check_completed_directory", saved_meanwhile):
             document, _, receipt = read_for_revision(self.paths[0])
         self.assertEqual(set(receipt), {str(self.paths[0])})
         with self.assertRaisesRegex(SaveFailed, "Fixture check: the changes were not saved: .*changed after"):
@@ -282,14 +282,18 @@ class AnalysisRevisionTests(unittest.TestCase):
         self.assertEqual([line for line in lines if line.startswith(BACKUP_LINE)],
                          [BACKUP_LINE + str(result["backup_directory"])])
 
-    def test_a_cast_change_is_refused_while_a_voice_profile_refresh_is_pending(self):
+    def test_a_cast_change_is_refused_only_while_a_voice_profile_refresh_runs(self):
         # Every scope that changes the cast is checked inside the revision itself, not by each caller.
-        (self.paths[0] / ".voice-profile-refresh.json").write_text("{}")
+        from epub_tts_narrator.renderer.run_locks import acquire_directory_lock
+        running = acquire_directory_lock(self.paths[0] / ".voice-profile-refresh.lock")
         saved = _completed_directory(self.paths[0])[0]
         changed = deepcopy(saved)
         changed["cast"]["voices"][0]["description"] = "A changed description"
-        with self.assertRaisesRegex(ValueError, "refresh is pending"):
+        with self.assertRaisesRegex(ValueError, "Another running program"):
             revise_directories({self.paths[0]: changed}, scope="voice-profiles", progress=lambda _: None)
+        running.rmdir()
+        # One that was stopped holds nothing up.
+        (self.paths[0] / ".voice-profile-refresh.json").write_text("{}")
         # A change that leaves the cast alone is not held up by it.
         revise_directories({self.paths[0]: self.revision()}, progress=lambda _: None)
 
@@ -316,7 +320,7 @@ class AnalysisRevisionTests(unittest.TestCase):
                 self.assertTrue((path / ".analysis-update.lock").is_dir())
             with (patch("epub_tts_narrator.analysis_revision.LOCK_WAIT_SECONDS", 0.2),
                   patch("epub_tts_narrator.analysis_revision.LOCK_POLL_SECONDS", 0.1),
-                  self.assertRaisesRegex(ValueError, "already active")):
+                  self.assertRaisesRegex(ValueError, "Another running program is saving this book")):
                 revise_directories({self.paths[0]: self.revision()}, progress=lambda _: None)
             revise_directories({self.paths[0]: self.revision()}, progress=lambda _: None,
                                reserved_update_locks=reserved)

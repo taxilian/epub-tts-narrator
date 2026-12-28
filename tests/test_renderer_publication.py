@@ -14,6 +14,7 @@ from epub_tts_narrator.renderer.assembly import package_audio
 from epub_tts_narrator.renderer.book_output import resolve_audiobook_filename
 from epub_tts_narrator.renderer.bundle import load_bundle
 from epub_tts_narrator.renderer.common import digest, file_hash, read_json, write_json
+from epub_tts_narrator.renderer.run_locks import acquire_directory_lock
 from epub_tts_narrator.renderer.publication import (check_selection, published_book, published_gaps,
                                                    publish)
 from shared_fixtures import render_after_casting as render
@@ -128,6 +129,24 @@ class PublicationSafetyTests(unittest.TestCase):
         publish(stage, self.output)
         self.assertFalse(lock.exists())
         self.assertEqual(read_json(self.output / "render.json")["status"], "complete")
+
+    def test_a_publication_killed_between_its_renames_puts_the_book_back(self):
+        output, book_id = self.output, "fixture-book"
+        previous = output.with_name(".output.previous-ab12")
+        output.rename(previous)  # killed here: the new one never took its place
+        self.assertIsNotNone(published_book(output, book_id))
+        self.assertFalse(previous.exists())
+
+    def test_the_replaced_book_a_kill_left_is_removed_once_the_new_one_is_whole(self):
+        output, book_id = self.output, "fixture-book"
+        previous = output.with_name(".output.previous-ab12")
+        shutil.copytree(output, previous)
+        held = acquire_directory_lock(output.with_name(".output.publish.lock"))
+        published_book(output, book_id)
+        self.assertTrue(previous.exists(), "a publication is running")
+        held.rmdir()
+        published_book(output, book_id)
+        self.assertFalse(previous.exists())
 
     def test_publish_checks_partial_selection_again_after_staging(self):
         stage = self.root / "ready"

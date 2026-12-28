@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 from datetime import datetime, timezone
+import itertools
 import os
 from pathlib import Path
 import re
@@ -85,9 +86,11 @@ def retire_files(directory, names, label, suffix, record):
         if not source.exists() and not source.is_symlink():
             continue
         stem, dot, extension = name.partition(".")
-        target = directory / (f"{stem}.{label}-{suffix}{dot}{extension}" if dot else f"{stem}.{label}-{suffix}")
-        if target.exists() or target.is_symlink():
-            raise ValueError(f"A retired {label} record already exists: {target.name}")
+        for again in itertools.count(1):  # the same file retired before for the same reason keeps its name
+            tag = f"{label}-{suffix}" + (f"-{again}" if again > 1 else "")
+            target = directory / (f"{stem}.{tag}{dot}{extension}" if dot else f"{stem}.{tag}")
+            if not target.exists() and not target.is_symlink():
+                break
         source.rename(target)
         moved.append(target.name)
     if moved:

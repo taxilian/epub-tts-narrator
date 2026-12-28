@@ -1,6 +1,5 @@
 """Publish profile-only updates while retaining the existing book and voice assets."""
 
-import json
 from pathlib import Path
 import shlex
 
@@ -38,22 +37,17 @@ def _refresh_locked(directory, config_path=None, *, workers=1, progress=print):
     previous = read_state(directory)
     if previous:
         source_hash, cast_hash = fingerprint(original["source"]), fingerprint(original["cast"])
-        if source_hash != previous["binding"]["source_fingerprint"]:
-            raise ValueError("Source changed during pending voice profile refresh; refusing stale proposals")
         if (previous.get("phase") == "publishing" and cast_hash == previous.get("expected_after")
                 and original["provenance"].get("voice_profile_refresh") == previous.get("expected_audit")):
-            for name, expected in previous.get("expected_sidecars", {}).items():
-                if name != AUDITION_SIDECAR or (directory / name).is_symlink():
-                    raise ValueError("Invalid refresh publication sidecar")
-                if fingerprint(json.loads((directory / name).read_text(encoding="utf-8"))) != expected:
-                    raise ValueError("Refresh publication sidecar changed; refusing to clear pending state")
             for path in directories:
                 continuation_directories(path)
             clear_state(directory)
             return {"changed": cast_hash != previous["binding"]["cast_fingerprint"],
                     "directories": [str(path) for path in directories], "resumed": True}
-        if cast_hash != previous["binding"]["cast_fingerprint"]:
-            raise ValueError("Cast changed during pending voice profile refresh; refusing stale proposals")
+        if (source_hash, cast_hash) != (previous["binding"].get("source_fingerprint"),
+                                        previous["binding"].get("cast_fingerprint")):
+            progress("The book changed since this refresh was started, so its profiles are asked for again; answers "
+                     "already received are used again where the question is the same.")
     cache = analysis_cache_directory(directory, settings["cache_dir"])
     client = OpenAICompatibleClient(**config["provider"])
     progress(f"Refreshing voice profiles with {client.model} at {client.base_url}; character profiles, "

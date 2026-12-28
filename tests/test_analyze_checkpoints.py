@@ -436,28 +436,35 @@ class AnalyzeCheckpointEdgeCaseTests(unittest.TestCase):
                 self.assertEqual({name: cache_after[name] for name in cache_before}, cache_before)
                 self.assertFalse((output / PENDING_DIRNAME).exists())
 
-    def test_rerun_with_changed_options_or_prompt_version_is_refused_by_name(self):
-        for field in ("identity.options_fingerprint", "identity.prompt_version"):
+    def finishes(self, output, *, mutation=contextlib.nullcontext()):
+        factory, made = self.clients()
+        with mutation, patch("epub_tts_narrator.cli.OpenAICompatibleClient", side_effect=factory):
+            status, _, stderr = self.run_cli(*self.analyze_command(output))
+        self.assertEqual(status, 0, stderr)
+        _completed_directory(output)
+        self.assertFalse((output / PENDING_DIRNAME).exists())
+        return made, stderr
+
+    def test_rerun_with_changed_options_or_prompt_version_starts_again_by_itself(self):
+        for field in ("options", "prompt"):
             with self.subTest(field=field):
-                output = self.root / f"book-{field.split('.')[-1]}"
+                output = self.root / f"book-{field}"
                 self.write_config()
                 self.interrupt_after_analyzed(output)
-                before = self.state_bytes(output)
                 mutation = contextlib.nullcontext()
-                if field == "identity.options_fingerprint":
+                if field == "options":
                     self.write_config(chunk_chars=1200)
                 else:
                     mutation = patch("epub_tts_narrator.analysis_progress.PROMPT_VERSION", "0-foreign")
-                factory, made = self.clients()
-                with mutation, patch("epub_tts_narrator.cli.OpenAICompatibleClient", side_effect=factory):
-                    status, _, stderr = self.run_cli(*self.analyze_command(output))
-                self.assertEqual(status, 1)
-                self.assertIn("different run configuration", stderr)
-                self.assertIn(field, stderr)
-                self.assertIn("state.json", stderr)
-                self.assertEqual(self.model_calls(made), [], "A refused rerun must not issue model requests")
-                self.assertEqual(self.state_bytes(output), before)
-                self.assertEqual(inspect_pending(output)["completed_stages"], ["analyzed"])
+                _, stderr = self.finishes(output, mutation=mutation)
+                self.assertIn("changed since, so it starts again", stderr)
+
+    def test_an_empty_or_half_made_output_folder_is_used(self):
+        for name in ("empty", "half"):
+            with self.subTest(name=name):
+                output = self.root / f"book-{name}"
+                (output / PENDING_DIRNAME if name == "half" else output).mkdir(parents=True)
+                self.finishes(output)
 
     def test_model_or_reasoning_change_resumes_completed_stages(self):
         output = self.root / "book-provider-change"
@@ -471,34 +478,19 @@ class AnalyzeCheckpointEdgeCaseTests(unittest.TestCase):
         _completed_directory(output)
         self.assertFalse((output / PENDING_DIRNAME).exists())
 
-    def test_rerun_with_a_tampered_state_record_fails_closed_naming_state_json(self):
+    def test_rerun_with_a_damaged_state_record_starts_again_from_the_saved_answers(self):
         for mutate in ("version", "record_sha256"):
             with self.subTest(mutate=mutate):
                 output = self.root / f"book-{mutate}"
                 self.interrupt_after_analyzed(output)
                 path = output / PENDING_DIRNAME / "state.json"
                 record = json.loads(path.read_text(encoding="utf-8"))
-                if mutate == "version":
-                    record["version"] = PROGRESS_VERSION + 1
-                else:
-                    record["error"] = "tampered outside the signed record"
+                record.update({"version": PROGRESS_VERSION + 1} if mutate == "version" else {"error": "changed"})
                 path.write_text(json.dumps(record), encoding="utf-8")
-                factory, made = self.clients()
-                with patch("epub_tts_narrator.cli.OpenAICompatibleClient", side_effect=factory):
-                    status, _, stderr = self.run_cli(*self.analyze_command(output))
-                self.assertEqual(status, 1)
-                self.assertIn("Invalid pending analysis record", stderr)
-                self.assertIn("state.json", stderr)
-                self.assertIn(mutate, stderr)
-                self.assertEqual(self.model_calls(made), [], "A refused rerun must not issue model requests")
-                # No silent restart: the tampered record stays, and nothing is published.
-                self.assertTrue(is_pending_directory(output))
-                self.assertFalse((output / "manifest.json").exists())
-                tampered = json.loads(path.read_text(encoding="utf-8"))
-                if mutate == "version":
-                    self.assertEqual(tampered["version"], PROGRESS_VERSION + 1)
-                else:
-                    self.assertEqual(tampered["error"], "tampered outside the signed record")
+                made, stderr = self.finishes(output)
+                self.assertIn("progress record could not be read, so it starts again", stderr)
+                self.assertFalse({payload.get("mode") for payload in self.model_calls(made)} & ANALYSIS_MODES,
+                                 "every question was already answered")
 
     def test_pending_directory_with_foreign_content_is_refused_without_touching_anything(self):
         output = self.root / "book"

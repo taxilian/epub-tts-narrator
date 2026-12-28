@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+import functools
 import hashlib
 import json
 import os
@@ -11,7 +12,8 @@ import shutil
 import stat
 import threading
 
-from .analysis_progress import CACHE_DIRNAME, PENDING_DIRNAME, is_pending_directory
+from .analysis_progress import (CACHE_DIRNAME, JUNK, PENDING_DIRNAME, PUBLISH_DIRNAME, fcntl, is_pending_directory,
+                                is_unfinished_directory)
 from .contracts import manifest_provenance, readiness, review_items, validate_document
 from .pipeline import fingerprint, write_json
 from .series import load_registry, save_registry, validate_registry
@@ -24,13 +26,14 @@ def default_output(input_path):
 def validate_output(output, *, allow_pending=False):
     """Check a new destination without creating it or changing existing files.
 
-    With ``allow_pending`` an existing directory is accepted only when it is a
-    pending analysis directory (``.analysis-pending/`` plus its in-output
-    ``.analysis-cache/``); any other existing path is still refused.
+    An empty directory, or one holding only what an unfinished run left, is as
+    good as a new one (``is_unfinished_directory``); one with a run's saved
+    progress needs ``allow_pending``. A directory holding anything else is
+    somebody's own and is refused.
     """
     output = Path(output)
     if output.exists() or output.is_symlink():
-        if not (allow_pending and is_pending_directory(output)):
+        if not is_unfinished_directory(output) or (is_pending_directory(output) and not allow_pending):
             raise FileExistsError(f"Output directory already exists: {output}; choose another directory")
     resolved = output.resolve()
     for parent in resolved.parents:
@@ -194,13 +197,33 @@ def _validated_directory(directory):
         before = _directory_keys(directory, names)
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         pass  # _completed_directory reports it
-    result = _check_completed_directory(directory)
+    result = _completed_directory(directory)
     if before is not None and _directory_keys(directory, result[2]) == before:
         with _VALIDATED_LOCK:
             _VALIDATED[directory] = (before, result)
     return result
 
 
+def settled(read):
+    """``read(directory, …)``, which first puts right a save of the book that was stopped partway.
+
+    A program killed while it replaced a book's files leaves some old and some new. Any read that finds a book
+    in disagreement finishes or undoes that save (``interrupted_saves``) and reads again."""
+    @functools.wraps(read)
+    def reading(directory, *args, **options):
+        from . import interrupted_saves
+        settled_before = interrupted_saves.settled_count
+        try:
+            return read(directory, *args, **options)
+        except ValueError:
+            # A book read on the way (the one before it in the series) may have settled it already.
+            if not interrupted_saves.settle(directory) and interrupted_saves.settled_count == settled_before:
+                raise
+        return read(directory, *args, **options)
+    return reading
+
+
+@settled
 def _completed_directory(directory):
     """Validate the bundle and its matching cumulative series snapshot (fresh objects the caller may change)."""
     return _check_completed_directory(Path(directory).resolve())
@@ -293,6 +316,7 @@ def _continuation_chain(directory, document, registry):
         current, document, registry = parent, parent_document, parent_registry
 
 
+@settled
 def continuation_directories(directory):
     """Return validated parent book directories, nearest first, without writing.
 
@@ -314,6 +338,7 @@ def continuation_directories(directory):
         raise ValueError(f"Cannot read analysis directory continuation chain at {directory}: {exc}") from exc
 
 
+@settled
 def continuation_registry(previous_dir, source):
     """Read a complete previous output without updating any previous artifacts."""
     document, registry, _ = _completed_directory(previous_dir)
@@ -348,6 +373,62 @@ def _rollback(output, owned_directories, expected_files):
             pass
 
 
+def _same_file(path, other):
+    return (path.is_file() and not path.is_symlink()
+            and hashlib.sha256(path.read_bytes()).digest() == hashlib.sha256(other.read_bytes()).digest())
+
+
+def _hold_staging(staging, output):
+    """An open descriptor holding ``staging`` for this process; the kernel frees it when the process ends."""
+    descriptor = os.open(staging, os.O_RDONLY)
+    try:
+        if fcntl is not None:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as exc:
+        os.close(descriptor)
+        raise FileExistsError(f"Another analysis is saving this book: {output}; wait for it to finish") from exc
+    return descriptor
+
+
+def settle_publication(output):
+    """Finish, or undo, a book's first save that was stopped partway; True when the book is complete.
+
+    ``publish_directory`` links the finished files, then removes the run's progress, then links the manifest.
+    When every file is there only the manifest is missing, and it is linked now. Otherwise the ones already
+    linked are removed, and the run resumes from its progress and saves again."""
+    output = Path(output)
+    staging = output / PUBLISH_DIRNAME
+    if staging.is_symlink() or not staging.is_dir():
+        return (output / "manifest.json").is_file()
+    descriptor = _hold_staging(staging, output)
+    try:
+        bundle = staging / "bundle"
+        complete = (output / "manifest.json").is_file()
+        if not complete:
+            staged = ([path.relative_to(bundle) for path in sorted(bundle.rglob("*")) if path.is_file()]
+                      if bundle.is_dir() else [])
+            linked = [name for name in staged if _same_file(output / name, bundle / name)]
+            try:
+                _, _, names = _check_completed_directory(bundle)
+            except ValueError:
+                names = None  # stopped while the files were still being made
+            if names is not None and {Path(name) for name in ("analysis.json", "series-cast.json", *names)} <= set(linked):
+                shutil.rmtree(output / PENDING_DIRNAME, ignore_errors=True)
+                os.link(bundle / "manifest.json", output / "manifest.json")
+                complete = True
+            else:
+                for name in linked:
+                    (output / name).unlink()
+                try:
+                    (output / "scripts").rmdir()
+                except OSError:
+                    pass  # never made, or holding something this save did not put there
+        shutil.rmtree(staging)
+        return complete
+    finally:
+        os.close(descriptor)
+
+
 def publish_directory(document, registry, output, exporter, *, continue_from=None, source_epub=None):
     """Commit an analysis, cumulative cast, and chapter bundle without clobbering.
 
@@ -356,6 +437,7 @@ def publish_directory(document, registry, output, exporter, *, continue_from=Non
     pending state is removed only after every content link succeeded, and
     ``manifest.json`` is linked last as the completeness signal.
     """
+    settle_publication(output)
     output = validate_output(output, allow_pending=True)
     continuation = None
     if continue_from is not None:
@@ -374,10 +456,11 @@ def publish_directory(document, registry, output, exporter, *, continue_from=Non
     owned_directories, expected_files = {}, {}
     if not pending:
         # Parent folders are ordinary locations, not analysis state.
-        output.mkdir(parents=True)
+        output.mkdir(parents=True, exist_ok=True)
         owned_directories[output] = _identity(output)
-    staging = output / ".analysis-publish"
+    staging = output / PUBLISH_DIRNAME
     staging.mkdir()
+    held = _hold_staging(staging, output)
     try:
         bundle = staging / "bundle"
         state = exporter(document, bundle, allow_review=True)
@@ -402,8 +485,7 @@ def publish_directory(document, registry, output, exporter, *, continue_from=Non
             hint_names.append(SOURCE_EPUB_HINT)
         names = ["analysis.json", "series-cast.json", *bundle_names, *hint_names, "manifest.json"]
         expected_files = {output / name: _identity(bundle / name) for name in names}
-        allowed = ({PENDING_DIRNAME, CACHE_DIRNAME, staging.name} if pending
-                   else {staging.name})
+        allowed = {PENDING_DIRNAME, CACHE_DIRNAME, staging.name} | JUNK
         if {path.name for path in output.iterdir()} - allowed:
             raise FileExistsError(f"Output directory changed during publication: {output}")
         owned_directories[output] = _identity(output)
@@ -417,14 +499,17 @@ def publish_directory(document, registry, output, exporter, *, continue_from=Non
             # checkpoints are removed before manifest.json restores the
             # completeness signal. A failure above this point leaves the
             # checkpoints intact for a publish-only rerun, and _rollback never
-            # registers or removes them. discard_pending cannot be used here:
-            # it refuses a directory that already holds linked bundle files.
+            # registers or removes them. A kill from here on leaves only the
+            # manifest to link, which ``settle_publication`` does.
             shutil.rmtree(output / PENDING_DIRNAME)
         os.link(bundle / "manifest.json", output / "manifest.json")
         return state
     except BaseException:
-        shutil.rmtree(staging, ignore_errors=True)
+        # The staging folder goes last: a kill in between still shows which linked files are this save's.
         _rollback(output, owned_directories, expected_files)
+        shutil.rmtree(staging, ignore_errors=True)
+        _rollback(output, owned_directories, {})  # a folder made for this save, now empty
         raise
     finally:
         shutil.rmtree(staging, ignore_errors=True)
+        os.close(held)

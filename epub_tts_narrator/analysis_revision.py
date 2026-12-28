@@ -11,7 +11,8 @@ import tempfile
 import time
 import uuid
 
-from .analysis_directory import _completed_directory, _continuation_entry, continuation_directories
+from .analysis_directory import (_check_completed_directory, _completed_directory, _continuation_entry,
+                                 continuation_directories, settled)
 from .contracts import readiness
 from .pipeline import fingerprint, write_json
 from .series import _refresh_import_reviews, validate_registry
@@ -43,14 +44,19 @@ def receipt(*directories):
     return {str(Path(path).resolve()): manifest_hash(path) for path in directories}
 
 
+@settled
 def read_for_revision(directory):
     """``(document, registry, receipt)``: the saved book and the receipt a change to it is published under.
 
     The receipt is taken before the book is read (see ``receipt``).
     """
+    from .interrupted_saves import settle
     directory = Path(directory).resolve()
+    # A save stopped between two books of a series leaves each one whole by itself, so it is looked for here.
+    settle(directory)
     taken = receipt(directory)
-    document, registry, _ = _completed_directory(directory)
+    # Not ``_completed_directory``: settling an interrupted save changes the manifest, so the receipt is taken again.
+    document, registry, _ = _check_completed_directory(directory)
     return document, registry, taken
 
 
@@ -208,9 +214,7 @@ def _acquire_update_lock(path, progress=None):
         except FileExistsError as exc:
             if waited >= LOCK_WAIT_SECONDS:
                 raise BookBusy(
-                    f"Analysis revision is already active, or the lock cannot be proven stale: {lock_path}. "
-                    f"A marked lock left by a crashed process is reclaimed automatically when you "
-                    f"rerun.") from exc
+                    f"Another running program is saving this book; try again when it finishes: {path}") from exc
             if not waited and progress is not None:
                 progress(f"Waiting for another save of {Path(path).name} to finish")
             time.sleep(LOCK_POLL_SECONDS)
@@ -547,7 +551,7 @@ def revise_directories(revisions, *, directories=None, expected_manifest_hashes=
                                    check_profiles=not profile_refresh)
     if speaker_decision_inputs is None:
         raise ValueError("speaker-decisions revisions require trusted pre-UI input documents")
-    from .voice_profile_guard import _require_ready, refresh_locks, require_valid_profiles
+    from .voice_profile_guard import refresh_locks, require_valid_profiles
     for path in revisions:
         require_valid_profiles(path)
     paths = related_directories(directories or revisions)
@@ -559,8 +563,6 @@ def revise_directories(revisions, *, directories=None, expected_manifest_hashes=
             stack.enter_context(refresh_locks(path, renders_in_chain=False))
             covered.update(related_directories([path]))
             covered.update(continuation_directories(path))
-        for path in covered:
-            _require_ready(path, marker_only=True)
         return _revise_directories(revisions, directories=paths,
                                    expected_manifest_hashes=expected_manifest_hashes,
                                    progress=progress, scope=scope, sidecars=sidecars,
@@ -918,7 +920,8 @@ def _revise_directories(revisions, *, directories=None, expected_manifest_hashes
         write_json(transaction / "revision.json", journal, overwrite=True)
         for entry in journal["books"]:
             path = Path(entry["directory"])
-            for name in names[path]:
+            # The manifest last: until it is there, a kill leaves a book that visibly needs settling.
+            for name in sorted(names[path], key=lambda name: name == "manifest.json"):
                 # Record the attempted replacement first: an interruption may
                 # arrive after os.replace succeeds but before _install returns.
                 installed.append((entry, name))
@@ -950,7 +953,8 @@ def _revise_directories(revisions, *, directories=None, expected_manifest_hashes
             journal["rollback_errors"] = rollback_errors
             write_json(transaction / "revision.json", journal, overwrite=True)
         if rollback_errors:
-            raise ValueError(f"Revision rollback needs attention; originals and journal retained in {transaction}")
+            raise ValueError("The save failed and could not be undone completely; the next command on this book "
+                             f"finishes undoing it from the copies in {transaction}")
         raise
     finally:
         for lock in reversed(locks):

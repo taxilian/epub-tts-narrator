@@ -145,13 +145,17 @@ class VoiceInheritanceTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "reference changed"):
                 store.load("voice-one")
 
-    def test_incomplete_or_symlinked_local_override_never_falls_back(self):
+    def test_a_half_saved_local_voice_counts_as_none_and_a_symlinked_one_is_refused(self):
         self.one.publish(*self.arguments())
         folder = self.two.folder("voice-one")
         folder.mkdir(parents=True)
-        with self.assertRaisesRegex(ValueError, "regular, nonsymlink"):
-            self.three.load("voice-one")
-        folder.rmdir()
+        (folder / "reference.wav").write_bytes(b"half saved")
+        self.assertTrue(self.three.load("voice-one")["inherited"])
+        original = self.two.publish(*self.arguments())  # and the next save takes its place
+        self.assertEqual(self.three.load("voice-one")["asset_hash"], original["asset_hash"])
+        self.assertEqual([path.read_bytes() for path in (self.two.directory / "set-aside").rglob("*.wav")],
+                         [b"half saved"])
+        __import__("shutil").rmtree(folder)
         folder.symlink_to(self.root / "does-not-exist")
         with self.assertRaisesRegex(ValueError, "must not be symlinks"):
             self.three.load("voice-one")

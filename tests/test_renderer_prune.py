@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import patch
 import uuid
 
+from epub_tts_narrator.renderer.run_locks import acquire_directory_lock
 from epub_tts_narrator.cli import export_bundle
 from epub_tts_narrator.renderer import prune
 from epub_tts_narrator.renderer.book_context import resolve_book_config, voice_store
@@ -490,8 +491,8 @@ class PruneSafetyTests(PruneFixture):
         self.stale_material()
         for lock in (self.work / ".render.lock", self.book / ".audio-render.lock", self.store.directory / ".lock"):
             with self.subTest(lock=lock.name):
-                lock.mkdir()
-                self.addCleanup(lambda path=lock: path.rmdir() if path.is_dir() else None)
+                lock = acquire_directory_lock(lock)
+                self.addCleanup(lock.rmdir)
                 before = self.files()
                 with self.assertRaises(RenderBlocked):
                     self.prune(dry_run=False)

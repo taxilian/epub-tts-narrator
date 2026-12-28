@@ -8,9 +8,11 @@ from pathlib import Path
 import re
 import shutil
 import tempfile
+import uuid
 
 from .audio_naming import descriptive_audio_filename, validate_audio_filename
 from .common import digest, file_hash, read_json, write_json
+from .run_locks import JUNK
 
 
 class VoiceStore:
@@ -297,6 +299,15 @@ class VoiceStore:
         self._check_directory(path, required=True)
 
     @staticmethod
+    def _unfinished(folder):
+        """Whether ``folder`` is a voice whose saving was stopped partway: its record is always written last.
+
+        It counts as no voice at all, and the next save moves it to ``set-aside`` and takes its place."""
+        return (folder.is_dir() and not folder.is_symlink() and not os.path.lexists(folder / "voice.json")
+                and all(path.is_file() and path.suffix in (".wav", ".flac", ".sha256")
+                        for path in folder.iterdir()))
+
+    @staticmethod
     def _regular_file(path):
         if path.is_symlink() or not path.is_file():
             raise ValueError("Voice asset must be a regular, nonsymlink file")
@@ -437,7 +448,7 @@ class VoiceStore:
             return binding, None
         folder = self.folder(voice_id)
         self._check_directory(folder)
-        if not folder.exists():
+        if not folder.exists() or self._unfinished(folder):
             return None, None
         return self._read_binding(voice_id, self.LEGACY_CANDIDATE), None
 
@@ -503,13 +514,15 @@ class VoiceStore:
         candidates = []
         legacy = self.folder(voice_id)
         self._check_directory(legacy)
-        if legacy.exists():
+        if legacy.exists() and not self._unfinished(legacy):
             candidates.append(self.load_candidate(voice_id, self.LEGACY_CANDIDATE))
         revisions = self.directory / "candidates" / digest(voice_id)[:24]
         self._check_directory(revisions)
         if revisions.exists():
             alternatives = []
             for path in sorted(revisions.iterdir()):
+                if path.name in JUNK or self._unfinished(path):
+                    continue
                 self._validate_candidate_id(path.name, legacy=False)
                 candidate = self.load_candidate(voice_id, path.name)
                 created_ns = (path / "voice.json").stat().st_mtime_ns
@@ -613,6 +626,10 @@ class VoiceStore:
             self._regular_file(locate(Path(path)))
         destination = self._candidate_folder(voice_id, candidate_id)
         self._check_directory(destination)
+        if self._unfinished(destination):
+            aside = self.directory / "set-aside" / f"{destination.name}-{uuid.uuid4().hex[:12]}"
+            self._prepare_directory(aside.parent)
+            destination.rename(aside)
         if destination.exists():
             raise ValueError("Voice candidate already exists; references are never replaced")
         self._prepare_directory(destination.parent)
@@ -679,7 +696,7 @@ class VoiceStore:
         voice_id = self.canonical_id(voice_id)
         destination = self.folder(voice_id)
         self._check_directory(destination)
-        if destination.exists() or self._load_local(voice_id) is not None:
+        if (destination.exists() and not self._unfinished(destination)) or self._load_local(voice_id) is not None:
             raise ValueError("Voice already exists; reference voices are never implicitly replaced")
         if self.regeneration_status(voice_id) is not None:
             raise ValueError("Voice regeneration is pending or failed; explicitly recast and select a candidate")

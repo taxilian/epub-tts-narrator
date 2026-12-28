@@ -939,7 +939,7 @@ def publish_update(directory, document, *, expected_manifest_sha256, progress=pr
     ones added. Any failure restores every replaced file and removes added ones.
     """
     from .cli import export_bundle
-    from .renderer.run_locks import acquire_directory_lock
+    from .analysis_revision import _acquire_update_lock
     from .voice_profile_guard import refresh_locks, require_valid_profiles
     directory = Path(directory).resolve()
     require_valid_profiles(directory)
@@ -951,14 +951,7 @@ def publish_update(directory, document, *, expected_manifest_sha256, progress=pr
             raise ValueError("The saved book changed while its new chapters were analyzed; rerun the update")
         if reason := _render_active(directory):
             raise BookBusy(f"Rendering is active; finish it before updating the book: {directory} ({reason})")
-        lock_path = directory / ".analysis-update.lock"
-        try:
-            lock = acquire_directory_lock(lock_path)
-        except FileExistsError as exc:
-            raise BookBusy(
-                f"Analysis revision is already active, or the lock cannot be proven stale: {lock_path}. "
-                f"A marked lock left by a crashed process is reclaimed automatically when you rerun.") from exc
-        stack.callback(lock.rmdir)
+        stack.callback(_acquire_update_lock(directory, progress).rmdir)
         sidecars = _rebind_sidecars(directory, original, document)
         transaction = directory / ".analysis-revisions" / uuid.uuid4().hex
         before, after = transaction / "book-0001" / "before", transaction / "book-0001" / "after"
@@ -1044,7 +1037,8 @@ def publish_update(directory, document, *, expected_manifest_sha256, progress=pr
             journal["rollback_errors"] = errors
             write_json(transaction / "revision.json", journal, overwrite=True)
             if errors:
-                raise ValueError(f"Book update rollback needs attention; originals and journal retained in {transaction}")
+                raise ValueError("The book update failed and could not be undone completely; the next command on "
+                                 f"this book finishes undoing it from the copies in {transaction}")
             raise
         from .analysis_revision import BACKUP_LINE
         progress(BACKUP_LINE + str(transaction))
@@ -1183,6 +1177,7 @@ def update_book(directory, source, *, config, input_path=None, client_factory, s
     if not has_changes(comparison) and not reread:
         log("No new or edited chapters: the EPUB's chapters match the saved book. "
             "The saved analysis is unchanged.")
+        clear_finished_workspace(directory)
         return None
     from .analysis_progress import (STAGES, analysis_cache_directory, analysis_options_fingerprint,
                                     create_pending, equivalent_options_fingerprints, pending_identity,
@@ -1224,8 +1219,8 @@ def update_book(directory, source, *, config, input_path=None, client_factory, s
                                 analysis_options_fingerprint(settings, config["performance_policy"],
                                                              update_fingerprint))
     equivalent = equivalent_options_fingerprints(settings, config["performance_policy"], update_fingerprint)
-    workspace = update_workspace(directory)
-    resumed = resume_document(workspace, identity, equivalent)
+    workspace = prepare_workspace(directory)
+    resumed = resume_document(workspace, identity, equivalent, log=log)
     document, resume_index = None, 0
     if resumed is not None:
         document, next_stage = resumed
@@ -1306,8 +1301,8 @@ def update_book(directory, source, *, config, input_path=None, client_factory, s
         pending.mark_failed(error, interrupted=isinstance(error, KeyboardInterrupt))
         pending.close()
         raise
-    pending.close()
     clear_workspace(directory)
+    pending.close()
     for line in describe_update(document):
         log(line)
     log("Rendering reuses the audio of every unchanged paragraph; run audiobook-render render on this "
@@ -1386,12 +1381,30 @@ def update_workspace(directory):
     return Path(directory) / UPDATE_WORKSPACE
 
 
+def prepare_workspace(directory):
+    """The update's own folder, whatever an earlier update left of it.
+
+    An empty or half-made one is used as it is (``analysis_progress``). Anything in its place that no update
+    makes is moved beside it, never deleted, and never stops an update."""
+    from .analysis_progress import is_unfinished_directory
+    workspace = update_workspace(directory)
+    if os.path.lexists(workspace) and not is_unfinished_directory(workspace):
+        workspace.rename(workspace.with_name(f"{workspace.name}.set-aside-{uuid.uuid4().hex[:12]}"))
+    return workspace
+
+
+def clear_finished_workspace(directory):
+    """Remove the folder of an update whose content the book already has: it was stopped just before that."""
+    from .analysis_progress import analysis_running, is_unfinished_directory
+    workspace = update_workspace(directory)
+    if is_unfinished_directory(workspace) and not analysis_running(workspace):
+        clear_workspace(directory)
+
+
 def clear_workspace(directory):
-    from .analysis_progress import discard_pending
     workspace = update_workspace(directory)
     if workspace.is_dir() and not workspace.is_symlink():
-        discard_pending(workspace)
-        os.rmdir(workspace)
+        shutil.rmtree(workspace)
 
 
 def misread_splits(directory, *, chapter_ids=None):

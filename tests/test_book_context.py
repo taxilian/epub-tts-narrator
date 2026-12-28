@@ -72,13 +72,17 @@ class BookContextTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "checksum mismatch: cast.json"):
             bundle_module.load_earlier_bundle(self.first)
 
-    def test_an_earlier_book_pending_a_profile_refresh_is_refused_even_when_remembered(self):
+    def test_an_earlier_book_is_refused_only_while_its_profile_refresh_runs(self):
         from epub_tts_narrator.renderer import bundle as bundle_module
-        from epub_tts_narrator.voice_profile_state import FILENAME
+        from epub_tts_narrator.renderer.run_locks import acquire_directory_lock
+        from epub_tts_narrator.voice_profile_state import FILENAME, LOCKNAME
         bundle_module.load_earlier_bundle(self.first)
-        (self.first / FILENAME).write_text("{}")
-        with self.assertRaisesRegex(ValueError, "Voice profiles are invalid while refresh is pending"):
+        running = acquire_directory_lock(self.first / LOCKNAME)
+        with self.assertRaisesRegex(ValueError, "Another running program"):
             bundle_module.load_earlier_bundle(self.first)
+        running.rmdir()
+        (self.first / FILENAME).write_text("{}")  # one that was stopped: the saved profiles are whole
+        bundle_module.load_earlier_bundle(self.first)
 
     def test_output_and_work_overrides_cannot_target_ancestor_or_source(self):
         targets = [self.first, self.first / "new-output", self.first / "voices",

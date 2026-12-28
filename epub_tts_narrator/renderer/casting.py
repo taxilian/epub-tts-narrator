@@ -2255,10 +2255,14 @@ class CastingSession:
                     # A voice generated beside this one: its creation finished, and its worker removed
                     # the record, after the listing above. Nothing is pending there any more.
                     continue
-                raise RenderBlocked(
-                    f"Cannot identify the pending Gemini creation at {pending_path}. "
-                    "Inspect its casting request before generating another remote voice."
-                ) from None
+                # Its record is unreadable, so nothing says which voice it was for: said once, never a reason
+                # to stop making others.
+                if str(pending_path) not in self._cleanup_attempted:
+                    self._cleanup_attempted.add(str(pending_path))
+                    self.notify(f"Warning: an interrupted Gemini voice creation left a record that cannot be read "
+                                f"({pending_path}), so it was skipped. If Gemini made that voice, it is still in "
+                                "your Google AI Studio account.")
+                continue
             if (previous["series_id"] != request["series_id"]
                     or previous.get("source_fingerprint") != request.get("source_fingerprint")
                     or self.store.canonical_id(previous["voice_id"]) != request["voice_id"]):

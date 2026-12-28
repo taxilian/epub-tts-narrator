@@ -277,13 +277,14 @@ class SimultaneousWorkflowTests(unittest.TestCase):
         self.assertTrue((self.root / "output" / result["audio"]["audiobook"]["path"]).is_file())
 
     def test_analysis_update_lock_blocks_render_and_assemble_before_audio(self):
-        lock = self.root / "bundle" / ".analysis-update.lock"
-        lock.mkdir()
+        from epub_tts_narrator.renderer.run_locks import acquire_directory_lock
+        lock = acquire_directory_lock(self.root / "bundle" / ".analysis-update.lock")
+        self.addCleanup(lock.rmdir)
         from epub_tts_narrator.renderer.workflow import render as render_only  # no casting first
-        with self.assertRaisesRegex(RenderBlocked, "analysis is being updated"):
+        with self.assertRaisesRegex(RenderBlocked, "saving this book's analysis"):
             render_only(self.bundle, self.config, self.engine, self.verifier, chapters_only=True,
                         notify=lambda _: None)
-        with self.assertRaisesRegex(RenderBlocked, "analysis is being updated"):
+        with self.assertRaisesRegex(RenderBlocked, "saving this book's analysis"):
             assemble(self.bundle, self.config, notify=lambda _: None)
         self.assertEqual(self.engine.speech_calls, [])
         self.assertFalse((self.root / "work").exists())
@@ -304,13 +305,14 @@ class SimultaneousWorkflowTests(unittest.TestCase):
                 _lock_book_audio(self.bundle)
         self.assertFalse(book_lock.exists())
         revision_lock.rmdir()
-        book_lock.mkdir()
+        from epub_tts_narrator.renderer.run_locks import acquire_directory_lock
+        rendering = acquire_directory_lock(book_lock)
         with self.assertRaisesRegex(RenderBlocked, "rendering or assembling this book"):
             self.run_render(chapters_only=True)
         self.assertFalse((self.root / "work" / ".render.lock").exists())
         self.assertTrue(book_lock.exists())
         self.assertEqual(self.engine.speech_calls, [])
-        book_lock.rmdir()
+        rendering.rmdir()
         self.run_render(chapters_only=True)
         self.assertFalse(book_lock.exists())
 

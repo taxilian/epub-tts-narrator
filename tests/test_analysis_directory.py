@@ -55,6 +55,7 @@ class AnalysisDirectoryTests(unittest.TestCase):
         existing_file.write_text("preserve")
         existing_directory = self.root / "directory"
         existing_directory.mkdir()
+        (existing_directory / "theirs.txt").write_text("preserve")
         dangling = self.root / "dangling"
         dangling.symlink_to(self.root / "absent")
         for path in (existing_file, existing_directory, dangling):
@@ -396,8 +397,9 @@ class AnalysisDirectoryTests(unittest.TestCase):
         (manifest_only / "manifest.json").write_text("{}")
         empty = self.root / "empty"
         empty.mkdir()
+        self.assertEqual(validate_output(empty), empty.resolve())  # as good as a new one
         cases = {"pending with foreign content": mixed, "plain directory": foreign,
-                 "directory with a manifest": manifest_only, "empty directory": empty}
+                 "directory with a manifest": manifest_only}
         for label, path in cases.items():
             with self.subTest(case=label), self.assertRaises(FileExistsError):
                 validate_output(path, allow_pending=True)

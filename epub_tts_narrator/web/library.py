@@ -14,13 +14,15 @@ import re
 import stat
 from pathlib import Path, PurePosixPath
 
+from ..renderer.run_locks import directory_lock_status
+
 MAX_DEPTH = 3
 # The page's own first address parts (webui/src/route.ts), and the server's.
 #: The shared voices' cast has a book's address and ID without being a book (``renderer/shared_casting``).
 SHARED_VOICES = "shared-voices"
 RESERVED = frozenset({"api", "assets", "login", "books", "commands", "activity", "index.html", SHARED_VOICES})
 PENDING = ".analysis-pending"
-# Locks whose owner record says another process is using the book right now.
+# Locks another process holds while it uses the book.
 LOCKS = {".analysis-update.lock": "saving", ".audio-render.lock": "rendering",
          "render-work/.render.lock": "rendering"}
 
@@ -91,10 +93,10 @@ def _walk(root: Path, depth: int = 0):
 
 
 def in_use(path: Path) -> list[str]:
-    """What other processes are doing to the book, from lock owner records alone (never a probe)."""
+    """What other processes are doing to the book, told by locks a running program holds (a killed one's say nothing)."""
     found = []
     for name, doing in LOCKS.items():
-        if _is_file(path / name / "owner.json") and doing not in found:
+        if doing not in found and _is_dir(path / name) and directory_lock_status(path / name):
             found.append(doing)
     return found
 

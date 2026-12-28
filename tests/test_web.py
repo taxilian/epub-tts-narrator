@@ -66,13 +66,17 @@ class LibraryTests(unittest.TestCase):
             with self.subTest(identifier=identifier), self.assertRaises(LookupError):
                 library.resolve_book([self.root], identifier)
 
-    def test_a_held_lock_shows_from_its_owner_record_alone(self):
+    def test_a_book_shows_as_in_use_only_while_a_running_program_holds_it(self):
         book, _ = publish_book(self.root)
         lock = book / ".analysis-update.lock"
         lock.mkdir()
+        (lock / "owner.json").write_text("{}", encoding="utf-8")  # a killed program's
         self.assertEqual(library.scan([self.root])["books"][0]["in_use"], [])
-        (lock / "owner.json").write_text("{}", encoding="utf-8")
+        from epub_tts_narrator.renderer.run_locks import acquire_directory_lock
+        held = acquire_directory_lock(lock)
         self.assertEqual(library.scan([self.root])["books"][0]["in_use"], ["saving"])
+        held.rmdir()
+        self.assertEqual(library.scan([self.root])["books"][0]["in_use"], [])
 
     def test_a_continued_book_joins_its_first_books_chain(self):
         first, _ = publish_book(self.root / "one")

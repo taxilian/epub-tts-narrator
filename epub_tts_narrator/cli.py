@@ -35,7 +35,7 @@ from .analysis_directory import (
 from .analysis_progress import (
     STAGES, analysis_cache_directory, analysis_options_fingerprint, create_pending,
     equivalent_options_fingerprints,
-    is_pending_directory, pending_identity, resume_document,
+    is_pending_directory, is_unfinished_directory, pending_identity, resume_document,
 )
 
 
@@ -545,6 +545,8 @@ def main(argv=None, *, in_shell=False):
         from .narration_boundaries import repair_narration_boundaries
         from .speaker_completion import unassigned_segments
 
+        from . import interrupted_saves
+        interrupted_saves.settle(directory)  # before the receipt below: finishing an interrupted save changes the manifest
         original_manifest_hash = manifest_hash(directory)
         unsaved = []    # checks whose changes could not be saved (the reason was reported)
 
@@ -592,7 +594,7 @@ def main(argv=None, *, in_shell=False):
             if not ancestors or args.continue_from.resolve() != ancestors[0]:
                 raise ValueError("--continue-from differs from this book's saved continuation parent; resume with the recorded parent or omit the option")
         if not args.input.is_dir() and not after_fresh:
-            from .book_update import (accepted_epub_digests, epub_digest, latest_epub_sha256,
+            from .book_update import (accepted_epub_digests, clear_finished_workspace, epub_digest, latest_epub_sha256,
                                       merged_source, update_book)
             from .chapter_title_update import source_for_title_refresh
             title_source = source_for_title_refresh(
@@ -631,6 +633,7 @@ def main(argv=None, *, in_shell=False):
                     announce_cache=announce_cache, progress=progress, config_path=resolve_config_path(args.config)),
                     "updating the book with the new and edited chapters")
                 return _speaker_completion_status(updated if updated is not None else original)
+            clear_finished_workspace(directory)
             if args.input.suffix.lower() == ".epub":
                 accepted = accepted_epub_digests(original)
                 if epub_digest(args.input) in accepted:
@@ -1038,17 +1041,16 @@ def main(argv=None, *, in_shell=False):
                     raise ValueError("When analyzing an existing book directory, omit --output or use that same directory")
             else:
                 output = args.output or default_output(args.input)
-            if output.is_dir():
+            from .analysis_directory import settle_publication
+            if output.is_dir() and (settle_publication(output) or not is_unfinished_directory(output)):
                 args.output = output.resolve()
-                if not is_pending_directory(args.output):
-                    config = load_config(args.config)
-                    from .series_notes import announce
-                    announce(args.output)
-                    return with_name_tags(args.output, config, resume_book(args.output, config))
-                # A checkpointed run resumes below, after source extraction and
-                # identity computation prove it belongs to this command.
-            else:
-                args.output = validate_output(output)
+                config = load_config(args.config)
+                from .series_notes import announce
+                announce(args.output)
+                return with_name_tags(args.output, config, resume_book(args.output, config))
+            # What an unfinished run left resumes below, after source extraction and
+            # identity computation prove it belongs to this command.
+            args.output = validate_output(output, allow_pending=True)
         if (args.command in {"extract", "analyze", "review-attribution"}
                 and args.output.resolve() == resolve_config_path(args.config).resolve()):
             raise ValueError("The output must use a separate path from configuration")
@@ -1091,7 +1093,7 @@ def main(argv=None, *, in_shell=False):
                     print(json.dumps(plan_update(existing, source, config), indent=2, ensure_ascii=False))
                     return 0
                 if directory_mode:
-                    args.output = validate_output(args.output or default_output(args.input))
+                    args.output = validate_output(args.output or default_output(args.input), allow_pending=True)
                 elif args.output is not None:
                     raise ValueError("For directory planning use --continue-from instead of --series or analysis.series_registry")
             if directory_mode:
@@ -1165,7 +1167,8 @@ def main(argv=None, *, in_shell=False):
                     fingerprints = [fingerprint([value, args.strategy]) for value in fingerprints]
                 options_fingerprint, equivalent = fingerprints[0], fingerprints[1:]
                 identity = pending_identity(source, client.identity, options_fingerprint)
-                resumed = resume_document(args.output, identity, equivalent)
+                resumed = resume_document(args.output, identity, equivalent,
+                                          log=lambda message: print(message, file=sys.stderr))
                 if resumed is not None:
                     document, next_stage = resumed
                     resume_index = len(STAGES) if next_stage is None else STAGES.index(next_stage)

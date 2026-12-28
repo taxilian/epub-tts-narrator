@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import glob
 import os
 from pathlib import Path, PurePosixPath
 import re
@@ -11,10 +12,43 @@ import tempfile
 from .book_output import (LEGACY_AUDIOBOOK_FILENAME, adopted_audiobook_filename,
                            recorded_audiobook_filename)
 from .common import digest, file_hash, read_json, regular_file
-from .run_locks import acquire_directory_lock
+from .run_locks import JUNK, acquire_directory_lock
+
+
+def _backups(destination):
+    return destination.parent.glob(f".{glob.escape(destination.name)}.previous-*")
+
+
+def _restore_interrupted(destination, book_id):
+    """Put right a publication killed between its two renames, or before it removed the book it had replaced.
+
+    The replaced book was checked to hold nothing but this renderer's files before it was moved aside, so it is
+    put back when nothing took its place, and removed when the new one is complete."""
+    if not any(_backups(destination)):
+        return
+    try:
+        reservation = acquire_directory_lock(destination.parent / f".{destination.name}.publish.lock")
+    except FileExistsError:
+        return  # being published right now, by another program or by the caller
+    try:
+        backups = sorted((path for path in _backups(destination) if path.is_dir() and not path.is_symlink()),
+                         key=lambda path: path.stat().st_mtime_ns)
+        if backups and not os.path.lexists(destination):
+            os.rename(backups.pop(), destination)
+        if backups and _published(destination, book_id) is not None:
+            for path in backups:
+                shutil.rmtree(path)
+    finally:
+        reservation.rmdir()
 
 
 def published_book(directory, book_id):
+    """The renderer's own book at ``directory`` (see ``_published``), after an interrupted publication is put right."""
+    _restore_interrupted(Path(directory), book_id)
+    return _published(directory, book_id)
+
+
+def _published(directory, book_id):
     """Validate that a directory is this book's completed, renderer-owned publication.
 
     Published files are a derived artifact: the bundle, the render work, and
@@ -29,6 +63,8 @@ def published_book(directory, book_id):
     try:
         if directory.is_symlink() or not directory.is_dir():
             raise ValueError("output must be a regular directory")
+        if {path.name for path in directory.iterdir()} <= {*JUNK, "chapter-links"}:
+            return None  # an empty folder, or only the links of chapters: nothing was published here
         record = read_json(regular_file(directory / "render.json"))
         if (not isinstance(record, dict) or record.get("format") != "audiobook-render"
                 or record.get("version") != 1 or record.get("status") != "complete"):
@@ -66,6 +102,8 @@ def published_book(directory, book_id):
                 if name != "chapter-links" and name not in expected_dirs:
                     raise ValueError(f"output contains an untracked directory: {name}")
             elif path.is_file():
+                if path.name in JUNK:
+                    continue  # Finder's, from a person looking in the folder
                 if name.startswith("chapter-links/"):
                     raise ValueError(f"chapter-links entries must be symlinks: {name}")
                 found.add(name)
@@ -139,9 +177,7 @@ def publish(stage, destination, *, expected=_UNSPECIFIED):
         reservation = acquire_directory_lock(reservation_path)
     except FileExistsError as exc:
         raise ValueError(
-            f"Another process may be publishing this output, or the lock cannot be proven stale: "
-            f"{reservation_path}. A marked lock left by a crashed process is reclaimed automatically "
-            f"when you rerun.") from exc
+            f"Another running program is publishing this output; retry when it finishes: {destination}") from exc
     backup = None
     try:
         if destination.exists() or destination.is_symlink():

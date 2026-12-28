@@ -577,18 +577,20 @@ class GeminiCastingIntegrationTests(unittest.TestCase):
         self.assertTrue(pending.exists())
         self.assertEqual([endpoint for endpoint, _ in calls], ["/voices", "/voices", "/interactions"])
 
-    def test_corrupt_pending_association_blocks_automatic_missing_voice_preparation(self):
+    def test_a_pending_creation_nobody_can_identify_never_stops_new_voices(self):
         pending, calls = self.pending_remote_voice()
         path = pending.parent / "casting-request.json"
         request = read_json(path)
         request["voice_id"] = "voice_another_character"
         write_json(path, request)
-        designer = self.remote_designer([], calls)
+        designer = self.remote_designer([{"id": "voice_made_again"}], calls)
+        said = []
         restarted = self.session(designer_factory=lambda _: designer)
-        with self.assertRaisesRegex(ValueError, "Cannot identify the pending Gemini creation"):
-            restarted.ensure_ready("voice_mara")
-        self.assertEqual(len(calls), 1)
-        self.assertTrue(pending.exists())
+        restarted.notify = said.append
+        restarted.ensure_ready("voice_mara")
+        self.assertEqual([endpoint for endpoint, _ in calls].count("/voices"), 2)
+        self.assertTrue(pending.exists(), "its record is kept")
+        self.assertTrue([line for line in said if "interrupted Gemini voice creation" in line], said)
 
     def test_cleanup_journal_failure_keeps_original_pending_marker_and_blocks_creation(self):
         pending, calls = self.pending_remote_voice()

@@ -28,6 +28,8 @@ from .prompts import PROMPT_VERSION
 PROGRESS_VERSION = 1
 PENDING_DIRNAME = ".analysis-pending"
 CACHE_DIRNAME = ".analysis-cache"
+PUBLISH_DIRNAME = ".analysis-publish"
+JUNK = frozenset({".DS_Store"})  # macOS Finder writes it into any folder a person opens
 ANALYZER_VERSION = "0.1.0"
 STAGES = ("analyzed", "speech-normalized-1", "samples-prepared-1",
           "speakers-decided", "speech-normalized-2", "samples-prepared-2")
@@ -180,22 +182,53 @@ def _identity_differences(record, wanted, equivalent=()):
             and not (field == "options_fingerprint" and record["identity"].get(field) in equivalent)]
 
 
-def is_pending_directory(output):
-    """True when output holds pending analysis state and no published bundle."""
+def _entries(output):
+    """The names in a real directory (Finder's own file aside), else None."""
     output = Path(output)
     try:
         if output.is_symlink() or not output.is_dir():
-            return False
-        entries = {entry.name: entry for entry in output.iterdir()}
-        if PENDING_DIRNAME not in entries or set(entries) - {PENDING_DIRNAME, CACHE_DIRNAME}:
-            return False
-        pending = entries[PENDING_DIRNAME]
-        if pending.is_symlink() or not pending.is_dir():
-            return False
-        cache = entries.get(CACHE_DIRNAME)
-        return cache is None or (not cache.is_symlink() and cache.is_dir())
+            return None
+        return {entry.name for entry in output.iterdir()} - JUNK
+    except OSError:
+        return None
+
+
+def is_unfinished_directory(output):
+    """True for a directory holding nothing but what an unfinished run leaves: any part of it, or nothing at all.
+
+    A run stopped between making its folder and filling it, or between emptying it and removing it, leaves an
+    empty one. Such a directory is as good as a new one, never a reason to refuse."""
+    entries = _entries(output)
+    if entries is None or entries - {PENDING_DIRNAME, CACHE_DIRNAME, PUBLISH_DIRNAME}:
+        return False
+    return all((path := Path(output) / name).is_dir() and not path.is_symlink() for name in entries)
+
+
+def is_pending_directory(output):
+    """True when output holds pending analysis state and no published bundle."""
+    return is_unfinished_directory(output) and _pending_directory(output).is_dir()
+
+
+def _lease_held(path):
+    """Whether a running program holds the flock on ``path`` (a file or directory); never takes it."""
+    if fcntl is None or path.is_symlink():
+        return False
+    try:
+        descriptor = os.open(path, os.O_RDONLY)
     except OSError:
         return False
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        return False
+    except OSError:
+        return True
+    finally:
+        os.close(descriptor)
+
+
+def analysis_running(output):
+    """Whether a running program is analyzing into ``output`` now; what an ended one left does not count."""
+    return _lease_held(_pending_directory(output) / "lease") or _lease_held(Path(output) / PUBLISH_DIRNAME)
 
 
 class _Lease:
@@ -338,56 +371,40 @@ def _require_stage(stage):
 
 
 def create_pending(output, identity, equivalent=()):
-    """Create the output directory with fresh progress and hold its lease.
+    """Hold the lease on ``output``'s progress record, made fresh when there is none.
 
-    An existing pending directory is attached to instead: the flock is released
-    when the previous process died, so acquiring it proves no analysis is live.
-    A live run keeps the lease, and the second create is refused. A run recorded
-    under an ``equivalent`` options fingerprint is adopted under the current one.
+    A new directory is made; one an ended run left (``is_unfinished_directory``) is taken as it is: the flock is
+    released when a process dies, so acquiring it proves no analysis is live. A live run keeps the lease, and the
+    second create is refused. ``resume_document`` has already set aside progress this run cannot use, so progress
+    that does not match here was made by another run in between. A run recorded under an ``equivalent`` options
+    fingerprint is adopted under the current one.
     """
     output = Path(output)
     identity = _validate_identity(identity)
     pending = _pending_directory(output)
-    if output.exists() or output.is_symlink():
-        if not is_pending_directory(output):
-            raise FileExistsError(f"Output directory already exists: {output}; choose another directory")
-        handle = PendingAnalysis(output, identity, _acquire_lease(pending / "lease", output))
-        try:
-            if (pending / "state.json").exists():
-                record = _load_validated_state(pending)
-                differing = _identity_differences(record, identity, equivalent)
-                if differing:
-                    raise ValueError(
-                        "Pending analysis progress belongs to a different run configuration "
-                        f"({', '.join('identity.' + field for field in differing)}): "
-                        f"{pending / 'state.json'}; remove the directory or choose another output")
-                if record["identity"]["options_fingerprint"] != identity["options_fingerprint"]:
-                    record["identity"]["options_fingerprint"] = identity["options_fingerprint"]
-                    _save_state(pending, record)
-            else:
-                # Crash between directory creation and the first state write; no
-                # recorded progress exists, so this run starts the record fresh.
-                _save_state(pending, _initial_state(identity))
-        except ValueError:
-            handle.close()
-            raise
+    if (output.exists() or output.is_symlink()) and not is_unfinished_directory(output):
+        raise FileExistsError(f"Output directory already exists and holds other files: {output}; "
+                              "choose another directory")
+    pending.mkdir(parents=True, exist_ok=True)
+    handle = PendingAnalysis(output, identity, _acquire_lease(pending / "lease", output))
+    try:
+        if (pending / "state.json").exists():
+            record = _load_validated_state(pending)
+            differing = _identity_differences(record, identity, equivalent)
+            if differing:
+                raise ValueError(
+                    "Another run started here with other settings or another text "
+                    f"({', '.join('identity.' + field for field in differing)}): {output}; run the command again")
+            if record["identity"]["options_fingerprint"] != identity["options_fingerprint"]:
+                record["identity"]["options_fingerprint"] = identity["options_fingerprint"]
+                _save_state(pending, record)
+        else:
+            _save_state(pending, _initial_state(identity))
         _write_owner(pending)
         (pending / "snapshots").mkdir(exist_ok=True)
-        return handle
-    output.mkdir(parents=True)
-    try:
-        pending.mkdir()
-        (pending / "snapshots").mkdir()
-        handle = PendingAnalysis(output, identity, _acquire_lease(pending / "lease", output))
     except BaseException:
-        shutil.rmtree(pending, ignore_errors=True)
-        try:
-            output.rmdir()
-        except OSError:
-            pass
+        handle.close()
         raise
-    _write_owner(pending)
-    _save_state(pending, _initial_state(identity))
     return handle
 
 
@@ -395,14 +412,12 @@ def _load_validated_state(directory):
     path = Path(directory) / "state.json"
 
     def invalid(detail):
-        return ValueError(f"Invalid pending analysis record: {path} {detail}; "
-                          "remove the directory or choose another output")
+        return ValueError(f"Invalid pending analysis record: {path} {detail}")
 
     try:
         record = _read_json(path)
     except (OSError, ValueError) as exc:
-        raise ValueError(f"Pending analysis record is missing or unreadable: {path} ({exc}); "
-                         "remove the directory or choose another output") from exc
+        raise ValueError(f"Pending analysis record is missing or unreadable: {path} ({exc})") from exc
     if not isinstance(record, dict):
         raise invalid("(expected an object)")
     if record.get("scope") != _SCOPE:
@@ -447,86 +462,88 @@ def inspect_pending(output):
     return _load_validated_state(_pending_directory(output))
 
 
-def resume_document(output, identity, equivalent=()):
+_CHANGED = {"source_fingerprint": "the book's text", "options_fingerprint": "the book or the analysis settings",
+            "prompt_version": "this program", "analyzer_version": "this program"}
+
+
+def _set_aside(pending, name, identity):
+    """Move the recorded progress to ``archives/`` and start ``identity``'s record; the caller holds the lease.
+
+    The fresh signed state precedes the snapshot move: a crash can leave only unrecorded orphans, never another
+    run's completed stages."""
+    archive = pending / "archives" / f"{name}-{uuid.uuid4().hex}"
+    archive.mkdir(parents=True)
+    shutil.copyfile(pending / "state.json", archive / "state.json")
+    _save_state(pending, _initial_state(identity))
+    snapshots = pending / "snapshots"
+    if snapshots.exists():
+        snapshots.rename(archive / "snapshots")
+        snapshots.mkdir()
+
+
+def _load_snapshot(pending, record, stage):
+    """The document saved after ``stage``, or None when its file is missing, damaged or no valid analysis."""
+    entry = record["snapshots"][stage]
+    try:
+        raw = (pending / entry["path"]).read_bytes()
+        if hashlib.sha256(raw).hexdigest() != entry["sha256"]:
+            return None
+        document = _read_json(pending / entry["path"])
+    except (OSError, ValueError):
+        return None
+    return None if validate_document(document) else document
+
+
+def resume_document(output, identity, equivalent=(), *, log=None):
     """Return (document, next_stage) to continue from, or None when nothing is pending.
 
-    The last completed stage's snapshot is verified against the signed record and
-    revalidated as an analysis document before it is trusted. A source-only change
-    archives its progress under the pending lease and restarts; other identity
-    differences are refused, never silently restarted.
+    The last completed stage's snapshot is verified against the signed record and revalidated as an analysis
+    document before it is trusted; one that cannot be used gives way to the stage before it. Progress this run
+    cannot continue (another text, other settings, another version, a damaged record) is set aside under
+    ``archives/`` and the run starts again, said through ``log``: what an ended run left never stops the next
+    one, and the model's saved answers are used again wherever the question is the same. Only a run still
+    going refuses (``FileExistsError``).
     """
-    record = inspect_pending(output)
-    if record is None:
-        return None
+    say = log or (lambda _message: None)
     wanted = _validate_identity(identity)
-    # Provider selection is execution policy, not analysis semantics. Completed
-    # stages remain reusable across model/fallback changes; each new request is
-    # still cache-keyed by the provider that actually serves it.
-    differing = _identity_differences(record, wanted, equivalent)
-    if differing == ["source_fingerprint"]:
-        pending = Path(output) / PENDING_DIRNAME
-        lease = _acquire_lease(pending / "lease", output)
+    if not is_pending_directory(output):
+        return None
+    pending = _pending_directory(output)
+    lease = _acquire_lease(pending / "lease", output)
+    try:
+        if not (pending / "state.json").exists():
+            return None, STAGES[0]
         try:
             record = _load_validated_state(pending)
-            differing = _identity_differences(record, wanted, equivalent)
-            if differing == ["source_fingerprint"]:
-                archive = pending / "archives" / (
-                    f"{record['identity']['source_fingerprint']}-{uuid.uuid4().hex}")
-                archive.mkdir(parents=True)
-                write_json(archive / "state.json", record)
-                # The fresh signed state precedes the snapshot move: a crash can
-                # leave only unrecorded orphans, never old-source completion.
-                _save_state(pending, _initial_state(wanted))
-                snapshots = pending / "snapshots"
-                if snapshots.exists():
-                    snapshots.rename(archive / "snapshots")
-                    snapshots.mkdir()
-                return None, STAGES[0]
-        finally:
-            lease.close()
-    if differing:
-        raise ValueError("Pending analysis progress belongs to a different run configuration "
-                         f"({', '.join('identity.' + field for field in differing)}): "
-                         f"{Path(output) / PENDING_DIRNAME / 'state.json'}; "
-                         "remove the directory or choose another output")
-    if record["identity"]["provider"] != wanted["provider"]:
-        record["identity"]["provider"] = deepcopy(wanted["provider"])
-        _save_state(Path(output) / PENDING_DIRNAME, record)
-    completed = record["completed_stages"]
-    if not completed:
-        return None, STAGES[0]
-    stage = completed[-1]
-    snapshot = Path(output) / PENDING_DIRNAME / record["snapshots"][stage]["path"]
-    try:
-        raw = snapshot.read_bytes()
-    except OSError as exc:
-        raise ValueError(f"Pending analysis snapshot is missing or unreadable: {snapshot}; "
-                         "remove the directory or choose another output") from exc
-    if hashlib.sha256(raw).hexdigest() != record["snapshots"][stage]["sha256"]:
-        raise ValueError(f"Pending analysis snapshot checksum mismatch: {snapshot}; "
-                         "remove the directory or choose another output")
-    try:
-        document = _read_json(snapshot)
-    except ValueError as exc:
-        raise ValueError(f"Pending analysis snapshot is corrupt: {snapshot} ({exc}); "
-                         "remove the directory or choose another output") from exc
-    errors = validate_document(document)
-    if errors:
-        raise ValueError(f"Pending analysis snapshot is not a valid analysis document: {snapshot} "
-                         f"({'; '.join(errors[:3])})")
-    index = STAGES.index(stage) + 1
-    return document, (STAGES[index] if index < len(STAGES) else None)
-
-
-def discard_pending(output):
-    """Remove the pending analysis state; refuses any directory that is not one."""
-    output = Path(output)
-    pending = _pending_directory(output)
-    if not pending.exists():
-        if output.is_dir() and any(output.iterdir()):
-            raise ValueError(f"Refusing to remove {output}; it is not a pending analysis directory")
-        return
-    if not is_pending_directory(output):
-        raise ValueError(f"Refusing to remove unexpected content at {pending}; "
-                         "not a pending analysis directory")
-    shutil.rmtree(pending)
+        except ValueError:
+            _set_aside(pending, "unreadable", wanted)
+            say("The unfinished run's progress record could not be read, so it starts again; the model answers it "
+                "already received are used again.")
+            return None, STAGES[0]
+        # Provider selection is execution policy, not analysis semantics. Completed
+        # stages remain reusable across model/fallback changes; each new request is
+        # still cache-keyed by the provider that actually serves it.
+        differing = _identity_differences(record, wanted, equivalent)
+        if differing:
+            _set_aside(pending, record["identity"]["source_fingerprint"], wanted)
+            changed = " and ".join(dict.fromkeys(_CHANGED[field] for field in differing))
+            say(f"An unfinished run was found, but {changed} changed since, so it starts again; model answers it "
+                "already received are used again where the question is the same.")
+            return None, STAGES[0]
+        if record["identity"]["provider"] != wanted["provider"]:
+            record["identity"]["provider"] = deepcopy(wanted["provider"])
+            _save_state(pending, record)
+        completed = list(record["completed_stages"])
+        document = None
+        while completed and (document := _load_snapshot(pending, record, completed[-1])) is None:
+            completed.pop()
+        if len(completed) != len(record["completed_stages"]):
+            say("Part of the unfinished run's saved progress could not be read, so it goes on from the last part "
+                "that could.")
+            record["completed_stages"] = completed
+            record["snapshots"] = {stage: record["snapshots"][stage] for stage in completed}
+            record["current_stage"] = None
+            _save_state(pending, record)
+        return document, _next_stage(completed)
+    finally:
+        lease.close()

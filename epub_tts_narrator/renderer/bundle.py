@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import threading
 
+from epub_tts_narrator.analysis_directory import settled
 from epub_tts_narrator.contracts import validate_document, review_items
 from epub_tts_narrator.chapter_partitions import script_partitions
 from epub_tts_narrator.pipeline import fingerprint
@@ -35,6 +36,7 @@ def chunk_identity_fingerprint(manifest):
     return value
 
 
+@settled
 def load_bundle(directory):
     directory = Path(directory).resolve()
     from ..voice_profile_guard import require_valid_profiles

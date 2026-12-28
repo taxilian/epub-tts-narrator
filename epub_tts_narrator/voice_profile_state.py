@@ -4,7 +4,6 @@ from copy import deepcopy
 import json
 import os
 from pathlib import Path
-import stat
 import tempfile
 from threading import Lock
 
@@ -17,24 +16,24 @@ LOCKNAME = ".voice-profile-refresh.lock"
 
 
 def read_state(directory):
+    """The unfinished refresh's record, or None: one that cannot be read holds no progress to keep."""
     path = Path(directory) / FILENAME
-    if not path.exists() and not path.is_symlink():
+    if path.is_symlink() or not path.is_file():
         return None
-    info = path.lstat()
-    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-        raise ValueError("Voice profile refresh state must be a regular unlinked file")
-    value = json.loads(path.read_text(encoding="utf-8"))
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
     if (not isinstance(value, dict) or value.get("version") != 1
             or value.get("phase") not in {"pending", "publishing"}
             or not isinstance(value.get("voices"), dict)
             or not isinstance(value.get("binding"), dict)):
-        raise ValueError("Invalid voice profile refresh state; refusing to discard progress")
+        return None
     return value
 
 
 def save_state(directory, value):
     path = Path(directory) / FILENAME
-    read_state(directory)
     descriptor, temporary = tempfile.mkstemp(prefix=".profile-state-", dir=directory)
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
@@ -56,8 +55,7 @@ def _sync_directory(directory):
 
 
 def clear_state(directory):
-    read_state(directory)
-    (Path(directory) / FILENAME).unlink()
+    (Path(directory) / FILENAME).unlink(missing_ok=True)
     _sync_directory(directory)
 
 
@@ -82,7 +80,10 @@ class ProfileCheckpoint:
         with self.lock:
             saved = self.state["voices"][voice]
             if saved.get("request_fingerprint") == request_hash and saved.get("status") == "prepared":
-                return validate(deepcopy(saved["proposal"]))
+                try:
+                    return validate(deepcopy(saved["proposal"]))
+                except ValueError:
+                    pass  # damaged, or saved under other rules: asked again
             self.state["voices"][voice] = {"status": "invalid", "request_fingerprint": request_hash}
             save_state(self.directory, self.state)
         result = validate(self.requests.run(system, payload, validate, cancelled=cancelled))

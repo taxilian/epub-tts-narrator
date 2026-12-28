@@ -333,20 +333,18 @@ def _clip_asset(voice_id, voice, directory, ffmpeg):
             target = legacy_target
         else:
             target = fresh_target
-        if saved is not None and (target.exists() or target.is_symlink()):
-            if file_hash(regular_file(target)) != saved.get("sha256"):
-                raise ChapterClientError("Saved compressed voice transfer copy changed")
-            if already_flac and file_hash(target) != original_hash:
-                raise ChapterClientError("Saved FLAC voice transfer copy differs from the original")
+        # A copy whose record is missing or says something else (a run stopped between writing the two) is
+        # only a copy: it is made again.
+        if (saved is not None and target.is_file() and not target.is_symlink()
+                and file_hash(target) == saved.get("sha256")
+                and not (already_flac and saved.get("sha256") != original_hash)):
             if not already_flac and saved.get("pcm_sha256") != expected_pcm:
                 _verify_flac_pcm(target, expected_pcm, ffmpeg)
                 write_json(record, {**saved, "pcm_sha256": expected_pcm})
         else:
-            if target.exists() or target.is_symlink():
-                raise ChapterClientError("Incomplete compressed voice cache; remove the orphaned transfer copy")
+            target.unlink(missing_ok=True)
             target = fresh_target
-            if target.exists() or target.is_symlink():
-                raise ChapterClientError("Incomplete compressed voice cache; remove the orphaned transfer copy")
+            target.unlink(missing_ok=True)
             with tempfile.TemporaryDirectory(prefix=".voice-flac-", dir=directory) as temporary:
                 converted = Path(temporary) / descriptive_audio_filename(
                     "remote-reference-conversion", voice_id, Path(voice["reference_audio"]).stem, conversion_key[:16], suffix=".flac")

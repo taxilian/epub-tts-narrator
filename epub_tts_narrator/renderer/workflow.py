@@ -33,7 +33,7 @@ from .progress import (ChapterProgress, format_duration, generation_activity,
                        report_worker_activity, set_phase)
 from .render_backlog import BacklogCancelled, BacklogClosed, begin_attempt_ticket
 from .retry_budget import SpeechRetryBudget, generation_attempts, whole_strategy_allowance
-from .run_locks import acquire_briefly, acquire_directory_lock
+from .run_locks import acquire_briefly, acquire_directory_lock, directory_lock_status
 from .speech_text import trim_speech_text
 from .voice_bindings import design_voice, designer_identity, make_room_for_designer, require_designer
 from .voice_prompts import default_voice_prompt, designer_prompt, safe_voice_description, wants_strong_accent
@@ -1067,8 +1067,9 @@ def _verified_take(text, generate, directory, request, verifier, config, *, noti
                         request, attempt, role="regenerated-" + os.urandom(8).hex())
                 elif audio_present(raw) and generation is None:
                     raw = directory / speech_take_filename(request, attempt, role="recovery-raw")
-                    if audio_present(raw):
-                        raise RenderBlocked("Repeated interrupted generation requires inspecting the work directory")
+                    if audio_present(raw):  # interrupted there too
+                        raw = directory / speech_take_filename(
+                            request, attempt, role="recovery-raw-" + os.urandom(8).hex())
                 if generation is None:
                     # A running take finishes its quality checks and cache
                     # publication. Cancellation only prevents starting a new one.
@@ -2170,10 +2171,10 @@ def _preflight(bundle, config, *, chapters_only=False, capabilities=None, voice_
 
 def _check_analysis_update(bundle):
     from ..voice_profile_guard import require_valid_profiles
+    if directory_lock_status(Path(bundle["directory"]) / ".analysis-update.lock"):
+        raise RenderBlocked("Another program is saving this book's analysis; retry when it finishes: "
+                            f"{bundle['directory']}")
     require_valid_profiles(bundle["directory"])
-    lock = Path(bundle["directory"]) / ".analysis-update.lock"
-    if lock.exists() or lock.is_symlink():
-        raise RenderBlocked(f"This book's analysis is being updated; retry when it finishes: {lock}")
 
 
 def _lock_book_audio(bundle):
@@ -2183,8 +2184,8 @@ def _lock_book_audio(bundle):
         lock = acquire_briefly(lock)
     except FileExistsError as exc:
         raise RenderBlocked(
-            f"Another process may be rendering or assembling this book. If it was forcibly terminated, "
-            f"confirm it has stopped before removing the stale lock: {lock}") from exc
+            f"Another running program is rendering or assembling this book. Let it finish, or stop it: "
+            f"{bundle['directory']}") from exc
     try:
         # Revision takes its own lock before checking ours; neither may proceed
         # if both processes acquired their locks at almost the same time.
@@ -2906,8 +2907,8 @@ def _start_run(work, plan, mode):
         lock = acquire_briefly(lock)
     except FileExistsError as exc:
         raise RenderBlocked(
-            f"Another render/assembly may be running. If it was forcibly terminated, confirm it has "
-            f"stopped before removing the stale lock: {lock}") from exc
+            f"Another running program is rendering or assembling into this work folder. Let it finish, or "
+            f"stop it: {work}") from exc
     try:
         plan_hash = digest(plan)
         write_json(work / "runs" / plan_hash / "plan.json", plan)
@@ -3545,8 +3546,8 @@ def _publish_chapter_link(config, composed, *, notify):
         if link.is_symlink() and os.readlink(link) == relative:
             return
         temporary = links / f".{name}{suffix}.link"
-        if temporary.exists() or temporary.is_symlink():
-            raise OSError(f"temporary chapter link already exists: {temporary}")
+        if temporary.is_symlink():
+            temporary.unlink()  # a run stopped between making it and putting it in place
         links.mkdir(parents=True, exist_ok=True)
         os.symlink(relative, temporary)
         os.replace(temporary, link)

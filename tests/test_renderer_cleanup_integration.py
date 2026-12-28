@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from epub_tts_narrator.renderer.run_locks import acquire_directory_lock
 from epub_tts_narrator.cli import export_bundle
 from epub_tts_narrator.renderer import stored_audio, workflow
 from epub_tts_narrator.renderer.bundle import load_bundle
@@ -211,8 +212,8 @@ class CleanupCommandIntegrationTests(unittest.TestCase):
             with self.subTest(lock=lock_name):
                 self.work.mkdir(exist_ok=True)
                 lock = (self.work if lock_name == ".render.lock" else self.book) / lock_name
-                lock.mkdir()
-                self.addCleanup(lambda path=lock: path.rmdir() if path.exists() else None)
+                lock = acquire_directory_lock(lock)
+                self.addCleanup(lock.rmdir)
                 candidate = self.work / "clips" / "example" / "attempt-001-raw.wav"
                 candidate.parent.mkdir(parents=True, exist_ok=True)
                 candidate.write_bytes(b"original audio fixture")
@@ -229,8 +230,8 @@ class CleanupCommandIntegrationTests(unittest.TestCase):
 
     def test_analysis_update_lock_also_refuses_cleanup_and_releases_owned_locks(self):
         self.work.mkdir()
-        lock = self.book / ".analysis-update.lock"
-        lock.mkdir()
+        lock = acquire_directory_lock(self.book / ".analysis-update.lock")
+        self.addCleanup(lock.rmdir)
         with patch("epub_tts_narrator.renderer.cleanup.cleanup_work",
                    side_effect=AssertionError("cleanup entered during analysis update")):
             with self.assertRaises(workflow.RenderBlocked):

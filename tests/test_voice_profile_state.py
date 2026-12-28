@@ -20,7 +20,7 @@ class CheckpointRequests:
 
 
 class VoiceProfileStateTests(unittest.TestCase):
-    def test_corrupt_prepared_proposal_is_revalidated_before_reuse(self):
+    def test_corrupt_prepared_proposal_is_asked_for_again(self):
         with tempfile.TemporaryDirectory() as directory:
             requests = CheckpointRequests()
             binding = {'voice_ids': ['v1']}
@@ -31,17 +31,16 @@ class VoiceProfileStateTests(unittest.TestCase):
             state['voices']['v1']['proposal']['speechTraits'] = ''
             save_state(directory, state)
             resumed = ProfileCheckpoint(Path(directory), requests, binding)
-            with self.assertRaises(ValueError):
-                resumed.run('system', payload, validate_profile_response)
-            self.assertEqual(len(requests.calls), 1)
+            resumed.run('system', payload, validate_profile_response)
+            self.assertEqual(len(requests.calls), 2)
 
-    def test_state_symlink_is_rejected_without_changing_its_target(self):
+    def test_state_symlink_is_replaced_without_changing_its_target(self):
         with tempfile.TemporaryDirectory() as directory:
             target = Path(directory) / 'other.json'
             target.write_text('untouched')
             (Path(directory) / '.voice-profile-refresh.json').symlink_to(target)
-            with self.assertRaisesRegex(ValueError, 'regular'):
-                ProfileCheckpoint(Path(directory), CheckpointRequests(), {'voice_ids': ['v1']})
+            ProfileCheckpoint(Path(directory), CheckpointRequests(), {'voice_ids': ['v1']})
+            self.assertFalse((Path(directory) / '.voice-profile-refresh.json').is_symlink())
             self.assertEqual(target.read_text(), 'untouched')
 
     def test_known_cast_and_parent_inputs_require_new_proposals(self):

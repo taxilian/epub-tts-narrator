@@ -1332,7 +1332,8 @@ class BookUpdateTests(unittest.TestCase):
 
     def test_update_is_refused_while_the_book_is_rendering(self):
         self.seed()
-        (self.book / ".audio-render.lock").mkdir()
+        from epub_tts_narrator.renderer.run_locks import acquire_directory_lock
+        self.addCleanup(acquire_directory_lock(self.book / ".audio-render.lock").rmdir)
         before = snapshot(self.book)
         calls = len(self.model_payloads())
         updated = self.epub("serial-v2", [CHAPTER_ONE, CHAPTER_TWO, CHAPTER_THREE], "download-2")

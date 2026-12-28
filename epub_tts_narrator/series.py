@@ -782,13 +782,9 @@ def save_registry(path, registry, document):
         raise ValueError("Analysis does not belong to this explicitly selected series")
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    lock = path.with_name(path.name + ".lock")
-    try:
-        descriptor = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-    except FileExistsError:
-        raise ValueError("Series registry is busy; the validated analysis remains available") from None
-    try:
-        os.close(descriptor)
+    from .renderer.run_locks import BRIEF_WAITS, holding
+    with holding(path.with_name(path.name + ".lock"), waits=BRIEF_WAITS,
+                 busy="Series registry is busy; the validated analysis remains available"):
         if _hash(load_registry(path)) != _hash(registry):
             raise ValueError("Series registry changed during analysis; refusing to overwrite another update")
         updated = deepcopy(registry)
@@ -803,5 +799,3 @@ def save_registry(path, registry, document):
             updated["books"][position] = snapshot
         validate_registry(updated)
         write_json(path, updated, overwrite=True)
-    finally:
-        lock.unlink()
