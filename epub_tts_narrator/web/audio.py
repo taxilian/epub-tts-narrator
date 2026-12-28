@@ -13,7 +13,8 @@ import threading
 from collections import OrderedDict
 from pathlib import Path
 
-LIMIT = 4000
+# More than the longest books have takes: a render's page keeps the link of every one it showed.
+LIMIT = 50_000
 MEDIA_TYPES = {".flac": "audio/flac", ".wav": "audio/wav", ".m4a": "audio/mp4", ".m4b": "audio/mp4",
                ".mp3": "audio/mpeg", ".ogg": "audio/ogg"}
 

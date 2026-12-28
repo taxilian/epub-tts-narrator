@@ -1,18 +1,20 @@
-// A render job: the run shell's views (Summary, Chapters, Nodes, Log, Errors, Rejected) and its actions, each a flow
+// A render job: the book as it is spoken (Watch.tsx), and the run shell's views (Summary, Chapters, Nodes, Log, Errors, Rejected) and its actions, each a flow
 // run by the job's worker (web/run_surface.py). Every word is the server's; this file only lays them out.
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "./api";
-import type { Cell, FlowRow, RunFailure, RunSnapshot } from "./api.gen";
+import type { Cell, FlowRow, LibraryBook, RunFailure, RunSnapshot } from "./api.gen";
 import { FlowButtons, flowForKey, modalOpen, useFlowRunner } from "./flows";
 import { Frame } from "./FlowDialog";
 import { useNotify } from "./notices";
 import { isTyping, usePlayer } from "./player";
 import { Problem } from "./Problem";
+import { Watch } from "./Watch";
 
-type Tab = "summary" | "chapters" | "nodes" | "log" | "errors" | "rejected";
-const TABS: readonly Tab[] = ["summary", "chapters", "nodes", "log", "errors", "rejected"];
-const TAB_KEYS: Record<string, Tab> = { "1": "summary", "2": "chapters", "3": "nodes", "4": "log", "5": "errors", "6": "rejected" };
+type Tab = "book" | "summary" | "chapters" | "nodes" | "log" | "errors" | "rejected";
+// The terminal's tabs under its numbers; the book's text, which only the page has, under 0.
+const TABS: readonly Tab[] = ["book", "summary", "chapters", "nodes", "log", "errors", "rejected"];
+const TAB_KEYS: Record<string, Tab> = { "0": "book", "1": "summary", "2": "chapters", "3": "nodes", "4": "log", "5": "errors", "6": "rejected" };
 
 /** Which run flow a failure's repair is (the repair's words come with it). */
 const REPAIR_FLOWS: Record<string, string> = {
@@ -22,12 +24,15 @@ const REPAIR_FLOWS: Record<string, string> = {
 
 export interface LogScope { book: string | null; chapter: number | null }
 
-/** A render's page, by its surface: a running one's (`log` draws its messages), or the saved render. */
-export function RunView({ surface, log }: { surface: string; log: (scope: LogScope | null) => ReactNode }) {
+/** A render's page, by its surface: a running one's (`log` draws its messages; `book` is the one to watch), or the
+ *  saved render. */
+export function RunView({ surface, book = null, log }: {
+  surface: string; book?: LibraryBook | null; log: (scope: LogScope | null) => ReactNode;
+}) {
   const run = useQuery({ queryKey: ["run", surface], queryFn: () => api.runView(surface) });
   if (run.isError) return <Problem error={run.error} />;
   if (!run.data) return <p className="quiet">Reading the render…</p>;
-  return run.data.saved ? <SavedPage data={run.data} /> : <RunPage data={run.data} log={log} />;
+  return run.data.saved ? <SavedPage data={run.data} /> : <RunPage data={run.data} book={book} log={log} />;
 }
 
 function Cells({ cells }: { cells: readonly Cell[] }) {
@@ -141,9 +146,11 @@ function ChapterTable({ data, onFailure, onChapter }: {
   );
 }
 
-function RunPage({ data, log }: { data: RunSnapshot; log: (scope: LogScope | null) => ReactNode }) {
+function RunPage({ data, book, log }: {
+  data: RunSnapshot; book: LibraryBook | null; log: (scope: LogScope | null) => ReactNode;
+}) {
   const surface = data.surface_id;
-  const [tab, setTab] = useState<Tab>("summary");
+  const [tab, setTab] = useState<Tab>(book ? "book" : "summary");
   const [logScope, setLogScope] = useState<LogScope | null>(null);
   const [failure, setFailure] = useState<number | null>(null);
   const [chapter, setChapter] = useState<string | null>(null);
@@ -158,7 +165,7 @@ function RunPage({ data, log }: { data: RunSnapshot; log: (scope: LogScope | nul
     const onKey = (event: KeyboardEvent) => {
       if (modalOpen() || isTyping(event.target)) return;
       const chosen = TAB_KEYS[event.key];
-      if (chosen) {
+      if (chosen && (chosen !== "book" || book)) {
         event.preventDefault();
         setTab(chosen);
         return;
@@ -171,7 +178,7 @@ function RunPage({ data, log }: { data: RunSnapshot; log: (scope: LogScope | nul
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [runFlows, start]);
+  }, [runFlows, start, book]);
 
   const repair = useCallback((shown: RunFailure, action: string) => {
     const flow = REPAIR_FLOWS[action];
@@ -198,22 +205,23 @@ function RunPage({ data, log }: { data: RunSnapshot; log: (scope: LogScope | nul
 
   const errorCount = data.errors.rows.length;
   const tabName: Record<Tab, string> = {
-    summary: "Summary", chapters: "Chapters", nodes: "Nodes", log: "Log",
+    book: "Book", summary: "Summary", chapters: "Chapters", nodes: "Nodes", log: "Log",
     errors: data.errors.title, rejected: data.rejected.title,
   };
   return (
-    <section className="run">
+    <section className={tab === "book" ? "run on-book" : "run"}>
       <div className={`run-health level-${data.health.level}`}>{data.health.text}</div>
       {data.pause_banner && <div className="banner warn">{data.pause_banner}</div>}
       <div className="run-actions"><FlowButtons flows={runFlows.filter((flow) => flow.id !== "stop")} onStart={(flow) => start(flow, null)} /></div>
       <nav className="tabs">
-        {TABS.map((name, index) => (
+        {TABS.map((name, index) => (name !== "book" || book) && (
           <button key={name} type="button" className={tab === name ? "chosen" : undefined}
                   onClick={() => { setTab(name); if (name !== "log") setLogScope(null); }}>
-            {tabName[name]}<kbd>{index + 1}</kbd>
+            {tabName[name]}<kbd>{index}</kbd>
           </button>
         ))}
       </nav>
+      {tab === "book" && book && <Watch book={book} onFailure={setFailure} />}
       {tab === "summary" && (
         <>
           <Tiles data={data} />

@@ -523,9 +523,10 @@ def create_app(server: WebServer):
                                                                               now=bool(body.get("now"))))
 
     @app.get("/api/live")
-    def book_live(book: str):
-        """A web render of this book: its chapter states and the takes accepted so far (or nothing)."""
-        return {"live": server.jobs.live_for(server.book_path(book))}
+    def book_live(book: str, job: str | None = None, after: int = 0):
+        """A web render of this book: its chapter states, the passages being made, and the takes accepted so far
+        (or nothing); ``job`` and ``after`` leave out the takes the page already has."""
+        return {"live": server.jobs.live_for(server.book_path(book), job_id=job, after=after)}
 
     @app.get("/api/job-surfaces/{surface_id}/findings/{index}")
     def job_finding(surface_id: str, index: int):

@@ -70,8 +70,9 @@ export function useServerEvents(): void {
       void client.invalidateQueries({ queryKey: ["job", value.job_id] });
       void client.invalidateQueries({ queryKey: ["jobs"] });
     });
-    // A web render accepted takes or moved a chapter on: the books it renders show them.
-    source.addEventListener("live_changed", () => void client.invalidateQueries({ queryKey: ["live"] }));
+    // A web render took up or accepted passages, or moved a chapter on: the books it renders show them. These come
+    // twice a second, so an answer on its way is kept, or a slow connection would never see one arrive.
+    source.addEventListener("live_changed", () => void client.invalidateQueries({ queryKey: ["live"] }, { cancelRefetch: false }));
     // After a gap the page fetches everything it shows again.
     source.addEventListener("resync", () => void client.invalidateQueries());
     return () => source.close();

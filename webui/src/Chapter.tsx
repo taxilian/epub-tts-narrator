@@ -2,9 +2,10 @@
 import { memo, useEffect, useMemo, useRef } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api, type ViewOptions } from "./api";
-import type { ChapterRow, LiveTake, PassageRow } from "./api.gen";
+import type { ChapterRow, LiveTake, PassageRow, WorkingPassage } from "./api.gen";
 import { highlighted, labelledPassages, passageStyle } from "./colours";
 import { FlowButtons } from "./flows";
+import { isReady, STAGE_WORDS } from "./live";
 import { Problem } from "./Problem";
 
 interface ChapterProps {
@@ -17,12 +18,22 @@ interface ChapterProps {
   onTargetShown: () => void;
   onHover: (row: PassageRow | null, element: HTMLElement | null, chapter: number) => void;
   onPick: (row: PassageRow, element: HTMLElement, chapter: number) => void;
-  onFlow: (flow: string, chapter: number) => void;
+  /** Without it the chapter offers no actions. */
+  onFlow?: (flow: string, chapter: number) => void;
   pinned: string | null;
   onPinnedRow: (row: PassageRow) => void;
   /** Takes a web render accepted for this chapter's passages, and the chapter's state in that render. */
   liveTakes: Readonly<Record<string, LiveTake>>;
   liveState: string | null;
+  /** The passages that render makes now, and those that failed in it. */
+  making: Readonly<Record<string, WorkingPassage>>;
+  failed?: Readonly<Record<string, number>> | undefined;
+  /** Hear what this chapter has so far; offered while it is not put together yet. */
+  onListen?: ((chapter: number) => void) | undefined;
+  /** The passage being heard. */
+  playing?: string | null;
+  /** Watched as it renders: what has no take yet is dim. */
+  watching?: boolean;
 }
 
 /** Passages grouped into the book's paragraphs, in order. */
@@ -38,7 +49,7 @@ function paragraphs(rows: readonly PassageRow[]): PassageRow[][] {
 
 export const Chapter = memo(function Chapter(props: ChapterProps) {
   const { surface, row, palette, view, query, target, onTargetShown, onHover, onPick, onFlow, pinned, onPinnedRow,
-          liveTakes, liveState } = props;
+          liveTakes, liveState, making, failed, onListen, playing, watching } = props;
   const page = useQuery({
     queryKey: ["chapter", surface, row.chapter, view, query],
     queryFn: () => api.chapter(surface, row.chapter, view, query),
@@ -71,7 +82,8 @@ export const Chapter = memo(function Chapter(props: ChapterProps) {
         <span className="number">{row.chapter + 1}</span> {row.title}
         {page.data && page.data.state !== "rendered" && !liveState && <span className="badge">{page.data.state}</span>}
         {liveState && <span className={`badge live-${liveState}`}>{liveState}</span>}
-        {page.data && (
+        {onListen && <button type="button" className="small" onClick={() => onListen(row.chapter)}>Listen so far</button>}
+        {page.data && onFlow && (
           <details className="chapter-menu">
             <summary aria-label="What can be done with this chapter" title="This chapter">⋯</summary>
             <FlowButtons flows={page.data.flows} onStart={(flow) => onFlow(flow, row.chapter)} />
@@ -85,7 +97,9 @@ export const Chapter = memo(function Chapter(props: ChapterProps) {
           {paragraph.map((passage) => (
             <Passage key={passage.segment_id} row={passage} palette={palette} chapter={row.chapter}
                      labelled={labelled.has(passage.segment_id)} onHover={onHover} onPick={onPick}
-                     taken={passage.segment_id in liveTakes} />
+                     taken={passage.segment_id in liveTakes} stage={making[passage.segment_id]?.stage ?? null}
+                     failed={failed !== undefined && passage.segment_id in failed} playing={passage.segment_id === playing}
+                     dim={watching === true && !isReady(passage, liveTakes, liveState ?? undefined)} />
           ))}
         </p>
       ))}
@@ -101,15 +115,23 @@ interface PassageProps {
   onHover: (row: PassageRow | null, element: HTMLElement | null, chapter: number) => void;
   onPick: (row: PassageRow, element: HTMLElement, chapter: number) => void;
   taken: boolean;
+  stage: string | null;
+  failed: boolean;
+  playing: boolean;
+  dim: boolean;
 }
 
-function Passage({ row, palette, chapter, labelled, onHover, onPick, taken }: PassageProps) {
+function Passage({ row, palette, chapter, labelled, onHover, onPick, taken, stage, failed, playing, dim }: PassageProps) {
   const style = passageStyle(row, palette);
   const classes = ["passage", `kind-${row.kind}`];
   if (row.ignored) classes.push("ignored");
   if (row.pending) classes.push("pending");
   if (style.unassigned) classes.push("unassigned");
-  if (taken) classes.push("live-taken");
+  if (stage) classes.push("live-making", `stage-${stage}`);
+  else if (failed) classes.push("live-failed");
+  else if (taken) classes.push("live-taken");
+  else if (dim) classes.push("live-dim");
+  if (playing) classes.push("live-heard");
   for (const flag of row.flags) classes.push(`flag-${flag}`);
   return (
     <>
@@ -118,6 +140,7 @@ function Passage({ row, palette, chapter, labelled, onHover, onPick, taken }: Pa
         className={classes.join(" ")}
         data-segment={row.segment_id}
         tabIndex={0}
+        title={stage ? STAGE_WORDS[stage] : undefined}
         style={{
           color: style.color,
           fontStyle: style.fontStyle,

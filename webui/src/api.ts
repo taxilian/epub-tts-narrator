@@ -180,7 +180,9 @@ export const api = {
     request<NoteDetail>("GET", `/api/job-surfaces/${surface}/note${query({ note: note ?? "" })}`),
   closeScreen: (surface: string, now: boolean) =>
     request<{ closed: boolean; running: string[]; unsaved: string[] }>("POST", `/api/job-surfaces/${surface}/close`, { now }),
-  bookLive: (book: string) => request<BookLive>("GET", `/api/live${query({ book })}`),
+  /** `known`: the render the page already follows, and the newest take it has of it. */
+  bookLive: (book: string, known: { job: string; after: number } | null) =>
+    request<BookLive>("GET", `/api/live${query({ book, job: known?.job ?? null, after: known === null ? null : String(known.after) })}`),
   library: () => request<Library>("GET", "/api/library"),
   /** A book's chosen pronunciations. */
   words: (surface: string) => request<WordsSnapshot>("GET", `/api/surfaces/${surface}/words`),

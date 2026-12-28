@@ -28,6 +28,8 @@ CHAPTERS, CHAPTER = "chapters", "chapter"
 ADDER = "adder"
 # One passage's take accepted while its chapter renders (``data``: work, chapter, chunk_id, segment_ids, audio).
 TAKE = "take"
+# One passage taken up (``data``: work, chapter, block, segment_ids) or put down again (``data["done"]``).
+PASSAGE = "passage"
 SEVERITIES = ("debug", "info", "warning", "error")
 
 

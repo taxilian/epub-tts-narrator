@@ -1077,7 +1077,7 @@ Each phase is a vertical slice that is useful on its own: a commit or a few, wit
 - P4 built (2026-12-20):
   - `run_views` (cells with tones), `run_controller` (`RunController`, `RunPolicy`) and `run_flows` hold every render decision and word; `RunApp` and the web's `run_surface` only draw them
   - a render job is held open after failures or unjudged takes; Stop closes it, Run again resumes inside the same job, `[web] idle_render_minutes` closes an idle one
-  - the live book view reads takes as the render accepts them (run event `take`) and chapter states; a chapter's render marks refresh through the change watch once its checkpoint is written
+  - the live book view reads takes as the render accepts them (run event `take`), the passages taken up and put down (run event `passage`, matched with `node_activity` for speaking or checking) and chapter states; a chapter's render marks refresh through the change watch once its checkpoint is written
   - the Re-render bar: chapters whose takes changed on the Read page wait in `ReviewApp.awaiting_rerender` (in memory; after a restart they show as not rendered); one job renders them, then `assemble` follows when it finishes cleanly (`Jobs.start(then=)`)
   - take actions from the Read page while a web render of the book runs are refused like a terminal render's (the run view's Errors and Rejected tabs act inside the render); routing them into the worker is left for later
   - history repairs (heard, word, stream) stay in the terminal's run shell for now; the web's failure view says so

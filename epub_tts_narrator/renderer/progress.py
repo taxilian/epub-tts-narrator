@@ -321,6 +321,13 @@ class BusBoard(TerminalBoard):
         self.bus.publish("take", scope={"book": book, "chapter": take.get("chapter")} if book else
                          {"chapter": take.get("chapter")}, data=dict(take))
 
+    def passage(self, item, *, done=False, book=None):
+        """One passage taken up or, ``done``, put down: ``{"work", "chapter", "block", "segment_ids"}``."""
+        from .node_activity import current_job
+        book = book or current_job().get("book")
+        self.bus.publish("passage", scope={"book": book, "chapter": item.get("chapter")} if book else
+                         {"chapter": item.get("chapter")}, data={**item, "book": book, "done": done})
+
     def rebuild_handler(self, handler, *, book=None):
         """``handler(chapter_number)`` rebuilds one chapter of this book from its clips while it renders."""
         self.bus.publish("rebuild", scope={"book": book} if book else {}, data={"handler": handler})
@@ -452,6 +459,14 @@ class PrefixedBoardNotify:
         if getattr(self.board, "structured_status", False):
             self.board.rejected_take(take, review, book=_prefix_book(self.prefix))
 
+    def take_accepted(self, take):
+        if getattr(self.board, "structured_status", False):
+            self.board.take_accepted(take, book=_prefix_book(self.prefix))
+
+    def passage(self, item, *, done=False):
+        if getattr(self.board, "structured_status", False):
+            self.board.passage(item, done=done, book=_prefix_book(self.prefix))
+
     def rebuild_handler(self, handler):
         if getattr(self.board, "structured_status", False):
             self.board.rebuild_handler(handler, book=_prefix_book(self.prefix))
@@ -492,6 +507,20 @@ def report_take_accepted(notify, take):
     board = _structured_board(notify)
     if board is not None and callable(getattr(board, "take_accepted", None)):
         board.take_accepted(take)
+
+
+@contextmanager
+def working_passage(notify, item):
+    """While the body runs, a run shell (the web's live book view) knows this passage is being made; others ignore it."""
+    board = _structured_board(notify)
+    if board is None or not callable(getattr(board, "passage", None)):
+        yield
+        return
+    board.passage(item)
+    try:
+        yield
+    finally:
+        board.passage(item, done=True)
 
 
 def report_rebuild_handler(notify, handler):

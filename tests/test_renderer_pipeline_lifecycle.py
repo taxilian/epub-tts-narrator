@@ -327,9 +327,12 @@ class PipelineLifecycleTests(unittest.TestCase):
         export_bundle(document, self.root / name)
         self.bundle = prepare_bundle(load_bundle(self.root / name))
 
-    def _render_in_shell(self, scheduler, on_event):
-        """Render with a run shell's board; ``on_event`` sees each run event as it happens."""
-        from epub_tts_narrator.renderer.progress import shell_board
+    def _render_in_shell(self, scheduler, on_event, *, book=None):
+        """Render with a run shell's board; ``on_event`` sees each run event as it happens.
+
+        ``book`` reports through the queue's per-book notifier, as every render of the command does.
+        """
+        from epub_tts_narrator.renderer.progress import PrefixedBoardNotify, shell_board
         from epub_tts_narrator.run_events import EventBus
 
         class PermanentFailure(RuntimeError):
@@ -348,7 +351,8 @@ class PipelineLifecycleTests(unittest.TestCase):
         bus = EventBus()
         bus.subscribe(on_event)
         with patch.object(self.engine, "synthesize", side_effect=generate), shell_board(bus) as board:
-            return render(self.bundle, self.config, pool, self.verifier, notify=board.log)
+            return render(self.bundle, self.config, pool, self.verifier,
+                          notify=PrefixedBoardNotify(board, f"[{book}] ") if book else board.log)
 
     def _retry_in_place(self, scheduler):
         self._four_chapter_bundle("retry-bundle")
@@ -469,20 +473,35 @@ class PipelineLifecycleTests(unittest.TestCase):
 
     def test_each_accepted_take_is_reported_with_its_passages_as_its_chapter_renders(self):
         """The web's live book view: a passage shows its take before its chapter is assembled."""
+        self._check_live_reports(None)
+
+    def test_a_books_notifier_in_the_queue_reports_its_passages_too(self):
+        self._check_live_reports("live-bundle")
+
+    def _check_live_reports(self, book):
+        from epub_tts_narrator.renderer.node_activity import ACTIVITY
         from epub_tts_narrator.run_shell_model import RunModel
         self._four_chapter_bundle("live-bundle")
         model = RunModel("render")
-        reported = []
+        reported, stages, taken_up, put_down = [], {}, [], []
 
         def on_event(event):
             model.on_event(event)
             if event.kind == "take":
                 reported.append(event.data)
+            if event.kind == "passage":
+                (put_down if event.data["done"] else taken_up).append(tuple(event.data["segment_ids"]))
+            for item in model.working_passages(ACTIVITY.snapshot()):
+                stages.setdefault(tuple(item["segment_ids"]), set()).add(item["stage"])
             if event.kind == "hold" and event.data["release"] is not None:
                 event.data["release"]()
         with self.assertRaises(ChaptersRenderFailed):
-            self._render_in_shell("pipeline", on_event)
+            self._render_in_shell("pipeline", on_event, book=book)
         self.assertTrue(reported)
+        self.assertEqual(sorted(taken_up), sorted(put_down), "every passage taken up is put down, a failed one too")
+        self.assertEqual(model.working_passages(), [])
+        self.assertTrue({tuple(item["segment_ids"]) for item in reported} <= set(taken_up))
+        self.assertEqual(set(stages), set(taken_up), "each is listed while it is made")
         work = {item["work"] for item in reported}
         self.assertEqual(len(work), 1)
         for item in reported:

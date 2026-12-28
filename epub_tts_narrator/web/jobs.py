@@ -163,7 +163,9 @@ class Job:
         self.outputs = []
         self.notices = deque(maxlen=50)  # the run view's words to the person (``RunController.say``)
         self.notice_seq = 0
-        self.live = {"takes": {}, "books": {}}   # a render's accepted takes and chapter states, for the book view
+        # A render's accepted takes, the passages it makes now and its chapter states, for the live book view;
+        # ``seq`` numbers the takes, so a page asks only for those it has not seen.
+        self.live = {"takes": {}, "books": {}, "working": [], "seq": 0}
         self.fields = {}
         self.again = None                # the argv that resumes it (a fresh run's --resume RUN_ID)
         self.then = None                 # (key, fields) started once it finishes cleanly
@@ -481,7 +483,12 @@ class Jobs:
         from .worker import AUDIO
         if isinstance(value, str) and value.startswith(AUDIO):
             path = Path(value[len(AUDIO):])
-            return self.audio.url(path) if self.audio is not None and self._in_library(path) else None
+            if self.audio is None or not self._in_library(path):
+                return None
+            try:
+                return self.audio.url(path)
+            except ValueError:  # gone since the worker named it (set aside, kept as FLAC): the job goes on
+                return None
         if isinstance(value, dict):
             return {key: self.audio_urls(item) for key, item in value.items()}
         if isinstance(value, list):
@@ -497,8 +504,9 @@ class Jobs:
             return False
         return any(resolved.is_relative_to(Path(root).resolve()) for root in self.audio_roots)
 
-    def live_for(self, book_path):
-        """A web render of ``book_path`` (running or held): its chapter states and the takes it accepted."""
+    def live_for(self, book_path, *, job_id=None, after=0):
+        """A web render of ``book_path`` (running or held): its chapter states, the passages it makes now, and the
+        takes it accepted (only those after ``after``, for a page that already follows ``job_id``)."""
         target = str(Path(book_path).resolve())
         with self.lock:
             jobs = [job for job in self.jobs.values() if job.layout == "render" and job.running]
@@ -507,26 +515,34 @@ class Jobs:
                 continue
             with job.lock:
                 books = job.live.get("books", {})
-                chapters = {}
+                chapters, failed, book_state = {}, {}, None
                 for entry in books.values():
                     key = entry.get("key")
                     if key and str(Path(key).resolve()) == target:
                         chapters = dict(entry.get("chapters") or {})
+                        failed = dict(entry.get("failed") or {})
+                        book_state = entry.get("state")
                 work = str((Path(book_path) / "render-work").resolve())
                 takes = {segment_id: {"chapter": take["chapter"], "audio": take["audio"]}
-                         for segment_id, take in job.live.get("takes", {}).get(work, {}).items()}
+                         for segment_id, take in job.live.get("takes", {}).get(work, {}).items()
+                         if job.id != job_id or take["seq"] > after}
+                working = [{key: item[key] for key in ("chapter", "segment_ids", "stage", "node", "rejected")}
+                           for item in job.live["working"] if str(Path(item["work"]).resolve()) == work]
+                seq = job.live["seq"]
                 run = next((item["surface_id"] for item in job.surfaces if item["kind"] == "run"), None)
                 view = dict(job.view or {})
             if job.state == "stopping":
                 words = "The render of this book is stopping"
             elif view.get("running", True):
-                words = "This book is rendering"
+                words = ("This book stopped with failures; the render's Errors say why" if book_state == "failed"
+                         else "This book waits for its turn in the render" if book_state == "queued"
+                         else "This book is rendering")
             elif view.get("state") == "finished":
                 words = "The render finished; rejected takes wait for you to judge them"
             else:
                 words = "The render stopped and waits for you: its failures can be repaired or run again"
             return {"job_id": job.id, "title": job.title, "state": job.state, "words": words, "run_surface": run,
-                    "chapters": chapters, "takes": takes}
+                    "chapters": chapters, "takes": takes, "seq": seq, "working": working, "failed": failed}
         return None
 
     def _check_beside(self, job):
@@ -729,9 +745,12 @@ class Jobs:
             if kind == "live":
                 with job.lock:
                     for take in message.get("takes") or []:
+                        job.live["seq"] += 1
                         job.live["takes"].setdefault(str(Path(take["work"]).resolve()), {})[take["segment_id"]] = {
-                            "chapter": take.get("chapter"), "audio": self.audio_urls(take.get("audio"))}
+                            "chapter": take.get("chapter"), "audio": self.audio_urls(take.get("audio")),
+                            "seq": job.live["seq"]}
                     job.live["books"] = message.get("books") or {}
+                    job.live["working"] = message.get("working") or []
                 self.hub.publish("live_changed", {"job_id": job.id,
                                                   "books": [book for book, _ in job.books if book]})
             if kind == "surface":

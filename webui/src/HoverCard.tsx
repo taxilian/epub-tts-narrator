@@ -2,6 +2,7 @@
 // passage's actions (review_flows, as review-ui offers them) and listening from it.
 import type { FlowRow, LiveTake, PassageRow } from "./api.gen";
 import { slotColour } from "./colours";
+import { STAGE_WORDS } from "./live";
 
 export interface Hovered {
   row: PassageRow;
@@ -38,10 +39,12 @@ interface HoverCardProps {
   onTry?: () => void;
   /** The take a web render accepted for it just now, before its chapter is assembled. */
   live?: LiveTake | undefined;
+  /** What that render does with it at this moment. */
+  stage?: string | undefined;
   onPlayLive?: (take: LiveTake) => void;
 }
 
-export function HoverCard({ hovered, pinned, palette, onClose, flows, onFlow, onListen, onTry, live, onPlayLive }: HoverCardProps) {
+export function HoverCard({ hovered, pinned, palette, onClose, flows, onFlow, onListen, onTry, live, stage, onPlayLive }: HoverCardProps) {
   const { row, rect } = hovered;
   const below = rect.bottom + 8;
   const height = pinned ? 380 : 220;
@@ -63,7 +66,7 @@ export function HoverCard({ hovered, pinned, palette, onClose, flows, onFlow, on
       {row.flags.length > 0 && <div className="flags">{row.flags.map((flag) => FLAG_WORDS[flag] ?? flag).join(" · ")}</div>}
       {row.ignored && <div className="flags">left out of the audiobook</div>}
       {row.pending && <div className="flags">unsaved change</div>}
-      <div className="quiet">Audio: {live ? "take accepted in this render just now" : RENDER_WORDS[row.render.state]}</div>
+      <div className="quiet">Audio: {stage ? `${STAGE_WORDS[stage] ?? stage} in this render` : live ? "take accepted in this render just now" : RENDER_WORDS[row.render.state]}</div>
       <div className="quiet ids">{row.segment_id} · paragraph {row.block_id}</div>
       {pinned && flows && onFlow && (
         <div className="card-actions">
@@ -75,7 +78,7 @@ export function HoverCard({ hovered, pinned, palette, onClose, flows, onFlow, on
           {live?.audio && onPlayLive && (
             <button type="button" className="small" onClick={() => onPlayLive(live)}>Play the new take</button>
           )}
-          {onListen && row.render.state !== "none" && (
+          {onListen && (live?.audio || row.render.state !== "none") && (
             <button type="button" className="small" onClick={onListen}>Listen from here <kbd>l</kbd></button>
           )}
           {onTry && <button type="button" className="small" onClick={onTry}

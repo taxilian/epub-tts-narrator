@@ -157,6 +157,29 @@ class RunViewTests(unittest.TestCase):
         with self.assertRaises(LookupError):
             self.sessions.start(self.surface, "cancel_book", {"book": "nope"}, self.surface.version(), "c2")
 
+    def test_the_passages_being_made_say_what_happens_to_them_and_failed_ones_name_their_failure(self):
+        def passage(chapter, block, segment, **more):
+            self.model.on_event(event("passage", scope={"chapter": chapter}, data={
+                "work": "/work", "chapter": chapter, "block": block, "segment_ids": [segment], "book": "book-a",
+                "done": False, **more}))
+        for chapter, block, segment in ((2, 4, "s9"), (1, 2, "s2"), (1, 1, "s1")):
+            passage(chapter, block, segment)
+        nodes = [{"name": "mac", "role": "speech", "jobs": [{"book": "book-a", "chapter": 1, "block": 2}]},
+                 {"name": "ears", "role": "verify", "jobs": [{"book": "book-a", "chapter": 2, "block": 4},
+                                                             {"book": "book-b", "chapter": 1, "block": 1}]}]
+        self.model.on_event(event("rejected", scope={"book": "book-a", "chapter": 2, "block": 4},
+                                  data={"request_hash": "r", "attempt": 1, "reasons": ["text_mismatch"]}))
+        self.assertEqual([(item["segment_ids"], item["stage"], item["node"], item["rejected"])
+                          for item in self.model.working_passages(nodes)],
+                         [(["s1"], "next", None, 0), (["s2"], "speaking", "mac", 0), (["s9"], "checking", "ears", 1)])
+        passage(1, 2, "s2", done=True)
+        self.assertEqual([item["segment_ids"] for item in self.model.working_passages(nodes)], [["s1"], ["s9"]])
+        self.model.finish(1)
+        self.assertEqual(self.model.working_passages(nodes), [], "nothing is being made once the run ended")
+        self.model.failures[0]["record"]["segment_ids"] = ["s9"]
+        self.assertEqual(self.model.failed_passages("book-a"), {"s9": self.model.failures[0]["id"]})
+        self.assertEqual(self.model.failed_passages("book-b"), {})
+
     def test_a_chapter_detail_and_a_completed_group(self):
         key = next(row["key"] for row in self.surface.snapshot()["chapters"]["rows"] if row["chapter"] == 2)
         detail = self.surface.chapter(key)
@@ -214,7 +237,12 @@ class LiveTests(unittest.TestCase):
         outside = Path(self.temporary.name) / "elsewhere.flac"
         outside.write_bytes(b"fLaC")
         self.fake.conn.send({"type": "live", "books": {"review-book": {"key": str(self.book), "state": "rendering",
-                                                                       "chapters": {"1": "rendering"}}},
+                                                                       "chapters": {"1": "rendering"},
+                                                                       "failed": {"s9": 4}}},
+                             "working": [{"work": str(work), "chapter": 1, "segment_ids": ["s3"], "stage": "speaking",
+                                          "node": "mac", "rejected": 1},
+                                         {"work": "/another/book", "chapter": 1, "segment_ids": ["x"],
+                                          "stage": "speaking", "node": "mac", "rejected": 0}],
                              "takes": [{"work": str(work), "segment_id": "s1", "chapter": 1, "seq": 1,
                                         "audio": AUDIO + str(clip)},
                                        {"work": str(work), "segment_id": "s2", "chapter": 1, "seq": 2,
@@ -225,6 +253,19 @@ class LiveTests(unittest.TestCase):
         self.assertTrue(live["takes"]["s1"]["audio"].startswith("/api/audio/"))
         self.assertIsNone(live["takes"]["s2"]["audio"], "audio outside the library is never served")
         self.assertNotIn(str(self.book), str(live))
+        self.assertEqual(live["working"], [{"chapter": 1, "segment_ids": ["s3"], "stage": "speaking", "node": "mac",
+                                            "rejected": 1}], "only this book's passages")
+        self.assertEqual(live["failed"], {"s9": 4})
+        # A page that follows this render gets only the takes it has not seen, a passage's newer take included.
+        self.assertEqual(set(self.jobs.live_for(self.book, job_id=job.id, after=1)["takes"]), {"s2"})
+        self.assertEqual(self.jobs.live_for(self.book, job_id=job.id, after=live["seq"])["takes"], {})
+        self.assertEqual(set(self.jobs.live_for(self.book, job_id="an earlier job", after=99)["takes"]), {"s1", "s2"})
+        gone = clip.with_name("take-gone.flac")
+        self.fake.conn.send({"type": "live", "books": {}, "takes": [
+            {"work": str(work), "segment_id": "s1", "chapter": 1, "seq": 3, "audio": AUDIO + str(gone)}]})
+        self.assertTrue(wait_for(lambda: self.jobs.live_for(self.book)["seq"] == 3))
+        self.assertIsNone(self.jobs.live_for(self.book, job_id=job.id, after=2)["takes"]["s1"]["audio"],
+                          "a take set aside meanwhile has nothing to hear, and the job goes on")
         both = self.jobs.audio_urls({"audio": [AUDIO + str(clip), AUDIO + str(clip)], "title": "a voice's clips"})
         self.assertEqual([url.startswith("/api/audio/") for url in both["audio"]], [True, True])
         self.assertEqual(self.jobs.audio_urls([AUDIO + str(clip), AUDIO + str(outside)]), [],

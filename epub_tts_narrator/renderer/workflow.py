@@ -3418,7 +3418,11 @@ def _render_chapter_chunks(chapter, voices, engine, engine_identity, verifier, c
             stop_if_requested()
             def transaction():
                 admit = getattr(engine, "admit_chunk", None)
-                with (admit() if callable(admit) else nullcontext()), progress.task(index) as task_notify:
+                from .progress import working_passage
+                with (admit() if callable(admit) else nullcontext()), progress.task(index) as task_notify, \
+                        working_passage(task_notify, {"work": str(work), "chapter": chapter.get("number"),
+                                                      "block": index + 1,
+                                                      "segment_ids": chunk_segment_ids(chunks[index])}):
                     result = _render_chunk(chunks[index], index + 1, len(chunks), voices, engine,
                                            engine_identity, verifier, config, work, take_locks,
                                            take_locks_guard, notify=task_notify, retry_budget=retry_budget,

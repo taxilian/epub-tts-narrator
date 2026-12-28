@@ -816,6 +816,14 @@ export interface LiveTake {
   audio: string | null;
 }
 
+export interface WorkingPassage {
+  chapter: number | null;
+  segment_ids: string[];
+  stage: string;
+  node: string | null;
+  rejected: number;
+}
+
 export interface LiveRender {
   job_id: string;
   title: string;
@@ -824,6 +832,9 @@ export interface LiveRender {
   run_surface: string | null;
   chapters: Record<string, string>;
   takes: Record<string, LiveTake>;
+  seq: number;
+  working: WorkingPassage[];
+  failed: Record<string, number>;
 }
 
 export interface BookLive {

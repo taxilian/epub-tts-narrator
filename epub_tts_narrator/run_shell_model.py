@@ -18,7 +18,7 @@ import shlex
 import threading
 import time
 
-from .run_events import (TAKE, ADDER, BOOK, CHAPTER, CHAPTERS, FAILURE, FINISHED, HOLD, LOG, OUTCOME, PROGRESS, REBUILD,
+from .run_events import (PASSAGE, TAKE, ADDER, BOOK, CHAPTER, CHAPTERS, FAILURE, FINISHED, HOLD, LOG, OUTCOME, PROGRESS, REBUILD,
                          REJECTED, SEVERITIES, STATUS, STATUS_REMOVED)
 from .tui_support import matches as filter_matches
 
@@ -264,6 +264,9 @@ class RunModel:
         # run, newest per passage (the web's live book view); ``take_seq`` numbers them.
         self.taken = {}
         self.take_seq = 0
+        # (book, chapter, block) -> {"work", "segment_ids", "rejected"}: the passages being made now, with how
+        # many takes of each were rejected since it was taken up.
+        self.working = {}
         self.changed = threading.Event()
 
     # Events --------------------------------------------------------------------
@@ -344,6 +347,12 @@ class RunModel:
                                             "request_hash": data.get("request_hash"), "attempt": data.get("attempt"),
                                             "reasons": data.get("reasons") or [], "detail": data.get("detail") or "",
                                             "review": data.get("review")})
+                    # A render of one book names none in its jobs; its events are given its name above.
+                    for book in (event.scope.get("book"), None):
+                        making = self.working.get((book, event.scope.get("chapter"), event.scope.get("block")))
+                        if making is not None:
+                            making["rejected"] += 1
+                            break
             elif event.kind == REBUILD:
                 self.rebuild_handlers[event.scope.get("book")] = event.data.get("handler")
             elif event.kind == STATUS_REMOVED:
@@ -431,6 +440,14 @@ class RunModel:
                 for segment_id in data.get("segment_ids") or []:
                     passages[segment_id] = {"chapter": data.get("chapter"), "chunk_id": data.get("chunk_id"),
                                             "audio": data.get("audio"), "seq": self.take_seq}
+            elif event.kind == PASSAGE:
+                data = event.data or {}
+                place = (data.get("book"), data.get("chapter"), data.get("block"))
+                if data.get("done"):
+                    self.working.pop(place, None)
+                else:
+                    self.working[place] = {"work": str(data.get("work")), "rejected": 0,
+                                           "segment_ids": list(data.get("segment_ids") or [])}
             elif event.kind == ADDER:
                 data = event.data or {}
                 add = data.get("add")
@@ -563,6 +580,7 @@ class RunModel:
             self.error = error
             self.finished_at = self._clock()
             self.rows.clear()
+            self.working.clear()
             self.add_book = self.cancel_book_handler = self.refresh_book_handler = None
             self._stop_chapters()
             if interrupted or exit_code == 130:
@@ -603,6 +621,35 @@ class RunModel:
         with self._lock:
             return {segment_id: dict(take) for segment_id, take in self.taken.get(str(work), {}).items()
                     if take["seq"] > after}
+
+    def working_passages(self, nodes=()):
+        """The passages being made now, in book order: where each is and what is happening to it.
+
+        ``stage`` is ``speaking`` (a node generates its take), ``checking`` (one listens to it) or ``next`` (taken
+        up, waiting for a node), from the jobs ``node_activity`` names by the same book, chapter and block.
+        """
+        at = {}
+        for node in nodes:
+            for job in node.get("jobs") or []:
+                at[(job.get("book"), job.get("chapter"), job.get("block"))] = (
+                    "speaking" if node.get("role") == "speech" else "checking", node.get("name"))
+        with self._lock:
+            items = [(place, dict(item)) for place, item in self.working.items()]
+        found = []
+        for (book, chapter, block), item in sorted(items, key=lambda one: tuple(
+                (value is None, value if value is not None else 0) for value in one[0][1:])):
+            stage, node = at.get((book, chapter, block), ("next", None))
+            found.append({"work": item["work"], "chapter": chapter, "segment_ids": item["segment_ids"],
+                          "stage": stage, "node": node, "rejected": item["rejected"]})
+        return found
+
+    def failed_passages(self, book):
+        """``{segment ID: failure ID}`` of the passages whose failure a chapter of ``book`` still has."""
+        with self._lock:
+            return {segment_id: item["id"] for item in self.current_failures()
+                    if item["kind"] == "chapter" and item["scope"].get("book") == book
+                    and item.get("state") == "failed"
+                    for segment_id in item["record"].get("segment_ids") or []}
 
     def restart(self):
         """A resume run of the same command: earlier failures stay listed as an earlier attempt."""

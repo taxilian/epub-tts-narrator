@@ -110,8 +110,11 @@ waits its turn, says so, and can be cancelled. Opening a page never loads a spee
 - The legend filters to one voice, and search covers the whole book.
 - Changes wait until you save, as in review-ui. They also survive a closed tab: you are offered them again
   next time.
-- While a render of the book runs, passages change as their takes are accepted. Listen to any take and judge
-  it. Chapters whose takes you changed collect in the **Re-render** bar, which renders them in one job and
+- While a render of the book runs, the line being spoken or checked is marked in the text and named at the top;
+  press it there to go to it. A line whose take is ready is underlined in green. **Listen so far** plays what a
+  chapter has, in order, and goes on with takes made while you listen; **Listen from here** on a passage starts there.
+  These marks need a render started from the web page, not one in a terminal or on a remote chapter service.
+- Listen to any take and judge it. Chapters whose takes you changed collect in the **Re-render** bar, which renders them in one job and
   then assembles the book.
 
 **Cast** lists every voice with its state, its recording and its accent. Open one to listen to its takes, use one,
@@ -185,7 +188,11 @@ listen, in any order. Nothing changes until you accept a reading.
 **Render** works whether or not a render runs.
 - With none running it shows every chapter as saved, changed since, failed or not rendered, the failed passages with
   their takes, and the audiobook to play or download. **Render** starts or resumes it.
-- While one runs, the same page is the run shell: summary, chapters, nodes, log, errors and rejected takes, with
+- While one runs, it opens on **Book**: the text of the chapter being made, following the render. It names the lines
+  being spoken and checked, lines still to be made are dim, and a failed line is underlined; press it to see why.
+  Press a ready line, or **Listen so far**, to hear what there is. Scroll or choose another chapter to stop
+  following; **Follow the render** starts it again.
+- The other tabs are the run shell: summary, chapters, nodes, log, errors and rejected takes, with
   retry, takes, direction and the book controls.
 - A finished render with failures or unjudged takes waits there. It does not block other work, and **Run again**
   resumes it.

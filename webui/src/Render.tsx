@@ -63,7 +63,7 @@ function Live({ jobId, book }: { jobId: string; book: LibraryBook }) {
   return (
     <main className="view-page">
       <LiveHead job={job} book={book} onStop={stop} />
-      {run ? <RunView surface={run.surface_id} log={(scope: LogScope | null) => (
+      {run ? <RunView surface={run.surface_id} book={book} log={(scope: LogScope | null) => (
         <Log lines={scope ? job.logs.filter((line) => inScope(line, scope)) : job.logs} failures={[]} />)} />
         : <><p className="quiet" role="status">The render is starting…</p><Log lines={job.logs} failures={[]} /></>}
       <JobQuestions job={job} />

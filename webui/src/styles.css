@@ -283,6 +283,32 @@ label.option input { margin-right: 0.5rem; }
 .badge.live-done, .badge.live-saved { color: #5fd08a; border-color: #5fd08a; }
 .badge.live-failed { color: var(--fail); border-color: var(--fail); }
 .passage.live-taken { text-decoration: underline; text-decoration-color: #5fd08a; text-decoration-thickness: 2px; text-underline-offset: 3px; }
+.passage.live-making { background-color: #6fd3ff2e; box-shadow: 0 0 0 2px #6fd3ff2e; }
+.passage.live-making.stage-speaking { background-color: #6fd3ff55; animation: speaking 1.6s ease-in-out infinite; }
+.passage.live-making.stage-next { background-color: #6fd3ff14; box-shadow: none; }
+.passage.live-failed { text-decoration: underline wavy var(--fail); }
+.passage.live-dim { opacity: 0.45; }
+.watch-page .passage.live-taken { text-decoration: none; }
+.passage.live-heard { background-color: #5fd08a40; }
+@keyframes speaking { 50% { background-color: #6fd3ff22; } }
+@media (prefers-reduced-motion: reduce) { .passage.live-making.stage-speaking { animation: none; } }
+.read-main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.live-line { flex: none; padding: 0.3rem 1rem; border-bottom: 1px solid var(--line); background: var(--panel); }
+.live-line .making { justify-content: center; }
+.watch { display: flex; flex-direction: column; gap: 0.6rem; }
+.watch > p { margin: 0; }
+.making { display: flex; flex-direction: column; gap: 0.2rem; }
+.making p { margin: 0; }
+.making button { height: 1.6rem; display: grid; grid-template-columns: 5.5rem minmax(0, 1fr) auto; gap: 0.6rem; align-items: center; text-align: left; background: none; border: 0; padding: 0; }
+.making button:disabled { opacity: 1; cursor: default; }
+.making .badge { text-align: center; }
+.making .words { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.badge.stage-speaking { color: var(--busy); border-color: var(--busy); }
+.badge.stage-checking { color: var(--good); border-color: var(--good); }
+.watch-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.6rem; }
+.watch-bar select { min-width: 0; max-width: 20rem; }
+.watch-page { height: max(20rem, 100dvh - 25rem); overflow: auto; border: 1px solid var(--line); border-radius: 0.4rem; padding: 0 1.2rem; }
+.watch-page .chapter { border-bottom: 0; }
 .tone-fail { color: var(--fail); }
 
 /* Lists beside details, as the accents, notes and pronunciations have them. */
@@ -498,6 +524,14 @@ button.play:disabled { opacity: 0.25; }
   .side.open { transform: none; visibility: visible; box-shadow: 6px 0 30px #000a; }
   .scrim { display: block; position: fixed; inset: 0; z-index: 13; background: #0008; }
   .page { padding: 0 1rem; }
+
+  /* The book as it renders: its text gets the room; the run's own actions are on the other tabs. */
+  .run.on-book > .run-actions { display: none; }
+  .making button { grid-template-columns: 4.6rem minmax(0, 1fr) auto; gap: 0.4rem; min-height: 0; }
+  .making .node { display: none; }
+  .watch-bar select { flex: 1 1 calc(100% - 7.5rem); max-width: calc(100% - 7.5rem); }
+  .watch-bar .spacer { flex: 1 1 0; }
+  .watch-page { height: max(18rem, 100dvh - 29rem); padding: 0 0.8rem; }
   .chapter { padding: 1rem 0 2rem; }
   .hover-card { top: auto !important; left: 0 !important; right: 0; bottom: calc(var(--foot) + env(safe-area-inset-bottom)); width: auto; max-height: 55dvh; border-radius: 0.8rem 0.8rem 0 0; border-width: 1px 0 0; padding: 0.8rem 1rem; }
   .hover-card.pinned { max-height: 55dvh; }

@@ -207,6 +207,10 @@ class ShellBoardTests(unittest.TestCase):
 
     def test_queue_prefixes_carry_the_book_into_status_failures_and_outcomes(self):
         with shell_board(self.bus) as board:
+            for name in vars(BusBoard):
+                # What a book reports in a queue reaches the shell through this notifier or not at all.
+                if not name.startswith("_") and name not in ("close", "book_adder", "book_outcome", "log"):
+                    self.assertTrue(hasattr(PrefixedBoardNotify, name), name)
             notify = PrefixedBoardNotify(board, "[book-1] ")
             with ChapterProgress(1, 2, chunks(1), notify=notify, heartbeat=False):
                 pass

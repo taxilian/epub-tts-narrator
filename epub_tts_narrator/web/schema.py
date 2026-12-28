@@ -803,8 +803,18 @@ class LiveTake(TypedDict):
     audio: str | None
 
 
+class WorkingPassage(TypedDict):
+    """A passage being made now: ``stage`` is ``speaking``, ``checking`` or ``next`` (waiting for a node)."""
+    chapter: int | None
+    segment_ids: list[str]
+    stage: str
+    node: str | None
+    rejected: int
+
+
 class LiveRender(TypedDict):
-    """A web render of a book while it runs or waits: chapter states and the takes it accepted."""
+    """A web render of a book while it runs or waits: its chapter states, the passages being made, the takes it
+    accepted (those after the number asked for; ``seq`` is the newest) and its failed passages' failures."""
     job_id: str
     title: str
     state: str
@@ -812,6 +822,9 @@ class LiveRender(TypedDict):
     run_surface: str | None
     chapters: dict[str, str]
     takes: dict[str, LiveTake]
+    seq: int
+    working: list[WorkingPassage]
+    failed: dict[str, int]
 
 
 class BookLive(TypedDict):
@@ -1389,7 +1402,7 @@ EXPORTED = (Version, RenderMark, Cue, PassageRow, FlowRow, FlowList, ChapterPage
             JobView, LogLine, QuestionBlock, LetterChoice, PromptView, JobQuestion, JobSurfaceRef, Job, FindingRow,
             FindingsSnapshot, NewCharacterDecision, FindingDetail, Finding, JobNotice, Cell, RunRow, RunBookRow,
             RunChapterRow, RunErrorRow, RunRejectedRow, RunTable, RunChapters, RunNodes, RunErrors, RunRejected,
-            RunHealth, Audiobook, SavedRender, RunSnapshot, RepairAction, FailureChapter, RunFailure, RunChapterDetail, LiveTake, LiveRender,
+            RunHealth, Audiobook, SavedRender, RunSnapshot, RepairAction, FailureChapter, RunFailure, RunChapterDetail, LiveTake, WorkingPassage, LiveRender,
             BookLive, CastRow, CastStatusCount, CastJob, CastLog, CastFilterState, CastEmpty, CastSnapshot, CastDetail, CastTake, CastVoice,
             PronounceAction, PronounceLine, PronouncePlaying, SentencePiece, ReadingForm, PronounceDefine,
             PronounceTag, QueueEntry, PronounceSnapshot, PartOption, PronounceNeeds, ToneLine, QueueDetail,

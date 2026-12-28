@@ -104,6 +104,7 @@ class Worker:
         self.end_hold = False
         self.last_used = time.monotonic()
         self.take_seq = 0                 # live takes already sent
+        self.working = []                 # the passages being made, as last sent
         self.has_model = False            # the server let this screen's command load a speech model
         self.claims = {}                  # id -> {"event", "reply"}: asked, not answered yet
 
@@ -743,7 +744,8 @@ class Worker:
                              for failure in model.current_failures()]}
 
     def live(self):
-        """What the live book view needs since it was last sent: new takes and every book's chapter states."""
+        """What the live book view needs since it was last sent: new takes, the passages being made now, and every
+        book's chapter states and failed passages."""
         model = self.host.model
         with model._lock:
             takes = []
@@ -757,22 +759,31 @@ class Worker:
             for book, state in model.book_states.items():
                 plan = model.chapter_plans.get(book) or {}
                 books[str(book)] = {"key": state.get("key"), "state": state.get("state"),
-                                    "chapters": {str(number): entry["state"] for number, entry in plan.items()}}
+                                    "chapters": {str(number): entry["state"] for number, entry in plan.items()},
+                                    "failed": model.failed_passages(book)}
         if takes:
             self.take_seq = max(item["seq"] for item in takes)
-        return {"takes": takes, "books": books}
+        return {"takes": takes, "books": books, "working": self.working}
 
     def _tick(self):
         while not self.conn.closed.is_set():
             time.sleep(VIEW_SECONDS)
             self._flush()
             host = self.host
-            if host is not None and host.model.changed.is_set():
+            if host is None:
+                continue
+            # A passage goes from being spoken to being checked without the run's own rows changing.
+            working = [] if self.run_surface is None else host.model.working_passages(
+                self.run_surface.ctl.node_status()[0])
+            moved, self.working = working != self.working, working
+            changed = host.model.changed.is_set()
+            if changed:
                 host.model.changed.clear()
                 self.send({"type": "view", "view": self.view()})
-                if self.run_surface is not None:
-                    self.send({"type": "live", **self.live()})
-                    self.run_surface.redraw()
+            if self.run_surface is not None and (changed or moved):
+                self.send({"type": "live", **self.live()})
+            if self.run_surface is not None and changed:
+                self.run_surface.redraw()
 
 
 def main(argv=None):
