@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react
 import { useQuery } from "@tanstack/react-query";
 import { api, type CastTarget } from "./api";
 import type { CastDetail, CastJob, CastRow, CastSnapshot, CastTake, CastVoice, FlowResult, FlowRow, LibraryBook } from "./api.gen";
+import { useFollowNewest } from "./follow";
 import { FlowButtons, flowForKey, modalOpen, useFlowRunner } from "./flows";
 import { EDITORS } from "./Editors";
 import { useNotify } from "./notices";
@@ -52,6 +53,7 @@ function CastPage({ surface, item, book, data, onClosed }: CastProps & { data: C
   const [last, setLast] = useRemembered(`voice:${book?.slug ?? ""}`);
   const [takeId, setTakeId] = useState<string | null>(null);
   const [jobId, setJobId] = useState<string | null>(null);
+  const followJobs = useFollowNewest(data.jobs[data.jobs.length - 1]?.job_id);
   const [focus, setFocus] = useState<Focus>("voices");
   const [text, setText] = useState(data.filter.text);
 
@@ -268,7 +270,7 @@ function CastPage({ surface, item, book, data, onClosed }: CastProps & { data: C
         <summary>What was done here <span className="quiet">{data.log[data.log.length - 1]?.text}</span></summary>
         <div className="cast-bottom">
           <Log lines={data.log} />
-          <div className="cast-jobs" onClick={() => setFocus("jobs")}>
+          <div className="cast-jobs" ref={followJobs.ref} onScroll={followJobs.onScroll} onClick={() => setFocus("jobs")}>
             <ul>
               {data.jobs.map((job) => (
                 <li key={job.job_id} className={job.job_id === jobId ? "chosen" : undefined}>

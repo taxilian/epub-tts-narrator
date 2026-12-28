@@ -23,14 +23,14 @@ from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Grid
-from textual.widgets import DataTable, Footer, Header, Input, RichLog, Static, TabbedContent, TabPane
+from textual.widgets import DataTable, Footer, Header, Input, Static, TabbedContent, TabPane
 
 from . import run_views
 from .run_host import raise_interrupts  # noqa: F401  (the default stop; tests use it from here)
 from .run_shell_model import next_severity
 from .tui_widgets import (
     BASE_CSS, CapturePrintMixin, ChoiceScreen, VimKeysMixin, ConfirmScreen, DetailScreen, KeysScreen, PromptBridge,
-    InlineFilter, QuitWaitScreen, log_line, SEVERITY_STYLES, from_any_thread,
+    InlineFilter, MessageLog, QuitWaitScreen, log_line, SEVERITY_STYLES, from_any_thread,
     highlighted_key, sync_table,
 )
 
@@ -240,8 +240,8 @@ class RunApp(VimKeysMixin, CapturePrintMixin, App):
         with TabPane("Log", id="log-tab"):
             yield Static("", id="filters")
             yield InlineFilter(placeholder="Filter messages by text", id="search",
-                               back=lambda: self.query_one("#log", RichLog).focus())
-            yield RichLog(id="log", wrap=True, markup=False, highlight=False)
+                               back=lambda: self.query_one("#log", MessageLog).focus())
+            yield MessageLog(id="log")
         with TabPane("Errors", id="errors-tab"):
             yield DataTable(id="errors", cursor_type="row")
         if render:
@@ -445,7 +445,7 @@ class RunApp(VimKeysMixin, CapturePrintMixin, App):
                    [(str(row[0]), _cells(run_views.book_cells(row))) for row in model.book_rows()])
 
     def _draw_log(self):
-        log = self.query_one("#log", RichLog)
+        log = self.query_one("#log", MessageLog)
         signature = repr(self.model.filter)
         if signature != self._log_filter:
             log.clear()
@@ -1062,7 +1062,7 @@ class TaskApp(RunApp, inherit_bindings=False):
     def _compose_summary(self):
         yield Static("", id="progress")
         yield Static(Text("Latest output (2 shows everything, with filters)"), classes="section-title")
-        yield RichLog(id="recent", wrap=True, markup=False, highlight=False)
+        yield MessageLog(id="recent")
 
     def _mount_profile(self):
         pass
@@ -1075,7 +1075,7 @@ class TaskApp(RunApp, inherit_bindings=False):
 
     def _draw_summary_extra(self):
         self.query_one("#progress", Static).update(Text(self._progress_text()))
-        recent = self.query_one("#recent", RichLog)
+        recent = self.query_one("#recent", MessageLog)
         for sequence, event in self.model.visible_logs(after=self._recent_seen)[-500:]:
             recent.write(_log_line(event, self.model.started))
             self._recent_seen = sequence

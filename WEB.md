@@ -147,6 +147,8 @@ generate more, and change how it is described and sounds.
   or the ones you choose. Voices from an earlier book, or that a later book uses, stay.
   With **Whole series** ticked, the cast's list shows them too, each with **Delete this voice** on its own page. What
   the book still needs stays, and the page says why.
+- **What was done here**, at the foot, holds the log and the jobs. Both scroll to what is new, unless you scrolled
+  back in the last minute.
 - After a merge, a rename or another change to the cast itself, the page shows the changed cast by itself.
 
 ### Record a voice
