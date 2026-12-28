@@ -176,6 +176,8 @@ def command_spec(cli, path, parser, help_text):
             continue
         if action.dest in NEVER:
             continue
+        if type(action) is argparse._StoreConstAction:
+            continue   # a shortcut for one choice of another option (cast --prune), which the form already offers
         kind = _kind(action)
         spec = FieldSpec(
             dest=action.dest, flags=list(action.option_strings), kind=kind,

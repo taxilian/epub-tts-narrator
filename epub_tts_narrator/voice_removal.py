@@ -159,9 +159,21 @@ class Uses:
             return f"{about(name)} tells part of this book, or is followed by its narration"
         return None
 
-    def removable(self):
-        """The voices that can be deleted on their own, in cast order."""
-        return [voice_id for voice_id in self.voices if self.reason([voice_id]) is None]
+    def removable(self, among=None):
+        """The voices (of ``among``, else all) that can be deleted together, in cast order.
+
+        A voice only an unused group is heard as can go once that group does, so the rest are asked about
+        again until nothing more can go.
+        """
+        chosen, rest = [], [voice_id for voice_id in self.voices if (among is None or voice_id in among)
+                            and not self.voice_lines.get(voice_id) and not self.murmurs.get(voice_id)]
+        while True:
+            left = []
+            for voice_id in rest:
+                (chosen if self.reason([*chosen, voice_id]) is None else left).append(voice_id)
+            if len(left) == len(rest) or not left:
+                return [voice_id for voice_id in self.voices if voice_id in set(chosen)]
+            rest = left
 
 
 def remove_voices(document, voice_ids):

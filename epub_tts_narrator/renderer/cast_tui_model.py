@@ -879,6 +879,7 @@ class CastController(LoggedJobs):
         # from ``rows`` so counts, bulk generation and choosers see only the voices this book uses.
         self.show_all = False
         self._unused = []
+        self._earlier_voices = None
         self.compare = None  # (voice_id, candidate_id) marked for A/B
         self.reopen = False  # a character merge changed the cast: the screen reopens on the saved book
         self.accents_unsaved = lambda: False  # whether the accent plan shown beside this cast has unsaved changes
@@ -2037,15 +2038,17 @@ class CastController(LoggedJobs):
 
     # Deleting voices with no line in the book ------------------------------------
 
-    def removable(self):
-        """``[(voice_id, name, description)]``: this book's voices nothing in it needs (``voice_removal``)."""
-        from .voice_removal_command import candidates
-        return [(voice_id, display(name), display(text)) for voice_id, name, text in candidates(self.session.bundle)]
+    def removals(self):
+        """The book's unused voices and their deletion (``voice_removal_command.Removals``; reads later books)."""
+        from .voice_removal_command import Removals
+        return Removals(self.session.bundle, self.session.config, store=self.session.store)
 
-    def removal_plan(self, voice_ids):
-        """The planned deletion of these voices (raises ``ValueError`` with why one of them stays)."""
-        from .voice_removal_command import plan_removal
-        return plan_removal(self.session.bundle, self.session.config, voice_ids, store=self.session.store)
+    def from_earlier_book(self, voice_id):
+        """The earlier book of the series this voice comes from, else None."""
+        if self._earlier_voices is None:
+            from .voice_removal_command import earlier_voices
+            self._earlier_voices = earlier_voices(self.session.bundle["directory"])
+        return self._earlier_voices.get(voice_id)
 
     def remove_voices(self, plan):
         """Publish a planned deletion; the screen reopens on the saved cast."""

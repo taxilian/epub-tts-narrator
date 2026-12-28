@@ -238,8 +238,12 @@ def parser():
                                  help="Override voice creation (default: Gemini when configured, otherwise local, "
                                       "which is Drama 3; qwen3, fireredtts3, moss and zonos3 also run on this Mac)")
             command.add_argument("--action", default="interactive",
-                                 choices=("interactive", "list", "prepare-samples", "refresh-prompts", "normalize-samples", "generate", "generate-missing", "regenerate-all", "edit", "play", "accept", "recover"),
+                                 choices=("interactive", "list", "prepare-samples", "refresh-prompts", "normalize-samples", "generate", "generate-missing", "regenerate-all", "edit", "play", "accept", "recover", "prune"),
                                  help="Default: interactive voice casting; refresh-prompts rewrites draft descriptions and scripts using the analysis model")
+            command.add_argument("--prune", dest="action", action="store_const", const="prune",
+                                 help="Delete the voices that started in this book and have no line in it, without "
+                                      "asking (same as --action prune). Voices from an earlier book, or that a later "
+                                      "book uses, stay; the saved book is backed up")
             command.add_argument("--include-inherited", action="store_true",
                                  help="Also replace inherited voices with book-local overrides (--action regenerate-all)")
             command.add_argument("--voice-id")
@@ -899,6 +903,11 @@ def _main(argv=None, *, in_shell=False):
             print(json.dumps(result, ensure_ascii=False, indent=2))
             return 0
         if args.command == "cast":
+            if args.action == "prune":
+                if args.voice_id:
+                    raise ValueError("--prune deletes every unused voice, so --voice-id is not used with it")
+                from .voice_removal_command import prune_command
+                return prune_command(bundle, config)
             from .audition import casting_command
             config = select_voice_designer(config, args.voice_designer)
             # Chosen voices' samples carry the words they read (never a transcript) and say no word with a

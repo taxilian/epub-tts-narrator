@@ -938,14 +938,20 @@ def merge(ctl, target):
 def remove_voice(ctl, target):
     row = _row(ctl, target)
     _not_blocked(ctl, "remove")
-    return (yield from _remove(ctl, [row["voice_id"]]))
+    removals = yield from _removals(ctl)
+    return (yield from _remove(ctl, removals, [row["voice_id"]]))
 
 
-def _remove(ctl, voice_ids):
-    """Check these voices against the whole series (seconds in a long one), ask, then delete them."""
-    title = "Checking that nothing in the series needs " + ("this voice" if len(voice_ids) == 1 else "these voices")
+def _removals(ctl):
+    """What this book and the later ones need (seconds in a long series)."""
+    title = "Checking which voices this book and the later ones use"
     ctl.log(title + "…")
-    plan = yield from _found(lambda: ctl.removal_plan(voice_ids), title)
+    return (yield from _found(ctl.removals, title))
+
+
+def _remove(ctl, removals, voice_ids):
+    """Plan these voices' deletion, ask, then delete them."""
+    plan = yield from _found(lambda: removals.plan(voice_ids), "Preparing the deletion")
     yield Confirm(plan.text, title="Delete this voice?" if len(voice_ids) == 1 else "Delete these voices?",
                   yes="Delete", no="Keep", danger=True)
     return Run(lambda: ctl.remove_voices(plan))
@@ -954,21 +960,25 @@ def _remove(ctl, voice_ids):
 @_refusing
 def remove_unused(ctl, target=None):
     _not_blocked(ctl, "remove")
-    found = ctl.removable()
+    removals = yield from _removals(ctl)
+    found, kept = yield from _found(removals.unused, "Finding the unused voices")
+    from .voice_removal_command import kept_lines
+    stay = "\n".join(kept_lines(kept))
     if not found:
-        return Refused("Every voice of this book is needed: none can be deleted")
+        return Refused("\n".join(filter(None, ["There are no unused voices that started in this book.", stay])))
     here = (target or {}).get("voice_id")
     if len(found) > 1:
-        which = yield Choice(f"{len(found)} voices have no line in this book. Delete which?",
+        which = yield Choice(f"{len(found)} voices that started in this book have no line in it. Delete which?"
+                             + (f"\n{stay}" if stay else ""),
                              [("chosen", "The ones I choose…"), ("all", f"All {len(found)}")], filterable=False)
         if which == "all":
-            return (yield from _remove(ctl, [voice_id for voice_id, _, _ in found]))
-    chosen = yield Multi(f"Delete which of the voices with no line in this book ({len(found)})?",
-                         [Option(voice_id, name, text) for voice_id, name, text in found],
+            return (yield from _remove(ctl, removals, [voice_id for voice_id, _, _ in found]))
+    chosen = yield Multi(f"Delete which of this book's unused voices ({len(found)})?",
+                         [Option(voice_id, display(name), display(text)) for voice_id, name, text in found],
                          selected=[voice_id for voice_id, _, _ in found if voice_id == here], minimum=1, order="options",
                          help="Space marks voices · Enter goes on with the marked ones (or the highlighted one) · "
                               "Escape cancels. You confirm before anything is deleted.")
-    return (yield from _remove(ctl, chosen))
+    return (yield from _remove(ctl, removals, chosen))
 
 
 @_refusing
@@ -1445,12 +1455,13 @@ def _with_others(ctl, target=None):
     return row is not None and not row.get("earlier_book") and row.get("selected") is not None and bool(ctl.other_takes(row))
 
 
-def _unused(ctl, target=None):
-    """A voice of this book with no line in it (H lists them)."""
+def _own_unused(ctl, target=None):
+    """A voice that started in this book and has no line in it (H lists them)."""
     if not target:
         return True
     row = ctl.row(target.get("voice_id") or "")
-    return row is not None and bool(row.get("unused")) and not row.get("earlier_book")
+    return (row is not None and bool(row.get("unused")) and not row.get("earlier_book")
+            and ctl.from_earlier_book(row["voice_id"]) is None)
 
 
 def _with(**fixed):
@@ -1547,9 +1558,9 @@ FLOWS = registry(
                   "nothing is rendered again)", available=_in_book),
     FlowSpec("remove_voice", "Delete", remove_voice, button="Delete this voice", scope="voice", keys="backspace,delete",
              show=False, help="Delete this voice from the book's cast, when no line of the book is said in it",
-             available=_unused),
+             available=_own_unused),
     FlowSpec("remove_unused", "Delete unused", remove_unused, button="Delete unused voices", scope="cast", keys="W",
-             show=False, help="Choose which of the voices with no line in this book to delete from its cast"),
+             show=False, help="Delete the voices that started in this book and have no line in it: all, or the ones you choose"),
     FlowSpec("lines", "Lines", lines, scope="voice", keys="L", show=False,
              help="List the voice's lines in the book and how each is heard (a group's mode per line)"),
     FlowSpec("clips", "Clips", clips, button="Clip count", scope="voice", keys="c", help="Reference clip count for the next generation",

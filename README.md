@@ -55,6 +55,7 @@ just                         # list available commands
 just analyze "path/to/book.epub"
 just plan "path/to/book.epub"
 just cast runs/book-01
+just cast runs/book-01 --prune   # optional: delete voices that started in this book and are not used
 just render runs/book-01 --chapters 3 --chapters-only
 just render runs/book-01 runs/book-02   # queue several books through one process
 just assemble runs/book-01
