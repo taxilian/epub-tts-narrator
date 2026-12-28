@@ -32,8 +32,13 @@ NEW_GROUP = "new"     # the move menu's "A new group…"
 NO_ACCENT = "none"    # the move menu's "No accent"
 
 INSTRUCTION_EXAMPLES = ("e.g. \"the imperial court should sound Italian\", \"Marn is from the north, keep him with "
-                        "his uncle\", \"no upper-class English\". The model revises the whole plan. Ctrl+S sends · "
-                        "Escape cancels")
+                        "his uncle\", \"no upper-class English\".")
+
+
+def _typed_goes(planner):
+    """What becomes of instructions typed for a plan."""
+    return ("What you type is saved with the plan, for later books too." if planner.legacy
+            else "What you type shapes this plan only.")
 
 
 def assignment_limit():
@@ -106,20 +111,27 @@ def _pick_accent(planner, title, current, *, own_origin=None):
 def instruct(controller, target=None):
     if (why := _busy(controller)):
         return Refused(why)
-    text = yield Text("What should change?", "", help=INSTRUCTION_EXAMPLES)
-    if not text.strip():
-        return Cancelled()
+    planner = controller.planner
+    existing = planner.existing()
+    blank = ("Leave it blank to place characters without an accent and apply "
+             + (existing if existing else "what the plan already says") + ". ")
+    text = yield Text("What should change? (optional)", "", send="Ask the model",
+                      help=f"{blank}{INSTRUCTION_EXAMPLES} {_typed_goes(planner)} The model revises the whole plan. "
+                           "Ctrl+S sends · Escape cancels")
+    if not text.strip() and not planner.groups:
+        return Run(lambda: controller.propose())   # nothing to revise yet: a first plan
     return Run(lambda: controller.revise(text))
 
 
 def first_plan(controller, target=None):
     """No saved plan yet: optional instructions, then the model's plan (Escape asks for nothing)."""
-    saved = controller.planner.base_notes
-    text = yield Text("Instructions for the accent plan (optional)", "",
-                      help="e.g. \"the imperial court should sound Italian\", \"no upper-class English\", "
-                           "\"keep the twins together\". Leave it empty for none"
-                           + (". The book's saved accent guidance is used too" if saved else "")
-                           + ". Ctrl+S asks for the plan · Escape cancels")
+    planner = controller.planner
+    existing = planner.existing()
+    blank = (f"Leave it blank to use what you already have: {existing}. Type only what is new for this plan, "
+             if existing else "Leave it blank to let the model decide from the book. Or type instructions, ")
+    text = yield Text("Instructions for the accent plan (optional)", "", send="Ask for the plan",
+                      help=f"{blank}{INSTRUCTION_EXAMPLES} {_typed_goes(planner)} "
+                           "Ctrl+S asks for the plan · Escape cancels")
     return Run(lambda: controller.propose(text.strip() or None))
 
 

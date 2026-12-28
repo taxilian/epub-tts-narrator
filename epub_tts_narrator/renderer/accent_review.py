@@ -56,8 +56,9 @@ class AccentPlanner:
         self.config = resolve_book_config(bundle, config)
         self.config_path = config_path
         self.progress = progress
-        if instructions is not None and not 1 <= len(instructions) <= assignment.MAX_NOTES:
-            raise ValueError(f"--instructions must contain from 1 to {assignment.MAX_NOTES} characters")
+        instructions = (instructions or "").strip() or None   # blank: only what is already saved guides the plan
+        if instructions is not None and len(instructions) > assignment.MAX_NOTES:
+            raise ValueError(f"--instructions must contain at most {assignment.MAX_NOTES} characters")
         # The saved guidance (this book's, else the nearest earlier book's) until it is moved into series notes
         # (``legacy``); the ``voices`` series notes in effect guide every request either way.
         self.saved_notes, self.series_text, self.legacy = assignment.guidance_parts(bundle, self.config)
@@ -170,6 +171,16 @@ class AccentPlanner:
         """What guides this plan's requests: the voices series notes, then the guidance and instructions."""
         return _joined(self.series_text, self.base_notes)
 
+    def existing(self):
+        """What a plan follows when a person adds nothing, in words; "" when there is nothing yet."""
+        decided = len(self.series)
+        parts = [*(["your saved accent guidance"] if self._notes() else []),
+                 *(["your notes on voices"] if self.series_text else []),
+                 *([f"the accents earlier books of the series settled ({decided} origin{'' if decided == 1 else 's'})"]
+                   if decided else []),
+                 *(["what you noted about characters"] if any(self.known.get(v) for v in self.pending) else [])]
+        return " and ".join(filter(None, [", ".join(parts[:-1]), *parts[-1:]]))
+
     def guidance(self):
         """The accent guidance this plan would save."""
         if not self.legacy:
@@ -215,11 +226,16 @@ class AccentPlanner:
         self._take(self._ask())
         return self.groups
 
-    def revise(self, instructions):
-        """Ask the model to change the current plan as ``instructions`` say."""
-        instructions = " ".join(str(instructions).split())
+    def revise(self, instructions=""):
+        """Ask the model to change the current plan as ``instructions`` say.
+
+        Blank asks for nothing new: characters without an accent are placed and the plan is brought in line
+        with what is already decided and noted (``existing``); nothing is added to the saved guidance."""
+        instructions = " ".join(str(instructions or "").split())
         if not instructions:
-            raise ValueError("Type what to change")
+            from .accent_prompts import APPLY_EXISTING
+            self._take(self._ask(revise=(deepcopy(self.groups), APPLY_EXISTING)))
+            return self.groups
         if self.legacy and len(_joined(self._notes(), instructions)) > assignment.MAX_NOTES:
             raise ValueError(_too_long("These instructions"))
         result = self._ask(revise=(deepcopy(self.groups), instructions))
@@ -441,8 +457,9 @@ class AccentController(LoggedJobs):
         self.log(f"Plan: {len(self.planner.groups)} group(s), {self.planner.changed()} voice(s) would change accent.")
         self._on_change()
 
-    def revise(self, instructions):
-        return self.jobs.submit("Revise the plan: " + " ".join(instructions.split())[:60],
+    def revise(self, instructions=""):
+        words = " ".join(instructions.split())[:60]
+        return self.jobs.submit(f"Revise the plan: {words}" if words else "Apply the existing instructions to the plan",
                                 lambda: self._revise(instructions))
 
     def _revise(self, instructions):
@@ -726,7 +743,7 @@ def ask_line(read=None, write=print, *, ask=None):
         def read_answer(prompt):
             print(prompt, end="", flush=True)
             return reader()
-    read = lambda: read_answer("What should change? ")  # noqa: E731
+    read = lambda: read_answer("What should change? (blank: apply the instructions you already have) ")  # noqa: E731
     while True:
         try:
             answer = read_answer("[A] save these accents / [I] type instructions for the model to revise them / "
@@ -748,10 +765,10 @@ def ask_line(read=None, write=print, *, ask=None):
             text = answer[1:].strip()
             if not text:
                 try:
-                    text = read().strip()
+                    text = read()
                 except (KeyboardInterrupt, EOFError, OSError):
                     text = ""
-            if text:
-                return "revise", text
-            continue
+                if not text:
+                    continue  # no answer at all; a blank line is one
+            return "revise", text.strip()
         write("Please enter A, I, N or L.")

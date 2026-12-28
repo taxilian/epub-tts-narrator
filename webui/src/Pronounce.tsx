@@ -29,7 +29,7 @@ interface Asking {
 function question(needs: PronounceNeeds, error: string | null = null): FlowAsk | null {
   if (needs.kind === "typed") {
     return { kind: "text", ask_id: "typed", title: needs.title, help: needs.help, error, initial: needs.value,
-             limit: null, single_line: true };
+             limit: null, single_line: true, send: "Save" };
   }
   if (needs.kind === "parts") {
     return { kind: "multi", ask_id: "parts", title: needs.title, help: "", error,

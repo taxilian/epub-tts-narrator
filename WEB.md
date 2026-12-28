@@ -171,7 +171,8 @@ like, its accent. Then read three short texts aloud, one recording each. You can
   so it works; a plain `http://` address of another computer would not.
 
 **Accents** is the plan for the whole cast, beside the open cast. Each character there links to its voice, and each
-voice to its accent. Changes wait until you save the plan; Cast says so meanwhile, and shows the new accents at once
+voice to its accent. Instructions for the plan are optional: left blank, the model uses what you already have, which the
+question names (your guidance or notes, and the accents earlier books of the series settled). Changes wait until you save the plan; Cast says so meanwhile, and shows the new accents at once
 after.
 
 **Pronunciations** lists the words with a chosen reading, how many uses each has, and what is left to do. **Choose how

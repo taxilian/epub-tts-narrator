@@ -171,7 +171,7 @@ function TextDialog({ ask, onAnswer, onCancel }: DialogProps & { ask: TextAsk })
       <div className="buttons">
         {ask.limit !== null && <span className={over ? "count over" : "count quiet"}>{length}/{ask.limit}</span>}
         <button type="button" onClick={onCancel}>Cancel</button>
-        <button type="button" className="primary" disabled={over} onClick={send}>Save</button>
+        <button type="button" className="primary" disabled={over} onClick={send}>{ask.send}</button>
       </div>
     </Frame>
   );

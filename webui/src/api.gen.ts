@@ -222,6 +222,7 @@ export interface TextAsk {
   initial: string;
   limit: number | null;
   single_line: boolean;
+  send: string;
 }
 
 export interface ConfirmAsk {

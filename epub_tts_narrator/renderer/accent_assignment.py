@@ -722,6 +722,8 @@ def _settle_instructions(bundle, config, args, config_path):
         analysis = analysis or load_config(config_path)
         return analysis
     progress = lambda message: print(message, file=sys.stderr)  # noqa: E731
+    if args.instructions is not None and not args.instructions.strip():
+        args.instructions = None   # blank: the instructions already saved guide the plan
     if interactive:
         from epub_tts_narrator.old_notes import offer
         offer(directory, settings(), lambda provider: OpenAICompatibleClient(**provider), progress,

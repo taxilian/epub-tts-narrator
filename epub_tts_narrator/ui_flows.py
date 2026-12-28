@@ -124,6 +124,7 @@ class Text(Ask):
     validate: Callable[[str], Any] | None = None
     single_line: bool = False
     limit: int | None = None
+    send: str = "Save"   # what sending the text does, for a front end that draws a button
     kind = "text"
 
     def check(self, answer):

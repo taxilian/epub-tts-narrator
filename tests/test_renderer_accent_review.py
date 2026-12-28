@@ -76,6 +76,11 @@ class PlannerTests(PlannerCase):
         self.assertEqual(read_groups(self.directory, self.bundle["source"]["book"]["id"])[0]["origin"],
                          "the fishing town")
 
+    def test_blank_instructions_are_none(self):
+        planner = self.planner(instructions="  ")
+        self.assertIsNone(planner.explicit_guidance)
+        self.assertEqual(planner.existing(), "")
+
     def test_moving_a_character_to_another_group_or_a_new_one(self):
         planner = self.planner(split(("the harbor", "Scottish"), ("inland", "Welsh")))
         planner.propose()
@@ -322,6 +327,8 @@ class LineTests(PlannerCase):
         for answers, expected in (([" a\n"], ("save", None)), (["L\n"], ("leave", None)),
                                   (["i make them Irish\n"], ("revise", "make them Irish")),
                                   (["I\n", "make them Irish\n"], ("revise", "make them Irish")),
+                                  (["I\n", "\n"], ("revise", "")),   # blank: apply the existing instructions
+                                  (["I\n", "", "l\n"], ("leave", None)),   # input ended: nothing was asked for
                                   (["?\n", "a\n"], ("save", None)), (["n\n"], ("new", None)),
                                   ([""], ("leave", None))):
             with self.subTest(answers=answers), patch("sys.stdout", io.StringIO()):

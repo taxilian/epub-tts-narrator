@@ -423,6 +423,31 @@ class AccentFlowTests(unittest.TestCase):
         flow.answer("").work()
         self.controller.jobs.wait_idle(5)
 
+    def test_blank_uses_the_existing_instructions_and_says_which(self):
+        self.assertIn("let the model decide from the book", self.begin("first_plan")[1].help)
+        self.planner.series_text = "Inland folk sound Welsh"
+        self.planner.series = {"the north": "Scottish accent"}
+        ask = self.begin("first_plan")[1]
+        self.assertIn("Leave it blank to use what you already have: your notes on voices and the accents earlier "
+                      "books of the series settled (1 origin).", ask.help)
+        self.assertEqual(ask.send, "Ask for the plan")
+
+    def test_a_blank_revision_applies_them_to_the_plan_and_saves_no_instruction(self):
+        from test_renderer_accent_review import split
+        self.first_plan()
+        requests = self.planner.requests()
+        requests.answers.append(split(("the harbor", "Scottish"), ("inland", "Irish")))
+        flow, ask = self.begin("instruct")
+        self.assertIn("Leave it blank to place characters without an accent", ask.help)
+        flow.answer("  ").work()
+        self.controller.jobs.wait_idle(5)
+        sent = requests.calls[-1][1]
+        self.assertIn("Nothing new is asked for", sent["revise"])
+        self.assertEqual(len(sent["plan"]), 2, "the current plan is changed, not replaced by a fresh one")
+        self.assertEqual(self.planner.groups[1]["accent"], "Irish accent")
+        self.assertEqual((self.planner.revisions, self.planner.explicit_guidance), ([], None))
+        self.assertEqual(self.controller.jobs.jobs()[-1].label, "Apply the existing instructions to the plan")
+
     def test_a_group_is_needed_to_change_an_accent(self):
         self.first_plan()
         self.assertEqual(self.begin("accent", group="unassigned")[1].reason, "Highlight a group first")

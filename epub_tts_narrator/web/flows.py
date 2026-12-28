@@ -220,7 +220,7 @@ class FlowSessions:
                          too_few=ask.too_few, none=[row["id"] for row, option in zip(rows, ask.choices)
                                                     if option.value is None])
         elif isinstance(ask, ui_flows.Text):
-            shape.update(initial=ask.initial, limit=ask.limit, single_line=ask.single_line)
+            shape.update(initial=ask.initial, limit=ask.limit, single_line=ask.single_line, send=ask.send)
         elif isinstance(ask, ui_flows.Confirm):
             shape.update(message=ask.message, yes=ask.yes, no=ask.no, danger=ask.danger)
         elif isinstance(ask, ui_flows.Speaker):

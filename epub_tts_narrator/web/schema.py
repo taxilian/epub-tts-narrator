@@ -237,6 +237,7 @@ class TextAsk(TypedDict):
     initial: str
     limit: int | None
     single_line: bool
+    send: str
 
 
 class ConfirmAsk(TypedDict):
