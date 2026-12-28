@@ -325,13 +325,23 @@ class GenerationPool:
         self._stack = stack
 
     def regenerate(self, voice_id):
+        return self._make(voice_id, True)
+
+    def ensure_ready(self, voice_id):
+        """``CastingSession.ensure_ready`` on a free worker: the voice in use or its latest saved take, else a new one."""
+        return self._make(voice_id, False)
+
+    def _make(self, voice_id, regenerate):
         if self._stack is None:
             raise RuntimeError("The generation pool is not open")
         if self._fatal.error is not None:
             raise self._fatal.error
         worker = self._free.get()
         try:
-            return _invoke(worker, voice_id, True, self._fatal)
+            # A voice cloned, or no longer cloned, since the pool opened is made as it is now.
+            if voice_id in self.session._profiles:
+                worker._profiles[voice_id] = deepcopy(self.session._profiles[voice_id])
+            return _invoke(worker, voice_id, regenerate, self._fatal)
         finally:
             self._free.put(worker)
 

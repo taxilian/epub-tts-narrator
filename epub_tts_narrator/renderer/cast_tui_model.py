@@ -17,7 +17,7 @@ import threading
 import time
 
 from epub_tts_narrator.ensembles import MODE_WORDS  # noqa: F401 - shown in the cast and review-ui alike
-from epub_tts_narrator.tui_jobs import RUNNING, JobCancelled, LoggedJobs, described, error_headline
+from epub_tts_narrator.tui_jobs import QUEUED, RUNNING, JobCancelled, LoggedJobs, described, error_headline
 from epub_tts_narrator.ui_flows import act
 
 from .audition import _label, display
@@ -27,6 +27,12 @@ from .local_designers import SPECS as LOCAL_DESIGNERS
 DESIGNERS = {"local": "locally with Drama 3", "gemini": "with Gemini", "elevenlabs": "with ElevenLabs",
              **{name: f"locally with {spec.label}" for name, spec in LOCAL_DESIGNERS.items()}}
 SAVE_LANE, GENERATE_LANE, ASK_LANE = "save", "generate", "ask"
+# Work on recordings that exist (use, copy, shift or correct one): beside everything else, several at once,
+# since one may have to be checked again. Only its own voice's earlier work holds it up.
+RECORDING_LANE, RECORDINGS_AT_ONCE = "recording", 4
+# A job's scope ``keeps_voice``: whether it can put another take in use. A voice prepared only when it has none
+# keeps one chosen before it started; a try only joins the takes.
+UNTIL_STARTED, ALWAYS = "until started", "always"
 # Playback copies are warmed on their own lane: nothing waits for them, and quitting does not either.
 PLAYBACK_LANE = "playback"
 # Each hosted designer's generations have a lane of their own; the lanes share
@@ -856,6 +862,10 @@ class CastController(LoggedJobs):
         self._start_log(jobs=jobs, on_change=on_change, clock=clock, describe_error=describe_error)
         # Saving a field never waits for another voice's generation.
         self.jobs.add_independent_lane(SAVE_LANE)
+        self.jobs.add_independent_lane(RECORDING_LANE, RECORDINGS_AT_ONCE)
+        one_thread = getattr(session, "verify_on_one_thread", None)
+        if callable(one_thread):
+            one_thread()  # a take is checked again beside a voice being made and checked
         # Asking the text model to revise descriptions changes nothing, so it waits for nothing either.
         self.jobs.add_independent_lane(ASK_LANE)
         self.jobs.add_independent_lane(PLAYBACK_LANE)
@@ -1085,20 +1095,53 @@ class CastController(LoggedJobs):
 
     # Actions (background jobs) -----------------------------------------------
 
-    def _submit(self, title, run, row=None, voices=None, designer=None):
+    def _submit(self, title, run, row=None, voices=None, designer=None, reads_settings=False, keeps_voice=None):
+        """Work that makes sound: in line with the rest. ``reads_settings``: a generation that saves no settings
+        of its own, only reads the voice's as it starts (``_follows_settings``)."""
         scope = {"voice": voices if voices is not None else ([canonical(row)] if row else [])}
         if designer is not None:
             scope["designer"] = designer
+        if reads_settings:
+            scope["reads_settings"] = True
+        if keeps_voice:
+            scope["keeps_voice"] = keeps_voice
         if row is not None:
             scope["voice_id"] = row["voice_id"]
         return self.jobs.submit(title, run, scope=scope)
 
-    def _submit_save(self, title, run, row):
-        """A quick save: at once, unless this voice has work queued or running, which it must follow."""
-        if canonical(row) in self.jobs.active_scopes("voice"):
-            return self._submit(title, run, row)
-        return self.jobs.submit(title, run, scope={"voice": [canonical(row)], "voice_id": row["voice_id"]},
-                                lane=SAVE_LANE)
+    def _submit_save(self, title, run, row, *, waits=True):
+        """Save a voice's settings at once, also while it or any other voice is made: a generation reads them as it
+        starts, so one still queued uses the new ones. It follows only this voice's work that saves settings
+        itself (``waits``: False for what no other work touches)."""
+        voice = canonical(row)
+        making = any(job.state == RUNNING and job.scope.get("reads_settings")
+                     and voice in _scope_list(job.scope.get("voice")) for job in self.jobs.jobs())
+        job = self._beside(title, run, row, SAVE_LANE, (lambda other: not other.scope.get("reads_settings"))
+                           if waits else None)
+        if making and waits:
+            self.log(f"{label(row)} is being made now with the settings it had; this one is for the next time")
+        return job
+
+    def _submit_choice(self, title, run, row, *, lane=SAVE_LANE, puts_in_use=False):
+        """Choose, copy or change a voice's recording: at once, unless that voice itself is queued or being made,
+        whose new take would otherwise replace the choice. No other voice's work holds it up.
+
+        ``puts_in_use``: it only puts a take in use, so work that leaves that take in use does not hold it up."""
+        def keeps(other):
+            keeping = other.scope.get("keeps_voice")
+            return keeping == ALWAYS or keeping == UNTIL_STARTED and other.state == QUEUED
+        return self._beside(title, run, row, lane, lambda other: not (puts_in_use and keeps(other)))
+
+    def _beside(self, title, run, row, lane, follows):
+        """A job of ``row``'s voice beside everything else, after the voice's earlier jobs ``follows`` says."""
+        voice = canonical(row)
+        job = self.jobs.submit(title, run, scope={"voice": [voice], "voice_id": row["voice_id"]}, lane=lane,
+                               after=None if follows is None else lambda other: (
+                                   voice in _scope_list(other.scope.get("voice")) and follows(other)))
+        ahead = self.jobs.followed(job)
+        if ahead:
+            self.log(f"{title}: once this voice's own work is done ({ahead[-1].label})")
+        return job
 
     def generation_refused(self, row):
         """Why ``row``'s voice cannot be generated (a group heard only as its characters), else None."""
@@ -1149,6 +1192,7 @@ class CastController(LoggedJobs):
             again = tuning is None and row.get("tuning")
             title = f"Make {label(row)} with {tuning_words(again)}" if again else f"Clone {label(row)} with Drama 3"
         saved = {"tuning": ""} if tuning == "" else {}
+        keeps = ALWAYS if self.tries and not row.get("regeneration") else None
         if direction is not None:
             self.validate_field(row, "prompt", direction)
             saved["prompt"] = direction
@@ -1166,14 +1210,16 @@ class CastController(LoggedJobs):
         if self.generation_limits.get(designer, 1) > 1 and not row.get("derived_from"):
             # A changed voice is cloned from its main voice by the local model, so it stays serial.
             return self.jobs.submit(title, self._generating(row, lambda: self._pools[designer].regenerate(voice_id)),
-                                    scope={"voice": [canonical(row)], "voice_id": voice_id, "designer": hosted},
+                                    scope={"voice": [canonical(row)], "voice_id": voice_id, "designer": hosted,
+                                           "reads_settings": True, "keeps_voice": keeps},
                                     lane=GENERATE_LANES[designer])
 
         def generated():
             if saved:
                 self.session.update_prompt(voice_id, **saved)
             return self.session.regenerate(voice_id, voice_designer=designer)
-        return self._submit(title, self._generating(row, generated), row, designer=hosted)
+        return self._submit(title, self._generating(row, generated), row, designer=hosted, reads_settings=not saved,
+                            keeps_voice=keeps)
 
     def _generating(self, row, run, *, a_try=False):
         """``run`` keeping why it failed with the voice (the list and details say it) until a generation succeeds.
@@ -1242,10 +1288,12 @@ class CastController(LoggedJobs):
         rejected = self.rejected_take(row, candidate_id)
         if rejected is not None:
             # A person listened and chose it: checked again under today's rules, else saved as their choice.
-            return self._submit(f"Accept failed take {candidate_id} for {label(row)}",
-                                lambda: self.session.accept_rejected(voice_id, rejected["attempt_file"]), row)
-        return self._submit(f"Accept take {candidate_id} for {label(row)}",
-                            lambda: self.session.accept(voice_id, candidate_id), row)
+            return self._submit_choice(f"Accept failed take {candidate_id} for {label(row)}",
+                                       lambda: self.session.accept_rejected(voice_id, rejected["attempt_file"]), row,
+                                       lane=RECORDING_LANE, puts_in_use=True)
+        return self._submit_choice(f"Accept take {candidate_id} for {label(row)}",
+                                   lambda: self.session.accept(voice_id, candidate_id), row, lane=RECORDING_LANE,
+                                   puts_in_use=True)
 
     def original(self, row):
         """The recording a changed voice starts from: its main voice's accepted take, to listen to beside a try."""
@@ -1326,12 +1374,13 @@ class CastController(LoggedJobs):
         voice_id, take_id = row["voice_id"], row["modifies"]
         return self._submit(f"Modify a take of {label(row)} with {way}", self._generating(row, lambda: (
             self.session.modify_take(voice_id, take_id, instruction=direction or row["prompt"], pitch=semitones,
-                                     tuning=tuning or None)), a_try=True), row)
+                                     tuning=tuning or None)), a_try=True), row, reads_settings=True,
+            keeps_voice=ALWAYS)
 
     def discard(self, row, take_ids):
         """Delete takes for good (never the one in use)."""
         take_ids = list(take_ids)
-        return self._submit_save(f"Discard {takes_word(len(take_ids))} of {label(row)}",
+        return self._submit_choice(f"Discard {takes_word(len(take_ids))} of {label(row)}",
                                  lambda: self.session.discard_takes(row["voice_id"], take_ids), row)
 
     def keep(self, row, take_id, discard=()):
@@ -1347,7 +1396,8 @@ class CastController(LoggedJobs):
             else:
                 self.session.accept(voice_id, take_id)
             self.session.discard_takes(voice_id, discard)
-        return self._submit(f"Keep a take of {label(row)} and discard {takes_word(len(discard), 'other ')}", run, row)
+        return self._submit_choice(f"Keep a take of {label(row)} and discard {takes_word(len(discard), 'other ')}",
+                                   run, row, lane=RECORDING_LANE)
 
     def validate_field(self, row, field, value):
         """Raise ``ValueError`` with the session's own message before anything is queued."""
@@ -1440,9 +1490,10 @@ class CastController(LoggedJobs):
         """Save the corrected words as a job (it writes a new accepted take of the same recording)."""
         texts = list(draft.texts)
         voice_id, expected = draft.view["voice_id"], draft.view["candidate_id"]
-        return self._submit(f"Correct the words of {label(row)}'s sample",
-                            lambda: self.session.correct_sample_text(voice_id, texts,
-                                                                     expected_candidate_id=expected), row)
+        return self._submit_choice(f"Correct the words of {label(row)}'s sample",
+                                   lambda: self.session.correct_sample_text(voice_id, texts,
+                                                                            expected_candidate_id=expected), row,
+                                   lane=RECORDING_LANE)
 
     def effects_draft(self, row):
         """The effects dialog's draft for ``row`` (``EffectsDraft``)."""
@@ -1474,7 +1525,7 @@ class CastController(LoggedJobs):
         if draft.sound_changed:
             sound = draft.sound()
             jobs.append(self._submit_save(f"Save the sound of {label(row)}",
-                                          lambda: self.session.set_voice_sound(voice_id, sound), row))
+                                          lambda: self.session.set_voice_sound(voice_id, sound), row, waits=False))
         if draft.pitch_changed:
             if draft.pitch_reason is not None:
                 raise ValueError(f"Its pitch cannot be changed: {draft.pitch_reason}")
@@ -1482,8 +1533,9 @@ class CastController(LoggedJobs):
                 jobs.append(self.regenerate(row, "local", pitch=str(draft.pitch)))
             else:
                 semitones = draft.pitch
-                jobs.append(self._submit(f"Shift {label(row)}'s recording {pitch_words(semitones)}",
-                                         lambda: self.session.shift_pitch(voice_id, semitones), row))
+                jobs.append(self._submit_choice(f"Shift {label(row)}'s recording {pitch_words(semitones)}",
+                                                lambda: self.session.shift_pitch(voice_id, semitones), row,
+                                                lane=RECORDING_LANE))
         return jobs
 
     # The book's accent plan, reviewed over the cast screen ---------------------
@@ -1531,7 +1583,7 @@ class CastController(LoggedJobs):
         record = self.parse_notes(row, text)
         voice_id = row["voice_id"]
         return self._submit_save(f"Save your notes for {label(row)}",
-                                 lambda: self.session.save_notes(voice_id, record), row)
+                                 lambda: self.session.save_notes(voice_id, record), row, waits=False)
 
     def follow_notes(self, row, record, on_ready):
         """Ask the text model to make this voice's description agree with ``record`` (its notes), for review."""
@@ -1633,8 +1685,7 @@ class CastController(LoggedJobs):
         title = f"Share {label(target)}'s voice with {label(row)}"
         if target.get("earlier"):
             return self._with_earlier(row, target, title, lambda session: session.share_voice(voice_id, target_id))
-        return self._submit(title, lambda: self.session.share_voice(voice_id, target_id), row,
-                            voices=[canonical(row), target.get("canonical_voice_id", target_id)])
+        return self._submit_choice(title, lambda: self.session.share_voice(voice_id, target_id), row)
 
     def unshare_question(self, row):
         """What ``D`` asks before giving ``row`` its own recording; ``ValueError`` when it has one."""
@@ -1650,8 +1701,8 @@ class CastController(LoggedJobs):
 
     def stop_sharing(self, row):
         voice_id = row["voice_id"]
-        return self._submit(f"Give {label(row)} its own recording",
-                            lambda: self.session.stop_sharing(voice_id), row)
+        return self._submit_choice(f"Give {label(row)} its own recording",
+                                   lambda: self.session.stop_sharing(voice_id), row)
 
     # Cloning one voice from another (voice_clones.py) ---------------------------
 
@@ -1671,11 +1722,11 @@ class CastController(LoggedJobs):
         if base.get("earlier"):
             return self._with_earlier(row, base, title,
                                       lambda session: session.clone_voice(voice_id, base_id, instruction))
-        return self._submit_save(title, lambda: self.session.clone_voice(voice_id, base_id, instruction), row)
+        return self._submit_choice(title, lambda: self.session.clone_voice(voice_id, base_id, instruction), row)
 
     def stop_cloning(self, row):
         voice_id = row["voice_id"]
-        return self._submit_save(f"Stop cloning {label(row)}", lambda: self.session.stop_cloning(voice_id), row)
+        return self._submit_choice(f"Stop cloning {label(row)}", lambda: self.session.stop_cloning(voice_id), row)
 
     # A voice another book of the series chose (book_voice_copy.py) ---------------
 
@@ -1699,7 +1750,9 @@ class CastController(LoggedJobs):
             on_ready([(index, f"{option['label']} — {option['book']}"
                               + ("  (same name)" if option["same_name"] else "") + f"  ({option['voice_id']})")
                       for index, option in enumerate(options)], options)
-        return self._submit(f"Find voices for {label(row)} in other books", run, row)
+        # It only reads, so it waits for nothing.
+        return self.jobs.submit(f"Find voices for {label(row)} in other books", run,
+                                scope={"voice_id": voice_id}, lane=RECORDING_LANE)
 
     def join_plan(self, row, option):
         """What choosing ``option`` does: its ``text`` is shown before ``join`` saves it."""
@@ -1711,8 +1764,9 @@ class CastController(LoggedJobs):
         Joining characters rewrites books, so it waits for no other work and no render of them;
         the screen then reopens on the saved cast."""
         if plan.merge is None:
-            return self._submit(f"Give {label(row)} {plan.option['label']}'s voice from {plan.option['book']}",
-                                lambda: self.session.join(plan, progress=self.log), row)
+            return self._submit_choice(f"Give {label(row)} {plan.option['label']}'s voice from {plan.option['book']}",
+                                       lambda: self.session.join(plan, progress=self.log), row, lane=RECORDING_LANE,
+                                       puts_in_use=True)
         reason = self.blocked("merge", plan.paths)
         if reason:
             raise ValueError(reason)
@@ -1759,10 +1813,11 @@ class CastController(LoggedJobs):
         voice_id = row["voice_id"]
         if words is not None:
             texts, expected = list(words.texts), words.view["candidate_id"]
-            return self._submit(
+            return self._submit_choice(
                 f"Record {label(row)}'s words and publish it to the shared voices as {display(name)}",
                 lambda: self.session.publish_shared_voice(voice_id, name=name, description=description, replace=replace,
-                                                          words=texts, expected_candidate_id=expected), row)
+                                                          words=texts, expected_candidate_id=expected), row,
+                lane=RECORDING_LANE)
         return self.jobs.submit(
             f"Publish {label(row)} to the shared voices as {display(name)}",
             lambda: self.session.publish_shared_voice(voice_id, name=name, description=description, replace=replace,
@@ -1806,9 +1861,10 @@ class CastController(LoggedJobs):
         if reason:
             raise ValueError(reason)
         voice_id = row["voice_id"]
-        return self._submit(f"Give {label(row)} the shared voice {display(voice['name'])}",
-                            lambda: self.session.import_shared_voice(voice_id, voice["id"], expected=voice["sha256"]),
-                            row)
+        return self._submit_choice(f"Give {label(row)} the shared voice {display(voice['name'])}",
+                                   lambda: self.session.import_shared_voice(voice_id, voice["id"],
+                                                                            expected=voice["sha256"]),
+                                   row, lane=RECORDING_LANE, puts_in_use=True)
 
     def edit_shared(self, voice, *, name=None, description=None):
         return self.jobs.submit(
@@ -2093,7 +2149,7 @@ class CastController(LoggedJobs):
                 level = "error" if bed["status"] in {"failed", "refused"} else "info"
                 self.log(f"{label(row)}'s murmur: {murmur_text([bed])}", level)
             return beds
-        return self._submit(what, run, voices=[canonical(row)])
+        return self._submit(what, run, voices=[canonical(row)], reads_settings=True)
 
     def murmur_takes(self, row):
         """Every take of the group's murmur lines (``CastingSession.murmur_takes``)."""
@@ -2118,7 +2174,7 @@ class CastController(LoggedJobs):
             play(path, f"{label(row)}'s " + ("murmur" if murmur else "voices together"),
                  (row["voice_id"], "murmur" if murmur else "ensemble"))
         return self.jobs.submit(f"Hear {label(row)}'s " + ("murmur" if murmur else "voices"), run,
-                                scope={"voice": [row["voice_id"]]})
+                                scope={"voice": [row["voice_id"]], "reads_settings": True, "keeps_voice": ALWAYS})
 
     # Trying a voice on lines of the book (``voice_trial``) ------------------------
 
@@ -2199,9 +2255,11 @@ class CastController(LoggedJobs):
         if row.get("derived_from"):
             raise ValueError("A cloned voice keeps its clone direction; edit it with e")
         voice_id = row["voice_id"]
-        return self._submit(f"Refresh description and script for {label(row)}",
-                            lambda: self.session.refresh_prompts(voice_ids=[voice_id],
-                                                                 config_path=self.config_path), row)
+        # A request to the text model: beside the generations, which it has nothing to do with.
+        return self._submit_choice(f"Refresh description and script for {label(row)}",
+                                   lambda: self.session.refresh_prompts(voice_ids=[voice_id],
+                                                                        config_path=self.config_path), row,
+                                   lane=RECORDING_LANE)
 
     def revisable(self, rows):
         """The rows ``i`` can revise: a designed voice's description or a clone's change (its prompt).
@@ -2285,7 +2343,8 @@ class CastController(LoggedJobs):
         self._require_accents(rows)
         jobs = []
         if rows and scope == "untaken":
-            jobs.append(self.prepare_pending())
+            jobs = self.prepare_pending()
+            self.log(f"Queued {len(jobs)} voice(s) without an accepted take; saved takes are used first.")
         elif rows:
             jobs = [self.regenerate(row, designer) for row in rows]
             self.log(f"Queued {len(jobs)} voice generation(s) {DESIGNERS[designer]}.")
@@ -2295,28 +2354,26 @@ class CastController(LoggedJobs):
         return jobs
 
     def prepare_pending(self):
-        """Prepare every voice without an accepted take, reusing saved takes first."""
-        pending = [row for row in self._rows if row.get("selected") is None and not row.get("regeneration")]
-        if not pending:
-            return None
-        voices = [canonical(row) for row in pending]
-        ids = [row["voice_id"] for row in pending]
+        """Prepare every voice without an accepted take, reusing saved takes first: one job per voice, so nothing
+        else waits for all of them. Changed voices go last, since they are made from their main voices'."""
+        pending = {}
+        for row in self._rows:
+            if row.get("selected") is None and not row.get("regeneration") and not self.generation_refused(row):
+                pending.setdefault(canonical(row), row)
+        designer = ((getattr(self.session, "config", None) or {}).get("voice_design") or {}).get("type")
+        hosted = self.generation_limits.get(designer, 1) > 1
+        jobs = []
+        for row in sorted(pending.values(), key=lambda row: bool(row.get("derived_from"))):
+            voice_id, beside = row["voice_id"], hosted and not row.get("derived_from")
 
-        def run():
-            for voice_id in ids:
-                self._write_missing_script(voice_id)
-            results = self.session.ensure_ready_many(ids)
-            by_id = {row["voice_id"]: row for row in pending}
-            failed = [(result["voice_id"], result["error"]) for result in results if result["error"] is not None]
-            for voice_id, error in failed:
-                self._generation_failed(canonical(by_id[voice_id]), error)
-                self.log(f"Could not prepare {label(by_id[voice_id])}: "
-                         f"{self.generation_errors[canonical(by_id[voice_id])]}", "error")
-            if failed:
-                raise ValueError(f"{len(failed)} of {len(results)} voice(s) could not be prepared; "
-                                 f"select one and press {act('g')} to retry it")
-            return results
-        return self._submit(f"Prepare {len(pending)} voice(s) without an accepted take", run, voices=voices)
+            def ready(voice_id=voice_id, beside=beside):
+                return (self._pools[designer] if beside else self.session).ensure_ready(voice_id)
+            scope = {"voice": [canonical(row)], "voice_id": voice_id, "reads_settings": True, "keeps_voice": UNTIL_STARTED}
+            if designer in DESIGNERS and not row.get("derived_from"):
+                scope["designer"] = designer
+            jobs.append(self.jobs.submit(f"Prepare {label(row)}", self._generating(row, ready), scope=scope,
+                                         lane=GENERATE_LANES[designer] if beside else None))
+        return jobs
 
     def prepare_playback(self):
         """Warm normalized playback copies of accepted takes, as the line menu does."""

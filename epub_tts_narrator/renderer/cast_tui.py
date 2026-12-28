@@ -188,6 +188,7 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
         # while the cast is shown, so v switches between the two at once and keeps an unsaved plan.
         self._accents = None
         controller._on_change = self._changed
+        self._reloading = self._outdated = False
 
     # Layout --------------------------------------------------------------------
 
@@ -251,14 +252,24 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
         from_any_thread(self, self._schedule_reload, ui_thread=self._ui_thread)
 
     def _schedule_reload(self):
-        self.run_worker(self._reload, thread=True, exclusive=True, group="reload")
+        """Read the cast again, one reading at a time: a busy cast reports changes faster than a long one is read."""
+        self._outdated = True
+        if not self._reloading:
+            self._reloading, self._outdated = True, False
+            self.run_worker(self._reload, thread=True, group="reload")
+
+    def _reloaded(self):
+        self._reloading = False
+        self.render_all()
+        if self._outdated:
+            self._schedule_reload()
 
     def _reload(self):
         try:
             self.controller.refresh()
         except Exception as error:  # noqa: BLE001 - a worker's error would otherwise close the whole screen
             self.call_from_thread(self.controller.log, f"Could not reread the cast: {_described(error)}", "error")
-        self.call_from_thread(self.render_all)
+        self.call_from_thread(self._reloaded)
 
     def _tick(self):
         from textual.css.query import NoMatches

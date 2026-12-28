@@ -689,7 +689,7 @@ class SharedCastController(CastController):
             row["voice_id"], name=name, description=description), row)
 
     def remove_voice(self, row):
-        return self._submit(f"Remove {label(row)}", lambda: self.session.remove_voice(row["voice_id"]), row)
+        return self._submit_choice(f"Remove {label(row)}", lambda: self.session.remove_voice(row["voice_id"]), row)
 
 
 # ``cast shared-voices`` ---------------------------------------------------------------------------------

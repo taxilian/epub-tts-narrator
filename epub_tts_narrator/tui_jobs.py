@@ -10,8 +10,10 @@ the lane can hold a shared resource (a lock, a pool of workers) while it runs.
 Lanes added with the same ``group`` may be open together, each running its own
 jobs up to its own limit, so one lane's full slots never hold up another's
 jobs queued behind them (still never beside ungrouped work).
-An *independent* lane instead runs its jobs one at a time on a worker of its
-own, beside everything else (quick saves that need not wait for long work).
+An *independent* lane instead runs its jobs on workers of its own (one unless
+it says more), beside everything else: saves that need not wait for long work.
+A job there may name the earlier jobs it must follow (``after``); only those
+hold it up, and jobs behind it that need not wait go first.
 Each job records its state, timing, and a sanitized error, so a screen
 can list failures and retry one while later jobs keep running. A job never
 decides anything on a person's behalf: it only runs what was submitted.
@@ -77,6 +79,7 @@ class Job:
     error_type: str | None = None
     retry_of: int | None = None
     lane: str | None = None
+    after: Callable[[Any], bool] | None = None   # which earlier unfinished jobs it follows (independent lanes)
     waiting: str | None = None    # what a running job waits for (``waiting_for``)
     cancel_asked: bool = False
     announced: bool = False       # its start is in the log (``LoggedJobs``)
@@ -116,12 +119,15 @@ class JobQueue:
         self._open_lanes = set()  # lanes whose ``opening`` ran and whose ``closing`` has not
         self._lane_running = {}  # lane -> its jobs running now
         self._side = {}  # independent lane -> its own pending jobs
-        self._side_threads = {}
+        self._side_threads = {}  # independent lane -> how many workers it has now
+        self._side_limits = {}
 
-    def add_independent_lane(self, name):
-        """Let jobs submitted with ``lane=name`` run in order on their own worker, never waiting for other jobs."""
+    def add_independent_lane(self, name, limit=1):
+        """Let jobs submitted with ``lane=name`` run on their own workers, up to ``limit`` at once, in order,
+        never waiting for other jobs but the earlier ones they name (``submit``'s ``after``)."""
         with self._lock:
             self._side.setdefault(name, deque())
+            self._side_limits[name] = limit
 
     def add_lane(self, name, limit, *, opening=None, closing=None, group=None):
         """Let jobs submitted with ``lane=name`` run up to ``limit`` at once.
@@ -139,11 +145,15 @@ class JobQueue:
             self._lanes[name] = (limit, opening or (lambda: None), closing or (lambda: None), group)
             self._lane_running.setdefault(name, 0)
 
-    def submit(self, label, run, *, scope=None, retry_of=None, lane=None):
+    def submit(self, label, run, *, scope=None, retry_of=None, lane=None, after=None):
+        """``after(job)``: whether this job must wait for that earlier queued or running one (independent lanes only,
+        since other jobs keep their order anyway)."""
+        if after is not None and lane not in self._side:
+            raise ValueError("Only a job on an independent lane can name the jobs it follows")
         if lane is not None and lane not in self._lanes and lane not in self._side:
             raise ValueError(f"Unknown job lane: {lane}")
         job = Job(next(self._ids), label, run, dict(scope or {}), submitted=self._clock(), retry_of=retry_of,
-                  lane=lane)
+                  lane=lane, after=after)
         with self._lock:
             if self._closed:
                 raise RuntimeError("The job queue is closed")
@@ -152,10 +162,10 @@ class JobQueue:
             self._trim()
             if lane in self._side:
                 self._side[lane].append(job)
-                if self._side_threads.get(lane) is None:
-                    self._side_threads[lane] = threading.Thread(target=self._side_work, args=(lane,),
-                                                                name=f"tui-jobs-{lane}", daemon=True)
-                    self._side_threads[lane].start()
+                if self._side_threads.get(lane, 0) < self._side_limits[lane]:
+                    self._side_threads[lane] = self._side_threads.get(lane, 0) + 1
+                    threading.Thread(target=self._side_work, args=(lane,), name=f"tui-jobs-{lane}",
+                                     daemon=True).start()
                 self._lock.notify_all()
                 pending_main = False
             else:
@@ -174,7 +184,8 @@ class JobQueue:
             job = self._jobs.get(job_id)
         if job is None or job.state not in (FAILED, CANCELLED) or job.run is None:
             raise ValueError("Only a failed or cancelled job can be retried")
-        return self.submit(job.label, job.run, scope=job.scope, retry_of=job.job_id, lane=job.lane)
+        return self.submit(job.label, job.run, scope=job.scope, retry_of=job.job_id, lane=job.lane,
+                           after=job.after)
 
     def cancel_queued(self, predicate=lambda job: True):
         """Cancel jobs that have not started; a running job always finishes."""
@@ -186,6 +197,7 @@ class JobQueue:
                         pending.remove(job)
                         job.state, job.finished = CANCELLED, self._clock()
                         cancelled.append(job)
+            self._lock.notify_all()  # what waited for a cancelled job goes on
         for job in cancelled:
             self._changed(job)
         return cancelled
@@ -372,18 +384,36 @@ class JobQueue:
     def _side_work(self, lane):
         while True:
             with self._lock:
-                while not self._side[lane] and not self._closed:
+                job = self._side_next(lane)
+                while job is None:
+                    if self._closed and not self._side[lane]:
+                        self._side_threads[lane] -= 1
+                        return
                     self._lock.wait()
-                if not self._side[lane]:
-                    self._side_threads[lane] = None
-                    return
-                job = self._side[lane].popleft()
+                    job = self._side_next(lane)
+                self._side[lane].remove(job)
                 job.state, job.started = RUNNING, self._clock()
             self._changed(job)
             if not self._execute(job):
                 with self._lock:
-                    self._side_threads[lane] = None
+                    self._side_threads[lane] -= 1
                 return
+
+    def _side_next(self, lane):
+        """The lane's first job that waits for no earlier one (called holding the lock), or None."""
+        return next((job for job in self._side[lane] if not self._follows(job)), None)
+
+    def _follows(self, job):
+        """The earlier queued and running jobs ``job`` waits for (called holding the lock)."""
+        if job.after is None:
+            return []
+        return [other for other in self._jobs.values()
+                if other.job_id < job.job_id and other.active and job.after(other)]
+
+    def followed(self, job):
+        """The earlier jobs a queued ``job`` waits for now, oldest first."""
+        with self._lock:
+            return self._follows(job) if job.state == QUEUED else []
 
     def _run_lane_job(self, job):
         try:
