@@ -1,6 +1,6 @@
-// Messages of a command or a page, in a box of their own that follows the newest until the person scrolls back.
-import { useEffect, useState } from "react";
+// Messages of a command or a page, in a box of their own that follows the newest (follow.ts).
 import type { Job } from "./api.gen";
+import { useFollowNewest } from "./follow";
 import type { LogScope } from "./Run";
 
 export function inScope(line: Job["logs"][number], scope: LogScope): boolean {
@@ -14,24 +14,9 @@ interface Line {
 }
 
 export function Log({ lines, failures = [] }: { lines: readonly Line[]; failures?: readonly string[] }) {
-  const [follow, setFollow] = useState(true);
-  const [box, setBox] = useState<HTMLDivElement | null>(null);
-  useEffect(() => {
-    if (follow && box) box.scrollTop = box.scrollHeight;
-  }, [lines, follow, box]);
-  // A log inside a closed "What was done here" has no size to scroll until it is opened.
-  useEffect(() => {
-    if (!follow || !box) return;
-    const resized = new ResizeObserver(() => { box.scrollTop = box.scrollHeight; });
-    resized.observe(box);
-    return () => resized.disconnect();
-  }, [follow, box]);
+  const follow = useFollowNewest(lines[lines.length - 1]?.seq);
   return (
-    <div className="log" ref={setBox}
-         onScroll={(event) => {
-           const element = event.currentTarget;
-           setFollow(element.scrollHeight - element.scrollTop - element.clientHeight < 40);
-         }}>
+    <div className="log" ref={follow.ref} onScroll={follow.onScroll}>
       {failures.map((text, index) => <div key={`f${index}`} className="line error">{text}</div>)}
       {lines.map((line) => <div key={line.seq} className={`line ${line.severity ?? ""}`}>{line.text}</div>)}
       {lines.length === 0 && failures.length === 0 && <div className="quiet">Nothing yet.</div>}

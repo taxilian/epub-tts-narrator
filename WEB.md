@@ -143,6 +143,8 @@ generate more, and change how it is described and sounds.
   **Use this one** makes a take the shared voice and offers to discard the others. **Discard** deletes one take,
   **Discard the other takes** all but the one in use, and **Remove this voice** the whole voice.
 - When a filter hides every voice, the page says which and offers to clear it.
+- **What was done here**, at the foot, holds the log and the jobs. Both scroll to what is new, unless you scrolled
+  back in the last minute.
 - After a merge, a rename or another change to the cast itself, the page shows the changed cast by itself.
 
 ### Record a voice

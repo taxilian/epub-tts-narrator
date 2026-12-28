@@ -1321,13 +1321,65 @@ def log_line(seconds, severity, text, *, prefix=()):
     return line
 
 
-class MessageLog(RichLog):
+class FollowsNewest:
+    """A list whose newest entry is its last, kept in view as entries come (``follow_newest``).
+
+    A person who scrolls back is left where they are until they return to the end, or until an entry comes more than
+    ``HOLD_SECONDS`` after they last moved in it. The web page's ``follow.ts`` keeps the same rule. Mix in before the
+    Textual widget. Textual's own ``anchor`` is not used: it never returns to the end by itself, and ``sync_table``'s
+    scrolling would release it.
+    """
+    HOLD_SECONDS = 60
+    _moved_away = None  # when the person last moved in the list, away from its end
+
+    def follows(self):
+        if self._moved_away is not None and time.monotonic() - self._moved_away > self.HOLD_SECONDS:
+            self._moved_away = None
+        return self._moved_away is None
+
+    def follow_newest(self):
+        if self.follows():
+            self.scroll_end(animate=False, x_axis=False)
+
+    def _away(self):
+        """Whether the person's scrolling leaves the end out of view (its target: scrolling is animated)."""
+        return round(self.scroll_target_y) < self.max_scroll_y
+
+    def _away_by_key(self):
+        return self._away()
+
+    def _person_moved(self, away):
+        self._moved_away = time.monotonic() if away() else None
+
+    # Textual calls these beside the widget's own handlers; each looks once the widget has done its scrolling.
+
+    def on_mouse_scroll_up(self):
+        self.call_after_refresh(self._person_moved, self._away)
+
+    on_mouse_scroll_down = on_scroll_to = on_scroll_up = on_scroll_down = on_mouse_scroll_up
+
+    def on_key(self):
+        self.call_after_refresh(self._person_moved, self._away_by_key)
+
+    def on_resize(self):
+        if self._moved_away is None:
+            self.scroll_end(animate=False, x_axis=False)
+
+
+class MessageLog(FollowsNewest, RichLog):
     """A screen's log: ``sync`` writes new ``(time, severity, text)`` records, ``write_line`` one line now."""
 
     def __init__(self, **kwargs):
         super().__init__(wrap=True, markup=False, highlight=False, **kwargs)
         self._last = None  # the last record written
         self._started = time.monotonic()
+
+    def write(self, content, width=None, expand=False, shrink=True, scroll_end=None, animate=False):
+        return super().write(content, width, expand, shrink, self.follows() if scroll_end is None else scroll_end, animate)
+
+    def clear(self):
+        self._moved_away = None  # other lines follow (a filter changed): their newest is shown
+        return super().clear()
 
     def sync(self, messages, *, started=None):
         # Continue after the last record written, found by identity: a bounded log drops its oldest records as new
@@ -1345,8 +1397,11 @@ class MessageLog(RichLog):
         self.write(log_line(time.monotonic() - self._started, severity or classify(text), str(text)))
 
 
-class JobsTable(DataTable):
-    """Background jobs: state, elapsed time, label, and why a failed one failed (``tui_jobs.error_headline``)."""
+class JobsTable(FollowsNewest, DataTable):
+    """Background jobs: state, elapsed time, label, and why a failed one failed (``tui_jobs.error_headline``).
+
+    A new job is scrolled to, and highlighted unless the person is in the table (keys act on the highlighted job).
+    """
 
     def on_mount(self):
         self.cursor_type = "row"
@@ -1360,4 +1415,16 @@ class JobsTable(DataTable):
             state = Text(job.state, style=JOB_STYLES.get(job.state, ""))
             rows.append((str(job.job_id), (state, format_seconds(job.elapsed(now)), job.label,
                                            error_headline(job.error or job.waiting, 200))))
-        return sync_table(self, rows)
+        newest = next(reversed(self.rows)).value if self.rows else None
+        keys = sync_table(self, rows)
+        if keys and keys[-1] != newest and self.follows():
+            if not self.has_focus:
+                self.move_cursor(row=len(keys) - 1, scroll=False)
+            self.follow_newest()
+        return keys
+
+    def _away_by_key(self):
+        return self.cursor_row < self.row_count - 1
+
+    def on_click(self):
+        self.call_after_refresh(self._person_moved, self._away_by_key)

@@ -549,8 +549,7 @@ button.play:disabled { opacity: 0.25; }
   .cast-list-tools { padding: 0 0 0.6rem; }
   .cast:not(.with-voice) .cast-voice, .cast.with-voice .cast-voices, .cast.with-voice .cast-head { display: none; }
   .cast-voice > .back { display: block; margin-bottom: 0.4rem; }
-  .cast-bottom .log { max-height: 40dvh; }
-  .cast-bottom .cast-jobs { max-height: none; }
+  .cast-bottom .log, .cast-bottom .cast-jobs { max-height: 40dvh; }
   .voice-row { padding: 0.15rem 0; }
   .voice-actions button { flex: 1 1 40%; min-height: 3rem; }
   .take-actions { flex-basis: 100%; }
