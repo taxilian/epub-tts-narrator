@@ -496,7 +496,7 @@ class SharedCastFlowTests(SharedCastFixture):
 
     def test_the_actions_that_need_a_book_are_left_out(self):
         self.assertEqual(set(cast_flows.FLOWS) - set(shared_cast_flows.FLOWS),
-                         {"try", "try_take", "notes", "follow_notes", "accents", "share", "stop_sharing", "from_book", "publish",
+                         {"remove_unused", "try", "try_take", "notes", "follow_notes", "accents", "share", "stop_sharing", "from_book", "publish",
                           "import_voice", "shared_library", "clone", "merge", "rename", "lines", "ensemble", "pronounce"})
         keys = [key for spec in shared_cast_flows.FLOWS.values() for key in spec.keys.split(",") if key]
         self.assertEqual(len(keys), len(set(keys)), "one action for each key")

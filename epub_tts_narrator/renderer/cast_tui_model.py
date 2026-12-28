@@ -1957,10 +1957,11 @@ class CastController(LoggedJobs):
     _BLOCKING = {"merge": ("character-merge", "merging characters"),
                  "rename": ("character-rename", "renaming a character"),
                  "ensemble": ("ensembles", "changing a group's voices"),
+                 "remove": ("voice-removal", "deleting voices"),
                  "take-in": ("earlier-characters", "taking in a character from an earlier book")}
 
     def blocked(self, action, directories=None):
-        """Why saving ``action`` ("merge", "rename", "ensemble", "revise") would be refused now, else None.
+        """Why saving ``action`` ("merge", "rename", "ensemble", "remove", "revise") would be refused now, else None.
 
         Running or queued jobs, an accent plan with unsaved changes (the cast opens again after these, and the
         plan with it), a render of a book the change rewrites (``directories``: default this book), or no text model to revise with. The save checks again."""
@@ -2033,6 +2034,31 @@ class CastController(LoggedJobs):
             self.log(f"Renamed {plan.character['name']} to {plan.name}; reopening the cast")
         return self.jobs.submit(f"Rename {plan.character['name']} to {plan.name}", run,
                                 scope={"voice": [plan.character["voice_id"]]})
+
+    # Deleting voices with no line in the book ------------------------------------
+
+    def removable(self):
+        """``[(voice_id, name, description)]``: this book's voices nothing in it needs (``voice_removal``)."""
+        from .voice_removal_command import candidates
+        return [(voice_id, display(name), display(text)) for voice_id, name, text in candidates(self.session.bundle)]
+
+    def removal_plan(self, voice_ids):
+        """The planned deletion of these voices (raises ``ValueError`` with why one of them stays)."""
+        from .voice_removal_command import plan_removal
+        return plan_removal(self.session.bundle, self.session.config, voice_ids, store=self.session.store)
+
+    def remove_voices(self, plan):
+        """Publish a planned deletion; the screen reopens on the saved cast."""
+        reason = self.blocked("remove")
+        if reason:
+            raise ValueError(reason)
+
+        def run():
+            from .voice_removal_command import apply_removal
+            apply_removal(plan, progress=self.log)
+            self.reopen = True
+            self.log(f"Deleted {plan.summary} from this book's cast; reopening the cast")
+        return self.jobs.submit(f"Delete {plan.summary}", run, scope={"voice": []})
 
     # Collective voices ---------------------------------------------------------
 

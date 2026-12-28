@@ -327,6 +327,10 @@ def _snapshot(document):
 
 PROFILE_FIELDS = {"description", "traits", "speechTraits"}
 _REFRESH_PROVENANCE = {"voice_samples", "voice_profile_refresh"}
+_VOICE_FILES = frozenset({"voice-aliases.json", "voice-traits.json",
+                          "voice-accents.json", "voice-accent-assignments.json",
+                          "voice-accent-groups.json", "voice-clips.json", "character-notes.json",
+                          "voice-accent-assignment-notes.json", "voice-clones.json", "voice-effects.json"})
 _REVISION_SIDECARS = {
     "voice-profiles": frozenset({"audition-scripts.json"}),
     "source-edit": frozenset({"audition-scripts.json", "pronunciations.json", "scoped-pronunciations.json",
@@ -334,10 +338,9 @@ _REVISION_SIDECARS = {
     # A character merge drops the absorbed voice from every per-voice choice. Their audition scripts are rebound
     # by the publication itself (``rebound_auditions``), as every cast change's are.
     "character-rename": frozenset({"voice-accent-groups.json"}),
-    "character-merge": frozenset({"voice-aliases.json", "voice-traits.json",
-                                  "voice-accents.json", "voice-accent-assignments.json",
-                                  "voice-accent-groups.json", "voice-clips.json", "character-notes.json",
-                                  "voice-accent-assignment-notes.json", "voice-clones.json"}),
+    "character-merge": _VOICE_FILES,
+    # Voices a person deletes leave every per-voice choice too.
+    "voice-removal": _VOICE_FILES,
 }
 
 
@@ -525,11 +528,11 @@ def revise_directories(revisions, *, directories=None, expected_manifest_hashes=
     if scope not in {"attribution", "source-edit", "voice-profiles", "speaker-decisions", "character-merge",
                      "narrators", "character-rename", "ensembles", "group-proposals", "character-split",
                      "book-details", "chapter-titles", "known-speakers", "earlier-characters", "voice-changes",
-                     "voice-pitch"}:
+                     "voice-pitch", "voice-removal"}:
         raise ValueError("Revision scope must be attribution, source-edit, voice-profiles, speaker-decisions, "
                          "character-merge, narrators, character-rename, ensembles, group-proposals, "
                          "character-split, book-details, chapter-titles, known-speakers, earlier-characters, "
-                         "voice-changes, or voice-pitch")
+                         "voice-changes, voice-pitch, or voice-removal")
     if profile_refresh and scope != "voice-profiles":
         raise ValueError("profile_refresh is accepted only for voice-profiles revisions")
     if speaker_decision_inputs is not None and scope != "speaker-decisions":
@@ -598,6 +601,8 @@ def _revise_directories(revisions, *, directories=None, expected_manifest_hashes
     narration roles attached to existing characters, each with its own voice
     the renderer links to the character's recording
     (``narrator_review.validate_narrator_revision``).
+    ``"voice-removal"`` accepts exactly the deletion newly recorded in
+    ``provenance.voice_removals`` (``voice_removal.validate_voice_removal``) with its per-voice sidecars.
     ``"book-details"`` accepts only a new ``provenance.book_details`` (a
     title or authors chosen over the EPUB's; ``book_details``).
     ``"chapter-titles"`` accepts only a new ``provenance.chapter_titles``
@@ -751,6 +756,14 @@ def _revise_directories(revisions, *, directories=None, expected_manifest_hashes
                 _rebind_auditions(path, document, candidate, [], sidecars, names, original_hashes)
             elif candidate != document:
                 raise ValueError("A voice pitch decision may change only the selected book")
+        elif scope == "voice-removal":
+            if path in revisions:
+                from .voice_removal import validate_voice_removal
+                validate_voice_removal(document, candidate)
+                _rebind_auditions(path, document, candidate, [], sidecars, names, original_hashes,
+                                  _removed_voices(document, candidate))
+            elif candidate != document:
+                raise ValueError("Deleting voices may change only the selected book")
         elif scope == "earlier-characters":
             if path in revisions:
                 from .earlier_cast import validate_take_in_revision
@@ -840,7 +853,7 @@ def _revise_directories(revisions, *, directories=None, expected_manifest_hashes
             # as a review issue. Refresh only such inherited review records.
             history = dict(registry, books=registry["books"][:-1])
             if scope in {"attribution", "speaker-decisions", "character-merge", "narrators", "character-split",
-                         "known-speakers"}:
+                         "known-speakers", "voice-removal"}:
                 _refresh_import_reviews(document, history, document["provenance"]["series"])
             document["readiness"] = readiness(document)
             snapshot = _snapshot(document)

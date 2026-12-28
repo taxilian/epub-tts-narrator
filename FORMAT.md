@@ -265,6 +265,8 @@ authors: optional {value: author names (no placeholders), basis: "user" | "analy
 
 ## Character merges
 
+A person can delete voices no line of the book is said in (`cast`, `W` or `Backspace`). The voices leave `cast` with the character, roles and other voices that exist only through them, and `provenance.voice_removals` gains `{version, voice_ids, basis: "user", removed_voices: [{id, name}], removed_characters, removed_roles, cast_fingerprint_before, cast_fingerprint_after}`; `voice_ids` are the ones chosen, and the rest follows from them.
+
 A person can say two cast entries are one character (`audiobook-render merge-characters`). Each changed book appends a record to `provenance.character_merges`:
 
 ```text

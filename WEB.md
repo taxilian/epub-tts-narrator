@@ -143,6 +143,9 @@ generate more, and change how it is described and sounds.
   **Use this one** makes a take the shared voice and offers to discard the others. **Discard** deletes one take,
   **Discard the other takes** all but the one in use, and **Remove this voice** the whole voice.
 - When a filter hides every voice, the page says which and offers to clear it.
+- **Delete unused voices** deletes the voices no line of the book is said in: all of them, or the ones you choose.
+  With **Whole series** ticked, the cast's list shows them too, each with **Delete this voice** on its own page. What
+  the book still needs stays, and the page says why.
 - After a merge, a rename or another change to the cast itself, the page shows the changed cast by itself.
 
 ### Record a voice

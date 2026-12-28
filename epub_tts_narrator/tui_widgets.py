@@ -359,7 +359,7 @@ class DetailScreen(Dialog):
 
 
 _KEY_NAMES = {"slash": "/", "space": "Space", "enter": "Enter", "escape": "Esc", "question_mark": "?",
-              "tab": "Tab"}
+              "tab": "Tab", "backspace": "Backspace", "delete": "Delete"}
 
 
 def _key_name(key):

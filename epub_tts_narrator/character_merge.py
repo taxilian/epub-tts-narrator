@@ -196,6 +196,15 @@ def carried_voice(voice, *, series_id, source_fingerprint):
     return voice
 
 
+def earlier_titles(registry):
+    """``{character ID: title}``: the earliest of the series' earlier books that has each character."""
+    titles = {}
+    for book in registry["books"][:-1]:
+        for row in book["cast"]["characters"]:
+            titles.setdefault(row["id"], book["book"].get("title") or book["source_fingerprint"][:12])
+    return titles
+
+
 def kept_records_for(merged, character_id):
     """Records a later book that lacks the survivor needs to take it in, from a merged book."""
     character = next(row for row in merged["cast"]["characters"] if row["id"] == character_id)

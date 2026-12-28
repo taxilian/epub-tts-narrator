@@ -17,7 +17,7 @@ import json
 from pathlib import Path
 import sys
 
-from ..character_merge import (changed_voices, carried_voice, earlier_changed_voice, character_lines, character_roles, combined_names, first_line,
+from ..character_merge import (changed_voices, carried_voice, earlier_changed_voice, earlier_titles, character_lines, character_roles, combined_names, first_line,
                                kept_records_for, merge_document, name_key, receipt, remap_decisions,
                                resolve_character, segment_speakers)
 from ..pipeline import fingerprint
@@ -32,6 +32,7 @@ _VOICE_SETTINGS = {
     "character-notes.json": ("character_notes", "your character notes"),
     "voice-accent-assignment-notes.json": ("notes_sha256", "notes an accent was assigned with"),
     "voice-clones.json": ("clones", "voice clone choice"),
+    "voice-effects.json": ("effects", "voice effect"),
 }
 _ALIASES = "voice-aliases.json"
 _GROUPS = "voice-accent-groups.json"
@@ -122,13 +123,15 @@ def _voice_state(store, voice_id):
     return "own", "inherited" if selected.get("inherited") else ""
 
 
-def _sidecar_changes(path, original, candidate, absorbed_voice, kept_voice):
-    """This book's per-voice files with the absorbed voice (and its group's own voices) dropped:
-    (records, dropped labels, warnings)."""
+def sidecar_changes(path, original, candidate, absorbed_voice=None, kept_voice=None):
+    """This book's per-voice files without the voices ``candidate`` no longer has: (records, dropped labels, warnings).
+
+    A merge's ``absorbed_voice`` (whose group voices leave with it, ``character_merge.merge_document``) gives what
+    pointed to it to ``kept_voice``; voices a person deletes (``voice_removal_command``) have nothing pointing to them.
+    """
     records, dropped, warnings = {}, [], []
-    # The absorbed entry's group voices leave with it (character_merge.merge_document).
-    gone = {absorbed_voice, *(voice["id"] for voice in original["cast"]["voices"]
-                              if voice.get("member_of") == absorbed_voice)}
+    kept_ids = {voice["id"] for voice in candidate["cast"]["voices"]}
+    gone = {voice["id"] for voice in original["cast"]["voices"]} - kept_ids
     for name, (field_name, label) in _VOICE_SETTINGS.items():
         target = path / name
         if not _regular(target):
@@ -136,7 +139,7 @@ def _sidecar_changes(path, original, candidate, absorbed_voice, kept_voice):
         record = _read(target)
         values = record.get(field_name) if isinstance(record, dict) else None
         if not isinstance(values, dict):
-            raise ValueError(f"Invalid {name}; fix or remove it before merging characters")
+            raise ValueError(f"Invalid {name}; fix or remove it first")
         rebased = {voice: value for voice, value in values.items()
                    if field_name == "clones" and isinstance(value, dict) and value.get("voice_id") == absorbed_voice}
         if gone & set(values) or rebased:
@@ -155,7 +158,7 @@ def _sidecar_changes(path, original, candidate, absorbed_voice, kept_voice):
         record = _read(target)
         aliases = record.get("aliases") if isinstance(record, dict) else None
         if not isinstance(aliases, dict):
-            raise ValueError(f"Invalid {_ALIASES}; fix or remove it before merging characters")
+            raise ValueError(f"Invalid {_ALIASES}; fix or remove it first")
         updated = {}
         for source, destination in aliases.items():
             if source in gone:
@@ -171,19 +174,27 @@ def _sidecar_changes(path, original, candidate, absorbed_voice, kept_voice):
                 destination = kept_voice
             if source != destination:
                 updated[source] = destination
-        if updated != aliases:
+        own = record.get("own_voices", [])
+        kept_own = [voice for voice in own if voice not in gone]
+        if updated != aliases or kept_own != own:
             try:
                 validate_aliases(updated)
             except ValueError as error:
-                raise ValueError(f"Merging would leave {target} with invalid voice sharing ({error}); "
+                raise ValueError(f"This change would leave {target} with invalid voice sharing ({error}); "
                                  "change it with voice-aliases first") from None
             records[_ALIASES] = dict(record, aliases=updated)
+            if kept_own:
+                records[_ALIASES]["own_voices"] = kept_own
+            elif own:
+                # A file with no own voices is version 1 (``book_aliases``).
+                records[_ALIASES].pop("own_voices")
+                records[_ALIASES]["version"] = 1
     target = path / _GROUPS
     if _regular(target):
         record = _read(target)
         groups = record.get("groups") if isinstance(record, dict) else None
         if not isinstance(groups, list):
-            raise ValueError(f"Invalid {_GROUPS}; fix or remove it before merging characters")
+            raise ValueError(f"Invalid {_GROUPS}; fix or remove it first")
         if any(gone & set(group.get("voice_ids", [])) for group in groups):
             updated = deepcopy(record)
             for group in updated["groups"]:
@@ -192,8 +203,8 @@ def _sidecar_changes(path, original, candidate, absorbed_voice, kept_voice):
                 group["voice_ids"], group["names"] = [voice for voice, _ in pairs], [name for _, name in pairs]
             records[_GROUPS] = updated
             dropped.append("accent group membership")
-    # The audition scripts are rebound when the merge is published, like every cast change's
-    # (``analysis_revision.rebound_auditions``); the absorbed voices' scripts leave with them.
+    # The audition scripts are rebound when the change is published, like every cast change's
+    # (``analysis_revision.rebound_auditions``); the scripts of voices that are gone leave with them.
     from ..analysis_revision import rebound_auditions
     if (rebound_auditions(path, original, candidate, removed=sorted(gone)) is not None
             and gone & set((_read(path / _AUDITIONS).get("scripts") or {}))):
@@ -213,7 +224,7 @@ def _book_change(path, original, candidate, absorbed_id, *, took_in):
             if len(speakers) > 1 and not any(segment["id"] == segment_id and "simultaneous_speakers" in segment
                                              for segment in candidate["segments"]):
                 joined += 1
-    sidecars, dropped, warnings = _sidecar_changes(path, original, candidate, record["absorbed_voice_id"],
+    sidecars, dropped, warnings = sidecar_changes(path, original, candidate, record["absorbed_voice_id"],
                                                    record["kept_voice_id"])
     return BookChange(path=path, title=original["source"]["book"].get("title") or path.name,
                       original=original, candidate=candidate, sidecars=sidecars, dropped=dropped,
@@ -366,10 +377,7 @@ def plan_merge(bundle, config, first, second, *, keep=None, name=None, store=Non
     states = {row["id"]: _voice_state(store, row["voice_id"]) for row in (one, other)}
     lines = {row["id"]: character_lines(document, row["id"]) if row["id"] in here else 0 for row in (one, other)}
     # A character an earlier book already has keeps its identity: a new entry merges into it, never the reverse.
-    origins = {}
-    for book in registry["books"][:-1]:
-        for row in book["cast"]["characters"]:
-            origins.setdefault(row["id"], book["book"].get("title") or book["source_fingerprint"][:12])
+    origins = earlier_titles(registry)
     inherited = [row for row in (one, other) if row["id"] in origins]
     if later and inherited:
         raise ValueError(f"{one['name']} comes from an earlier book ({origins[one['id']]}); make it "
