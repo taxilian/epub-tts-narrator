@@ -4,22 +4,20 @@ from __future__ import annotations
 
 import copy
 from collections import Counter
-from concurrent.futures import CancelledError, FIRST_COMPLETED, ThreadPoolExecutor, wait
+from concurrent.futures import CancelledError
 import hashlib
 import json
 import math
 import os
 import re
 import tempfile
-from threading import Event, Lock
+from threading import Lock
 from pathlib import Path
 
-from .attribution_compact_prompts import ATTRIBUTE_COMPACT, ATTRIBUTE_COMPACT_V1, COMPACT_ATTRIBUTION_PROTOCOL
 from .contracts import readiness, validate_document
 from .performance import BRACKET_DIRECTION, apply_bracket_delivery
-from .prompts import ATTRIBUTE, PROMPT_VERSION, TYPOGRAPHY_GUIDANCE
+from .prompts import PROMPT_VERSION
 from .provider import MAX_RESPONSE_BYTES, ProviderError, provider_failure_summary
-from .series import add_series_issues, reconcile_series_cast
 
 
 DEFAULT_POLICY = {
@@ -29,9 +27,6 @@ DEFAULT_POLICY = {
     "headings_and_nonstory_text": "Use the applicable narrator role.",
     "bracketed_text": BRACKET_DIRECTION,
 }
-_UNSET_RECONCILIATION_NOTES = object()
-
-
 def request_cache_key(system, payload):
     """Provider-independent key for one validated analysis request."""
     return fingerprint({"prompt_version": PROMPT_VERSION, "system": system, "payload": payload})
@@ -78,45 +73,6 @@ def write_json(path, value, *, overwrite=False):
     finally:
         if os.path.exists(name):
             os.unlink(name)
-
-
-def _slice_unit(unit, start, end):
-    """Clip source-relative text and optional typography to a unit's text range."""
-    result = dict(unit, start=unit["start"] + start, text=unit["text"][start:end])
-    if "inline_spans" in unit:
-        result["inline_spans"] = [
-            dict(span, start=max(start, span["start"]) - start,
-                 end=min(end, span["end"]) - start)
-            for span in unit["inline_spans"]
-            if span["start"] < end and span["end"] > start
-        ]
-    if result["start"]:
-        result.pop("break_before", None)
-    return result
-
-
-def make_units(source, chunk_chars=12000):
-    if type(chunk_chars) is not int or chunk_chars < 256:
-        raise ValueError("chunk_chars must be an integer of at least 256")
-    units = []
-    for block in source["blocks"]:
-        start = 0
-        while start < len(block["text"]):
-            end = min(start + chunk_chars, len(block["text"]))
-            if end < len(block["text"]):
-                boundary = block["text"].rfind(" ", start + chunk_chars // 2, end)
-                if boundary != -1:
-                    end = boundary + 1
-            unit = {"unit_id": f"u{len(units) + 1:07d}", "block_id": block["id"],
-                    "chapter_id": block["chapter_id"], "start": 0, "text": block["text"]}
-            for key in ("inline_spans", "break_before"):
-                if key in block:
-                    unit[key] = block[key]
-            units.append(_slice_unit(unit, start, end))
-            start = end
-    from .batching import batches
-    return batches(units, chars=chunk_chars, size=lambda unit: len(unit["text"]),
-                   split=lambda previous, unit: unit["chapter_id"] != previous["chapter_id"])
 
 
 def seed_cast():
@@ -235,121 +191,6 @@ def check_evidence(evidence, source, *, nonempty=False, label="evidence", record
     if failures:
         guidance = " Copy quotations verbatim from the matching source block; preserve spelling, case, punctuation, and whitespace. Correct every cited field."
         raise ValueError(_bounded_validation_errors(failures, guidance))
-
-
-def merge_patch(source, cast, response, available, *, defer_merges=False, protected_character_ids=()):
-    if not isinstance(response, dict):
-        raise ValueError("Discovery must return a JSON object")
-    merges = response.get("merges")
-    if not isinstance(merges, list):
-        raise ValueError("Discovery needs issues and merges arrays")
-    protected = set(protected_character_ids)
-    if defer_merges:
-        for merge in merges:
-            if not isinstance(merge, dict):
-                raise ValueError("Invalid character merge")
-            for field in ("from_character_id", "into_character_id"):
-                if not isinstance(merge.get(field), str):
-                    raise ValueError("Merge must reference two distinct current characters")
-                protected.add(merge[field])
-    original = {collection: {row["id"]: row for row in cast[collection]}
-                for collection in ("characters", "roles", "voices")}
-    protected_voices = {row["voice_id"] for row in cast["characters"] if row["id"] in protected}
-    protected_voices.update(row["voice_id"] for row in cast["roles"] if row["character_id"] in protected)
-    updated = copy.deepcopy(cast)
-    for collection in ("characters", "roles", "voices"):
-        incoming = response.get(collection)
-        if not isinstance(incoming, list):
-            raise ValueError(f"Discovery needs an array named {collection}")
-        existing = {r["id"]: r for r in updated[collection]}
-        allowed = set(existing) | set(available[collection])
-        seen = set()
-        for item in incoming:
-            if not isinstance(item, dict) or not isinstance(item.get("id"), str):
-                raise ValueError(f"Invalid {collection} record")
-            if item["id"] not in allowed or item["id"] in seen:
-                raise ValueError(f"Duplicate or unallocated ID: {item['id']}")
-            seen.add(item["id"])
-            old = original[collection].get(item["id"])
-            locked = (collection == "characters" and item["id"] in protected or
-                      collection == "roles" and old and
-                      (old["character_id"] in protected or item.get("character_id") in protected) or
-                      collection == "voices" and item["id"] in protected_voices)
-            if old is not None and locked and item != old:
-                raise ValueError("Records involved in a pending identity merge must remain unchanged until consensus; "
-                                 "omit their upserts and submit the merge proposal with source evidence only")
-            # Merges below modify records. Keep the raw response unchanged so
-            # replaying its cached patch cannot apply a merge twice to evidence.
-            record = copy.deepcopy(item)
-            if collection == "voices":
-                # Discovery gathers the cast only; the later ensemble pass owns
-                # voice profiles. A slim upsert keeps stored profile fields, and
-                # a new voice starts with an empty trait array for validation.
-                for field in ("speechTraits", "traits"):
-                    if field not in record and old is not None and field in old:
-                        record[field] = copy.deepcopy(old[field])
-                record.setdefault("traits", [])
-            existing[item["id"]] = record
-        updated[collection] = list(existing.values())
-    issues = response.get("issues")
-    if not isinstance(issues, list) or not isinstance(merges, list):
-        raise ValueError("Discovery needs issues and merges arrays")
-    issues = copy.deepcopy(issues)
-    for issue in issues:
-        if not isinstance(issue, dict) or any(not isinstance(issue.get(k), str) or not issue[k]
-                                             for k in ("kind", "target", "reason")):
-            raise ValueError("Invalid discovery issue")
-    for merge_index, merge in enumerate(merges):
-        if not isinstance(merge, dict):
-            raise ValueError("Invalid character merge")
-        check_evidence(merge.get("evidence"), source, nonempty=True, label=f"merges[{merge_index}].evidence")
-        by_id = {c["id"]: c for c in updated["characters"]}
-        origin, target = merge.get("from_character_id"), merge.get("into_character_id")
-        if origin not in by_id or target not in by_id or origin == target:
-            raise ValueError("Merge must reference two distinct current characters")
-        if defer_merges:
-            # Discovery can suggest an identity change, but the audit must
-            # independently verify it before either character disappears.
-            continue
-        old, kept = by_id[origin], by_id[target]
-        kept["aliases"] = list(dict.fromkeys(kept["aliases"] + [old["name"]] + old["aliases"]))
-        kept["evidence"] += old["evidence"] + merge["evidence"]
-        old_proposal, kept_proposal = old.get("series_identity"), kept.get("series_identity")
-        if old_proposal and not kept_proposal:
-            # This remains a hypothesis: the following series jury and matching
-            # guards decide continuity. Deleting the origin must not lose it.
-            kept["series_identity"] = copy.deepcopy(old_proposal)
-        elif old_proposal and kept_proposal and old_proposal != kept_proposal:
-            if old_proposal["character_id"] != kept_proposal["character_id"]:
-                kept["series_identity_candidates"] = copy.deepcopy([kept_proposal, old_proposal])
-                kept["series_identity"] = dict(kept_proposal, basis="uncertain", review_required=True)
-                issues.append({"kind": "series_identity", "target": target,
-                               "reason": "Merged records proposed different earlier-series identities: "
-                               + kept_proposal["character_id"] + ", " + old_proposal["character_id"]
-                               + ". Resolve the conflicting continuity claims before voice reuse."})
-            else:
-                # Evidence for the same hypothesis is retained for the jury;
-                # no match is confirmed by this local merge itself.
-                proposal = next((item for item in (kept_proposal, old_proposal)
-                                 if item["basis"] == "context" and not item["review_required"]), kept_proposal)
-                combined = copy.deepcopy(proposal)
-                combined["evidence"] = list({(item["block_id"], item["quote"]): copy.deepcopy(item)
-                                             for p in (kept_proposal, old_proposal) for item in p["evidence"]}.values())
-                combined["reason"] = kept_proposal["reason"] + " " + old_proposal["reason"]
-                kept["series_identity"] = combined
-        for role in updated["roles"]:
-            if role["character_id"] == origin:
-                role["character_id"] = target
-                if role["kind"] == "dialogue" or role["voice_id"] == old["voice_id"]:
-                    role["voice_id"] = kept["voice_id"]
-        updated["characters"] = [c for c in updated["characters"] if c["id"] != origin]
-        issues.append({"kind": "identity_merge", "target": target,
-                       "reason": f"Review proposed identity merge of {origin} into {target}."})
-    summary = response.get("summary")
-    if not isinstance(summary, str) or len(summary) > 2400:
-        raise ValueError("Discovery summary must be a short string (at most 2400 characters)")
-    check_cast(source, updated)
-    return updated, issues, summary
 
 
 def complete_empty_delivery(value):
@@ -603,136 +444,6 @@ def align_units(source, cast, units, response, *, allow_user=False):
     return output
 
 
-def restore_repeated_runs(units, response):
-    """Restore only bounded copied-letter run counts from authoritative source.
-
-    This is deliberately separate from strict ``align_units``. Entire-unit run
-    characters must match exactly, including every word and whitespace run.
-    Speaker assignments are never changed, and a boundary inside an altered run
-    is ambiguous and rejected. Returned metadata is generated here, never read
-    from a model's claimed restoration fields. The supplied response is untouched.
-    """
-    if not isinstance(response, dict) or not isinstance(response.get("units"), list) or len(response["units"]) != len(units):
-        raise ValueError("Repeated-run restoration requires every target unit exactly once")
-    restored, records = copy.deepcopy(response), []
-
-    def runs(text):
-        result = []
-        for index, character in enumerate(text):
-            if result and result[-1][0] == character:
-                result[-1] = (character, result[-1][1], index + 1)
-            else:
-                result.append((character, index, index + 1))
-        return result
-
-    for unit_index, (unit, annotated) in enumerate(zip(units, restored["units"])):
-        if not isinstance(annotated, dict) or annotated.get("unit_id") != unit["unit_id"]:
-            raise ValueError("Repeated-run restoration requires ordered target units")
-        pieces = annotated.get("segments")
-        if (not isinstance(pieces, list) or not pieces
-                or any(not isinstance(piece, dict) or not isinstance(piece.get("text"), str) or not piece["text"] for piece in pieces)):
-            raise ValueError("Repeated-run restoration needs nonempty exact segment text")
-        model_text = "".join(piece["text"] for piece in pieces)
-        if model_text == unit["text"]:
-            continue
-        source_runs, model_runs = runs(unit["text"]), runs(model_text)
-        if len(source_runs) != len(model_runs) or any(left[0] != right[0] for left, right in zip(source_runs, model_runs)):
-            raise ValueError("Repeated-run restoration cannot change words, characters, or whitespace")
-        changes = []
-        for source_run, model_run in zip(source_runs, model_runs):
-            letter, source_start, source_end = source_run
-            _, model_start, model_end = model_run
-            source_count, model_count = source_end - source_start, model_end - model_start
-            if source_count == model_count:
-                continue
-            if (not letter.isalpha() or min(source_count, model_count) < 2
-                    or max(source_count, model_count) < 3 or max(source_count, model_count) > 32
-                    or abs(source_count - model_count) > 8):
-                raise ValueError("Repeated-run restoration permits only alphabetic runs of 2..32 characters, "
-                                 "at least one count >=3, and a count difference <=8; no whitespace or quantities")
-            changes.append({"character": letter, "source_count": source_count, "model_count": model_count,
-                            "source_start": unit["start"] + source_start, "source_end": unit["start"] + source_end,
-                            "model_unit_start": model_start, "model_unit_end": model_end,
-                            "source_text": unit["text"][source_start:source_end], "model_text": model_text[model_start:model_end]})
-        if not changes or len(changes) > 16:
-            raise ValueError("Repeated-run restoration requires 1..16 changed letter runs per unit")
-        boundaries, cursor = [0], 0
-        for piece in pieces:
-            cursor += len(piece["text"])
-            boundaries.append(cursor)
-        mapped, run_index = [], 0
-        for boundary in boundaries:
-            while run_index < len(model_runs) and model_runs[run_index][2] <= boundary:
-                run_index += 1
-            if run_index == len(model_runs):
-                mapped.append(len(unit["text"]))
-                continue
-            _, model_start, model_end = model_runs[run_index]
-            _, source_start, source_end = source_runs[run_index]
-            if model_start < boundary < model_end and model_end - model_start != source_end - source_start:
-                raise ValueError("Repeated-run restoration cannot place a segment boundary inside an altered run")
-            mapped.append(source_start + boundary - model_start)
-        for piece_index, piece in enumerate(pieces):
-            source_start, source_end = mapped[piece_index:piece_index + 2]
-            model_start, model_end = boundaries[piece_index:piece_index + 2]
-            original_text = piece["text"]
-            text = unit["text"][source_start:source_end]
-            if text == original_text:
-                continue
-            if (not isinstance(piece.get("reason"), str) or not piece["reason"].strip()
-                    or type(piece.get("review_required")) is not bool):
-                raise ValueError("Repeated-run restoration cannot fill missing or malformed attribution fields")
-            local_changes = [change for change in changes if model_start <= change["model_unit_start"] < change["model_unit_end"] <= model_end]
-            record = {"version": 1, "method": "bounded_repeated_letter_source_restoration",
-                      "unit_id": unit["unit_id"], "block_id": unit["block_id"], "piece_index": piece_index,
-                      "source_start": unit["start"] + source_start, "source_end": unit["start"] + source_end,
-                      "source_unit_fingerprint": fingerprint(unit["text"]), "model_unit_fingerprint": fingerprint(model_text),
-                      "model_segment_fingerprint": fingerprint(original_text), "restored_segment_fingerprint": fingerprint(text),
-                      "changes": local_changes}
-            record["id"] = "source_restoration_" + fingerprint(record)[:24]
-            records.append(record)
-            piece["text"] = text
-            piece["review_required"] = True
-            piece["reason"] += (" Source repeated-letter run count restored from canonical text; requires review. "
-                                + "; ".join(f"{change['character']!r}: model {change['model_count']}, source {change['source_count']} "
-                                            f"at source offsets {change['source_start']}:{change['source_end']}"
-                                            for change in local_changes))
-        if "".join(piece["text"] for piece in pieces) != unit["text"]:
-            raise AssertionError("Repeated-run restoration did not reconstruct exact source")
-    return restored, records
-
-
-def align_attribution_response(source, cast, units, response):
-    """Strict alignment, with explicit reviewable recovery of copied stutters."""
-    if isinstance(response, dict) and isinstance(response.get("units"), list):
-        pieces = [piece for unit in response["units"] if isinstance(unit, dict)
-                  and isinstance(unit.get("segments"), list)
-                  for piece in unit["segments"] if isinstance(piece, dict)]
-        if pieces and any("start_anchor" in piece or "text" not in piece for piece in pieces):
-            from .attribution_compact import align_compact_units
-            return align_compact_units(source, cast, units, response)
-    try:
-        return align_units(source, cast, units, response)
-    except ValueError as original_error:
-        if not str(original_error).startswith(("Text changed or omitted", "Attribution omitted trailing source text")):
-            raise
-        try:
-            restored, records = restore_repeated_runs(units, response)
-        except ValueError:
-            raise original_error from None
-        if not records:
-            raise original_error
-    aligned = align_units(source, cast, units, restored)
-    by_span = {(record["block_id"], record["source_start"], record["source_end"]): record for record in records}
-    for item in aligned:
-        record = by_span.get((item["block_id"], item["start"], item["end"]))
-        if record is not None:
-            item["source_restoration"] = copy.deepcopy(record)
-    if sum("source_restoration" in item for item in aligned) != len(records):
-        raise AssertionError("Repeated-run restoration audit records do not match aligned segments")
-    return aligned
-
-
 class CachedRequests:
     def __init__(self, client, cache_dir, *, repair_attempts=1, max_request_chars=200000,
                  progress=lambda message: None):
@@ -764,15 +475,8 @@ class CachedRequests:
                 return "".join(sanitized)
             message = hint[end:]
 
-    def _repair_payload(self, system, payload, result, error, *, repair_protocol=None):
+    def _repair_payload(self, system, payload, result, error):
         # Repair hints do not change the original request identity or its source.
-        # Discovery uses upserts and semantic review uses proposals/votes, so only
-        # ordinary attribution may be instructed to replace the entire units array.
-        attribution = ("mode" not in payload and isinstance(payload.get("final_cast"), dict)
-                       and isinstance(payload.get("target_units"), list)
-                       and all(isinstance(unit, dict) and isinstance(unit.get("unit_id"), str)
-                               for unit in payload["target_units"]))
-        compact_attribution = attribution and repair_protocol == COMPACT_ATTRIBUTION_PROTOCOL
         speech_spelling = payload.get("mode") == "speech_spelling_scan"
         correction = {
             "validator_error": str(error)[:2000],
@@ -780,45 +484,6 @@ class CachedRequests:
                             "keep any original upsert contract."),
         }
         guidance = []
-        if attribution:
-            correction.update(
-                instruction=("Return one complete replacement JSON object with the entire units array, "
-                             "not a patch or only corrected units. Include EVERY target unit exactly once "
-                             "in target_units order, including unaffected units, with complete segment arrays. "
-                             "Do not emit context_units or prior_segments."),
-                target_unit_count=len(payload["target_units"]),
-                target_unit_ids=[unit["unit_id"] for unit in payload["target_units"]],
-            )
-            if compact_attribution:
-                correction["compact_contract"] = {
-                    "protocol": COMPACT_ATTRIBUTION_PROTOCOL,
-                    "segment_text": "forbidden",
-                    "evidence_entry": {"block_id": "existing block ID",
-                                       "quote": "short exact nonempty source substring"},
-                    "delivery_evidence": "nonempty_direction_requires_nonempty_object_array",
-                }
-                guidance.extend([
-                    "Use source anchors, never segment text fields or copied full segment text. Every unit needs a "
-                    "nonempty ordered segments array whose anchors reconstruct its complete source unit.",
-                    "Every segment.evidence and delivery.evidence entry must be a canonical object with block_id "
-                    "and a short exact nonempty source quote, never a bare string, tuple, or list. A nonempty "
-                    "delivery.direction requires at least one such object in delivery.evidence.",
-                ])
-            else:
-                guidance.append(
-                    "Concatenated segment text must reproduce each target unit verbatim, including straight/curly "
-                    "quotes, punctuation, whitespace, unusual spelling, and repeated letters. Do not edit source text."
-                )
-            guidance.append(
-                'Check EVERY delivery object. The default is {"direction":"","evidence":[]}; a nonempty '
-                "direction needs exact supporting evidence. Keep unsupported directions empty."
-            )
-            if any(code in str(error) for code in ("(U+2018)", "(U+2019)", "(U+201C)", "(U+201D)", "(U+2013)", "(U+2014)")):
-                guidance.append(
-                    "The source uses typographic punctuation: curly quotes (“ ”), apostrophes (’), and dashes (– —). "
-                    "Copy them exactly; never substitute the ASCII lookalikes \" or '. Fix exactly the reported "
-                    "character offset and leave every other character unchanged."
-                )
         if speech_spelling:
             correction["instruction"] = (
                 'Return one complete {"segments":[...]} response, not a patch. Include EVERY target_segments '
@@ -842,7 +507,7 @@ class CachedRequests:
             if payload.get("version") == 2:
                 correction["instruction"] = "Return all target segments in order under the original schema, correcting every validation error."
                 guidance = []
-        if not speech_spelling and (attribution or any(word in str(error).casefold() for word in ("evidence", "quote", "substring"))):
+        if not speech_spelling and any(word in str(error).casefold() for word in ("evidence", "quote", "substring")):
             guidance.append(
                 "Copy evidence verbatim from the referenced visible block. Prefer a short, sufficient exact "
                 "substring; preserve typography and spelling. Do not paraphrase, add ellipses, or invent block IDs."
@@ -862,22 +527,13 @@ class CachedRequests:
         current = dict(payload, correction=correction)
         if fits(current):
             return current
-        for optional in ("target_unit_ids", "guidance"):
-            correction.pop(optional, None)
-            if fits(current):
-                return current
+        correction.pop("guidance", None)
+        if fits(current):
+            return current
         correction["instruction"] = (
-            "Return ALL target units once in input order, with complete source-anchored segment arrays and no text "
-            "fields, including unaffected units; no patches."
-            if compact_attribution else
-            "Return ALL target units once in input order, with complete exact text, including unaffected units; no patches."
-            if attribution else
             "Return ALL target_segments once in input order, copying each segment_id verbatim with an edits array; no patches."
             if speech_spelling else "Return a corrected complete response within the original schema and scope."
         )
-        if fits(current):
-            return current
-        correction.pop("target_unit_count", None)
         if fits(current):
             return current
         error_text = correction["validator_error"]
@@ -961,7 +617,7 @@ class CachedRequests:
                 return True, accepted
         return False, None
 
-    def run(self, system, payload, validate, *, cancelled=None, repair_protocol=None):
+    def run(self, system, payload, validate, *, cancelled=None):
         if cancelled is not None and cancelled.is_set():
             raise CancelledError("Analysis was cancelled")
         keys = self._cache_keys(system, payload)
@@ -984,7 +640,7 @@ class CachedRequests:
                     # ignored, rather than promoted to a successful cache response.
                     validate(copy.deepcopy(failed))
                 except (ValueError, TypeError, KeyError, IndexError) as error:
-                    repaired = self._repair_payload(system, payload, failed, error, repair_protocol=repair_protocol)
+                    repaired = self._repair_payload(system, payload, failed, error)
                     if "correction" in repaired and len(system) + len(json.dumps(repaired, ensure_ascii=False)) <= self.max_request_chars:
                         current = repaired
                         with self.progress_lock:
@@ -1008,7 +664,7 @@ class CachedRequests:
             if cancelled is not None and cancelled.is_set():
                 raise CancelledError("Analysis was cancelled")
             if len(system) + len(json.dumps(current, ensure_ascii=False)) > self.max_request_chars:
-                raise ValueError("Analysis request exceeds analysis.max_request_chars; reduce analysis.chunk_chars or choose a larger context budget")
+                raise ValueError("Analysis request exceeds analysis.max_request_chars; choose a larger budget")
             while True:
                 try:
                     result = self.client.complete(system, current)
@@ -1035,257 +691,13 @@ class CachedRequests:
                 if attempt == self.repair_attempts:
                     raise ValueError(f"Model output failed validation after {attempt + 1} attempt(s): {self._public_validation_error(exc)}\n"
                                      f"Rejected model response: {failed_path.resolve()}") from exc
-                current = self._repair_payload(system, payload, result, exc, repair_protocol=repair_protocol)
+                current = self._repair_payload(system, payload, result, exc)
                 with self.progress_lock:
                     self.progress(f"Repairing validation {attempt + 1}/{self.repair_attempts}: {self._public_validation_error(exc)}")
                 continue
             write_json(path, result, overwrite=True)
             return accepted
         raise AssertionError("unreachable")
-
-
-def analyze(source, client, cache_dir, *, chunk_chars=12000, repair_attempts=1,
-            max_request_chars=200000, policy=None, progress=lambda message: None,
-            meter=lambda fraction, stage: None,
-            whole_book_discovery=False, attribution_workers=1, cast_review_notes="",
-            series_registry=None, identity_consensus=True, attribution_review=False,
-            attribution_review_chunk_chars=60000, attribution_review_notes="",
-            cast_reconciliation_rounds=1, cast_reconciliation_notes=_UNSET_RECONCILIATION_NOTES):
-    if type(whole_book_discovery) is not bool:
-        raise ValueError("whole_book_discovery must be a boolean")
-    if type(attribution_workers) is not int or not 1 <= attribution_workers <= 8:
-        raise ValueError("attribution_workers must be an integer from 1 to 8")
-    if not callable(meter):
-        raise ValueError("meter must be callable")
-    if not isinstance(cast_review_notes, str):
-        raise ValueError("cast_review_notes must be a string")
-    if type(cast_reconciliation_rounds) is not int or not 1 <= cast_reconciliation_rounds <= 3:
-        raise ValueError("cast_reconciliation_rounds must be an integer from 1 to 3")
-    if cast_reconciliation_notes is _UNSET_RECONCILIATION_NOTES:
-        cast_reconciliation_notes = []
-    if (not isinstance(cast_reconciliation_notes, list)
-            or any(not isinstance(note, str) for note in cast_reconciliation_notes)):
-        raise ValueError("cast_reconciliation_notes must be a list of strings")
-    cast_reconciliation_notes = list(cast_reconciliation_notes)
-    if type(identity_consensus) is not bool:
-        raise ValueError("identity_consensus must be a boolean")
-    if type(attribution_review) is not bool:
-        raise ValueError("attribution_review must be a boolean")
-    if type(attribution_review_chunk_chars) is not int or attribution_review_chunk_chars < 256:
-        raise ValueError("attribution_review_chunk_chars must be an integer of at least 256")
-    if not isinstance(attribution_review_notes, str):
-        raise ValueError("attribution_review_notes must be a string")
-    policy = policy or DEFAULT_POLICY
-    batches = make_units(source, chunk_chars)
-    if not batches:
-        raise ValueError("No text blocks were extracted")
-    requests = CachedRequests(client, cache_dir, repair_attempts=repair_attempts,
-                              max_request_chars=max_request_chars, progress=progress)
-    all_units = [unit for batch in batches for unit in batch]
-    batch_starts, next_unit = [], 0
-    for batch in batches:
-        batch_starts.append(next_unit)
-        next_unit += len(batch)
-
-    def context(index):
-        chapter_id = batches[index][0]["chapter_id"]
-
-        def collect(neighbors, *, before=False):
-            remaining, values = 1500, []
-            for item in neighbors:
-                if item["chapter_id"] != chapter_id:
-                    break
-                length = min(remaining, len(item["text"]))
-                start = len(item["text"]) - length if before else 0
-                values.append(_slice_unit(item, start, start + length))
-                remaining -= length
-                if not remaining:
-                    break
-            return list(reversed(values)) if before else values
-
-        start = batch_starts[index]
-        before = collect(reversed(all_units[:start]), before=True)
-        after = collect(all_units[start + len(batches[index]):])
-        return before + after
-
-    attribution_prompt = ATTRIBUTE
-    compact_attribution_prompt = ATTRIBUTE_COMPACT
-    compact_attribution_legacy_prompt = ATTRIBUTE_COMPACT_V1
-    if any("inline_spans" in unit or "break_before" in unit for batch in batches for unit in batch):
-        attribution_prompt += TYPOGRAPHY_GUIDANCE
-        compact_attribution_prompt += TYPOGRAPHY_GUIDANCE
-        compact_attribution_legacy_prompt += TYPOGRAPHY_GUIDANCE
-    from .casting_workflow import gather_cast, summary_for_units
-    meter(0.0, "Casting discovery")
-    casting = gather_cast(source, requests, batches, policy=policy, series_registry=series_registry,
-                          identity_consensus=identity_consensus, workers=attribution_workers,
-                          review_notes="\n".join(note for note in [cast_review_notes, *cast_reconciliation_notes] if note),
-                          progress=progress, meter=meter)
-    cast, issues = casting["cast"], casting["issues"]
-    summaries = casting["scene_summaries"]
-    identity_provenance = casting["identity"]
-    series_provenance = None
-    if series_registry is not None:
-        cast, additions, series_provenance = reconcile_series_cast(
-            source, cast, series_registry, confirmed_identity_matches=identity_provenance)
-        add_series_issues(issues, additions, series_provenance)
-    # One whole-cast design pass on the fully resolved cast: identity splits and
-    # inherited voice ownership are final here, attribution has not started, so
-    # every downstream stage fingerprints one coherent cast.
-    from .voice_ensemble import design_ensemble
-    meter(0.45, "Designing voice cast")
-    cast, ensemble_provenance = design_ensemble(source, cast, requests, policy=policy,
-                                              adaptive=True, progress=progress)
-    meter(0.50, "Attribution")
-    segments = []
-    attribution_subdivisions = [None] * len(batches)
-
-    def attribute_batch(index, prior_segments, cancelled=None):
-        from .attribution_compact import align_compact_units, compact_cast
-        from .attribution_fallback import attribute_with_subdivision
-        batch = batches[index]
-        prior = [{key: value for key, value in row.items() if key != "inline_proposals"}
-                 for row in prior_segments]
-        payload = {"final_cast": cast, "performance_policy": policy, "target_units": batch,
-                   "context_units": context(index), "prior_segments": prior,
-                    "scene_summary": summary_for_units(summaries, casting["regions"], batch)}
-        compact_payload = dict(payload, final_cast=compact_cast(cast))
-        try:
-            aligned, subdivision = attribute_with_subdivision(
-                source, cast, requests, compact_attribution_prompt, compact_payload,
-                sequential_prior=attribution_workers == 1, cancelled=cancelled, progress=progress,
-                validator=align_compact_units, legacy=(attribution_prompt, payload),
-                legacy_compact_system=compact_attribution_legacy_prompt,
-                repair_protocol=COMPACT_ATTRIBUTION_PROTOCOL, adaptive=True,
-            )
-            if subdivision is not None:
-                attribution_subdivisions[index] = dict(subdivision, batch_index=index + 1)
-            return aligned
-        except ProviderError as error:
-            # Provider failures may come from custom clients. Add source IDs,
-            # never raw exception text, endpoints, credentials, or book text.
-            status = error.status_code if type(error.status_code) is int and 100 <= error.status_code <= 599 else None
-            reason = f"Provider HTTP {status} failure." if status is not None else "Provider request failed."
-            if str(error) == "The model output was truncated. Increase the output token limit or reduce the input.":
-                reason = "The model output was truncated. Increase the output token limit or reduce the input."
-            raise ProviderError(
-                f"Attribution batch {index + 1}/{len(batches)} "
-                f"(units {batch[0]['unit_id']}..{batch[-1]['unit_id']}; "
-                f"source blocks {batch[0]['block_id']}..{batch[-1]['block_id']}) failed. {reason}",
-                status_code=status, code=error.code, retryable=error.retryable,
-                retry_after_seconds=error.retry_after_seconds, rate_limits=error.rate_limits,
-            ) from None
-
-    progress(f"Attributing voices 0/{len(batches)} complete")
-    if attribution_workers == 1:
-        for index in range(len(batches)):
-            segments.extend(attribute_batch(index, segments[-6:]))
-            completed = index + 1
-            progress(f"Attributing voices {completed}/{len(batches)} complete")
-            meter(0.50 + 0.40 * completed / len(batches),
-                  f"Attribution {completed}/{len(batches)}")
-    else:
-        # Keep only a bounded window in flight. Workers read the full reconciled
-        # cast and actual neighboring source, never another worker's annotations.
-        results = [None] * len(batches)
-        cancelled = Event()
-        failures, failure_lock = [], Lock()
-
-        def attribute_independently(index):
-            try:
-                return attribute_batch(index, [], cancelled)
-            except BaseException as exc:
-                with failure_lock:
-                    if not failures:
-                        failures.append(exc)
-                        cancelled.set()
-                raise
-
-        executor = ThreadPoolExecutor(max_workers=attribution_workers)
-        pending = {}
-        next_index = completed = 0
-        try:
-            while next_index < min(attribution_workers, len(batches)) and not cancelled.is_set():
-                pending[executor.submit(attribute_independently, next_index)] = next_index
-                next_index += 1
-            while pending:
-                done, _ = wait(pending, return_when=FIRST_COMPLETED)
-                with failure_lock:
-                    failure = failures[0] if failures else None
-                if failure is not None:
-                    raise failure
-                # Inspect all finished requests before scheduling more work so
-                # a concurrent failure cannot be hidden by an earlier success.
-                for future in sorted(done, key=pending.get):
-                    results[pending.pop(future)] = future.result()
-                    completed += 1
-                    progress(f"Attributing voices {completed}/{len(batches)} complete")
-                    meter(0.50 + 0.40 * completed / len(batches),
-                          f"Attribution {completed}/{len(batches)}")
-                while next_index < len(batches) and len(pending) < attribution_workers and not cancelled.is_set():
-                    pending[executor.submit(attribute_independently, next_index)] = next_index
-                    next_index += 1
-        except BaseException:
-            cancelled.set()
-            for future in pending:
-                future.cancel()
-            raise
-        finally:
-            # Running transport requests finish safely; pending calls and repair
-            # attempts stop on failure. Validated cache entries remain resumable.
-            executor.shutdown(wait=True, cancel_futures=True)
-        segments = [item for batch_segments in results for item in batch_segments]
-    document = base_document(source, cast, segments, issues, {
-        "analyzer_version": "0.1.0", "prompt_version": PROMPT_VERSION,
-        "source_fingerprint": fingerprint(source), "provider": client.identity,
-        "chunk_chars": chunk_chars, "performance_policy": policy,
-        "whole_book_discovery": len(casting["regions"]) == 1,
-        "attribution_workers": attribution_workers,
-        "identity_consensus_enabled": identity_consensus,
-        "attribution_review_enabled": attribution_review,
-        "cast_review_notes": cast_review_notes,
-        "casting": casting["provenance"],
-        "scene_summaries": summaries, "corrections": [],
-    })
-    if any(cast_reconciliation_notes):
-        document["provenance"]["cast_reconciliation_notes"] = cast_reconciliation_notes
-    if identity_provenance is not None:
-        document["provenance"]["identity_consensus"] = identity_provenance
-    if series_provenance is not None:
-        document["provenance"]["series"] = series_provenance
-    document["provenance"]["voice_ensemble"] = ensemble_provenance
-    if any(attribution_subdivisions):
-        document["provenance"]["attribution_subdivisions"] = [
-            row for row in attribution_subdivisions if row is not None
-        ]
-    meter(0.90, "Reviewing performance")
-    from .attribution_performance import review_inline_performance
-    document = review_inline_performance(document, requests, workers=min(5, attribution_workers), progress=progress)
-    document = apply_bracket_delivery(document, policy.get("bracketed_text", BRACKET_DIRECTION))
-    if attribution_review:
-        meter(0.93, "Reviewing attribution")
-        from .attribution_review import audit_attribution
-        document = audit_attribution(document, requests, workers=min(5, attribution_workers),
-                                     review_chunk_chars=attribution_review_chunk_chars,
-                                     review_notes=attribution_review_notes or cast_review_notes,
-                                     progress=progress)
-    meter(0.96, "Completing speakers")
-    from .narration_boundaries import repair_narration_boundaries
-    document = repair_narration_boundaries(document, progress=progress)
-    from .speaker_completion import complete_speakers
-    document = complete_speakers(document, requests, workers=min(5, attribution_workers), progress=progress)
-    document = repair_narration_boundaries(document, progress=progress)
-    # Where each voice came from (the quotation casting found its character by), recorded last so
-    # no request of the analysis carries it.
-    from .voice_origins import fill as fill_origins
-    document = fill_origins(document, "casting")
-    meter(0.99, "Validating analysis")
-    state = readiness(document)
-    if state["errors"]:
-        raise ValueError("; ".join(state["errors"][:12]))
-    document["readiness"] = state
-    meter(1.0, "Complete")
-    return document
 
 
 def apply_edits(document, edits):

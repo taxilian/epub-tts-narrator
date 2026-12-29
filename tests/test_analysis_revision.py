@@ -534,7 +534,7 @@ class AnalysisRevisionTests(unittest.TestCase):
         output, errors = io.StringIO(), io.StringIO()
         with (patch("epub_tts_narrator.cli.load_config", return_value=config),
               patch("epub_tts_narrator.speaker_completion.complete_speakers", side_effect=lambda document, requests, **kwargs: document),
-              patch("epub_tts_narrator.cli.analyze") as fresh_analysis,
+              patch("epub_tts_narrator.narrator_read.narrated_analyze") as fresh_analysis,
               patch("sys.stdin", answers),
               contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors)):
             code = main(["analyze", str(self.paths[0])])

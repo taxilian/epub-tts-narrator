@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from epub_tts_narrator.config import load_config
+from epub_tts_narrator.config import DEFAULTS, load_config
 from epub_tts_narrator.jev import DEFAULTS as JEV_DEFAULTS
 from epub_tts_narrator.pipeline import DEFAULT_POLICY
 
@@ -32,12 +32,9 @@ class ConfigTests(unittest.TestCase):
                          "timeout": 120.0, "json_mode": True, "max_output_tokens": None,
                          "token_limit_field": "max_completion_tokens", "reasoning_effort": None,
                          "max_retries": 0, "retry_initial_delay": 5.0, "retry_max_delay": 60.0},
-            "analysis": {"chunk_chars": 12000, "max_request_chars": 200000,
-                         "repair_attempts": 1, "cache_dir": None, "whole_book_discovery": False,
-                         "identity_consensus": True,
-                         "attribution_review": False, "attribution_review_chunk_chars": 60000,
-                         "attribution_review_notes": "",
-                         "cast_reconciliation_rounds": 1,
+            "analysis": {"max_request_chars": 200000,
+                         "repair_attempts": 1, "cache_dir": None,
+                         "attribution_review_chunk_chars": 60000, "attribution_review_notes": "",
                          "cast_reconciliation_notes": [],
                          "attribution_workers": 1, "cast_review_notes": "", "series_registry": None, "check_new_book": True},
             "extraction": {"include_auxiliary": False},
@@ -73,14 +70,10 @@ json_mode = false
 max_output_tokens = 4096
 token_limit_field = "max_tokens"
 [analysis]
-chunk_chars = 512
 max_request_chars = 8192
 repair_attempts = 2
-cast_reconciliation_rounds = 3
 cast_reconciliation_notes = ["", "", "Verify the source's shared utterance."]
 cache_dir = "stored/cache"
-identity_consensus = false
-attribution_review = true
 attribution_review_chunk_chars = 1024
 attribution_review_notes = "Check the continuing speaker at b9."
 check_new_book = false
@@ -99,14 +92,12 @@ headings_and_nonstory_text = "The narrator reads headings."
             "max_retries": 0, "retry_initial_delay": 5.0, "retry_max_delay": 60.0,
         })
         self.assertEqual(configuration["analysis"], {
-            "chunk_chars": 512, "max_request_chars": 8192, "repair_attempts": 2,
+            "max_request_chars": 8192, "repair_attempts": 2,
             "cache_dir": str((self.root / "stored/cache").resolve()),
-            "cast_reconciliation_rounds": 3,
             "cast_reconciliation_notes": ["", "", "Verify the source's shared utterance."],
-            "identity_consensus": False,
-            "attribution_review": True, "attribution_review_chunk_chars": 1024,
+            "attribution_review_chunk_chars": 1024,
             "attribution_review_notes": "Check the continuing speaker at b9.",
-            "whole_book_discovery": False, "attribution_workers": 1, "cast_review_notes": "", "series_registry": None,
+            "attribution_workers": 1, "cast_review_notes": "", "series_registry": None,
             "check_new_book": False,
         })
         self.assertTrue(configuration["extraction"]["include_auxiliary"])
@@ -119,12 +110,11 @@ headings_and_nonstory_text = "The narrator reads headings."
         self.assertEqual(configuration["performance_policy"]["letters"], DEFAULT_POLICY["letters"])
 
     def test_large_context_and_reasoning_settings(self):
-        configuration = self.load_text('[provider]\nreasoning_effort="high"\n[analysis]\nwhole_book_discovery=true\nattribution_workers=2\n')
+        configuration = self.load_text('[provider]\nreasoning_effort="high"\n[analysis]\nattribution_workers=2\n')
         self.assertEqual(configuration["provider"]["reasoning_effort"], "high")
-        self.assertTrue(configuration["analysis"]["whole_book_discovery"])
         self.assertEqual(configuration["analysis"]["attribution_workers"], 2)
         for text in ('[provider]\nreasoning_effort="invalid"', '[provider]\nreasoning_effort=[]',
-                     '[analysis]\nwhole_book_discovery=1', '[analysis]\nattribution_workers=true',
+                     '[analysis]\nattribution_workers=true',
                      '[analysis]\nattribution_workers=0', '[analysis]\nattribution_workers=9'):
             with self.subTest(text=text), self.assertRaises(ValueError):
                 self.load_text(text)
@@ -136,22 +126,22 @@ headings_and_nonstory_text = "The narrator reads headings."
         with self.assertRaises(ValueError):
             self.load_text('[analysis]\ncast_review_notes = true')
 
-    def test_cast_reconciliation_rounds_are_bounded_file_integers(self):
-        for value in (1, 2, 3):
-            self.assertEqual(self.load_text(f"[analysis]\ncast_reconciliation_rounds = {value}")["analysis"]
-                             ["cast_reconciliation_rounds"], value)
-        for value in ("0", "4", "-1", "true", "1.0", '"2"', "[]"):
-            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "cast_reconciliation_rounds"):
-                self.load_text(f"[analysis]\ncast_reconciliation_rounds = {value}")
+    def test_settings_of_the_removed_consensus_analysis_are_ignored_without_a_warning(self):
+        errors = io.StringIO()
+        with redirect_stderr(errors):
+            settings = self.load_text("[analysis]\nchunk_chars = 12000\nwhole_book_discovery = true\n"
+                                      "identity_consensus = true\nattribution_review = false\n"
+                                      "cast_reconciliation_rounds = 3\nattribution_workers = 4\n")["analysis"]
+        self.assertEqual(errors.getvalue(), "")
+        self.assertEqual(settings, {**DEFAULTS["analysis"], "attribution_workers": 4})
 
     def test_reconciliation_notes_are_string_lists_not_a_round_quota(self):
-        settings = self.load_text('[analysis]\ncast_reconciliation_notes = ["", "", "Final source lead."]\n'
-                                  'cast_reconciliation_rounds = 3\n')["analysis"]
+        settings = self.load_text('[analysis]\ncast_reconciliation_notes = ["", "", "Final source lead."]\n')["analysis"]
         self.assertEqual(settings["cast_reconciliation_notes"], ["", "", "Final source lead."])
         for value in ('"private-fixture-value"', "true", "3", "[1]", "[true]", '[["nested"]]',
                       '{ first = "lead" }'):
             with self.subTest(value=value), self.assertRaisesRegex(ValueError, "cast_reconciliation_notes") as error:
-                self.load_text(f"[analysis]\ncast_reconciliation_rounds = 3\ncast_reconciliation_notes = {value}\n")
+                self.load_text(f"[analysis]\ncast_reconciliation_notes = {value}\n")
             self.assertNotIn("private-fixture-value", str(error.exception))
         many = self.load_text('[analysis]\ncast_reconciliation_notes = ["a", "b", "c", "d", "e"]\n')
         self.assertEqual(many["analysis"]["cast_reconciliation_notes"], ["a", "b", "c", "d", "e"])
@@ -249,7 +239,7 @@ cache_dir = "${CACHE_ROOT}/~/cache"
     def test_unknown_keys_warn_without_values_and_preserve_known_settings(self):
         for section, key, literal, expected in [
             ("provider", "model", '"test-model"', "test-model"),
-            ("analysis", "chunk_chars", "1024", 1024),
+            ("analysis", "max_request_chars", "1024", 1024),
             ("extraction", "include_auxiliary", "true", True),
             ("performance_policy", "thoughts", '"Use the thinker voice."', "Use the thinker voice."),
             ("jev", "threshold", "0.8", 0.8),
@@ -314,11 +304,8 @@ old_limit = "private-secret-value"
                 "retry_max_delay": ["0", "61", "true", '"60"', "nan", "inf"],
             },
             "analysis": {
-                "chunk_chars": ["255", "true", "256.0"],
                 "max_request_chars": ["0", "-1", "true", "1.5"],
                 "repair_attempts": ["-1", "6", "true", "1.0"],
-                "identity_consensus": ["0", "1", '"true"', "[]"],
-                "attribution_review": ["0", "1", '"true"', "[]"],
                 "attribution_review_chunk_chars": ["255", "true", "60000.0"],
                 "attribution_review_notes": ["false", "1", "[]"],
                 "cache_dir": ['""', '"   "', "false", "[]"],

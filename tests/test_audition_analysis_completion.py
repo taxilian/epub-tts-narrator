@@ -17,7 +17,7 @@ from epub_tts_narrator.cli import main
 from epub_tts_narrator.contracts import validate_document
 from epub_tts_narrator.provider import ProviderError
 from test_contracts import valid_document
-from test_pipeline import FakeClient
+from narrator_fixtures import FakeClient
 from audition_fixtures import script_response
 
 
@@ -58,13 +58,13 @@ class AuditionAnalysisCompletionTests(unittest.TestCase):
         self.config = self.root / "global.toml"
         self.config.write_text(
             '[provider]\nmodel="fixture-model"\nbase_url="http://offline.invalid/v1"\n'
-            '[analysis]\nidentity_consensus=false\nattribution_review=false\n'
+            '[analysis]\n'
             'attribution_workers=1\nrepair_attempts=1\n')
 
     def command(self, client, *, resume=False):
         output, error = StringIO(), StringIO()
         arguments = (["analyze", str(self.output)] if resume else
-                     ["analyze", str(self.source), "-o", str(self.output), "--strategy", "consensus"])
+                     ["analyze", str(self.source), "-o", str(self.output)])
         arguments.extend(["--config", str(self.config)])
         with (contextlib.redirect_stdout(output), contextlib.redirect_stderr(error),
               patch("sys.stdin", StringIO()),

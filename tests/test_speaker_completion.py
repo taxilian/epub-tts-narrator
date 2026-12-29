@@ -11,13 +11,12 @@ import unittest
 
 from epub_tts_narrator.contracts import validate_document
 from epub_tts_narrator.performance import apply_bracket_delivery
-from epub_tts_narrator.pipeline import CachedRequests, analyze, fingerprint
+from epub_tts_narrator.pipeline import CachedRequests, fingerprint
 from epub_tts_narrator.provider import ProviderError
 from epub_tts_narrator.speaker_completion import _final_context, _unanimous, complete_speakers, unassigned_segments
 from epub_tts_narrator.speaker_completion_prompts import REVIEWERS, SYSTEM
 from test_attribution_review import fixture, correction
 from test_contracts import valid_document
-from test_pipeline import FakeClient
 
 
 def missing_document(count=2, **kwargs):
@@ -96,36 +95,6 @@ class PairedRequests(Requests):
 
 
 class SpeakerCompletionTests(unittest.TestCase):
-    def test_pipeline_always_runs_completion_even_if_review_is_disabled_or_scanner_omits_block(self):
-        class ResolvingClient(FakeClient):
-            def complete(self, system, payload):
-                if payload.get("mode") not in {"speaker_completion", "attribution_review_scan"}:
-                    return super().complete(system, payload)
-                self.calls.append((system, deepcopy(payload)))
-                if payload["mode"] == "attribution_review_scan":
-                    return {"corrections": []}
-                unit = payload["target_units"][0]
-                evidence = [{"block_id": unit["block_id"], "quote": "Mara said softly"}]
-                role = next(row["id"] for row in payload["final_cast"]["roles"] if row["kind"] == "dialogue")
-                keys = ("text", "kind", "role_id", "basis", "reason", "evidence", "candidates", "review_required", "delivery")
-                pieces = [{key: deepcopy(item[key]) for key in keys} for item in payload["original_segments"]]
-                for piece in pieces:
-                    piece.update(role_id=role if piece["kind"] == "dialogue" else "narrator_main",
-                                 basis="explicit", reason="The source names Mara.", evidence=evidence,
-                                 candidates=[], review_required=False)
-                return {"block_id": unit["block_id"], "reason": "Mara speaks after a narration tag.",
-                        "evidence": evidence, "segments": pieces}
-        for semantic_review in (False, True):
-            with self.subTest(semantic_review=semantic_review), tempfile.TemporaryDirectory() as directory:
-                client = ResolvingClient(unresolved=True)
-                result = analyze(valid_document()["source"], client, Path(directory), identity_consensus=False,
-                                 attribution_review=semantic_review, attribution_workers=3, repair_attempts=0)
-                completions = [payload for _, payload in client.calls if payload.get("mode") == "speaker_completion"]
-                self.assertEqual(len(completions), 3)
-                self.assertEqual(unassigned_segments(result), [])
-                self.assertTrue(result["readiness"]["ready"])
-                self.assertEqual(result["provenance"]["speaker_completion"]["resolved_blocks"], 1)
-
     def test_every_unassigned_block_is_juried_without_a_scanner(self):
         document, requests = missing_document(4), Requests()
         before = deepcopy(document)

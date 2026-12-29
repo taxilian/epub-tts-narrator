@@ -8,7 +8,7 @@ import tempfile
 import time
 import unittest
 
-from epub_tts_narrator.attribution_review import _accept_scan, _batches, audit_attribution, count_review_batches
+from epub_tts_narrator.attribution_review import _accept_scan, _batches, audit_attribution
 from epub_tts_narrator.attribution_review_prompts import LENSES
 from epub_tts_narrator.contracts import validate_document
 from epub_tts_narrator.performance import apply_bracket_delivery
@@ -219,11 +219,9 @@ class AttributionReviewTests(unittest.TestCase):
     def test_plan_counts_full_block_batches_and_bounds_neighbor_context(self):
         document = fixture(count=100, long=True)
         batches = _batches(document["source"], 256)
-        self.assertEqual(count_review_batches(document["source"], 256), 100)
+        self.assertEqual(len(batches), 100)
         self.assertEqual(sum(len(unit["text"]) for unit in batches[50]["context_units"]), 24000)
         self.assertEqual(batches[50]["target_units"][0]["text"], document["source"]["blocks"][50]["text"])
-        with self.assertRaises(ValueError):
-            count_review_batches(document["source"], 255)
 
     def test_fatal_error_stops_new_dispatch_and_preserves_original_exception(self):
         started = Event()
@@ -293,7 +291,7 @@ class AttributionReviewTests(unittest.TestCase):
                 self.assertEqual(audit["applied_blocks"], 1)
                 self.assertEqual(audit["scope"], {"mode": "target_blocks", "target_block_ids": ["b15"],
                                  "reviewed_blocks": 1, "total_source_blocks": 30,
-                                 "source_batch_count": count_review_batches(document["source"], 256),
+                                 "source_batch_count": len(_batches(document["source"], 256)),
                                  "reviewed_batch_count": 1})
                 self.assertEqual(audit["source_fingerprint"], fingerprint(before["source"]))
                 self.assertEqual(audit["cast_fingerprint"], fingerprint(before["cast"]))

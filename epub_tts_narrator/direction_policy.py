@@ -8,10 +8,8 @@ with the old rules (``direction_refresh_command.refresh_outdated_directions``).
 A book's directions are current when a whole-book direction refresh recorded
 this version (``provenance.direction_refreshes[].policy``) or its narrator
 read did (``provenance.narrator_read.direction_policy``). They are outdated
-when they come from these rules at an older version: a narrator read or a
-direction refresh without this version's record. A consensus analysis that
-was never refreshed keeps its own strategy's directions (``consensus_only``);
-``refresh-directions`` gives it these rules on request.
+when they come from anything else: these rules at an older version, or the
+consensus analysis older books were made with (removed 2026-12-28).
 
 A direction a person typed (``delivery.basis == "user"``, set by
 ``attribution_edits.edit_direction``) is theirs: refreshes keep it.
@@ -33,15 +31,8 @@ def current(document):
 
 
 def outdated(document):
-    """Whether these rules made ``document``'s directions at an older version."""
-    provenance = document.get("provenance") or {}
-    return not current(document) and bool(provenance.get("narrator_read") or provenance.get("direction_refreshes"))
-
-
-def consensus_only(document):
-    """Whether the directions are a never-refreshed consensus analysis's own."""
-    provenance = document.get("provenance") or {}
-    return not (provenance.get("narrator_read") or provenance.get("direction_refreshes"))
+    """Whether ``document``'s directions were made with older rules, whichever analysis made them."""
+    return not current(document)
 
 
 def typed(segment):

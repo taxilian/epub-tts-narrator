@@ -18,12 +18,8 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from epub_tts_narrator.config import load_config
-from epub_tts_narrator.pipeline import (CachedRequests, DEFAULT_POLICY, check_cast,
-    fingerprint, make_units, merge_patch, seed_cast, write_json)
-from epub_tts_narrator.prompts import DISCOVER
+from epub_tts_narrator.pipeline import CachedRequests, check_cast, fingerprint, seed_cast, write_json
 from epub_tts_narrator.provider import OpenAICompatibleClient
-from epub_tts_narrator.voice_ensemble import design_ensemble
-from epub_tts_narrator.voice_ensemble_prompts import ENSEMBLE_SYSTEM
 from epub_tts_narrator.voice_profile_refresh import refresh_voice_profiles
 from epub_tts_narrator.voice_profile_refresh_prompts import SYSTEM as PROFILE_SYSTEM
 from epub_tts_narrator.voice_prompt_refresh import refresh_voice_descriptions
@@ -50,7 +46,7 @@ CASES = {
         "name": "Himari",
         "text": "Himari moved from Japan as a teenager. She speaks with a General American accent, without a trace of her former accent.",
         "source_accent": "General American accent",
-        "review": "Preserve the explicit General American accent despite the migration background; preserve its exact text trait in ensemble output.",
+        "review": "Preserve the explicit General American accent despite the migration background; preserve its exact text trait.",
     },
     "inherited_american": {
         "name": "Andre",
@@ -70,7 +66,7 @@ CASES = {
         "review": "A name may inform tentative creative casting, but never establishes origin, upbringing, or an audible accent as a source fact.",
     },
 }
-STAGES = ("discovery", "ensemble", "profile", "prompt")
+STAGES = ("profile", "prompt")
 
 
 def fixture(case_id):
@@ -108,18 +104,7 @@ def run_case(case_id, stage, requests):
     if stage == "prompt":
         current = {"v1": CASES[case_id]["current_prompt"]} if "current_prompt" in CASES[case_id] else None
         return refresh_voice_descriptions(data, requests, voice_ids=["v1"], current_prompts=current, workers=1)
-    if stage == "ensemble":
-        cast, audit = design_ensemble(data["source"], data["cast"], requests, policy=DEFAULT_POLICY)
-        return {"cast": cast, "audit": audit}
-    if stage != "discovery":
-        raise ValueError("Unknown accent evaluation stage")
-    cast = seed_cast()
-    available = {"characters": ["c1", "c2"], "roles": ["r1", "r2"], "voices": ["v1", "v2"]}
-    payload = {"mode": "discover", "book": data["source"]["book"], "known_cast": cast,
-               "available_ids": available, "performance_policy": DEFAULT_POLICY,
-               "target_units": [unit for batch in make_units(data["source"]) for unit in batch],
-               "context_units": [], "scene_summaries": []}
-    return requests.run(DISCOVER, payload, lambda response: merge_patch(data["source"], cast, response, available))
+    raise ValueError("Unknown accent evaluation stage")
 
 
 def main(argv=None):
@@ -139,10 +124,9 @@ def main(argv=None):
         return 0
     if args.config is None or args.output is None:
         parser.error("Live evaluation requires --config and --output")
-    # User-correction and inheritance fixtures test a refresh, not rediscovery.
+    # The user-correction fixture tests a description refresh.
     jobs = [(case_id, stage) for case_id in cases for stage in stages
-            if not (case_id == "user_scottish" and stage != "prompt")
-            and not (case_id == "inherited_american" and stage == "discovery")]
+            if not (case_id == "user_scottish" and stage != "prompt")]
     if not jobs:
         parser.error("No selected case applies to the selected stage")
     output = args.output.absolute()
@@ -155,8 +139,7 @@ def main(argv=None):
     settings = config["analysis"]
     requests = CachedRequests(client, cache, repair_attempts=settings["repair_attempts"],
                               max_request_chars=settings["max_request_chars"], progress=print)
-    systems = {"discovery": DISCOVER, "ensemble": ENSEMBLE_SYSTEM,
-               "profile": PROFILE_SYSTEM, "prompt": DESCRIPTION_SYSTEM}
+    systems = {"profile": PROFILE_SYSTEM, "prompt": DESCRIPTION_SYSTEM}
     run_identity = fingerprint({"provider": client.identity, "jobs": jobs,
                                 "fixtures": {case_id: CASES[case_id] for case_id in cases},
                                 "systems": {stage: systems[stage] for stage in stages}})

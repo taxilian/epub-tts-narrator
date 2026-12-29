@@ -460,6 +460,7 @@ class NarratorReviewTests(AttributionCLIHarness):
         client = PointOfViewClient()
         output, errors = io.StringIO(), io.StringIO()
         with (patch("epub_tts_narrator.cli.load_config", return_value=config),
+              patch("epub_tts_narrator.direction_refresh_command.refresh_outdated_directions", return_value=False),
               patch("epub_tts_narrator.cli.OpenAICompatibleClient", return_value=client),
               patch("sys.stdin", io.StringIO()),
               contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors)):

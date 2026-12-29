@@ -15,11 +15,11 @@ from epub_tts_narrator.analysis_directory import (
 )
 from epub_tts_narrator.cli import export_bundle, main
 from epub_tts_narrator.contracts import readiness, validate_document
-from epub_tts_narrator.pipeline import CachedRequests, analyze, fingerprint, write_json
+from epub_tts_narrator.pipeline import CachedRequests, fingerprint, write_json
 from epub_tts_narrator.series import link_analysis
 from shared_fixtures import snapshot, skip_rerun_reviews
 from test_contracts import valid_document
-from test_pipeline import FakeClient
+from narrator_fixtures import FakeClient
 
 
 TEXT = '"Hello," Mara said, "Again."'
@@ -45,24 +45,6 @@ def incorrectly_grouped_document(number=1):
     document["provenance"]["source_fingerprint"] = fingerprint(source)
     document["readiness"] = readiness(document)
     return document
-
-
-class WholeParagraphClient(FakeClient):
-    """The model incorrectly gives the speech tag its character's voice."""
-
-    def attribute(self, payload):
-        roles = {role["kind"]: role for role in payload["final_cast"]["roles"]}
-        units = []
-        for unit in payload["target_units"]:
-            kind = "dialogue" if unit["text"] == TEXT else "narration"
-            units.append({"unit_id": unit["unit_id"], "segments": [{
-                "text": unit["text"], "kind": kind, "role_id": roles[kind]["id"],
-                "basis": "explicit", "reason": "Fixture model grouped the entire paragraph.",
-                "evidence": [{"block_id": unit["block_id"], "quote": unit["text"]}],
-                "candidates": [], "review_required": False,
-                "delivery": {"direction": "", "evidence": []},
-            }]})
-        return {"units": units}
 
 
 class NarrationBoundaryResumeTests(unittest.TestCase):
@@ -99,7 +81,8 @@ class NarrationBoundaryResumeTests(unittest.TestCase):
         client.model, client.base_url = "fixture", "http://offline.invalid/v1"
         with (patch("sys.stdin", StringIO()), contextlib.redirect_stdout(output),
               contextlib.redirect_stderr(error),
-              patch("epub_tts_narrator.cli.analyze", side_effect=AssertionError("Must reuse saved analysis")),
+              patch("epub_tts_narrator.narrator_read.narrated_analyze", side_effect=AssertionError("Must reuse saved analysis")),
+              patch("epub_tts_narrator.direction_refresh_command.refresh_outdated_directions", return_value=False),
               patch("epub_tts_narrator.cli.OpenAICompatibleClient", return_value=client) as provider):
             status = main([command, *map(str, args), "--config", str(self.config)])
         # Old bundles need the new spelling pass, but known speaker/cast work
@@ -129,36 +112,6 @@ class NarrationBoundaryResumeTests(unittest.TestCase):
         self.assertEqual([row["voice_id"] for row in rows],
                          [roles[kind]["voice_id"] for kind in ("dialogue", "narration", "dialogue")])
         self.assertTrue(document["provenance"]["narration_boundaries"]["repairs"])
-
-    def test_new_analysis_repairs_middle_speech_tag_even_when_every_voice_is_assigned(self):
-        source = incorrectly_grouped_document()["source"]
-        before = deepcopy(source)
-        client = WholeParagraphClient()
-        document = analyze(source, client, self.root / "cache", identity_consensus=False,
-                           attribution_review=False, attribution_workers=1)
-        self.assert_repaired(document)
-        self.assertEqual(source, before)
-        self.assertEqual(document["source"], before)
-        self.assertFalse(any(payload.get("mode") == "speaker_completion" for _, payload in client.calls))
-
-    def test_final_analysis_boundary_check_catches_a_model_stage_regrouping_the_tag(self):
-        def regroup(document, *args, **kwargs):
-            result = deepcopy(document)
-            role = next(role for role in result["cast"]["roles"] if role["kind"] == "dialogue")
-            rows = [row for row in result["segments"] if row["block_id"] == "b1"]
-            grouped = deepcopy(rows[0])
-            grouped.update(start=0, end=len(TEXT), text=TEXT, kind="dialogue",
-                           role_id=role["id"], voice_id=role["voice_id"])
-            result["segments"] = ([row for row in result["segments"] if row["block_id"] == "b0"]
-                                  + [grouped]
-                                  + [row for row in result["segments"] if row["block_id"] == "b2"])
-            return result
-
-        with patch("epub_tts_narrator.speaker_completion.complete_speakers", side_effect=regroup):
-            document = analyze(incorrectly_grouped_document()["source"], WholeParagraphClient(),
-                               self.root / "cache", identity_consensus=False,
-                               attribution_review=False, attribution_workers=1)
-        self.assert_repaired(document)
 
     def test_rerun_repairs_fully_assigned_saved_book_and_preserves_artifacts(self):
         for number, use_source in enumerate((False, True), 1):

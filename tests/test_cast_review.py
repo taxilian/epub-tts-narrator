@@ -66,7 +66,7 @@ def renamed(name):
 
 
 class CastReviewTests(AttributionCLIHarness):
-    def review(self, client, *, voiced=(), notes=None, interactive=False, answer="", instructions=None):
+    def review(self, client, *, voiced=(), notes=None, interactive=False, answer="", instructions=None, only=None):
         config = {"analysis": deepcopy(DEFAULTS["analysis"]),
                   "provider": {"model": "test-model", "base_url": "https://example.invalid"}}
         output = io.StringIO()
@@ -79,7 +79,7 @@ class CastReviewTests(AttributionCLIHarness):
               contextlib.redirect_stdout(output), contextlib.redirect_stderr(io.StringIO())):
             changed = cast_review.review_cast(self.book, config, None, lambda settings: client,
                                               lambda message: None, interactive=interactive,
-                                              instructions=instructions)
+                                              instructions=instructions, only=only)
         return changed, output.getvalue()
 
     def cast(self):
@@ -107,10 +107,28 @@ class CastReviewTests(AttributionCLIHarness):
         self.assertFalse(changed)
         self.assertEqual(len(self.cast()), 2)
 
+    def test_an_entry_without_a_voice_is_merged_into_a_voiced_one_without_asking(self):
+        # The usual duplicate after an update: the returning character has a voice, the new entry has none.
+        self.make_book(risk=False, prepare=renamed("Mara Vell"))
+        changed, output = self.review(ReviewClient(), voiced={"Mara"})
+        self.assertTrue(changed, output)
+        self.assertNotIn("[M] merge them", output)
+        self.assertEqual(self.cast(), ["Mara"])
+
+    def test_only_the_named_characters_pairs_are_checked(self):
+        self.make_book(risk=False, prepare=renamed("Mara Vell"))
+        client = ReviewClient()
+        changed, output = self.review(client, only={"someone_else"})
+        self.assertFalse(changed, output)
+        self.assertNotIn("cast_review_same_person", client.modes())
+        added = json.loads((self.book / "analysis.json").read_text())["cast"]["characters"][1]["id"]
+        changed, output = self.review(ReviewClient(), only={added})
+        self.assertTrue(changed, output)
+
     def test_a_merge_that_would_change_a_voice_is_only_listed_without_a_terminal(self):
         self.make_book(risk=False, prepare=renamed("Mara Vell"))
         manifest = (self.book / "manifest.json").read_bytes()
-        changed, output = self.review(ReviewClient(), voiced={"Mara Vell"})
+        changed, output = self.review(ReviewClient(), voiced={"Mara", "Mara Vell"})
         self.assertFalse(changed)
         self.assertIn("a voice would change", output)
         self.assertIn("merge-characters", output)
@@ -118,19 +136,19 @@ class CastReviewTests(AttributionCLIHarness):
 
     def test_a_person_asked_in_a_terminal_can_merge(self):
         self.make_book(risk=False, prepare=renamed("Mara Vell"))
-        changed, output = self.review(ReviewClient(), voiced={"Mara"}, interactive=True, answer="m\n")
+        changed, output = self.review(ReviewClient(), voiced={"Mara", "Mara Vell"}, interactive=True, answer="m\n")
         self.assertTrue(changed, output)
         self.assertIn("[M] merge them", output)
         self.assertEqual(len(self.cast()), 1)
 
     def test_kept_apart_is_remembered_and_not_asked_again(self):
         self.make_book(risk=False, prepare=renamed("Mara Vell"))
-        changed, output = self.review(ReviewClient(), voiced={"Mara"}, interactive=True, answer="k\n")
+        changed, output = self.review(ReviewClient(), voiced={"Mara", "Mara Vell"}, interactive=True, answer="k\n")
         self.assertFalse(changed)
         self.assertEqual(len(self.cast()), 2)
         self.assertTrue((self.book / cast_review.REVIEW_FILENAME).is_file())
         client = ReviewClient()
-        changed, output = self.review(client, voiced={"Mara"}, interactive=True)
+        changed, output = self.review(client, voiced={"Mara", "Mara Vell"}, interactive=True)
         self.assertFalse(changed)
         self.assertNotIn("[M] merge them", output)
         self.assertNotIn("cast_review_same_person", client.modes())
@@ -144,7 +162,7 @@ class CastReviewTests(AttributionCLIHarness):
         with patch("epub_tts_narrator.analysis_directory.continuation_directories", return_value=[earlier]):
             self.assertEqual(len(cast_review.kept_apart_records(self.book)), 1)
             client = ReviewClient()
-            changed, output = self.review(client, voiced={"Mara"}, interactive=True)
+            changed, output = self.review(client, voiced={"Mara", "Mara Vell"}, interactive=True)
         self.assertFalse(changed)
         self.assertNotIn("cast_review_same_person", client.modes())
         self.assertEqual(len(self.cast()), 2)
@@ -194,7 +212,7 @@ class CastReviewTests(AttributionCLIHarness):
         self.make_book(risk=False, prepare=renamed("Mara Vell"))
         host = ScreenHost("k")
         with screen_host(host):
-            changed, output = self.review(ReviewClient(), voiced={"Mara"}, interactive=True)
+            changed, output = self.review(ReviewClient(), voiced={"Mara", "Mara Vell"}, interactive=True)
         self.assertFalse(changed)
         self.assertNotIn("[M] merge them", output)
         self.assertTrue((self.book / cast_review.REVIEW_FILENAME).is_file())
@@ -205,10 +223,10 @@ class CastReviewTests(AttributionCLIHarness):
         self.assertEqual(view["why"], "The book's text shows they are one person: “Mara said so”.")
         kept, absorbed = view["entries"]
         self.assertEqual((kept["name"], kept["voice"], absorbed["name"], absorbed["voice"]),
-                         ("Mara", "Accepted voice", "Mara Vell", "No accepted voice yet"))
+                         ("Mara", "Accepted voice", "Mara Vell", "Accepted voice"))
         self.assertTrue(kept["from"].startswith("New in "))
         self.assertEqual((kept["lines"], absorbed["lines"]), (2, 0))
-        self.assertEqual(view["summary"], "Merging keeps Mara, because it already has an accepted voice. Mara Vell "
+        self.assertEqual(view["summary"], "Merging keeps Mara, because both have accepted voices; it has more lines. Mara Vell "
                                           "has no lines in this book, so nothing is rendered again.")
         # The raw IDs are only in the details the person may open.
         character_ids = [row["id"] for row in json.loads((self.book / "analysis.json").read_text())["cast"]["characters"]]
@@ -219,14 +237,14 @@ class CastReviewTests(AttributionCLIHarness):
     def test_merging_on_the_run_shells_screen_merges(self):
         self.make_book(risk=False, prepare=renamed("Mara Vell"))
         with screen_host(ScreenHost("m")):
-            changed, output = self.review(ReviewClient(), voiced={"Mara"}, interactive=True)
+            changed, output = self.review(ReviewClient(), voiced={"Mara", "Mara Vell"}, interactive=True)
         self.assertTrue(changed, output)
         self.assertEqual(self.cast(), ["Mara"])
 
     def test_an_entry_mixing_several_people_is_reported_and_never_merged(self):
         # Mallorean 5: "armored knight" holds Mandorallen's lines on the ship and another knight's at Perivor.
         self.make_book(risk=False, prepare=renamed("Mara Vell"))
-        changed, output = self.review(ReviewClient(verdict="p"), voiced={"Mara"}, interactive=True, answer="m\n")
+        changed, output = self.review(ReviewClient(verdict="p"), voiced={"Mara", "Mara Vell"}, interactive=True, answer="m\n")
         self.assertFalse(changed, output)
         self.assertNotIn("[M] merge them", output)
         self.assertIn("not merged", output)

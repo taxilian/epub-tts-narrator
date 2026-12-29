@@ -5,9 +5,7 @@ from __future__ import annotations
 from copy import deepcopy
 import hashlib
 import json
-import os
 from pathlib import Path
-import re
 import uuid
 
 from .changed_voices import copy_names, names as changed_names
@@ -266,112 +264,6 @@ def validate_series_proposals(source, cast, registry):
         raise ValueError(_bounded_validation_errors(evidence_errors))
 
 
-def _confirmed_series_matches(source, cast, registry, consensus, prior):
-    """Check the audit's bindings before allowing a match without name overlap.
-
-    This consumes application-produced audit provenance, never a model-supplied
-    flag on a cast record. Direct imports deliberately do not provide it.
-    """
-    if consensus is None:
-        return None
-    from .identity import _has_context
-    from .identity_prompts import LENSES
-    from .pipeline import check_evidence
-    source_hash, registry_hash = _hash(source), _hash(registry)
-    if (not isinstance(consensus, dict) or consensus.get("policy") != "unanimous_3"
-            or consensus.get("source_fingerprint") != source_hash
-            or consensus.get("series_registry_fingerprint") != registry_hash
-            or consensus.get("final_cast_fingerprint") != _hash(cast)
-            or not isinstance(consensus.get("series_cases"), list)):
-        raise ValueError("Series identity consensus does not match the current source, registry, and cast")
-    current = {character["id"]: character for character in cast["characters"]}
-    initial = deepcopy(cast)
-    initial_by_id = {character["id"]: character for character in initial["characters"]}
-    cases = {}
-    for case in consensus["series_cases"]:
-        ids = case.get("character_ids") if isinstance(case, dict) else None
-        if (not isinstance(ids, list) or len(ids) != 1 or not isinstance(ids[0], str)
-                or ids[0] not in current or ids[0] in cases or case.get("kind") != "series_match"
-                or case.get("prior_character_id") not in prior
-                or case.get("status") not in {"confirmed", "unresolved"}):
-            raise ValueError("Series identity consensus has an invalid or duplicate character case")
-        local_id, identity = ids[0], case["prior_character_id"]
-        proposal = current[local_id].get("series_identity")
-        if (not isinstance(proposal, dict) or proposal.get("character_id") != identity
-                or proposal.get("reason") != case.get("reason")
-                or proposal.get("evidence") != case.get("evidence")
-                or case.get("id") != "identity_series_" + _hash([local_id, identity])[:20]):
-            raise ValueError("Series identity consensus case does not match its current context proposal")
-        check_evidence(case.get("evidence"), source, nonempty=True)
-        # The jury saw the same cast before rejected proposals were downgraded
-        # to uncertain. Reconstruct that snapshot to verify every vote's hashes.
-        initial_by_id[local_id]["series_identity"].update(basis="context", review_required=False)
-        cases[local_id] = case
-    initial_hash, expected_reviewers = _hash(initial), dict(LENSES)
-    confirmed = {}
-    for local_id, case in cases.items():
-        character, identity = current[local_id], case["prior_character_id"]
-        proposal, votes = character["series_identity"], case.get("votes")
-        if (case["status"] != "confirmed" or proposal["basis"] != "context" or proposal["review_required"]
-                or not isinstance(votes, list) or len(votes) != 3):
-            continue
-        expected_patch = _hash({"series_identity": proposal})
-        reviewers, request_hashes = set(), set()
-        valid = True
-        for vote in votes:
-            if not isinstance(vote, dict):
-                valid = False
-                break
-            reviewer, request_hash = vote.get("reviewer_id"), vote.get("request_fingerprint")
-            if (not isinstance(reviewer, str) or reviewer not in expected_reviewers or reviewer in reviewers
-                    or vote.get("lens") != expected_reviewers[reviewer] or vote.get("verdict") != "approve"
-                    or not isinstance(request_hash, str) or re.fullmatch(r"[0-9a-f]{64}", request_hash) is None
-                    or request_hash in request_hashes or vote.get("source_fingerprint") != source_hash
-                    or vote.get("series_registry_fingerprint") != registry_hash
-                    or vote.get("original_cast_fingerprint") != initial_hash
-                    or vote.get("proposed_cast_fingerprint") != initial_hash
-                    or vote.get("patch_fingerprint") != expected_patch):
-                valid = False
-                break
-            try:
-                check_evidence(vote.get("evidence"), source, nonempty=True)
-            except ValueError:
-                valid = False
-                break
-            if not _has_context(vote["evidence"], cast, case, {"characters": [prior[identity]]}):
-                valid = False
-                break
-            reviewers.add(reviewer)
-            request_hashes.add(request_hash)
-        if valid and reviewers == set(expected_reviewers):
-            confirmed[local_id] = identity
-    return confirmed
-
-
-def _scanned_uncertain_candidates(cast, consensus, prior):
-    """Keep final scanner uncertainty visible; these candidates never authorize reuse."""
-    if consensus is None or "series_scan" not in consensus:
-        return {}
-    scan = consensus["series_scan"]
-    if not isinstance(scan, dict) or not isinstance(scan.get("decisions"), list):
-        raise ValueError("Series identity scan needs a decisions array")
-    current = {character["id"] for character in cast["characters"]}
-    result = {}
-    for row in scan["decisions"]:
-        if not isinstance(row, dict):
-            raise ValueError("Series identity scan decisions must be objects")
-        if row.get("decision") != "uncertain":
-            continue
-        local_id, candidates = row.get("character_id"), row.get("prior_character_ids")
-        if (not isinstance(local_id, str) or local_id not in current or local_id in result
-                or not isinstance(candidates, list)
-                or any(not isinstance(identity, str) or identity not in prior for identity in candidates)
-                or len(candidates) != len(set(candidates))):
-            raise ValueError("Uncertain series scan candidates must reference one current character and distinct prior IDs")
-        result[local_id] = list(candidates)
-    return result
-
-
 def document_series_hex(document, key):
     """A series-stable UUID hex for records a check adds to ``document`` (a voice, a character, a role):
     uuid5 in the book's series namespace (``uuid.NAMESPACE_URL`` without a valid one) of
@@ -394,22 +286,18 @@ def stable_id(registry, source, kind, local_id):
     return f"series_{kind}_" + uuid.uuid5(uuid.UUID(registry["series_id"]), f"{_hash(source)}:{kind}:{local_id}").hex
 
 
-def reconcile_series_cast(source, cast, registry, *, confirmed_identity_matches=None, checked_matches=None):
-    """Canonicalize identities; only a bound audit may override name candidates.
+def reconcile_series_cast(source, cast, registry, *, checked_matches=None):
+    """Canonicalize identities; only the narrator read's series check may override name candidates.
 
-    ``confirmed_identity_matches`` is the full provenance returned by
-    ``audit_identities``, supplied by the pipeline after its independent jury.
     ``checked_matches`` maps current character IDs to prior IDs confirmed by the
-    experimental narrator read's source-quoted series check; like the audit it
-    may settle a name shared by several prior characters, and it still requires
-    the character's own context evidence. Ordinary imports omit both and retain
-    the conservative exact-alias guard.
+    narrator read's source-quoted series check; it may settle a name shared by
+    several prior characters, and it still requires the character's own context
+    evidence. Ordinary imports omit it and retain the conservative exact-alias
+    guard.
     """
     from .pipeline import base_document, segment
     validate_series_proposals(source, cast, registry)
     books, prior, prior_voices, prior_narrators = _history(registry, source)
-    confirmed = _confirmed_series_matches(source, cast, registry, confirmed_identity_matches, prior)
-    scanned_uncertain = _scanned_uncertain_candidates(cast, confirmed_identity_matches, prior)
     updated = deepcopy(cast)
     context = series_context(registry, source)
     namespace = uuid.UUID(registry["series_id"])
@@ -429,9 +317,6 @@ def reconcile_series_cast(source, cast, registry, *, confirmed_identity_matches=
     for character in cast["characters"]:
         names = _names(character)
         candidates = [identity for identity, old in prior.items() if names & _names(old)]
-        if character["id"] in scanned_uncertain:
-            uncertain[character["id"]] = list(dict.fromkeys([*candidates, *scanned_uncertain[character["id"]]]))
-            continue
         exact = exact_records.get(_hash(character), set())
         if len(exact) == 1:
             proposals.setdefault(next(iter(exact)), []).append(character["id"])
@@ -442,13 +327,11 @@ def reconcile_series_cast(source, cast, registry, *, confirmed_identity_matches=
             identity = proposal["character_id"]
             evidence_has_context = any(beyond_names(item["quote"], names | _names(prior[identity]))
                                        for item in proposal["evidence"])
-            verified = confirmed is not None and confirmed.get(character["id"]) == identity
             checked = (checked_matches or {}).get(character["id"]) == identity
             if (proposal["basis"] == "context" and not proposal["review_required"] and evidence_has_context
-                    and (verified or checked or (confirmed is None and candidates == [identity]))):
+                    and (checked or candidates == [identity])):
                 proposals.setdefault(identity, []).append(character["id"])
-                match_basis[character["id"]] = ("unanimous_identity_consensus_with_current_source_evidence" if verified
-                                                 else "narrator_read_series_check_with_current_source_evidence" if checked
+                match_basis[character["id"]] = ("narrator_read_series_check_with_current_source_evidence" if checked
                                                  else "model_context_with_current_source_evidence")
                 continue
             candidates = list(dict.fromkeys([*candidates, identity]))

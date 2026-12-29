@@ -197,7 +197,7 @@ class NarratorFrontMatterCliTests(unittest.TestCase):
               patch("sys.stdin", io.StringIO()),
               patch("epub_tts_narrator.cli.OpenAICompatibleClient", return_value=client)):
             status = main(["analyze", str(source_path), "-o", str(output),
-                           "--strategy", "narrator", "--config", str(config)])
+                           "--config", str(config)])
 
         self.assertEqual(status, 0, stderr.getvalue())
         document = json.loads((output / "analysis.json").read_text(encoding="utf-8"))

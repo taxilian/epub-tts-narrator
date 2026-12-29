@@ -18,30 +18,30 @@ from epub_tts_narrator.analysis_progress import (
 )
 from epub_tts_narrator.audition_scripts import prepare_document_samples
 from epub_tts_narrator.cli import main, source_from
-from epub_tts_narrator.pipeline import analyze
+from epub_tts_narrator.narrator_read import narrated_analyze as analyze
 from epub_tts_narrator.speaker_completion import unassigned_segments
 from epub_tts_narrator.speaker_decisions import prompt_speaker_decisions
 from shared_fixtures import Terminal, make_epub, snapshot, skip_rerun_reviews
-from test_pipeline import FakeClient
+from narrator_fixtures import FakeClient
 
 EPUB_BODY = ('<html xmlns="http://www.w3.org/1999/xhtml"><head><title>One</title></head>'
              '<body><h1>One</h1><p>Mara, the lighthouse keeper, said softly, “Hello.”</p>'
              '<p>They left.</p></body></html>')
 
 STAGE_FUNCTIONS = {
-    "analyzed": "epub_tts_narrator.cli.analyze",
+    "analyzed": "epub_tts_narrator.narrator_read.narrated_analyze",
     "samples-prepared-1": "epub_tts_narrator.audition_scripts.prepare_document_samples",
     "speakers-decided": "epub_tts_narrator.cli.prompt_speaker_decisions",
     "samples-prepared-2": "epub_tts_narrator.audition_scripts.prepare_document_samples",
 }
 REAL_FUNCTIONS = {
-    "epub_tts_narrator.cli.analyze": analyze,
+    "epub_tts_narrator.narrator_read.narrated_analyze": analyze,
     "epub_tts_narrator.audition_scripts.prepare_document_samples": prepare_document_samples,
     "epub_tts_narrator.cli.prompt_speaker_decisions": prompt_speaker_decisions,
 }
 # Model work that only the `analyzed` stage performs; a resume past it must
 # never repeat these requests.
-ANALYSIS_MODES = {None, "discover", "reconcile", "voice_ensemble", "identity_scan"}
+ANALYSIS_MODES = {"narrator_prep", "narrator_markup", "narrator_verify", "narrator_voices"}
 RETIRED_MODES = {"speech_spelling_scan", "speech_spelling_review", "pronunciation_discovery",
                  "pronunciation_proposal", "name_script"}
 RETIRED_TARGETS = (
@@ -102,7 +102,7 @@ class AnalyzeCheckpointTests(unittest.TestCase):
         self.config = self.root / "epub-audiobook.toml"
         self.config.write_text(
             '[provider]\nmodel = "fixture-model"\nbase_url = "http://offline.invalid/v1"\n'
-            '[analysis]\nidentity_consensus = false\nattribution_review = false\n'
+            '[analysis]\n'
             'repair_attempts = 0\nattribution_workers = 5\n', encoding="utf-8")
         self.epub = make_epub(self.root / "story.epub", "Test Story", "test-story", EPUB_BODY)
 
@@ -137,7 +137,7 @@ class AnalyzeCheckpointTests(unittest.TestCase):
         return wrapper, calls
 
     def analyze_command(self, output):
-        return ("analyze", self.epub, "-o", output, "--config", self.config, "--strategy", "consensus")
+        return ("analyze", self.epub, "-o", output, "--config", self.config)
 
     def test_pending_directory_is_created_before_the_first_model_request(self):
         output = self.root / "book"
@@ -150,7 +150,7 @@ class AnalyzeCheckpointTests(unittest.TestCase):
             return real_analyze(source, client, cache, **kwargs)
 
         with patch("epub_tts_narrator.cli.OpenAICompatibleClient", side_effect=factory), \
-                patch("epub_tts_narrator.cli.analyze", side_effect=spy):
+                patch("epub_tts_narrator.narrator_read.narrated_analyze", side_effect=spy):
             status, _, stderr = self.run_cli(*self.analyze_command(output))
         self.assertEqual(status, 0, stderr)
         self.assertEqual(observed, [True])
@@ -209,7 +209,7 @@ class AnalyzeCheckpointTests(unittest.TestCase):
                     status, _, stderr = self.run_cli(*self.analyze_command(output))
                 self.assertEqual(status, 0, stderr)
                 expected = {
-                    "epub_tts_narrator.cli.analyze": 1 if index == 0 else 0,
+                    "epub_tts_narrator.narrator_read.narrated_analyze": 1 if index == 0 else 0,
                     "epub_tts_narrator.audition_scripts.prepare_document_samples":
                         (1 if index <= 2 else 0) + 1,
                     "epub_tts_narrator.cli.prompt_speaker_decisions": 1 if index <= 3 else 0,
@@ -297,7 +297,7 @@ class AnalyzeCheckpointTests(unittest.TestCase):
         # A completed directory still goes to resume_book, never to reanalysis.
         factory, _ = self.clients()
         with patch("epub_tts_narrator.cli.OpenAICompatibleClient", side_effect=factory), \
-                patch("epub_tts_narrator.cli.analyze",
+                patch("epub_tts_narrator.narrator_read.narrated_analyze",
                       side_effect=AssertionError("resume_book must not reanalyze")):
             status, stdout, stderr = self.run_cli(*self.analyze_command(completed))
         self.assertEqual(status, 0, stderr)
@@ -307,7 +307,7 @@ class AnalyzeCheckpointTests(unittest.TestCase):
         pending = self.root / "pending-book"
         factory, _ = self.clients()
         with patch("epub_tts_narrator.cli.OpenAICompatibleClient", side_effect=factory), \
-                patch("epub_tts_narrator.cli.analyze", side_effect=KeyboardInterrupt):
+                patch("epub_tts_narrator.narrator_read.narrated_analyze", side_effect=KeyboardInterrupt):
             status, _, _ = self.run_cli(*self.analyze_command(pending))
         self.assertEqual(status, 130)
         factory, _ = self.clients()
@@ -341,14 +341,14 @@ class AnalyzeCheckpointEdgeCaseTests(unittest.TestCase):
         self.write_config()
         self.epub = make_epub(self.root / "story.epub", "Test Story", "test-story", EPUB_BODY)
 
-    def write_config(self, *, chunk_chars=2400, model="fixture-model", reasoning_effort=None):
+    def write_config(self, *, repair_attempts=0, model="fixture-model", reasoning_effort=None):
         provider = f'[provider]\nmodel = "{model}"\nbase_url = "http://offline.invalid/v1"\n'
         if reasoning_effort is not None:
             provider += f'reasoning_effort = "{reasoning_effort}"\n'
         self.config.write_text(
             provider +
-            f'[analysis]\nchunk_chars = {chunk_chars}\nidentity_consensus = false\n'
-            'attribution_review = false\nrepair_attempts = 0\nattribution_workers = 5\n',
+            f'[analysis]\nrepair_attempts = {repair_attempts}\n'
+            'attribution_workers = 5\n',
             encoding="utf-8")
 
     def clients(self, **flags):
@@ -382,7 +382,7 @@ class AnalyzeCheckpointEdgeCaseTests(unittest.TestCase):
         return wrapper, calls
 
     def analyze_command(self, output):
-        return ("analyze", self.epub, "-o", output, "--config", self.config, "--strategy", "consensus")
+        return ("analyze", self.epub, "-o", output, "--config", self.config)
 
     @staticmethod
     def model_calls(made):
@@ -412,7 +412,7 @@ class AnalyzeCheckpointEdgeCaseTests(unittest.TestCase):
                         raise KeyboardInterrupt
                     factory, _ = self.clients()
                     with patch("epub_tts_narrator.cli.OpenAICompatibleClient", side_effect=factory), \
-                            patch("epub_tts_narrator.cli.analyze", side_effect=finish_without_checkpoint):
+                            patch("epub_tts_narrator.narrator_read.narrated_analyze", side_effect=finish_without_checkpoint):
                         status, _, stderr = self.run_cli(*self.analyze_command(output))
                     self.assertEqual(status, 130, stderr)
                     self.assertEqual(inspect_pending(output)["completed_stages"], [])
@@ -421,11 +421,10 @@ class AnalyzeCheckpointEdgeCaseTests(unittest.TestCase):
                 corrected = make_epub(self.root / f"corrected-{completed}.epub", "Corrected Story",
                                       f"corrected-story-{completed}", EPUB_BODY.replace("They left.", "They departed."))
                 factory, made = self.clients()
-                wrapper, analysis_calls = self.spy("epub_tts_narrator.cli.analyze")
+                wrapper, analysis_calls = self.spy("epub_tts_narrator.narrator_read.narrated_analyze")
                 with patch("epub_tts_narrator.cli.OpenAICompatibleClient", side_effect=factory), \
-                        patch("epub_tts_narrator.cli.analyze", side_effect=wrapper):
-                    status, _, stderr = self.run_cli("analyze", corrected, "-o", output, "--config", self.config,
-                                             "--strategy", "consensus")
+                        patch("epub_tts_narrator.narrator_read.narrated_analyze", side_effect=wrapper):
+                    status, _, stderr = self.run_cli("analyze", corrected, "-o", output, "--config", self.config)
                 self.assertEqual(status, 0, stderr)
                 self.assertEqual(analysis_calls, [1], "The corrected source must not resume an old-source snapshot")
                 modes = {payload.get("mode") for payload in self.model_calls(made)}
@@ -453,7 +452,7 @@ class AnalyzeCheckpointEdgeCaseTests(unittest.TestCase):
                 self.interrupt_after_analyzed(output)
                 mutation = contextlib.nullcontext()
                 if field == "options":
-                    self.write_config(chunk_chars=1200)
+                    self.write_config(repair_attempts=1)
                 else:
                     mutation = patch("epub_tts_narrator.analysis_progress.PROMPT_VERSION", "0-foreign")
                 _, stderr = self.finishes(output, mutation=mutation)
@@ -529,9 +528,9 @@ class AnalyzeCheckpointEdgeCaseTests(unittest.TestCase):
         # Once the lease is released, the same command attaches and resumes
         # without repeating the checkpointed analyzed stage.
         factory, _ = self.clients()
-        wrapper, calls = self.spy("epub_tts_narrator.cli.analyze")
+        wrapper, calls = self.spy("epub_tts_narrator.narrator_read.narrated_analyze")
         with patch("epub_tts_narrator.cli.OpenAICompatibleClient", side_effect=factory), \
-                patch("epub_tts_narrator.cli.analyze", side_effect=wrapper):
+                patch("epub_tts_narrator.narrator_read.narrated_analyze", side_effect=wrapper):
             status, _, stderr = self.run_cli(*self.analyze_command(output))
         self.assertEqual(status, 0, stderr)
         self.assertEqual(calls, [])

@@ -7,7 +7,7 @@ from epub_tts_narrator.attribution_review import audit_attribution
 from epub_tts_narrator.attribution_review_prompts import SCAN, VOTE
 from epub_tts_narrator.contracts import validate_document
 from epub_tts_narrator.pipeline import DEFAULT_POLICY, segment
-from epub_tts_narrator.prompts import ATTRIBUTE, COMMON, DISCOVER, PERFORMANCE_POLICY_GUIDANCE
+from epub_tts_narrator.prompts import COMMON, PERFORMANCE_POLICY_GUIDANCE
 from test_attribution_review import Requests, fixture
 
 
@@ -16,14 +16,13 @@ class PerformancePolicyPromptTests(unittest.TestCase):
         # Keep the hierarchy out of COMMON: identity-only requests need no
         # performance policy and must retain their independent prompt/cache keys.
         self.assertNotIn(PERFORMANCE_POLICY_GUIDANCE, COMMON)
-        for prompt in (DISCOVER, ATTRIBUTE, SCAN, VOTE):
+        for prompt in (SCAN, VOTE):
             with self.subTest(prompt=prompt[:60]):
                 self.assertEqual(prompt.count(PERFORMANCE_POLICY_GUIDANCE), 1)
                 self.assertIn("performance_policy takes precedence over\ncast and role descriptions", prompt)
                 self.assertIn("narrator-character's own mental replies", prompt)
                 self.assertIn("A different configured policy\nmust also be respected", prompt)
                 self.assertIn("retrospective\nnarrative reflection remain narration", prompt)
-        self.assertIn("Refine a\ncontradictory role description without changing its ID, character, or voice", DISCOVER)
         for prompt in (SCAN, VOTE):
             self.assertIn("Do not reject a source-supported, policy-correct role assignment", prompt)
             self.assertIn("do not edit the conflicting description here", prompt)

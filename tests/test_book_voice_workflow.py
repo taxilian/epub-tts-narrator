@@ -25,7 +25,7 @@ from epub_tts_narrator.analysis_directory import (
 )
 from epub_tts_narrator.cli import export_bundle, main as analyzer_main
 from epub_tts_narrator.series import link_analysis
-from test_pipeline import FakeClient
+from narrator_fixtures import FakeClient
 from test_renderer_voice_design_integration import (
     FFMPEG, FFPROBE, ReferenceDesigner, TranscriptVerifier,
 )
@@ -187,7 +187,7 @@ class SharedGlobalConfigurationWorkflowTests(BookFixture):
         config_path = self.root / "epub-audiobook.toml"
         config_path.write_text(
             '[provider]\nmodel = "fixture-model"\nbase_url = "http://offline.invalid/v1"\n'
-            '[analysis]\nidentity_consensus = false\nattribution_review = false\n'
+            '[analysis]\n'
             'attribution_workers = 5\nrepair_attempts = 0\n'
             '[engine]\ntype = "drama3_mlx"\ncheckpoint = "./tts-model"\n'
             '[voice_design]\ntype = "engine"\n'
@@ -204,7 +204,7 @@ class SharedGlobalConfigurationWorkflowTests(BookFixture):
         client.base_url = client.identity["base_url"]
         with contextlib.chdir(self.root):
             with patch("epub_tts_narrator.cli.OpenAICompatibleClient", return_value=client):
-                status, _, error = self.run_cli(analyzer_main, "analyze", source, "-o", output, "--strategy", "consensus")
+                status, _, error = self.run_cli(analyzer_main, "analyze", source, "-o", output)
             self.assertEqual(status, 0, error)
             self.assertGreater(len(client.calls), 0)
             status, report, error = self.run_cli(renderer_main, "plan", output)

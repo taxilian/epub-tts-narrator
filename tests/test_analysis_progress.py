@@ -412,27 +412,19 @@ class AnalysisProgressTests(unittest.TestCase):
                 self.assertIn(args[3], str(raised.exception))
 
     def test_analysis_options_fingerprint_separates_every_analyze_affecting_input(self):
-        settings = {"chunk_chars": 2400, "repair_attempts": 1, "max_request_chars": 8000,
-                    "whole_book_discovery": False, "attribution_workers": 5,
-                    "identity_consensus": True, "attribution_review": False,
-                    "attribution_review_chunk_chars": 4000, "attribution_review_notes": None,
-                    "cast_review_notes": "clue", "cast_reconciliation_rounds": 1,
+        settings = {"repair_attempts": 1, "max_request_chars": 8000, "attribution_workers": 5,
+                    "attribution_review_notes": None, "cast_review_notes": "clue",
                     "cast_reconciliation_notes": ["a"]}
         policy = {"kind": "standard"}
         base = analysis_options_fingerprint(settings, policy)
         self.assertEqual(base, analysis_options_fingerprint(dict(settings), dict(policy)))
-        alternates = {"chunk_chars": 1200, "repair_attempts": 2, "max_request_chars": 4000,
-                       "attribution_workers": 1,
-                      "identity_consensus": False, "attribution_review": True,
-                      "attribution_review_chunk_chars": 2000, "attribution_review_notes": "note",
-                       "cast_review_notes": None,
+        alternates = {"repair_attempts": 2, "max_request_chars": 4000, "attribution_workers": 1,
+                      "attribution_review_notes": "note", "cast_review_notes": None,
                       "cast_reconciliation_notes": []}
         for field, alternate in alternates.items():
             with self.subTest(field=field):
                 changed = dict(settings, **{field: alternate})
                 self.assertNotEqual(base, analysis_options_fingerprint(changed, policy))
-        for field, alternate in (("whole_book_discovery", True), ("cast_reconciliation_rounds", 3)):
-            self.assertEqual(base, analysis_options_fingerprint(dict(settings, **{field: alternate}), policy))
         self.assertNotEqual(base, analysis_options_fingerprint(settings, {"kind": "expressive"}))
         self.assertNotEqual(base, analysis_options_fingerprint(settings, policy, fingerprint({"n": 1})))
         self.assertEqual(analysis_options_fingerprint(settings, policy, None),
@@ -441,7 +433,7 @@ class AnalysisProgressTests(unittest.TestCase):
                          base)
 
     def test_how_many_requests_run_at_once_is_not_part_of_the_run(self):
-        settings, policy = {"chunk_chars": 2400, "attribution_workers": 5}, {"kind": "standard"}
+        settings, policy = {"attribution_workers": 5}, {"kind": "standard"}
         base = analysis_options_fingerprint(settings, policy)
         for workers in (2, 3, 8):
             self.assertEqual(base, analysis_options_fingerprint(dict(settings, attribution_workers=workers), policy))
@@ -450,7 +442,7 @@ class AnalysisProgressTests(unittest.TestCase):
 
     def test_a_run_saved_with_another_worker_count_resumes_and_is_adopted(self):
         policy = {"kind": "standard"}
-        old_settings = {"chunk_chars": 2400, "attribution_workers": 5}
+        old_settings = {"attribution_workers": 5}
         # How a run was recorded before the worker count entered only as one-at-a-time or parallel.
         recorded = _options_fingerprint(old_settings, policy, None, 5)
         old = pending_identity(valid_document(), CLIENT_IDENTITY, recorded)

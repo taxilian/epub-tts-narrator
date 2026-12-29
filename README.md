@@ -88,7 +88,7 @@ epub-tts-narrator analyze serial-latest.epub -o runs/serial
 epub-tts-narrator refresh-voice-profiles runs/book-01 --workers 1
 ```
 
-New analyses use narrator read by default. Pass `--strategy consensus` to select the consensus pipeline instead. A completed book keeps its saved strategy when resumed or updated from a new EPUB.
+Every book is analyzed and updated by the narrator read. A book made by the older consensus analysis (since removed) updates the same way: run `analyze` on it as usual.
 
 Re-check a finished book's riskiest speaker assignments (context-based dialogue in
 multi-speaker scenes) with the semantic review engine, then decide what to save. It first
@@ -118,7 +118,7 @@ epub-tts-narrator refresh-directions runs/book-01 --chapter 3
 epub-tts-narrator refresh-directions runs/book-01 --apply
 ```
 
-It works on consensus and narrator-read books alike, so an older book gets the current direction guide without a new analysis or new speaker choices. It replaces the selected chapters' directions, including any typed in `review-ui`; the originals are backed up. Every run asks the model afresh, so you can run it again until you like the result; `--apply` saves without asking, and a run without a terminal or `--apply` only reports. After an interruption, `--resume RUN_ID` (printed at the start) finishes that run without repeating its requests. Lines whose directions change are rendered again on the next render.
+It works on every saved book, so an older book gets the current direction guide without a new analysis or new speaker choices. It replaces the selected chapters' directions, including any typed in `review-ui`; the originals are backed up. Every run asks the model afresh, so you can run it again until you like the result; `--apply` saves without asking, and a run without a terminal or `--apply` only reports. After an interruption, `--resume RUN_ID` (printed at the start) finishes that run without repeating its requests. Lines whose directions change are rendered again on the next render.
 
 Browse and correct a finished book by hand with `review-ui` (or `just review-ui`):
 
@@ -188,9 +188,9 @@ audiobook-render assemble book.audiobook    # package the .m4b
 
 Optional [audio censorship](RENDERER.md#optional-audio-censorship) preserves a short opening sound and silences the rest of configured vulgar words without changing the dialogue's timing. Use `render BOOK --censor` for new output, or `assemble BOOK --censor --chapters 13 --chapters-only` to rebuild a saved chapter from its original verified clips. `--no-censor` overrides the global setting for an uncensored output. The feature is off by default; saved speech and voices remain unchanged.
 
-Analysis designs the whole voice cast and assigns speakers using compact, source-linked annotations rather than copying the book into model responses. Attribution can propose targeted spoken-spelling edits and local delivery, emotion, or vocalization controls where the passage calls for them. Canonical text remains unchanged; semantic changes receive a focused review. There is no separate whole-book spelling scan, pronunciation discovery, phoneme suggestion, or name-annotation stage. General pronunciation overrides remain optional explicit edits afterward; see [manual pronunciation overrides](RENDERER.md#pronunciation-review). To fix how a name or invented word is read throughout a book (and its series continuations), run `just pronounce BOOK WORD`, optionally limited to some parts of speech with `--as`; see [names and invented words](RENDERER.md#names-and-invented-words-pronounce).
+Analysis reads the book in order, keeps a list of its characters, and labels each quotation by a short ID rather than copying the book into model responses. It can propose targeted spoken-spelling edits and local delivery, emotion, or vocalization controls where the passage calls for them. Canonical text remains unchanged; semantic changes receive a focused review. There is no separate whole-book spelling scan, pronunciation discovery, phoneme suggestion, or name-annotation stage. General pronunciation overrides remain optional explicit edits afterward; see [manual pronunciation overrides](RENDERER.md#pronunciation-review). To fix how a name or invented word is read throughout a book (and its series continuations), run `just pronounce BOOK WORD`, optionally limited to some parts of speech with `--as`; see [names and invented words](RENDERER.md#names-and-invented-words-pronounce).
 
-Casting adapts automatically to the book. It groups source into bounded 60,000-character regions, runs those independent regions concurrently up to `analysis.attribution_workers`, subdivides only when request or response capacity requires it, resolves independent evidence-backed candidates, and separately checks the source for overlooked speakers. Work bounds grow with the actual source units and distinct findings; there is no partition quota to tune for longer books. Exact evidence and independent identity review remain mandatory when identity consensus is enabled. `plan` reports source-derived bounds and conditional work, not a promise of an exact model-call count.
+Work grows with the length of the book; there is nothing to tune for longer ones. `plan` estimates the requests, not an exact count.
 
 ## What analysis produces
 
@@ -206,7 +206,7 @@ A first working implementation: extraction, validation, caching, corrections, an
 
 ## Offline example and tests
 
-`examples/last-lantern/` is an original fictional EPUB with hand-authored annotations (not model output); `examples/identity-consensus/` holds the identity-regression fixtures used by `scripts/validate_identity.py --check-fixtures`.
+`examples/last-lantern/` is an original fictional EPUB with hand-authored annotations (not model output).
 
 ```sh
 epub-tts-narrator review examples/last-lantern/analysis.json
@@ -231,7 +231,7 @@ For an existing environment, rerun only the install command to update missing de
 | [WEB.md](WEB.md) | The web interface: start it, share it by link (`--share`), reach it over SSH, what each page does |
 | [RENDERER.md](RENDERER.md) | Renderer install, config, casting, rendering, verification, caching |
 | [REMOTE_RENDERING.md](REMOTE_RENDERING.md) | Chapter servers, remote workers, Runpod deployment |
-| [ANALYSIS.md](ANALYSIS.md) | How analysis works: stages, consensus passes, corrections, cost controls |
+| [ANALYSIS.md](ANALYSIS.md) | How analysis works: stages, checks, corrections, cost controls |
 | [FORMAT.md](FORMAT.md) | The analysis/bundle/script JSON contract (normative) |
 | [deploy/runpod/README.md](deploy/runpod/README.md) | Managed GPU pod lifecycle |
 | [AGENTS.md](AGENTS.md) | Project knowledge base for agentic work |

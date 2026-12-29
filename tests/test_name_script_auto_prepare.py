@@ -89,16 +89,16 @@ class AnalysisWithoutPronunciationTests(unittest.TestCase):
 
     def test_fresh_analysis_skips_name_identification_pronunciation_and_spelling_work(self):
         from shared_fixtures import make_epub
-        from test_pipeline import FakeClient
+        from narrator_fixtures import FakeClient
 
         self.config.write_text('[provider]\nmodel="fixture"\nbase_url="https://offline.invalid"\n'
-                               '[analysis]\nidentity_consensus=false\n')
+                               '[analysis]\n')
         epub = make_epub(self.root / "fresh.epub", "Fresh", "fresh",
                          '<html xmlns="http://www.w3.org/1999/xhtml"><body><p>Mara spoke softly.</p></body></html>')
         client = FakeClient()
         client.model, client.base_url = "fixture", "https://offline.invalid"
         directory = self.root / "fresh"
-        code, output = self.run_cli("analyze", epub, "-o", directory, "--strategy", "consensus", client=client)
+        code, output = self.run_cli("analyze", epub, "-o", directory, client=client)
 
         self.assertEqual(code, 0, output)
         self.assert_no_sidecars(directory)
@@ -116,7 +116,7 @@ class AnalysisWithoutPronunciationTests(unittest.TestCase):
                          '<html xmlns="http://www.w3.org/1999/xhtml"><body><p>The rain stopped.</p></body></html>')
         directory = self.root / "empty"
         client = NarrativeClient("test-model", "http://127.0.0.1:8000/v1")
-        code, output = self.run_cli("analyze", epub, "-o", directory, "--strategy", "consensus", client=client)
+        code, output = self.run_cli("analyze", epub, "-o", directory, client=client)
         self.assertEqual(code, 0, output)
         self.assert_no_sidecars(directory)
 

@@ -1551,7 +1551,7 @@ class VerificationTieBreakTests(unittest.TestCase):
 class SeriesCheckedMatchTests(unittest.TestCase):
     def test_quote_backed_series_check_settles_a_name_shared_by_two_prior_characters(self):
         from epub_tts_narrator.series import reconcile_series_cast
-        from test_series_identity_scan import fixture
+        from series_scan_fixtures import fixture
         source, cast, registry = fixture()
         prior = registry["books"][0]["cast"]
         prior["characters"].append(dict(deepcopy(prior["characters"][0]), id="prior_other", voice_id="prior_voice_other",
@@ -1934,7 +1934,7 @@ class NarratorCliTests(unittest.TestCase):
                     'From the stairs, Elsie said, "No, you don\'t."'])])
         book = self.root / "book"
         with patch("epub_tts_narrator.cli.OpenAICompatibleClient", side_effect=self.client):
-            status, _, stderr = self.run_cli("analyze", first, "-o", book, "--strategy", "narrator")
+            status, _, stderr = self.run_cli("analyze", first, "-o", book)
             self.assertEqual(status, 0, stderr)
             original = json.loads((book / "analysis.json").read_text(encoding="utf-8"))
             # The book's own notes (book-only ones too) reach the read of its new chapters.
@@ -1977,12 +1977,12 @@ class NarratorCliTests(unittest.TestCase):
         second = make_serial_epub(self.root / "two.epub", "Two", "book-two", [
             ("One", second_text or ['Jon returned to the lighthouse he once kept. "Back again," Jon said.'])])
         with patch("epub_tts_narrator.cli.OpenAICompatibleClient", side_effect=self.client):
-            status, _, stderr = self.run_cli("analyze", first, "-o", self.root / "one", "--strategy", "narrator")
+            status, _, stderr = self.run_cli("analyze", first, "-o", self.root / "one")
             self.assertEqual(status, 0, stderr)
             factory = lambda *args, **kwargs: (client or self.client)(*args, series_answer=series_answer,
                                                                       name_answer=name_answer, **kwargs)
             with patch("epub_tts_narrator.cli.OpenAICompatibleClient", side_effect=factory):
-                status, _, stderr = self.run_cli("analyze", second, "-o", self.root / "two", "--strategy", "narrator",
+                status, _, stderr = self.run_cli("analyze", second, "-o", self.root / "two",
                                                  "--continue-from", self.root / "one")
         self.assertEqual(status, 0, stderr)
         one = json.loads((self.root / "one" / "analysis.json").read_text(encoding="utf-8"))
@@ -1998,7 +1998,7 @@ class NarratorCliTests(unittest.TestCase):
         second = make_serial_epub(self.root / "two.epub", "Two", "book-two", [
             ("One", ['Jon returned to the lighthouse he once kept. "Back again," Jon said.'])])
         with patch("epub_tts_narrator.cli.OpenAICompatibleClient", side_effect=self.client):
-            status, _, stderr = self.run_cli("analyze", first, "-o", self.root / "one", "--strategy", "narrator")
+            status, _, stderr = self.run_cli("analyze", first, "-o", self.root / "one")
         self.assertEqual(status, 0, stderr)
         series_notes.add(self.root / "one", "Jon is Mara's brother.", ["speakers"], "series")
         series_notes.add(self.root / "one", "Mara appears only in book one.", ["cast"], "book")
@@ -2008,7 +2008,7 @@ class NarratorCliTests(unittest.TestCase):
             clients.append(self.client(*args, **kwargs))
             return clients[-1]
         with patch("epub_tts_narrator.cli.OpenAICompatibleClient", side_effect=factory):
-            status, stdout, stderr = self.run_cli("analyze", second, "-o", self.root / "two", "--strategy", "narrator",
+            status, stdout, stderr = self.run_cli("analyze", second, "-o", self.root / "two",
                                                   "--continue-from", self.root / "one")
         self.assertEqual(status, 0, stderr)
         self.assertIn("inherits: 1", stdout + stderr)
@@ -2046,12 +2046,12 @@ class NarratorCliTests(unittest.TestCase):
             return client
 
         with patch("epub_tts_narrator.cli.OpenAICompatibleClient", side_effect=factory):
-            status, _, stderr = self.run_cli("analyze", first, "-o", self.root / "one", "--strategy", "narrator")
+            status, _, stderr = self.run_cli("analyze", first, "-o", self.root / "one")
             self.assertEqual(status, 0, stderr)
-            status, _, stderr = self.run_cli("analyze", second, "-o", self.root / "two", "--strategy", "narrator",
+            status, _, stderr = self.run_cli("analyze", second, "-o", self.root / "two",
                                              "--continue-from", self.root / "one")
             self.assertEqual(status, 0, stderr)
-            status, _, stderr = self.run_cli("analyze", third, "-o", self.root / "three", "--strategy", "narrator",
+            status, _, stderr = self.run_cli("analyze", third, "-o", self.root / "three",
                                              "--continue-from", self.root / "two")
         self.assertEqual(status, 0, stderr)
         books = [json.loads((self.root / name / "analysis.json").read_text(encoding="utf-8"))
@@ -2110,7 +2110,7 @@ class NarratorCliTests(unittest.TestCase):
             return client
 
         with patch("epub_tts_narrator.cli.OpenAICompatibleClient", side_effect=factory):
-            status, _, stderr = self.run_cli("analyze", first, "-o", self.root / "one", "--strategy", "narrator")
+            status, _, stderr = self.run_cli("analyze", first, "-o", self.root / "one")
             self.assertEqual(status, 0, stderr)
             one = json.loads((self.root / "one" / "analysis.json").read_text(encoding="utf-8"))
             dragon = next(row for row in one["segments"] if row["text"] == '"Grr,"')["voice_id"]
@@ -2118,7 +2118,7 @@ class NarratorCliTests(unittest.TestCase):
             plan = plan_rename(self.root / "one", dragon, "Teeth")
             self.assertIn("Teeth", plan.text)
             apply_rename(plan, progress=lambda message: None)
-            status, _, stderr = self.run_cli("analyze", second, "-o", self.root / "two", "--strategy", "narrator",
+            status, _, stderr = self.run_cli("analyze", second, "-o", self.root / "two",
                                              "--continue-from", self.root / "one")
         self.assertEqual(status, 0, stderr)
         one = json.loads((self.root / "one" / "analysis.json").read_text(encoding="utf-8"))

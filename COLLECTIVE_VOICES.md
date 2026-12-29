@@ -135,7 +135,7 @@ Contract rules (`contracts.py`):
 
 The decision is about **the speaker tag and its subject**, never the character's name.
 
-Scope: the narrator read (the default strategy), like voice changes. Consensus-path books get only the §6.1 guards as flags. A person can still set up a group by hand in the cast screen and `review-ui`.
+Scope: the narrator read, like voice changes. Books made by the removed consensus analysis have only the §6.1 guards as flags. A person can still set up a group by hand in the cast screen and `review-ui`.
 
 1. **Group identity (ledger).** The prep read may mark an entry as a group (`kind: group`). That needs a quote whose grammatical subject is plural and refers to the speakers: "the twins said", "the cultists intoned", "the chorus replied", "several of them answered", "the Dryads", "two dozen … men". `size` comes only from a number in the source. Named members come only from a sentence that names them as the group ("Beltira and Belkira, the twins"). A batched check, like the existing merge and alias checks, confirms each group with exact quotes and splits on "n".
 2. **Line mode cues.** These are read from the tag the way `speech_cues` reads sounds:

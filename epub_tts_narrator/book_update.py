@@ -5,11 +5,9 @@ authors revise earlier ones. Rerunning ``analyze NEW.epub -o BOOK`` on an
 existing book directory aligns the new EPUB with the saved source paragraph by
 paragraph (by content, not position), then analyzes only appended chapters and
 edited or inserted paragraphs, each edit with a little unchanged context. That
-delta analysis is the ordinary pipeline with the book's own cumulative series
-registry as continuity context, so returning characters keep their identities
-and voices (three-way identity consensus when enabled), genuinely new
-characters get new voices, and inherited profiles stay reference-only during
-ensemble design.
+delta analysis is the ordinary narrator read with the book's own cumulative
+series registry as continuity context, so returning characters keep their
+identities and voices and genuinely new characters get new voices.
 
 The result is merged into the same book directory as one atomic, backed-up
 revision. The saved book identity, every unchanged paragraph's block and
@@ -765,7 +763,7 @@ def merge_update(saved, delta, comparison, *, epub_sha256=None, keep_cast=False)
         **({"reread_kept_for_cast": kept_for_cast} if kept_for_cast else {}),
         "dropped_citations": len(dropped),
         "rebased_traits": rebased_traits,
-        "strategy": (saved_strategy(delta) if delta is not None else None),
+        "strategy": ("narrator" if delta is not None else None),
         "analysis": deepcopy(delta["provenance"]) if delta is not None else None,
     }
     provenance.setdefault("book_updates", []).append(update)
@@ -1116,18 +1114,13 @@ def ensure_updatable(directory, comparison=None):
     return related
 
 
-def saved_strategy(document):
-    """The analysis strategy a saved book was made with: "narrator" or "consensus"."""
-    return "narrator" if document["provenance"].get("strategy") == "narrator_read" else "consensus"
-
-
 def update_book(directory, source, *, config, input_path=None, client_factory, speaker_judge=None,
-                announce_cache=lambda path: Path(path).resolve(), progress=print, log=print, strategy=None,
+                announce_cache=lambda path: Path(path).resolve(), progress=print, log=print,
                 reread=None, base_document=None, config_path=None):
     """Analyze and publish the new and edited chapters of ``directory``'s book.
 
-    ``strategy`` ("consensus" or "narrator") selects the analysis for the new
-    paragraphs; by default the one the book was analyzed with.
+    The new paragraphs are always analyzed with the narrator read, also in a
+    book the removed consensus analysis made.
 
     ``reread`` (``{block_id: reason}``, from ``split_check.misread_blocks``)
     instead reads those saved paragraphs again with their neighbours, keeping
@@ -1148,9 +1141,6 @@ def update_book(directory, source, *, config, input_path=None, client_factory, s
         if base_document["source"] != original["source"]:
             raise ValueError("The analysis to build on does not match the saved book's source")
         original = base_document
-    if strategy not in (None, "consensus", "narrator"):
-        raise ValueError("strategy must be consensus or narrator")
-    strategy = strategy or saved_strategy(original)
     if reread:
         comparison = reread_comparison(original["source"], reread)
     else:
@@ -1183,7 +1173,7 @@ def update_book(directory, source, *, config, input_path=None, client_factory, s
                                     create_pending, equivalent_options_fingerprints, pending_identity,
                                     resume_document)
     from .audition_scripts import prepare_document_samples
-    from .pipeline import CachedRequests, analyze
+    from .pipeline import CachedRequests
     from .speaker_decisions import prompt_speaker_decisions
     related = ensure_updatable(directory, comparison)
     manifest_hash = receipt[str(directory)]
@@ -1204,15 +1194,14 @@ def update_book(directory, source, *, config, input_path=None, client_factory, s
     client = client_factory(**config["provider"]) if delta is not None else None
     if client is not None:
         log(f"Updating {directory} with {changes} using {client.model} at {client.base_url}"
-            f"{' (narrator read)' if strategy == 'narrator' else ''}; only "
+            "; only "
             + ("those paragraphs" if reread else "the new chapters and the edited paragraphs")
             + " with their neighbours will be sent to this endpoint.")
     else:
         log(f"Updating {directory} with {changes}; no paragraph is new or edited, so no model is needed.")
     model_cache = announce_cache(cache)
-    # A narrator-read update never resumes a consensus update's checkpoints.
     update_fingerprint = fingerprint({"book_update": UPDATE_VERSION, "base_manifest_sha256": manifest_hash,
-                                      **({"strategy": strategy} if strategy != "consensus" else {}),
+                                      "strategy": "narrator",
                                       **({"reread": comparison["reread_reasons"],
                                           "base": fingerprint(original)} if reread else {})})
     identity = pending_identity(merged, client.identity if client is not None else {"model": None},
@@ -1237,7 +1226,7 @@ def update_book(directory, source, *, config, input_path=None, client_factory, s
             pending.begin_stage("analyzed")
             if delta is None:
                 analyzed = None
-            elif strategy == "narrator":
+            else:
                 from .narrator_read import narrated_analyze, settings_notes
                 from .series_notes import for_read
                 from .cast_review import apart_names, kept_apart_records
@@ -1247,24 +1236,9 @@ def update_book(directory, source, *, config, input_path=None, client_factory, s
                     policy=config["performance_policy"], workers=settings["attribution_workers"],
                     repair_attempts=settings["repair_attempts"], max_request_chars=settings["max_request_chars"],
                     progress=progress, character_notes=series_character_notes(directory, config_path, warn=log),
-                    series_notes=for_read(directory), kept_apart=apart_names(kept_apart_records(directory)),
+                    series_notes=for_read(directory), leave_out=unheard_duplicates(directory),
+                    kept_apart=apart_names(kept_apart_records(directory)),
                     **settings_notes(settings))
-            else:
-                analyzed = analyze(
-                    delta, client, model_cache, chunk_chars=settings["chunk_chars"],
-                    repair_attempts=settings["repair_attempts"], max_request_chars=settings["max_request_chars"],
-                    whole_book_discovery=settings["whole_book_discovery"],
-                    attribution_workers=settings["attribution_workers"],
-                    identity_consensus=settings["identity_consensus"],
-                    attribution_review=settings["attribution_review"],
-                    attribution_review_chunk_chars=settings["attribution_review_chunk_chars"],
-                    attribution_review_notes=settings["attribution_review_notes"],
-                    cast_review_notes=settings["cast_review_notes"],
-                    cast_reconciliation_rounds=settings["cast_reconciliation_rounds"],
-                    cast_reconciliation_notes=settings["cast_reconciliation_notes"],
-                    # The book's own history: returning characters keep their voices.
-                    series_registry=deepcopy(registry),
-                    policy=config["performance_policy"], progress=progress)
             # A re-read may add a speaker the book lacks, also in a book later books continue
             # from: publication appends it and refreshes their series history.
             document = merge_update(original, analyzed, comparison, epub_sha256=digest)
@@ -1310,6 +1284,43 @@ def update_book(directory, source, *, config, input_path=None, client_factory, s
     return document
 
 
+def unheard_duplicates(directory):
+    """IDs of cast entries of ``directory``'s book and its earlier books that only repeat another's name.
+
+    The consensus analysis older books were made with cast everyone it saw mentioned, and gave a returning
+    character it was unsure of a second entry of the same name. An entry never given a line in any of these
+    books, whose name another entry goes by that has lines (or that came first, when neither has), is not
+    offered to a new read as a returning character: choosing between the two would leave it unsure again.
+    Entries a person kept apart are both offered. Nothing is merged or removed here."""
+    from .analysis_directory import continuation_directories
+    from .cast_review import apart_by_name, apart_names, kept_apart_records
+    from .names import name_key, names_of
+    directory = Path(directory).resolve()
+    rows, heard = {}, set()
+    for book in [*reversed(continuation_directories(directory)), directory]:
+        document = _read_json(book / "analysis.json")
+        speakers = {role["id"]: role.get("character_id") for role in document["cast"]["roles"]}
+        for character in document["cast"]["characters"]:
+            rows[character["id"]] = character
+        for segment in document["segments"]:
+            heard.update(speakers.get(role) for role in
+                         [segment["role_id"], *(item["role_id"] for item in segment.get("simultaneous_speakers", []))])
+    named = {}
+    for position, (identifier, character) in enumerate(rows.items()):
+        for name in names_of(character):
+            named.setdefault(name_key(name), []).append((identifier not in heard, position, identifier))
+    kept = kept_apart_records(directory)
+    pairs, names = {frozenset(row["pair"]) for row in kept}, apart_names(kept)
+
+    def repeats(identifier, character):
+        first = min(named[name_key(character["name"])])[2]
+        return (first != identifier and frozenset((first, identifier)) not in pairs
+                and not apart_by_name([name_key(name) for name in names_of(character)],
+                                      [name_key(name) for name in names_of(rows[first])], names))
+    return {identifier for identifier, character in rows.items() if identifier not in heard
+            and repeats(identifier, character)}
+
+
 def plan_update(directory, source, config):
     """The ``plan`` estimate for updating a saved book with ``source``'s new and edited chapters."""
     from .analysis_plan import plan_analysis
@@ -1328,7 +1339,7 @@ def plan_update(directory, source, config):
                 else "Only chapter titles changed" if comparison["retitled_chapters"] and not comparison["edited_chapters"]
                 else "Only chapters or paragraphs were divided differently or removed") + "; analyze would make no model requests."
         return {"output_directory": str(directory), "book_update": update, "note": note}
-    planned = plan_analysis(delta, config["analysis"], config["performance_policy"], registry)
+    planned = plan_analysis(delta, registry)
     return {**planned, "output_directory": str(directory), "continue_from": None, "book_update": update}
 
 
@@ -1426,7 +1437,7 @@ def misread_splits(directory, *, chapter_ids=None):
 
 def reread_misread_splits(directory, config, *, client_factory, speaker_judge=None,
                           announce_cache=lambda path: Path(path).resolve(), progress=print,
-                          strategy=None, document=None, misread=None, config_path=None):
+                          document=None, misread=None, config_path=None):
     """Read again, with their neighbours, the paragraphs whose saved split contradicts their quotation marks.
 
     ``document`` and ``misread`` come from ``misread_splits`` (found here when
@@ -1439,7 +1450,7 @@ def reread_misread_splits(directory, config, *, client_factory, speaker_judge=No
         return 0
     print(f"{len(misread)} paragraph(s) are split differently from their quotation marks or italics (speech "
           "read by the narrator, or narration read in a character's voice); reading them again.")
-    update_book(directory, document["source"], config=config, strategy=strategy,
+    update_book(directory, document["source"], config=config,
                 client_factory=client_factory, speaker_judge=speaker_judge,
                 announce_cache=announce_cache, progress=progress, reread=misread,
                 base_document=document, config_path=config_path)

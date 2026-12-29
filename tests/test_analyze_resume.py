@@ -16,13 +16,13 @@ from epub_tts_narrator.analysis_directory import (
 from epub_tts_narrator.audition_scripts import prepare_document_samples
 from epub_tts_narrator.analysis_revision import related_directories
 from epub_tts_narrator.cli import export_bundle, main, source_from
-from epub_tts_narrator.pipeline import CachedRequests, analyze, fingerprint, write_json
+from epub_tts_narrator.pipeline import CachedRequests, fingerprint, write_json
 from epub_tts_narrator.provider import ProviderError
 from epub_tts_narrator.series import link_analysis
 from epub_tts_narrator.speaker_completion import complete_speakers, unassigned_segments
 import test_directory_cli as directory_fixtures
 from shared_fixtures import make_epub, snapshot, skip_rerun_reviews
-from test_pipeline import FakeClient
+from narrator_fixtures import FakeClient, analyze
 
 
 class Terminal(StringIO):
@@ -63,6 +63,8 @@ class CompletionClient:
             # This fixture distinguishes quoted speech from its narrative tags.
             piece["kind"] = original.get("kind", "dialogue" if '“' in original["text"] else "narration")
             missing = self.uncertain and original["role_id"] is None
+            if piece["delivery"]["direction"] and not piece["delivery"]["evidence"]:
+                piece["delivery"]["evidence"] = evidence
             piece.update(role_id=None if missing else (original["role_id"] or
                          roles["dialogue" if piece["kind"] == "dialogue" else "narration"]),
                          basis="unresolved" if missing else "explicit", reason="The source names the speaker.",
@@ -101,8 +103,7 @@ class AnalyzeResumeTests(unittest.TestCase):
              advisory=False, completed_jury=False, legacy=False, rival=False):
         epub = directory_fixtures.DirectoryCLITests.make_epub(self, number)
         source = source_from(epub)
-        document = analyze(source, FakeClient(), self.root / "seed-cache", identity_consensus=False,
-                           attribution_review=False, attribution_workers=1)
+        document = analyze(source, FakeClient(), self.root / "seed-cache")
         path = self.root / f"book-{number:02d}"
         if rival:
             # A second character, earlier proposed for the line as much as Mara, so the text cannot settle it.
@@ -166,7 +167,7 @@ class AnalyzeResumeTests(unittest.TestCase):
         output, error = StringIO(), StringIO()
         with (patch("sys.stdin", Terminal(answers)), contextlib.redirect_stdout(output),
               contextlib.redirect_stderr(error),
-              patch("epub_tts_narrator.cli.analyze", side_effect=AssertionError("Must reuse saved analysis")),
+              patch("epub_tts_narrator.narrator_read.narrated_analyze", side_effect=AssertionError("Must reuse saved analysis")),
               patch("epub_tts_narrator.cli.OpenAICompatibleClient", return_value=client or CompletionClient()) as provider):
             status = main([command, *map(str, args), "--config", str(self.config)])
         return status, output.getvalue(), error.getvalue(), provider

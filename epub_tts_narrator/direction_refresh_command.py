@@ -41,7 +41,7 @@ def run_direction_refresh(args, config, client_factory, progress):
     block_ids = (None if chapter_ids is None else
                  [block_id for ids in chapter_block_ids(document, chapter_ids).values() for block_id in ids])
     chapters = len(chapter_ids) if chapter_ids is not None else len(document["source"]["chapters"])
-    print(f"Direction refresh: strategy={document['provenance'].get('strategy', 'consensus')}; {chapters} "
+    print(f"Direction refresh: {chapters} "
           f"chapter(s); notes={'yes' if instructions else 'no'}. Speakers, cast and voices stay as they are.")
     write_capable = write_mode(args)
     with ExitStack() as stack:
@@ -118,14 +118,11 @@ def refresh_outdated_directions(directory, config, client_factory, progress, *, 
     responses instead of asking again; it is also accepted by
     ``refresh-directions --resume``.
     """
-    from .direction_policy import VERSION, consensus_only, outdated
+    from .direction_policy import VERSION, outdated
     directory = Path(directory).resolve()
     document, _, receipt = read_for_revision(directory)
     original_manifest_hash = receipt[str(directory)]
     if not outdated(document):
-        if consensus_only(document):
-            print("Line directions come from the consensus analysis; run refresh-directions on this book to "
-                  "direct its lines with the narrator's rules (reading the narration's cues for each line).")
         return False
     settings = config["analysis"]
     if not config["provider"]["model"]:
