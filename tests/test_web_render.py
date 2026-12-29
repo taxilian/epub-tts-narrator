@@ -290,6 +290,17 @@ class LiveTests(unittest.TestCase):
         self.assertIsNone(self.jobs.live_for(self.book))
 
 
+    def test_a_stopped_render_waits_for_the_person_and_can_be_closed(self):
+        job = self.jobs.get(self.jobs.start("renderer:render", {"bundle": ["0:review-book"]})["job_id"])
+        self.jobs.stop(job.id)
+        self.assertEqual(job.state, "stopping")
+        self.fake.conn.send({"type": "view", "view": {"state": "interrupted", "running": False, "stopping": True}})
+        self.assertTrue(wait_for(lambda: job.held), "not \"stopping\" for ever")
+        self.jobs.stop(job.id)
+        self.assertEqual([self.fake.conn.receive()["type"] for _ in range(2)], ["stop", "stop"],
+                         "Close reaches the held render")
+
+
 class WorkerRunTests(unittest.TestCase):
     """The worker's run view: hosted, its notices sent, and Stop closing a held render."""
 

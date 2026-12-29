@@ -25,40 +25,8 @@ import time
 
 from ..question_channel import HostGone
 from ..ui_flows import button_names, name_actions
+from .hosting import AUDIO, SurfaceHost, _AudioRefs  # noqa: F401  (AUDIO: the server reads it from here)
 from .wire import Connection
-
-VIEW_SECONDS = 0.5
-LOG_BATCH = 200
-
-
-class _Hub:
-    """``EventHub.publish`` for a hosted surface's flows: their events go to the server."""
-
-    def __init__(self, worker):
-        self.worker = worker
-
-    def publish(self, kind, data):
-        self.worker.send({"type": "event", "kind": kind, "data": data})
-
-
-class _Surfaces:
-    """The worker's hosted sub-surfaces as ``FlowSessions`` drops them (a takes view closing)."""
-
-    def __init__(self, worker=None):
-        self.worker = worker
-
-    def drop(self, surface_id):
-        if self.worker is not None:
-            self.worker._drop_surface(surface_id)
-
-
-AUDIO = "audio-file:"   # a hosted surface's audio, as the server turns it into a token (never a path on the page)
-
-
-class _AudioRefs:
-    @staticmethod
-    def url(path):
-        return AUDIO + str(path)
 
 
 class _PagePlayback:
@@ -78,64 +46,28 @@ class _PagePlayback:
         self.worker.withdraw(self.question_id)
 
 
-class Worker:
+class Worker(SurfaceHost):
     def __init__(self, conn, start):
-        self.conn = conn
+        super().__init__(conn, start.get("job_id", ""), self.secrets_of(start.get("config")))
         self.start = start
-        self.job_id = str(start.get("job_id", ""))
-        self.secrets = self._secrets(start.get("config"))
-        self.lock = threading.Lock()
         self.questions = {}               # id -> {"event", "answer", "gone"}
         self.request = None               # the interrupt scope's stop request
         self.stopping = False
         self.gone = False
-        self.surfaces = {}
-        self.flow_sessions = None
         self.host = None
-        self.logs = []
-        self.log_seq = 0
         self.screens = []                 # interactive commands' screens open here (cast, accents)
         self.accents = None               # the accent plan beside the open cast (``accents_beside``), once shown
         self.accents_lock = threading.Lock()
-        self.ctl = None                   # a render's RunController (the run surface's decisions)
-        self.run_surface = None
         self.wake = threading.Event()     # a held render: resume asked, stop asked, or the server gone
         self.resume_books = None
         self.end_hold = False
         self.last_used = time.monotonic()
-        self.take_seq = 0                 # live takes already sent
-        self.working = []                 # the passages being made, as last sent
         self.has_model = False            # the server let this screen's command load a speech model
         self.claims = {}                  # id -> {"event", "reply"}: asked, not answered yet
 
-    # Text leaving the process -----------------------------------------------------------------
-
-    @staticmethod
-    def _secrets(config):
-        from ..renderer.diagnostics import configured_secrets
-        found = set()
-        if config:
-            import tomllib
-            from pathlib import Path
-            for path in (Path(config), Path(config).with_name("runpod.local.toml")):
-                try:
-                    found |= configured_secrets(tomllib.loads(path.read_text(encoding="utf-8")))
-                except (OSError, ValueError):
-                    pass
-        return found
-
-    def safe(self, value):
-        from ..renderer.diagnostics import safe_error_text
-        if isinstance(value, str):
-            return safe_error_text(value, self.secrets)
-        if isinstance(value, dict):
-            return {key: self.safe(item) for key, item in value.items()}
-        if isinstance(value, (list, tuple)):
-            return [self.safe(item) for item in value]
-        return value
-
-    def send(self, message):
-        return self.conn.send(self.safe(message))
+    @property
+    def model(self):
+        return None if self.host is None else self.host.model
 
     # Questions --------------------------------------------------------------------------------
 
@@ -211,34 +143,6 @@ class Worker:
         self.send({"type": "surface_closed", "surface_id": surface_id})
         surface.lanes.shutdown()
         return ended["value"]
-
-    def _sessions(self):
-        from .flows import FlowSessions
-        if self.flow_sessions is None:
-            self.flow_sessions = FlowSessions(_Hub(self), _AudioRefs(), _Surfaces(self))
-        return self.flow_sessions
-
-    def host_surface(self, surface, kind, *, parent=None):
-        """Serve ``surface`` from this worker: its snapshots go to the server as it changes. One opened from
-        another (``parent``) is dropped with it."""
-        from .flows import Lanes
-        surface.parent = parent
-        surface.lanes = surface.lanes or Lanes()
-        surface.safe = self.safe
-        surface.listeners.append(lambda changed: self.send({"type": "surface", "surface_id": changed.surface_id,
-                                                            "kind": kind, "snapshot": changed.snapshot()}))
-        self.surfaces[surface.surface_id] = surface
-        self.send({"type": "surface", "surface_id": surface.surface_id, "kind": kind, "snapshot": surface.snapshot()})
-        return surface
-
-    def _open_takes(self, ask, sessions, web_flow):
-        """A passage's takes, opened by the run view's ``takes`` flow, served from here."""
-        from .takes_surface import TakesSurface
-        surface_id = f"job-{self.job_id}-takes-{tokens.token_hex(4)}"
-        surface = TakesSurface(surface_id, f"job-{self.job_id}", review=ask.args["review"],
-                               retired=ask.args["retired"], title=ask.title, audio=_AudioRefs(), safe=self.safe,
-                               opener=(sessions, web_flow))
-        return self.host_surface(surface, "takes")
 
     def _show_screen(self, kind, controller, *, title="", **options):
         """An interactive command's own screen (``tui_support.surface_host``), served until the person closes it
@@ -371,19 +275,6 @@ class Worker:
                                  opener=(sessions, web_flow), host=self)
         return self.host_surface(surface, surface.kind, parent=web_flow.surface.surface_id)
 
-    def _drop_surface(self, surface_id):
-        for opened in [item for item in list(self.surfaces.values()) if item.parent == surface_id]:
-            self._drop_surface(opened.surface_id)
-        surface = self.surfaces.pop(surface_id, None)
-        if surface is not None:
-            dispose = getattr(surface, "dispose", None)
-            if dispose is not None:
-                try:
-                    dispose()  # an editor's own work (an accent plan's model jobs, a pronounce run) ends with it
-                except Exception as error:  # noqa: BLE001 - the page has gone on; said in the job's log
-                    print(f"Closing {surface.kind}: {self.safe(error)}")
-            self.send({"type": "surface_closed", "surface_id": surface_id})
-
     def close_screen(self, surface_id, *, now=False):
         """Close a hosted screen (Close on the page): refused while its work runs, unless ``now``."""
         surface = next((item for item in self.screens if item.surface_id == surface_id), None)
@@ -420,80 +311,39 @@ class Worker:
                 surface.request_close(now=True)
         return {**standing, "closed": closed}
 
+    def _operation(self, operation, message):
+        """The calls only an interactive command's screens take; the rest are every surface's (``SurfaceHost``)."""
+        if operation == "accents":
+            return self.accents_beside(message["surface_id"])
+        if operation == "recording":    # only the upload route sends it, with the server's own file
+            return self.surfaces[message["surface_id"]].put(message.get("position"), message["path"])
+        if operation == "pronounce":
+            surface = self.surfaces[message["surface_id"]]
+            action, values = message.get("action"), dict(message.get("values") or {})
+            number = values.get("number")
+            number = int(number) if isinstance(number, (int, float, str)) and str(number).isdigit() else None
+            if action == "needs":
+                return surface.needs(str(values.get("key", "")), number)
+            if action == "act":
+                return surface.act(str(values.get("key", "")), values.get("value"), number)
+            if action == "detail":
+                return surface.detail(number)
+            if action == "played":
+                return surface.played(str(values.get("id", "")), str(values.get("how", "")))
+            if action == "interrupt":
+                return surface.interrupt()
+            raise ValueError("No such pronounce action")
+        if operation == "close_screen":
+            return self.close_screen(message["surface_id"], now=bool(message.get("now")))
+        if operation == "standing":
+            return self.standing()
+        if operation == "close_idle":
+            return self.close_idle()
+        return super()._operation(operation, message)
+
     def _call(self, message):
-        """A flow call on a hosted surface, answered with the flow protocol's response."""
-        from .flows import Refresh
         self.last_used = time.monotonic()
-        operation = message.get("operation")
-        try:
-            if operation == "start":
-                surface = self.surfaces[message["surface_id"]]
-                result = self.flow_sessions.start(surface, message["flow"], message.get("target") or {},
-                                                  message.get("version"), message.get("request_id"))
-            elif operation == "answer":
-                result = self.flow_sessions.answer(message["flow_id"], message.get("ask_id"), message.get("answer"),
-                                                   message.get("request_id"))
-            elif operation == "cancel":
-                result = self.flow_sessions.cancel(message["flow_id"])
-            elif operation == "snapshot":
-                result = self.surfaces[message["surface_id"]].snapshot()
-            elif operation == "finding":
-                result = self.surfaces[message["surface_id"]].finding(message.get("index"))
-            elif operation == "failure":
-                result = self.surfaces[message["surface_id"]].failure(message.get("id"))
-            elif operation == "chapter":
-                result = self.surfaces[message["surface_id"]].chapter(str(message.get("key")))
-            elif operation == "voice":
-                result = self.surfaces[message["surface_id"]].voice(str(message.get("voice_id")))
-            elif operation == "view":
-                result = self.surfaces[message["surface_id"]].view(dict(message.get("change") or {}))
-            elif operation == "note":
-                result = self.surfaces[message["surface_id"]].note(message.get("note_id"))
-            elif operation == "accents":
-                result = self.accents_beside(message["surface_id"])
-            elif operation == "group":
-                group = message.get("group")
-                result = self.surfaces[message["surface_id"]].group(None if group is None else str(group))
-            elif operation == "editor":
-                result = self.surfaces[message["surface_id"]].edit(str(message.get("action")),
-                                                                   dict(message.get("values") or {}))
-            elif operation == "recording":    # only the upload route sends it, with the server's own file
-                result = self.surfaces[message["surface_id"]].put(message.get("position"), message["path"])
-            elif operation == "pronounce":
-                surface = self.surfaces[message["surface_id"]]
-                action, values = message.get("action"), dict(message.get("values") or {})
-                number = values.get("number")
-                number = int(number) if isinstance(number, (int, float, str)) and str(number).isdigit() else None
-                if action == "needs":
-                    result = surface.needs(str(values.get("key", "")), number)
-                elif action == "act":
-                    result = surface.act(str(values.get("key", "")), values.get("value"), number)
-                elif action == "detail":
-                    result = surface.detail(number)
-                elif action == "played":
-                    result = surface.played(str(values.get("id", "")), str(values.get("how", "")))
-                elif action == "interrupt":
-                    result = surface.interrupt()
-                else:
-                    raise ValueError("No such pronounce action")
-            elif operation == "close_screen":
-                result = self.close_screen(message["surface_id"], now=bool(message.get("now")))
-            elif operation == "standing":
-                result = self.standing()
-            elif operation == "close_idle":
-                result = self.close_idle()
-            elif operation == "expand":
-                result = self.surfaces[message["surface_id"]].expand(bool(message.get("expanded")))
-            else:
-                raise LookupError("Unknown call")
-            reply = {"ok": True, "result": result}
-        except Refresh:
-            reply = {"ok": False, "refresh": True, "error": "This view changed; it was read again."}
-        except LookupError as error:
-            reply = {"ok": False, "status": 404, "error": str(error) or "Not found"}
-        except ValueError as error:
-            reply = {"ok": False, "status": 400, "error": str(error)}
-        self.send({"type": "reply", "call": message.get("call"), **reply})
+        super()._call(message)
 
     # Messages from the server -----------------------------------------------------------------
 
@@ -564,10 +414,6 @@ class Worker:
         self.resume_books = {"books": books}
         self.wake.set()
 
-    def notice(self, text, severity="information", timeout=None):
-        self.send({"type": "notice", "text": text, "severity": "warning" if severity == "warning" else
-                   "error" if severity == "error" else "info"})
-
     def _exit(self, code):
         """Stop at once: the result is said first, then the process ends (``interrupts.hard_exit``)."""
         self._send_result(code, forced=True)
@@ -627,14 +473,10 @@ class Worker:
     def _open_run(self, spec):
         """A render's run view: the run shell's controller and flows, served to the page."""
         from ..run_controller import RunController, RunPolicy
-        from .run_surface import RunSurface, new_surface_id
         policy = RunPolicy(auto_resume=not spec.remote, idle_finish_minutes=self.start.get("idle_minutes", 10))
-        self.ctl = RunController(self.host.model, self.host.bus, say=self.notice, resumable=spec.resumable,
-                                 policy=policy, resume=self._resume, stop=lambda: self.request)
-        books = [tuple(item) for item in self.start.get("library_books") or []]
-        self.run_surface = self.host_surface(RunSurface(new_surface_id(self.job_id), f"job-{self.job_id}", self.ctl,
-                                                        books=books, open_takes=self._open_takes), "run")
-        self._sessions()
+        ctl = RunController(self.host.model, self.host.bus, say=self.notice, resumable=spec.resumable,
+                            policy=policy, resume=self._resume, stop=lambda: self.request)
+        self.open_run(ctl, [tuple(item) for item in self.start.get("library_books") or []])
 
     def _render_ended(self, result, raised):
         """``(status, again)``: the render ended; ``again`` ({"books"}) runs it again, None ends the job."""
@@ -715,76 +557,6 @@ class Worker:
                 again = None
         self.send({"type": "result", "status": status, "words": words, "closing": closing, "forced": forced,
                    "again": again, "resumable": bool(host is None or host.spec.resumable)})
-
-    # Forwarding what the command does ---------------------------------------------------------
-
-    def _on_event(self, event):
-        if event.kind != "log":
-            return
-        with self.lock:
-            self.log_seq += 1
-            self.logs.append({"seq": self.log_seq, "text": event.text, "severity": event.severity,
-                              "book": event.scope.get("book"), "chapter": event.scope.get("chapter")})
-            full = len(self.logs) >= LOG_BATCH
-        if full:
-            self._flush()
-
-    def _flush(self):
-        with self.lock:
-            items, self.logs = self.logs, []
-        if items:
-            self.send({"type": "logs", "items": items})
-
-    def view(self):
-        model = self.host.model
-        glance = [{"name": name, "value": value, "detail": detail, "level": level}
-                  for name, (value, detail, level) in model.task_glance().items()]
-        return {"state": model.state, "running": model.running, "summary": model.summary(), "glance": glance,
-                "failures": [{"id": failure.get("id"), "text": str(failure.get("error") or failure.get("kind") or "")}
-                             for failure in model.current_failures()]}
-
-    def live(self):
-        """What the live book view needs since it was last sent: new takes, the passages being made now, and every
-        book's chapter states and failed passages."""
-        model = self.host.model
-        with model._lock:
-            takes = []
-            for work, passages in model.taken.items():
-                for segment_id, take in passages.items():
-                    if take["seq"] > self.take_seq:
-                        takes.append({"work": work, "segment_id": segment_id, "chapter": take["chapter"],
-                                      "audio": _AudioRefs.url(take["audio"]) if take.get("audio") else None,
-                                      "seq": take["seq"]})
-            books = {}
-            for book, state in model.book_states.items():
-                plan = model.chapter_plans.get(book) or {}
-                books[str(book)] = {"key": state.get("key"), "state": state.get("state"),
-                                    "chapters": {str(number): entry["state"] for number, entry in plan.items()},
-                                    "failed": model.failed_passages(book)}
-        if takes:
-            self.take_seq = max(item["seq"] for item in takes)
-        return {"takes": takes, "books": books, "working": self.working}
-
-    def _tick(self):
-        while not self.conn.closed.is_set():
-            time.sleep(VIEW_SECONDS)
-            self._flush()
-            host = self.host
-            if host is None:
-                continue
-            # A passage goes from being spoken to being checked without the run's own rows changing.
-            working = [] if self.run_surface is None else host.model.working_passages(
-                self.run_surface.ctl.node_status()[0])
-            moved, self.working = working != self.working, working
-            changed = host.model.changed.is_set()
-            if changed:
-                host.model.changed.clear()
-                self.send({"type": "view", "view": self.view()})
-            if self.run_surface is not None and (changed or moved):
-                self.send({"type": "live", **self.live()})
-            if self.run_surface is not None and changed:
-                self.run_surface.redraw()
-
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)

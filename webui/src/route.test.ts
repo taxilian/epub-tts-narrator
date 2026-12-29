@@ -9,7 +9,7 @@ const book = (slug: string, id: string): LibraryBook => ({
 const books = [book("malachi-youngdragonlord", "0:malachi-youngdragonlord"), book("worm", "0:series/worm")];
 const job = (values: Partial<JobSummary>): JobSummary => ({
   job_id: "J_1", key: "renderer:cast", command: "cast", title: "cast", state: "running", status: null, words: "", started: 0,
-  ended: null, books: ["0:series/worm"], questions: 0, view_kind: null, held: false, counter: 0, next_job: null, then: null,
+  ended: null, books: ["0:series/worm"], questions: 0, view_kind: null, held: false, outside: false, counter: 0, next_job: null, then: null,
   can_run_again: false, ...values,
 });
 

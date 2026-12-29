@@ -1006,6 +1006,13 @@ class RunApp(VimKeysMixin, CapturePrintMixin, App):
         """Run the command again (``RunController.resume``: refused while running or when it would redo work)."""
         self.ctl.resume(books)
 
+    def resume_from_elsewhere(self, books=None):
+        """Run again, asked on the web page (``web.render_link``), from any thread."""
+        def restart():
+            if not self.model.running:  # asked here and there at once: it runs once
+                self._restart(books)
+        from_any_thread(self, restart, ui_thread=self._ui_thread)
+
     def _restart(self, books=None):
         command = self.resume_command(self.model, books) if self.resume_command is not None else None
         self.model.restart()
@@ -1159,7 +1166,8 @@ def _render_interrupts(app, *, exit_process=None, grace=FORCED_EXIT_GRACE_SECOND
 
 
 def run_in_shell(command, *, title, graceful_render_stop=False, interactive_input=False, resumable=True,
-                 resume_command=None, closing_output=None, layout="task", exit_meanings=None):
+                 resume_command=None, closing_output=None, layout="task", exit_meanings=None, books=(), remote=False,
+                 config=None):
     """Run ``command()`` inside the run shell; return its result (or re-raise its error).
 
     Render boards, prints and terminal prompts go to the screen while it is
@@ -1174,6 +1182,8 @@ def run_in_shell(command, *, title, graceful_render_stop=False, interactive_inpu
     for the render dashboard, else the task layout (step, model requests,
     latest output). ``exit_meanings``: what the command's exit statuses mean
     (``run_shell_model.RENDERER_EXITS`` for the renderer; the analyzer's by default).
+    A render is also offered to the web interface on this machine (``web.render_link``): ``books`` are the
+    folders it names, ``remote`` a render on the paid managed service, ``config`` its settings file.
     """
     from .run_host import RunHost
     from .shell_spec import ShellSpec
@@ -1191,8 +1201,18 @@ def run_in_shell(command, *, title, graceful_render_stop=False, interactive_inpu
     bridge.app = app
     if graceful_render_stop:
         app.interrupt_scope = _render_interrupts(app)
-    with host.active(screen=bridge.show):
-        app.run()
+    link = None
+    if layout == "render":
+        from .web.render_link import offer
+        link = offer(model, bus, books=books, remote=remote, config=config, resumable=lambda: app.resumable,
+                     resume=app.resume_from_elsewhere, stop=lambda: app.request_stop, exit_words=spec.exit_words)
+    try:
+        with host.active(screen=bridge.show):
+            app.run()
+    finally:
+        if link is not None:
+            link.close(app.forced_exit if app.forced_exit is not None else
+                       model.exit_code if isinstance(model.exit_code, int) else 130 if model.running else 1)
     output = closing_output or (lambda line: print(line, file=sys.stderr))
     for line in model.closing_lines():
         output(line)

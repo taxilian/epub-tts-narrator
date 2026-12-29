@@ -527,7 +527,8 @@ def shell_spec(args, argv=None):
                      graceful_render_stop=args.command == "render",
                      resumable=CAST_SHELL_ACTIONS.get(action, True) if cast_bulk else True,
                      resume_argv=_resume_books(argv, list(books)) if args.command == "render" else None, main=_main_again,
-                     exit_meanings=dict(RENDERER_EXITS), loads_model=loads_model, remote=remote, books=books)
+                     exit_meanings=dict(RENDERER_EXITS), loads_model=loads_model, remote=remote, books=books,
+                     config=getattr(args, "config", None))
 
 
 _STACK_DUMPS = None

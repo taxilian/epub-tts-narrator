@@ -113,7 +113,7 @@ waits its turn, says so, and can be cancelled. Opening a page never loads a spee
 - While a render of the book runs, the line being spoken or checked is marked in the text and named at the top;
   press it there to go to it. A line whose take is ready is underlined in green. **Listen so far** plays what a
   chapter has, in order, and goes on with takes made while you listen; **Listen from here** on a passage starts there.
-  These marks need a render started from the web page, not one in a terminal or on a remote chapter service.
+  These marks need a render started here or in a terminal on this machine, not one on a remote chapter service.
 - Listen to any take and judge it. Chapters whose takes you changed collect in the **Re-render** bar, which renders them in one job and
   then assembles the book.
 
@@ -196,6 +196,12 @@ listen, in any order. Nothing changes until you accept a reading.
   retry, takes, direction and the book controls.
 - A finished render with failures or unjudged takes waits there. It does not block other work, and **Run again**
   resumes it.
+- A render started in a terminal on this machine shows here too, within about ten seconds, with everything it has done
+  so far; Read marks its lines the same way. You can work with it from either place, and both show the result. The
+  terminal stays in charge: closing the page or stopping the web server leaves the render running, stopping it here
+  leaves its terminal open, and only the terminal closes it. If the page falls behind or fails, the render drops it and
+  goes on. Not followed: a render with `--plain` or without a terminal, and one started before this was added (the
+  page then shows what is saved). One on the paid remote service can be followed, but not run again from here.
 
 **Commands** has a form for every command of both programs. Opened from a book, it is already filled in with that
 book. Paths are chosen from the library, never typed. Commands for no book in particular are at `/commands`.

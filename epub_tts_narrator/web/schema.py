@@ -517,6 +517,7 @@ class JobSummary(TypedDict):
     questions: int
     view_kind: Literal["read", "cast", "accents", "pronunciations", "notes", "render"] | None
     held: bool                         # a render that ended and waits for its repairs (it uses no model)
+    outside: bool                      # a render in a terminal of this machine, followed here (``jobs.follow_renders``)
     counter: int
     can_run_again: bool
     next_job: str | None
@@ -543,6 +544,7 @@ class JobView(TypedDict):
     """The run shell's task layout for a job (``RunModel``): its health, step, requests and failures."""
     state: str
     running: bool
+    stopping: bool
     summary: str
     glance: list[GlanceTile]
     failures: list[JobFailure]
@@ -627,6 +629,7 @@ class Job(TypedDict):
     questions: list[JobQuestion]
     view_kind: Literal["read", "cast", "accents", "pronunciations", "notes", "render"] | None
     held: bool
+    outside: bool
     counter: int
     can_run_again: bool
     next_job: str | None
@@ -813,7 +816,7 @@ class WorkingPassage(TypedDict):
 
 
 class LiveRender(TypedDict):
-    """A web render of a book while it runs or waits: its chapter states, the passages being made, the takes it
+    """A followed render of a book while it runs or waits: its chapter states, the passages being made, the takes it
     accepted (those after the number asked for; ``seq`` is the newest) and its failed passages' failures."""
     job_id: str
     title: str

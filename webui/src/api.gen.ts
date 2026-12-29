@@ -493,6 +493,7 @@ export interface JobSummary {
   questions: number;
   view_kind: "read" | "cast" | "accents" | "pronunciations" | "notes" | "render" | null;
   held: boolean;
+  outside: boolean;
   counter: number;
   can_run_again: boolean;
   next_job: string | null;
@@ -518,6 +519,7 @@ export interface JobFailure {
 export interface JobView {
   state: string;
   running: boolean;
+  stopping: boolean;
   summary: string;
   glance: GlanceTile[];
   failures: JobFailure[];
@@ -589,6 +591,7 @@ export interface Job {
   questions: JobQuestion[];
   view_kind: "read" | "cast" | "accents" | "pronunciations" | "notes" | "render" | null;
   held: boolean;
+  outside: boolean;
   counter: number;
   can_run_again: boolean;
   next_job: string | null;

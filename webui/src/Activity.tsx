@@ -6,7 +6,7 @@ import { api } from "./api";
 import type { Job, JobSummary, LibraryBook } from "./api.gen";
 import { Findings } from "./Findings";
 import { InTheWay } from "./InTheWay";
-import { isOpen, stateClass, words } from "./jobs";
+import { isOpen, mayStop, stateClass, words } from "./jobs";
 import { inScope, Log } from "./Log";
 import { useNotify } from "./notices";
 import { JobQuestions, useJobNotices } from "./Questions";
@@ -85,6 +85,7 @@ function JobPage({ job, book }: { job: Job; book: LibraryBook | null }) {
   const client = useQueryClient();
   const view = job.view;
   const running = isOpen(job);
+  const stoppable = running && !(job.outside && job.held);   // one that ended in a terminal is closed there
   const findings = job.surfaces.find((surface) => surface.kind === "findings");
   const run = job.surfaces.find((surface) => surface.kind === "run");
   // An interactive command's own screen that is no view of the book (pronounce one word).
@@ -93,7 +94,7 @@ function JobPage({ job, book }: { job: Job; book: LibraryBook | null }) {
   const errors = useMemo(() => job.logs.filter((line) => line.severity === "error"), [job.logs]);
   const failures = view?.failures ?? [];
   const stop = (now: boolean) => {
-    if (now && !window.confirm("Stop now? Work in progress is cut off; the next run resumes from what was saved.")) return;
+    if (!mayStop(job, now)) return;
     api.stopJob(job.job_id, now).then(() => void client.invalidateQueries({ queryKey: ["job", job.job_id] }),
                                       (error: unknown) => notify(words(error, "Not stopped"), "error"));
   };
@@ -107,12 +108,13 @@ function JobPage({ job, book }: { job: Job; book: LibraryBook | null }) {
         <a href={activityHref(null, book?.slug)} className="back">Activity</a>
         <h1>{book ? job.command : job.title}</h1>
         <JobState job={job} />
+        {job.outside && running && <span className="quiet">Runs in a terminal</span>}
         <span className="spacer" />
         {job.can_run_again && (
           <button type="button" className="primary" title="Goes on from where it stopped" onClick={again}>Run again</button>
         )}
-        {running && <button type="button" onClick={() => stop(false)} disabled={job.state === "stopping"}>Stop</button>}
-        {running && <button type="button" className="danger" onClick={() => stop(true)}>Stop now</button>}
+        {stoppable && <button type="button" onClick={() => stop(false)} disabled={job.state === "stopping"}>Stop</button>}
+        {stoppable && <button type="button" className="danger" onClick={() => stop(true)}>Stop now</button>}
       </header>
       {refused !== null && <InTheWay error={refused} />}
       {view && !run && job.layout !== "surface" && (

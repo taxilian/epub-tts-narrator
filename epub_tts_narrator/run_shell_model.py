@@ -198,6 +198,29 @@ def next_severity(current):
 from .shell_spec import ANALYZER_EXITS, RENDERER_EXITS  # noqa: E402  (re-exported: the run shell's defaults)
 
 
+class Changed:
+    """One front end's "draw again" signal: a change is told to every front end showing the run, and each clears its own."""
+
+    def __init__(self, group=None):
+        self._event = threading.Event()
+        self._group = [] if group is None else group._group
+        self._group.append(self)
+
+    def set(self):
+        for each in list(self._group):
+            each._event.set()
+
+    def clear(self):
+        self._event.clear()
+
+    def is_set(self):
+        return self._event.is_set()
+
+    def leave(self):
+        if self in self._group:
+            self._group.remove(self)
+
+
 class RunModel:
     """Everything the run shell displays, updated from events on any thread."""
 
@@ -267,7 +290,7 @@ class RunModel:
         # (book, chapter, block) -> {"work", "segment_ids", "rejected"}: the passages being made now, with how
         # many takes of each were rejected since it was taken up.
         self.working = {}
-        self.changed = threading.Event()
+        self.changed = Changed()
 
     # Events --------------------------------------------------------------------
 
@@ -1508,6 +1531,29 @@ class RunModel:
                 lines.append(_line(event))
         lines.extend(_line(event) for event in tail)
         return lines
+
+
+class RunModelView(RunModel):
+    """The same run as another front end shows it, beside the first (a terminal's render on the web page).
+
+    Every record is ``model``'s own, both ways: an action in either front end shows in both. Only how it is
+    shown is separate: the names of the controls, the filters, and the signal to draw again. Feed events to
+    ``model`` alone.
+    """
+
+    # Slots win over the shared ``__dict__``, so these are this view's own.
+    __slots__ = ("keys", "filter", "collapse_completed", "changed")
+
+    def __init__(self, model, *, keys):
+        self.__dict__ = model.__dict__
+        self.keys = dict(keys)
+        self.filter = RunFilter()
+        self.collapse_completed = True
+        self.changed = Changed(model.changed)
+        self.changed._event.set()   # never drawn yet
+
+    def close(self):
+        self.changed.leave()
 
 
 def _in_play_order(plan):
