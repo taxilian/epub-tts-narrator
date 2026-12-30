@@ -2,7 +2,8 @@
 
 The input is the token tree ``md-to-speech/md-to-json/parser`` makes from a section's Markdown. Each
 passage is ``{"class", "text"}``: what it is (a paragraph, a table row, a question) and the words said
-for it. A class decides who reads a passage (``hambook.READERS``); this module only decides the words.
+for it. A class decides who reads a passage (``hambook.READERS``); this module only decides the words, and
+follows hambook-print's own narration (``json2speech.js`` and ``blocks2speech.js``) in how it does.
 """
 
 from __future__ import annotations
@@ -19,14 +20,13 @@ DROPPED = frozenset({"link", "web-only", "print-only", "audiobook-never", "quest
 KEPT = frozenset({"qid", "audiobook-only", "web-skip", "captioned"})
 SHORT, LIMIT = 90, 260   # characters: short list items and table rows are read together up to LIMIT
 _MATH = re.compile(r"(?<!\\)\$\$(?P<block>.+?)(?<!\\)\$\$|(?<![\\$])\$(?=\S)(?P<inline>[^$]*?[^\s\\$]|[^\s$])\$(?!\d)", re.S)
-_PICTURE_WORD = re.compile(r"(?i)^(?:an? |the )?(?:[\w-]+ ){0,3}(?:image|illustration|diagram|cartoon|graph|chart|figure|photo|"
-                           r"photograph|picture|drawing|schematic|screenshot|map|plot|sketch|infographic|symbol|icon)\b")
 _UNIT_NAMES = frozenset(many for _, many in UNITS.values())
 _MARKUP = r"(?:[*_`~\[]|\]\([^)\s]*\)|\])*"
 
 
 class Section:
-    def __init__(self, markdown, parse, *, title=""):
+    def __init__(self, markdown, parse, *, title="", wording=None):
+        self.wording = wording or (lambda text: text)   # hambook-print's special cases (``hambook.Wording``)
         self.markdown = markdown
         self.parse = parse
         self.title = title
@@ -80,7 +80,9 @@ class Section:
             yield node.get("content") or "".join(child.get("content", "") for child in node.get("children") or [])
         elif kind == "*ast.Image":
             if pictures is None:
-                yield " " + (node.get("attributes") or {}).get("alt", "") + " "
+                attributes = node.get("attributes") or {}
+                if attributes.get("alt") and "hide-audio" not in (attributes.get("class") or "").split():
+                    yield " Image: " + attributes["alt"] + " "
             else:
                 pictures.append(node)
         elif kind in {"*ast.RawHTML", "*ast.HTMLBlock"}:
@@ -137,7 +139,11 @@ class Section:
             glue = "" if re.match(r"[\w(]", match.string[match.end():]) is None else " "
             return lead + keep_said(spoken, kept) + closing + glue
 
-        text = _MATH.sub(formula, raw)
+        text, at = "", 0
+        for match in _MATH.finditer(raw):
+            text += self.wording(raw[at:match.start()]) + formula(match)
+            at = match.end()
+        text += self.wording(raw[at:])
         return speak_text(text.replace("\\$", "$"), said=kept)
 
     def inline(self, node, pictures=None):
@@ -186,7 +192,7 @@ class Section:
         if children and all(child["type"] == "*ast.Text" for child in children):
             # The parser leaves what such a shortcode holds as written: it is Markdown of its own.
             source = "\n".join(child.get("content", "") for child in children)
-            inner = Section(source, self.parse, title=self.title)
+            inner = Section(source, self.parse, title=self.title, wording=self.wording)
             inner.passages, inner.warnings, inner.dropped, inner.pause = (
                 self.passages, self.warnings, self.dropped, self.pause)
             inner.read(self.parse(source), within)
@@ -212,8 +218,7 @@ class Section:
             self.warnings.append("A picture has no description, so nothing is said for it: "
                                  + (attributes.get("destination") or "unknown file").rsplit("/", 1)[-1])
             return ""
-        spoken = self.say(alt)
-        return spoken if _PICTURE_WORD.match(spoken) else "Image: " + spoken
+        return "Image: " + self.say(alt)
 
     def picture(self, node, within):
         if spoken := self.describe(node):
@@ -229,15 +234,16 @@ class Section:
         kind = within or "list"
         ordered = str(attributes.get("ordered", attributes.get("isOrdered", ""))).lower() == "true"
         number = int(attributes.get("start") or 1)
-        flat = True
         held = []
 
         def flush():
-            if held:
-                self.add_grouped(kind, _series(held) if flat and not ordered else held)
-                held.clear()
+            series = _series([spoken for spoken, _, _ in held]) if flat and not ordered else None
+            self.add_grouped(kind, [series] if series else [
+                (("And " if last else "") + f"{index}: " if ordered else "And " if last else "") + spoken
+                for spoken, index, last in held])
+            held.clear()
 
-        children = [child for child in node.get("children") or [] if child["type"] == "*ast.ListItem"]
+        children = [child for child in node.get("children") or [] if child["type"] == "*ast.ListItem" and self.speaks(child)]
         flat = all(len(item.get("children") or []) == 1 for item in children)
         for item in children:
             texts, rest = [], []
@@ -250,8 +256,8 @@ class Section:
             spoken = " ".join(filter(None, (finish(self.inline(child, pictures)) if len(texts) > 1
                                             else self.inline(child, pictures) for child in texts)))
             if spoken:
-                held.append(f"{number}. {spoken}" if ordered else spoken)
-            number += bool(spoken or pictures or rest)
+                held.append((spoken, number, item is children[-1] and len(children) > 1))
+            number += 1
             if pictures or rest:
                 flush()
                 for picture in pictures:
@@ -261,7 +267,7 @@ class Section:
 
     def speaks(self, node):
         """Whether anything under ``node`` is said (a list item only the web page shows is not counted)."""
-        trial = Section(self.markdown, self.parse)
+        trial = Section(self.markdown, self.parse, wording=self.wording)
         trial.read([node])
         if not trial.passages:
             self.warnings += trial.warnings
@@ -288,40 +294,17 @@ class Section:
             self.add_grouped(kind, [", ".join(filter(None, header))])
             return
         named = [name for name in header if name]
-        pictured = self.pictured(node, shown)
-        if len(body) == 1 and named:
-            # One row under headings is a set of labelled things, not a table to follow.
-            kind = "image" if all(pictured) else kind
-            self.add_grouped(kind, [f"{name}: {_open(value)}" if name else value
-                                    for name, value in zip(header, body[0]) if value])
-            return
+        if len(body) == 1 and named and all(self.pictured(node, shown)):
+            kind = "image"
         for column in range(len(shown)):
             # A column of codes in ones and zeros: "0 1 1" and, like it, "1 0 0".
             if any(re.fullmatch(r"0(?: [01])+", row[column]) for row in body):
                 for row in body:
                     if re.fullmatch(r"[01]{2,}", row[column]):
                         row[column] = " ".join(row[column])
-        if len(named) > 1:
-            self.add(kind, f"The next table lists {_and([_plain(name) for name in named])}")
-        # The first column names its row, unless it holds values like any other ("0", "1.5").
-        values = all(re.fullmatch(r"[\W\d]*|\w", row[0]) for row in body)
-        lines = []
-        short = all(len(value) <= 12 for row in body for value in row[0 if values else 1:])
-        for row in body:
-            cells = [(name, value) for name, value in zip(header, row) if value]
-            if not values and row[0]:
-                if len(cells) == 2 and len(header) == 2:
-                    lines.append(f"{_open(row[0])}: {_open(row[1])}")
-                    continue
-                cells = cells[1:]
-                lead = finish(row[0]) + " "
-            else:
-                lead = ""
-            joined = (", " if short else ". ").join(
-                (f"{_plain(name)} {_open(value)}" if short else f"{_plain(name)}: {_open(value)}") if name else _open(value)
-                for name, value in cells)
-            lines.append(lead + joined)
-        self.add_grouped(kind, lines)
+        # Every value after its column's name, so a row is understood by itself.
+        self.add_grouped(kind, [", ".join(f"{_plain(name)}: {_open(value)}" if name else _open(value)
+                                          for name, value in zip(header, row) if value) for row in body])
 
     def cells(self, row):
         result = []
@@ -343,37 +326,34 @@ def _open(text):
 
 
 def _plain(name):
-    """A column's name said inside a sentence: "(kHz)" is its unit, and other brackets are left to the eye."""
-    name = re.sub(r"\s*\((?:in )?([^)]*)\)", lambda match: " in " + match[1] if match[1] in _UNIT_NAMES else "", _open(name))
+    """A column's name before its value: "Frequency (kHz)" is "Frequency in kilohertz"."""
+    name = re.sub(r"\s*\((?:in )?([^)]*)\)", lambda match: " in " + match[1] if match[1] in _UNIT_NAMES else match[0], _open(name))
     return name
 
 
 def _and(items):
     if len(items) < 3:
         return " and ".join(items)
-    if any("," in item for item in items):
-        return "; ".join(items[:-1]) + "; and " + items[-1]
     return ", ".join(items[:-1]) + ", and " + items[-1]
 
 
 def _series(items):
-    """Bare fragments ("Resistors", "Capacitors") are one sentence; anything longer keeps its own."""
+    """Bare fragments ("Resistors", "Capacitors") as one sentence, or ``None``: anything longer keeps its own."""
     if (not 2 <= len(items) <= 8 or any(len(item.split()) > 6 or re.search(r"[.!?:;,]", item) for item in items)):
-        return list(items)
-    return [_and(items)]
+        return None
+    return _and(items)
 
 
 def finish(text):
     """``text`` ending the way a sentence does, so the reader's voice falls and stops."""
     text = " ".join(text.split())
-    text = re.sub(r"\b(one \w+ of an? \w+),? or \1\b", r"\1", text)
     if text and not re.search(r"[.!?…:;][\"”’')\]]*$", text):
         text = re.sub(r"[,—–-]+$", "", text).rstrip() + "."
     return re.sub(r"[;]$", ".", text)
 
 
-def read_section(tokens, markdown, parse, *, title=""):
-    section = Section(markdown, parse, title=title)
+def read_section(tokens, markdown, parse, *, title="", wording=None):
+    section = Section(markdown, parse, title=title, wording=wording)
     section.read(tokens)
     return section
 
@@ -387,8 +367,7 @@ def read_questions(section, ids, questions):
     if not found:
         return
     section.pause = True
-    section.add("question_intro", "Here is the related exam question with its correct answer:" if len(found) == 1
-                else "Here are the related exam questions with their correct answers:")
+    section.add("question_intro", "Here are the related exam questions with their correct answers:")
     for identifier, question in found:
         read_as = question.get("answerReadAs") or {}
         answers = [(answer, section.say(read_as.get(answer.get("letter")) or answer["text"]))
@@ -396,10 +375,10 @@ def read_questions(section, ids, questions):
         section.add("question", f"Question {speak_text(identifier)}: "
                                 + section.say(question.get("questionReadAs") or question["text"]))
         right = [spoken for answer, spoken in answers if answer.get("correct")]
-        if question.get("allCorrect"):
-            others = [_open(spoken) for answer, spoken in answers if not answer.get("correct")]
-            section.add("answer", "The choices are: " + "; ".join(others) + ". So on the exam you will choose: "
-                        + "; ".join(right))
+        if right and (question.get("allCorrect") or re.search(r"(?i)all of these|all these choices", right[0])):
+            section.add("answer", " ".join(finish(spoken) for spoken in (
+                "Answer: " + right[0], *(spoken for answer, spoken in answers if not answer.get("correct")),
+                "So on the exam you will choose " + right[0])))
         elif right:
             section.add("answer", "Answer: " + "; or ".join(right))
         else:

@@ -69,14 +69,20 @@ Sam = "A woman in her forties, warm and precise."
 
 ## How things are worded
 
-- **Formulas** are said the way a teacher says them: `$X_C = \frac{1}{2\pi fC}$` is "X sub C equals 1 over 2 pi f C". Every subscript is said with "sub" ("R sub 1", "E sub RMS"), except "peak to peak" and units ("f in megahertz"). Several lines set under each other become sentences. A command the import does not know is left out and reported.
-- **Units, signs, ranges and ratios** are written out: "146.52 megahertz", "minus 6 decibels", "144 to 148 megahertz", "2 to 1". Where the text explains an abbreviation, the abbreviation is spelled.
-- **Slashes** are said: "RTTY slash data", "80 slash 75 meters". Fractions, "per" ("bits per second") and scores ("9 out of 10") are said as what they mean.
+The words are hambook-print's own: `md-to-speech/src/json2speech.js`, `normalizeLatexSpeech.js` and `blocks2speech.js`. When one of them changes, this import has to follow.
+
+- **Special cases** come from hambook-print's `md-to-speech/config/tts-special-cases.json`, read at every import: "VHF and UHF", "on or off", "and or", "A R R L". Add wording there and both programs say it. A case that spells a word by its sound ("raydio") is not applied, because a script here keeps the real word: the import names those words, and `pronounce` is where to change how one is said.
+- **Formulas:** `$X_C = \frac{1}{2\pi fC}$` is "X sub C equals 1 over 2 pi f C". A fraction is "over", a slash "slash", a power "to the power of 6" ("squared" for 2), a negative number "negative 6". Lines set under each other are "Equation block: Equation 1: … Equation 2: … End equation".
+- **Formulas that differ from hambook-print:** its math engine's own marks are said in words. "R Subscript t o t a l Baseline" is "R sub total", "left-parenthesis 1 plus 2 right-parenthesis" is "the quantity 1 plus 2", "StartRoot" is "the square root of", and units are said in full. Every subscript has its "sub", except "peak to peak" and units ("f in megahertz"). A command the import does not know is left out and reported.
+- **Units, signs, ranges and ratios** are written out: "146.52 megahertz", "15 amperes", "minus 6 decibels", "144 to 148 megahertz", "2 to 1". Where the text explains an abbreviation, the abbreviation is spelled. 0.000001 is "0 point 0 zero 0 zero 0 one".
+- **Fractions** are "one half", "three quarters", "one eighth", and otherwise "5 over 16".
+- **Slashes** are said: "RTTY slash data", "80 slash 75 meters". "Per" ("bits per second") and scores ("9 out of 10") are said as what they mean.
+- **Web addresses** written with `https://` are read out in full ("https hamstudy dot org slash sessions"); others stay as written.
 - **Question IDs, call signs and grid squares** are spelled one character at a time.
-- **Tables** name their columns once, then give each row by its first column with every other value labelled. Tables with two columns are read as "label: value". A list set in two columns side by side is read down, not across. Columns of binary codes are read digit by digit.
-- **Lists** of a few bare words become one sentence; other items keep their own, and numbered items keep their numbers. Short items share a passage, because a take of two words is hard to say well.
-- **Pictures** are read from their description, introduced with "Image:" unless it already says what it is ("Diagram of …"). A picture with the class `hide-audio` is silent; one with no description is reported.
-- **Questions** come at the end of each section with the correct answer. `questionReadAs` and `answerReadAs` are used where the pool has them. For "all of these are correct", the choices are read first.
+- **Tables** give every value after its column's name: "Band: 2 meters, Offset: plus or minus 600 kilohertz." A list set in two columns side by side is read down, not across. Columns of binary codes are read digit by digit.
+- **Lists:** the last item starts with "and", and numbered items with their number ("1: … And 2: …"). A few bare words become one sentence. Short items share a passage, because a take of two words is hard to say well.
+- **Pictures** are read from their description, after "Image:". A picture with the class `hide-audio` is silent; one with no description is reported.
+- **Questions** come at the end of each section with the correct answer. `questionReadAs` and `answerReadAs` are used where the pool has them. For "all of these are correct", that answer comes first, then the choices, then "So on the exam you will choose …".
 - **Shortcodes:** `audiobook-only`, `qid`, `captioned` and `web-skip` are read; `link`, `web-only`, `print-only`, `audiobook-never`, `questionList` and `get-app` are not. An unknown one is left out and reported.
 
 A word the voices say wrong belongs in `just pronounce`, and one passage's wording, reader or direction in `just review-ui`.

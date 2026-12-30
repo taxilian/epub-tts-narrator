@@ -5,10 +5,10 @@ from __future__ import annotations
 import re
 
 _PREFIXES = {"p": "pico", "n": "nano", "µ": "micro", "m": "milli", "k": "kilo", "M": "mega", "G": "giga", "T": "tera"}
-_BASES = {"Hz": ("hertz", "hertz"), "V": ("volt", "volts"), "A": ("amp", "amps"), "W": ("watt", "watts"),
+_BASES = {"Hz": ("hertz", "hertz"), "V": ("volt", "volts"), "A": ("ampere", "amperes"), "W": ("watt", "watts"),
           "Ω": ("ohm", "ohms"), "F": ("farad", "farads"), "H": ("henry", "henries"), "s": ("second", "seconds"),
           "m": ("meter", "meters"), "g": ("gram", "grams"), "Wh": ("watt hour", "watt hours"),
-          "Ah": ("amp hour", "amp hours"), "S": ("siemens", "siemens")}
+          "Ah": ("amp-hour", "amp-hours"), "S": ("siemens", "siemens")}
 UNITS = {prefix + base: (_PREFIXES[prefix] + one, _PREFIXES[prefix] + many)
          for prefix in _PREFIXES for base, (one, many) in _BASES.items()}
 UNITS.update(_BASES)
@@ -34,10 +34,8 @@ UNITS.update({"u" + unit[1:]: words for unit, words in list(UNITS.items()) if un
 for _word in ("pm", "Tm", "TH", "mS", "Mm", "Gg", "TA", "PS", "nS", "Gm", "Tg", "Ts", "Ms", "pH", "us", "um"):
     UNITS.pop(_word, None)
 
-_FRACTIONS = {2: ("half", "halves"), 3: ("third", "thirds"), 4: ("quarter", "quarters"), 5: ("fifth", "fifths"),
-              6: ("sixth", "sixths"), 7: ("seventh", "sevenths"), 8: ("eighth", "eighths"), 9: ("ninth", "ninths"),
-              10: ("tenth", "tenths"), 12: ("twelfth", "twelfths"), 16: ("sixteenth", "sixteenths"),
-              32: ("thirty-second", "thirty-seconds"), 64: ("sixty-fourth", "sixty-fourths")}
+# The fractions hambook-print names; every other one is "5 over 16".
+_FRACTIONS = {2: ("half", "halves"), 3: ("third", "thirds"), 4: ("quarter", "quarters"), 8: ("eighth", "eighths")}
 _COUNTS = "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen".split()
 
 
@@ -50,6 +48,15 @@ def unit_words(unit, value):
     unit = unit.replace("μ", "µ")
     one, many = UNITS[unit]
     return one if is_one(value) else many
+
+
+def long_decimal(number):
+    """``0.000001`` as "0 point 0 zero 0 zero 0 one", hambook-print's way to keep a voice from losing count of the zeros."""
+    whole, _, places = number.partition(".")
+    if len(places) < 4 or "000" not in places:
+        return number
+    return f"{whole} point " + " ".join(("0" if index % 2 == 0 else "zero") if digit == "0" else _COUNTS[int(digit)]
+                                        for index, digit in enumerate(places))
 
 
 def ordinal_fraction(top, bottom):

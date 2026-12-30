@@ -77,7 +77,7 @@ class HambookTextTests(unittest.TestCase):
             paragraph("$$E = I \\times R$$"), paragraph(picture("Diagram of a circuit"))),
             [("heading", "Ohm's Law."), ("text", "Voltage pushes current."),
              ("key_information", "Key Information: E equals I times R."), ("note", "Hams like acronyms."),
-             ("equation", "E equals I times R."), ("image", "Diagram of a circuit.")])
+             ("equation", "E equals I times R."), ("image", "Image: Diagram of a circuit.")])
 
     def test_everything_in_a_key_information_box_keeps_the_boxs_reader(self):
         kinds = {kind for kind, _ in said(node("Blockquote", paragraph("Key Information:"), items("One thing.", "Another.")))}
@@ -102,34 +102,34 @@ class HambookTextTests(unittest.TestCase):
     def test_lists(self):
         self.assertEqual(said(items("Resistors", "Capacitors", "Inductors")),
                          [("list", "Resistors, Capacitors, and Inductors.")])
-        self.assertEqual(said(items("Turn it on.", "Listen.", ordered=True)), [("list", "1. Turn it on. 2. Listen.")])
+        self.assertEqual(said(items("Turn it on.", "Listen.", ordered=True)), [("list", "1: Turn it on. And 2: Listen.")])
+        self.assertEqual(said(items("Turn it on.", "Listen.")), [("list", "Turn it on. And Listen.")])
         long = "word " * 25 + "end."
-        self.assertEqual(said(items(long, "Short.")), [("list", long), ("list", "Short.")])
+        self.assertEqual(said(items(long, "Short.")), [("list", long), ("list", "And Short.")])
 
     def test_numbering_skips_an_item_only_the_page_shows(self):
         hidden = shortcode("web-only", paragraph("Click here."))
         self.assertEqual(said(items("First step.", hidden, "Second step.", ordered=True)),
-                         [("list", "1. First step. 2. Second step.")])
+                         [("list", "1: First step. And 2: Second step.")])
 
-    def test_a_table_names_its_columns_once_and_then_every_value(self):
+    def test_a_table_says_every_value_after_its_columns_name(self):
         self.assertEqual(said(table(["Band", "Frequency", "Offset"], ["2 meters", "144–148 MHz", "±600 kHz"],
                                     ["70 cm", "420–450 MHz", "±5 MHz"], ["", "", ""])),
-                         [("table", "The next table lists Band, Frequency, and Offset."),
-                          ("table", "2 meters. Frequency: 144 to 148 megahertz. Offset: plus or minus 600 kilohertz. "
-                           "70 centimeters. Frequency: 420 to 450 megahertz. Offset: plus or minus 5 megahertz.")])
+                         [("table", "Band: 2 meters, Frequency: 144 to 148 megahertz, Offset: plus or minus 600 kilohertz. "
+                           "Band: 70 centimeters, Frequency: 420 to 450 megahertz, Offset: plus or minus 5 megahertz.")])
 
     def test_a_list_set_in_two_columns_is_read_down_not_across(self):
         lines = [line for _, line in said(table(["Letter", "Phonetic"] * 2, ["A", "Alpha", "C", "Charlie"], ["B", "Bravo", "D", "Delta"]))]
-        self.assertEqual(lines, ["The next table lists Letter and Phonetic.", "Letter A, Phonetic Alpha. Letter B, Phonetic Bravo. "
-                                 "Letter C, Phonetic Charlie. Letter D, Phonetic Delta."])
+        self.assertEqual(lines, ["Letter: A, Phonetic: Alpha. Letter: B, Phonetic: Bravo. "
+                                 "Letter: C, Phonetic: Charlie. Letter: D, Phonetic: Delta."])
 
     def test_a_table_of_codes_is_read_digit_by_digit(self):
         lines = [line for _, line in said(table(["Decimal", "Binary"], ["1", "001"], ["4", "100"]))]
-        self.assertEqual(lines[1], "Decimal 1, Binary 0 0 1. Decimal 4, Binary 1 0 0.")
+        self.assertEqual(lines[0], "Decimal: 1, Binary: 0 0 1. Decimal: 4, Binary: 1 0 0.")
 
     def test_a_row_of_pictures_is_read_as_pictures(self):
         cell = node("TableCell", picture("round, with a center pin"))
-        self.assertEqual(said(table(["BNC"], [cell])), [("image", "BNC: round, with a center pin.")])
+        self.assertEqual(said(table(["BNC"], [cell])), [("image", "BNC: Image: round, with a center pin.")])
 
     def test_decoration_is_silent_and_a_picture_without_words_is_reported(self):
         section = read_section([paragraph(picture("A flourish", "hide-audio")), paragraph(picture(""))], "", None)
@@ -153,8 +153,24 @@ class HambookTextTests(unittest.TestCase):
             ("question_intro", "Here are the related exam questions with their correct answers:"),
             ("question", "Question T 5 A 0 5: What is five volts?"), ("answer", "Answer: a voltage."),
             ("question", "Question T 5 A 1 1: Which?"),
-            ("answer", "The choices are: AC; DC. So on the exam you will choose: All these choices are correct.")])
+            ("answer", "Answer: All these choices are correct. AC. DC. So on the exam you will choose All these choices are correct.")])
         self.assertIn("T9Z99", section.warnings[0])
+
+
+    def test_hambook_prints_special_cases_are_said_here_too_but_words_keep_their_spelling(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "cases.json"
+            path.write_text(json.dumps({"cases": [
+                {"pattern": r"\bVHF\s*\/\s*UHF\b", "flags": "gi", "replacement": "VHF and UHF"},
+                {"pattern": r"\band\s*\/\s*or\b", "replacement": "and or"},
+                {"pattern": r"([0-9]+)V([AD]C)\b", "replacement": "$1 volts $2"},
+                {"pattern": r"\bARRL\b", "replacement": "A-R-R-L"}, {"pattern": r"\bradio\b", "replacement": "raydio"},
+                {"pattern": r"\b((broken", "replacement": "x"}]}))
+            wording = hambook.Wording(path)
+        section = read_section([paragraph("VHF/UHF radio and/or the ARRL (arrl.org) on 12VDC.")], "", None, wording=wording)
+        self.assertEqual(section.passages[0]["text"], "VHF and UHF radio and or the A R R L (arrl.org) on 12 volts DC.")
+        self.assertEqual(wording.respelled, ["radio"])
+        self.assertEqual(hambook.Wording(Path(folder) / "missing.json")("VHF/UHF"), "VHF/UHF")
 
 
 class HambookImportTests(unittest.TestCase):
@@ -217,7 +233,7 @@ class HambookImportTests(unittest.TestCase):
         readers = self.readers()
         self.assertEqual(readers["Radio is fun."], "Richard")
         self.assertEqual(readers["Key Information: Listen first."], "Ray")
-        self.assertEqual(readers["2 meters: Local."], "Richard")
+        self.assertEqual(readers["Band: 2 meters, Use: Local."], "Richard")
         self.assertEqual(readers["Answer: You."], "Ben")
         self.assertEqual(document["source"]["book"]["authors"], ["HamStudy.org", "A Writer"])
         self.assertEqual(sorted(path.name for path in self.prepared.iterdir()),
@@ -286,7 +302,7 @@ class HambookImportTests(unittest.TestCase):
         self.run_import()
         before = self.document()
         self.run_import("--reader", "table=Sam", "--direction", "table=slow and even")
-        self.assertEqual(self.readers()["2 meters: Local."], "Sam")
+        self.assertEqual(self.readers()["Band: 2 meters, Use: Local."], "Sam")
         after = self.document()
         for old, new in zip(before["segments"], after["segments"]):
             if self.readers()[new["text"]] != "Sam":
@@ -294,26 +310,26 @@ class HambookImportTests(unittest.TestCase):
             else:
                 self.assertEqual(new["delivery"]["direction"], "slow and even")
         self.assertIn("Nothing changed", self.run_import())
-        self.assertEqual(self.readers()["2 meters: Local."], "Sam")
+        self.assertEqual(self.readers()["Band: 2 meters, Use: Local."], "Sam")
 
     def test_a_passage_a_person_changed_keeps_its_reader(self):
         from epub_tts_narrator.analysis_revision import publish, read_for_revision
         self.run_import()
         document, _, receipt = read_for_revision(self.book)
         ben = next(role for role in document["cast"]["roles"] if role["id"] == "reader_ben")
-        chosen = next(row for row in document["segments"] if row["text"] == "2 meters: Local.")
+        chosen = next(row for row in document["segments"] if row["text"] == "Band: 2 meters, Use: Local.")
         chosen.update(role_id=ben["id"], voice_id=ben["voice_id"])
         chosen["attribution"].update(basis="user", reason="Chosen by a person.")
         with contextlib.redirect_stdout(io.StringIO()):
             publish({self.book: document}, "attribution", receipt)
         self.run_import("--reader", "table=Sam")
-        self.assertEqual(self.readers()["2 meters: Local."], "Ben")
-        self.assertEqual(self.readers()["The next table lists Band and Use."], "Sam")
+        self.assertEqual(self.readers()["Band: 2 meters, Use: Local."], "Ben")
+        self.assertEqual({name for words, name in self.readers().items() if LONG_USE in words}, {"Sam"})
 
     def test_the_configuration_file_chooses_readers_and_an_option_wins(self):
         (self.root / "config.toml").write_text('[hambook.readers]\ntable = "Sam"\nimage = "Sam"\n')
         self.run_import("--reader", "table=Lee")
-        self.assertEqual(self.readers()["2 meters: Local."], "Lee")
+        self.assertEqual(self.readers()["Band: 2 meters, Use: Local."], "Lee")
 
     def test_model_checks_of_a_novel_refuse_this_book_and_say_what_to_run(self):
         self.run_import()

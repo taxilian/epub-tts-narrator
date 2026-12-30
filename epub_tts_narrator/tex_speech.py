@@ -3,17 +3,18 @@
 ``speak(tex)`` returns ``(words, unknown)``: the spoken form and every command this module has no
 words for. An unknown command is never guessed at or silently dropped; the caller reports it.
 
-The reading follows a few general conventions rather than a table of formulas: a unit after a
-number is said in full ("80 ohms"), a sum inside a fraction, a power or a product is "the quantity
-...", a second equals sign in one line is "which equals", and each line of an aligned derivation is
-its own sentence.
+The wording is hambook-print's (``normalizeLatexSpeech.js``): every fraction is "over", every power but a
+square is "to the power of", a slash is "slash", a negative number is "negative", and lines set under each
+other are "Equation block: Equation 1: ... End equation". What that program leaves as its math engine's own
+marks ("left-parenthesis", "Subscript ... Baseline", letters of a word one by one) is said in words here: a
+sum or product in brackets is "the quantity ...", a subscript is "sub ...", a unit is said in full.
 """
 
 from __future__ import annotations
 
 import re
 
-from .spoken_units import UNITS, ordinal_fraction, unit_words
+from .spoken_units import UNITS, long_decimal, ordinal_fraction, unit_words
 
 GREEK = {name: name for name in (
     "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi pi rho sigma tau upsilon "
@@ -25,13 +26,11 @@ GREEK.update({"Delta": "delta", "Omega": "omega", "varepsilon": "epsilon", "varp
 _BINARY = {"+": "plus", "-": "minus", "−": "minus", "\\times": "times", "\\cdot": "times", "×": "times", "*": "times",
            "\\div": "divided by", "÷": "divided by", "\\pm": "plus or minus", "±": "plus or minus",
            "\\mp": "minus or plus"}
-_RELATIONS = {"=": ("equals", "which equals"), "\\approx": ("is about", "which is about"),
-              "≈": ("is about", "which is about"), "\\neq": ("is not equal to",) * 2, "\\ne": ("is not equal to",) * 2,
-              "<": ("is less than",) * 2, ">": ("is greater than",) * 2, "\\lt": ("is less than",) * 2,
-              "\\gt": ("is greater than",) * 2, "\\le": ("is at most",) * 2, "\\leq": ("is at most",) * 2,
-              "≤": ("is at most",) * 2, "\\ge": ("is at least",) * 2, "\\geq": ("is at least",) * 2,
-              "≥": ("is at least",) * 2, "\\propto": ("is proportional to",) * 2, "\\to": ("goes to",) * 2,
-              "\\rightarrow": ("goes to",) * 2, "\\equiv": ("is equivalent to",) * 2, "\\sim": ("is about",) * 2}
+_RELATIONS = {"=": "equals", "\\approx": "is about", "≈": "is about", "\\neq": "is not equal to", "\\ne": "is not equal to",
+              "<": "is less than", ">": "is greater than", "\\lt": "is less than", "\\gt": "is greater than",
+              "\\le": "is at most", "\\leq": "is at most", "≤": "is at most", "\\ge": "is at least", "\\geq": "is at least",
+              "≥": "is at least", "\\propto": "is proportional to", "\\to": "goes to", "\\rightarrow": "goes to",
+              "\\equiv": "is equivalent to", "\\sim": "is about"}
 _FUNCTIONS = {"\\log": "log", "\\ln": "natural log", "\\sin": "sine", "\\cos": "cosine", "\\tan": "tangent",
               "\\arctan": "inverse tangent", "\\arcsin": "inverse sine", "\\arccos": "inverse cosine",
               "\\exp": "exponential"}
@@ -41,11 +40,8 @@ _SPACES = {"\\,", "\\;", "\\:", "\\!", "\\ ", "~", "\\quad", "\\qquad", "\\left"
            "\\big", "\\Big", "\\bigl", "\\bigr", "\\Bigl", "\\Bigr", "\\limits", "\\nonumber"}
 _SUBSCRIPTS = {"avg": "average", "max": "maximum", "min": "minimum",
                "rms": "RMS", "0": "zero"}
-_POWERS = {"2": "squared", "3": "cubed"}
 _TOKEN = re.compile(r"\\[A-Za-z]+\*?|\\.|\d(?:[\d,]|\{,\})*(?:\.\d+)?|\.\d+|\s+|.", re.S)
 _PAUSE = re.compile(r",(?!\d{3})")
-_ORDINALS = ("zero first second third fourth fifth sixth seventh eighth ninth tenth eleventh twelfth thirteenth "
-             "fourteenth fifteenth sixteenth seventeenth eighteenth nineteenth twentieth").split()
 
 
 class _Item:
@@ -149,12 +145,14 @@ class _Reader:
             text = token.replace("{,}", ",").rstrip(",")
             if token.endswith(",") and not token.endswith("{,}"):
                 self.tokens.insert(self.at, ",")
-            value(text, number=True, measured=True, value=text)
+            value(long_decimal(text), number=True, measured=True, value=text)
         elif token in _BINARY:
             # A sign after another operator is the number's own: "25 minus negative 25".
             unary = previous is None or previous.kind in {"op", "rel", "sep"} or previous.function
             words = _BINARY[token]
-            if unary and previous is not None and previous.kind == "op" and words == "minus":
+            self.skip()
+            if unary and words == "minus" and (previous is not None and previous.kind == "op"
+                                               or re.match(r"\.?\d", self.peek() or "")):
                 words = "negative"
             result.append(_Item("sign" if unary else "op", words))
         elif token in _RELATIONS:
@@ -332,16 +330,13 @@ class _Reader:
         if simple:
             return _Item("value", f"{a} over {b}", fraction=True, value=simple, measured=True)
         plain_numbers = len(top) == len(bottom) == 1 and top[0].number and bottom[0].number
-        numeric = all(items and items[-1].measured for items in (top, bottom)) and a != "1"
-        words = b if len(bottom) == 1 and bottom[0].word else None
-        over = "divided by" if numeric or (words and a != "1") else "over"
         if self._is_product(top) and len(top) > 2 or _PAUSE.search(a):
             a += ","
         if self._is_sum(top):
             a = ("the quantity " if not self._is_sum(bottom) else "") + a.rstrip(",") + ","
         if any(item.kind == "op" for item in bottom):
             b = "the quantity " + b + ("," if self._is_product(bottom) else "")
-        return _Item("value", f"{a} {over} {b}", fraction=True, measured=bool(plain_numbers), product=len(top) > 1 or len(bottom) > 1,
+        return _Item("value", f"{a} over {b}", fraction=True, measured=bool(plain_numbers), product=len(top) > 1 or len(bottom) > 1,
                      value=None)
 
     def power(self, result):
@@ -369,15 +364,7 @@ class _Reader:
         base.product = base.product and not base.group
 
     def exponent(self, source):
-        if source in _POWERS:
-            return _POWERS[source]
-        if match := re.fullmatch(r"([-−]?)(\d{1,2})", source):
-            number = int(match[2])
-            minus = "minus " if match[1] else ""
-            if number < len(_ORDINALS):
-                return "to the " + minus + _ORDINALS[number]
-        words = self.render(self.nested(source))
-        return ("to the " if re.fullmatch(r"[A-Za-z]", source) else "to the power of ") + words
+        return "squared" if source == "2" else "to the power of " + self.render(self.nested(source))
 
     def subscript(self, result):
         source = self.raw_group()
@@ -410,8 +397,8 @@ class _Reader:
     def render(self, items):
         self.slashes(items)
         fractions = [item for item in items if item.fraction and isinstance(item.value, tuple)]
-        # "One tenth" beside "1 over 20" would sound like two kinds of number.
-        small = all(int(item.value[1]) <= 10 for item in fractions) and not any(
+        # "One quarter" beside "1 over 20" would sound like two kinds of number.
+        small = not any(
             item.fraction and item.measured and not isinstance(item.value, tuple) for item in items)
         for item in fractions:
             if small:
@@ -424,7 +411,7 @@ class _Reader:
             before = items[index - 1] if index else None
             following = items[index + 1] if index + 1 < len(items) else None
             if item.kind == "rel":
-                spoken = _RELATIONS[item.words][1 if relations else 0]
+                spoken = _RELATIONS[item.words]
                 if relations or before is not None and _PAUSE.search(before.words):
                     words.append(",")
                 words.append(spoken)
@@ -457,11 +444,12 @@ class _Reader:
             simple = (left.number and right.number and (index < 2 or items[index - 2].kind != "op"
                                                         or items[index - 2].words in {"plus", "minus"})
                       and ordinal_fraction(left.value, right.value))
-            if simple and int(simple[1]) <= 10:
+            if simple:
                 items[index - 1:index + 2] = [_Item("value", simple[0], measured=True)]
                 continue
-            if left.measured and right.measured and left.words != "1" or right.word and left.words != "1":
-                item.words = "divided by"
+            small = left.number and right.number and all(re.fullmatch(r"\d{1,2}", side.value) and int(side.value) <= 32
+                                                         for side in (left, right))
+            item.words = "over" if small else "slash"
             item.slash = False
             index += 1
 
@@ -476,15 +464,11 @@ def speak(tex):
     unknown, sentences = [], []
     for line in _lines(tex):
         reader = _Reader(line)
-        items = reader.items()
+        spoken = reader.render(reader.items())
         unknown.extend(reader.unknown)
-        continued = bool(items) and items[0].kind == "rel" and bool(sentences)
-        spoken = reader.render(items)
-        if not spoken:
-            continue
-        if continued:
-            first = _RELATIONS[items[0].words]
-            sentences[-1] += ", " + first[1] + spoken.removeprefix(first[0])
-        else:
+        if spoken:
             sentences.append(spoken)
+    if re.search(r"\\begin\s*\{", tex) and sentences:
+        sentences = [f"{'Equation block: ' if number == 1 else ''}Equation {number}: {spoken}"
+                     for number, spoken in enumerate(sentences, 1)] + ["End equation"]
     return ". ".join(sentences), unknown

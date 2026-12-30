@@ -169,6 +169,55 @@ class Parser:
         return parsed.get("frontmatter") or {}, parsed.get("tokens") or []
 
 
+class Wording:
+    """hambook-print's own special cases (``md-to-speech/config/tts-special-cases.json``), so both say the same words.
+
+    Its patterns are JavaScript's. A case that only spells a word by its sound ("raydio") is not applied: here that
+    is a choice made in ``audiobook-render pronounce``, and a script must keep the word a listener should hear.
+    ``respelled`` collects those words.
+    """
+
+    def __init__(self, path=None):
+        self.cases, self.respelled = [], []
+        if path is None or not Path(path).is_file():
+            return
+        listed = _read_json(Path(path), "hambook-print's list of special cases")
+        for case in listed.get("cases") or []:
+            pattern, replacement = case.get("pattern"), case.get("replacement")
+            flags = case.get("flags") or "gi"
+            if not pattern or not replacement or "\\" in replacement:
+                continue
+            try:
+                compiled = re.compile(pattern, re.ASCII | (re.I if "i" in flags else 0))
+            except re.error:
+                continue   # hambook-print skips it too
+            self.cases.append((compiled, re.sub(r"\$(\d)", r"\\g<\1>", replacement), 0 if "g" in flags else 1))
+
+    def __call__(self, text):
+        for pattern, replacement, count in self.cases:
+            text = pattern.sub(lambda match: self._say(match, match.expand(replacement)), text, count=count)
+        return text
+
+    def _say(self, match, words):
+        written, around = match[0], (match.string[:match.start()][-1:], match.string[match.end():][:2])
+        if around[0] in {".", "/", "@"} or re.match(r"[.@]\w", around[1]):
+            return written   # part of an address
+        letters = re.sub(r"[\W_]", "", words)
+        if re.fullmatch(r"[\w\s—–-]+", written) and letters.lower() == re.sub(r"[\W_]", "", written).lower():
+            parts = words.split("-")
+            return " ".join(letters) if len(parts) > 2 and all(len(part) <= 2 for part in parts) else written
+        if re.fullmatch(r"[A-Za-z]+", written) and not re.search(r"\s", words):
+            if written.lower() not in self.respelled:
+                self.respelled.append(written.lower())
+            return written
+        return words
+
+
+def special_cases(parser):
+    """Where hambook-print keeps its special cases, from where its parser is."""
+    return Path(parser).parent.parent / "config" / "tts-special-cases.json"
+
+
 def _read_json(path, what):
     try:
         value = json.loads(path.read_text(encoding="utf-8"))
@@ -198,7 +247,7 @@ def _strings(value):
     return " ".join(value.split()) if isinstance(value, str) else ""
 
 
-def read_prepared(directory, parse, *, progress=lambda message: None):
+def read_prepared(directory, parse, *, wording=None, progress=lambda message: None):
     """``(details, sections)``: what ``book.json`` says of the book, and each section's passages."""
     directory = Path(directory)
     book = _read_json(directory / "book.json", "The book's description")
@@ -222,7 +271,7 @@ def read_prepared(directory, parse, *, progress=lambda message: None):
         markdown = path.read_text(encoding="utf-8")
         front, tokens = parse(markdown)
         title = _strings(entry.get("title")) or _strings(front.get("title")) or f"Section {number}"
-        section = read_section(tokens, markdown, lambda text: parse(text)[1], title=title)
+        section = read_section(tokens, markdown, lambda text: parse(text)[1], title=title, wording=wording)
         asked = front.get("questions") or []
         if section.passages or asked:
             read_questions(section, [item for item in asked if isinstance(item, str)], questions)
@@ -484,7 +533,8 @@ def import_book(prepared, output, *, configured=None, readers=None, directions=N
         output = validate_output(output, allow_pending=True)
     settings = merged_settings(configured, saved[0]["provenance"][KEY] if saved else None, readers or {}, directions or {})
     parse = Parser(find_parser(prepared, parser or settings["parser"]))
-    details, sections = read_prepared(prepared, parse, progress=progress)
+    wording = Wording(special_cases(parse.path))
+    details, sections = read_prepared(prepared, parse, wording=wording, progress=progress)
     epub = publication_epub(details)
     kept = output / PUBLICATION
     if saved and details.get("date") and kept.is_file() and _undated(kept.read_bytes()) == _undated(epub):
@@ -503,6 +553,9 @@ def import_book(prepared, output, *, configured=None, readers=None, directions=N
         log(f"  {kind}: {names}")
     for warning in document["source"]["warnings"]:
         log(f"Warning: {warning}")
+    if wording.respelled:
+        log(f"hambook-print respells {', '.join(sorted(wording.respelled))} by sound. They keep their spelling here; "
+            f"if a voice says one wrong, run: audiobook-render pronounce {output} WORD")
     return document
 
 

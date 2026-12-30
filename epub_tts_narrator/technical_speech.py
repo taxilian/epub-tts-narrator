@@ -10,15 +10,14 @@ from __future__ import annotations
 import html
 import re
 import unicodedata
+from urllib.parse import unquote
 
-from .spoken_units import UNITS, is_one, ordinal_fraction, unit_words
+from .spoken_units import UNITS, is_one, long_decimal, ordinal_fraction, unit_words
 
 _NUMBER = r"\d+(?:,\d{3})*(?:\.\d+)?"
 _UNIT = "|".join(sorted((re.escape(unit) for unit in UNITS), key=len, reverse=True))
 # Units that are also ordinary words or letters: only straight after a number, never on their own.
 _ALONE = frozenset("kHz MHz GHz Hz dBm dBi dBd pF nF µF uF mH µH uH kΩ MΩ Ω mA mV kV mW kW mAh Ah dB cm km kWh Wh".split())
-_NAMED = {many: one for one, many in UNITS.values() if many != one}   # "volts": "volt"
-_WRITTEN = "|".join([_UNIT, *sorted(_NAMED, key=len, reverse=True)])
 _MONTHS = r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*"
 _LETTER_UNITS = frozenset("A F V W H S T s m g h L".split())
 _LABELS = (r"(?i:figure|fig|part|rule|section|table|element|class|group|chapter|step|appendix|subelement|question|"
@@ -27,7 +26,6 @@ _VULGAR = {"½": "1/2", "¼": "1/4", "¾": "3/4", "⅓": "1/3", "⅔": "2/3", "�
 _CALL = re.compile(r"(?<![\w-])([A-Z]{1,2}\d[A-Z]{1,4})(?![\w])(?:/([A-Z0-9]{1,4})(?!\w))?")
 _QUESTION = re.compile(r"(?<![\w-])([A-Z]\d[A-Z]\d{2})(?!\w)")
 _GRID = re.compile(r"(?<!\w)([A-R]{2}\d{2}[a-x]{2})(?!\w)")
-_POWERS_OF_TEN = {1: "tenth", 2: "hundredth", 3: "thousandth", 6: "millionth", 9: "billionth", 12: "trillionth"}
 _SUPERSCRIPTS = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹⁻", "0123456789-")
 _SUBSCRIPTS = str.maketrans("₀₁₂₃₄₅₆₇₈₉", "0123456789")
 _SIGNS = {"±": " plus or minus ", "≈": " about ", "≤": " at most ", "≥": " at least ", "≠": " is not equal to ",
@@ -47,22 +45,15 @@ def _address(match):
     while address and address[-1] in ".,;:!?)":
         address, tail = address[:-1], address[-1] + tail
     host, _, path = address.partition("/")
+    if scheme := re.match(r"(?i)https?(?=://)", match[0]):
+        # Written out in full, it is read out in full, as hambook-print does.
+        path = re.sub(r"[-_]+", " ", unquote(path.split("?")[0].split("#")[0].strip("/")).replace("/", " slash "))
+        www = "www." if re.match(r"(?i)https?://www\.", match[0]) else ""
+        return f"{scheme[0].lower()} {(www + host).replace('.', ' dot ')}{' slash ' + path if path else ''}{tail}"
     path = path.split("?")[0].split("#")[0].strip("/")
     if path and len(path) <= 24 and path.count("/") <= 1 and not re.search(r"\d{4,}|%|_|\.", path):
         host += " slash " + path.replace("/", " slash ").replace("-", " dash ")
     return host + tail
-
-
-def _small_decimal(match):
-    """``0.000001 F`` is one millionth of a farad; a string of zeros cannot be followed by ear."""
-    places = len(match[1])
-    unit = match[2]
-    if places not in _POWERS_OF_TEN or places < 3:
-        return match[0]
-    if unit:
-        one = _NAMED.get(unit) or unit_words(unit, "1")
-        return f"one {_POWERS_OF_TEN[places]} of {'an' if one[0] in 'aeiou' else 'a'} {one}"
-    return f"one {_POWERS_OF_TEN[places]}"
 
 
 def _range(match):
@@ -72,6 +63,7 @@ def _range(match):
     except ValueError:
         return match[0]
     telephone = len(low) == 3 and len(high) == 4 and "." not in low + high
+    telephone = telephone and not re.match(rf"\s?(?:{_UNIT})(?!\w)", match.string[match.end():])
     if match["dash"] == "-" and (not rising or telephone):
         return match[0]
     return f"{before}{low}{middle} to {high}"
@@ -123,7 +115,8 @@ def _fraction(match):
     whole, top, bottom, joint = match["whole"], match["top"], match["bottom"], match["joint"] or ""
     named = ordinal_fraction(top, bottom)
     if named is None:
-        return match[0]
+        small = not whole and 0 < int(bottom) <= 32 and int(top) <= 32
+        return f"{top} over {bottom}{joint}" if small else match[0]
     words = named[0]
     if whole:
         return f"{whole} and {words}{' ' if joint else ''}"
@@ -191,7 +184,7 @@ def speak_text(text, *, said=()):
     text = re.sub(r"(?<!\w)~\s?(?=\$?\d)", "about ", text)
     # Powers of ten and squares.
     text = re.sub(r"(?<=\w)([⁻⁰¹²³⁴⁵⁶⁷⁸⁹]+)", lambda match: "^" + match[1].translate(_SUPERSCRIPTS), text)
-    text = re.sub(rf"(?<![\w.])0\.(0+1)(?![\d])(?:\s?({_WRITTEN})(?![\w/]))?", _small_decimal, text)
+    text = re.sub(rf"(?<=\d) [-–−] (?={_NUMBER} = )", " minus ", text)
     # Ranges, before a hyphen can be taken for a minus sign.
     text = re.sub(rf"(?P<before>^|[^\w.,/§-]|[^\w][+−-])(?P<low>{_NUMBER})(?P<unit>\s?(?:{_UNIT}))?\s?(?P<dash>[-–—])\s?"
                   rf"(?P<high>{_NUMBER})(?![-–]?\d|-[A-Z0-9]|\.\d)", _range, text)
@@ -220,8 +213,8 @@ def speak_text(text, *, said=()):
     text = re.sub(r"\s&\s", " and ", text)
     # A square after a unit is left for the unit ("per square centimeter").
     text = re.sub(r"(?<!/cm)(?<!/m)\^2(?!\d)", " squared", text)
-    text = re.sub(r"\^3(?!\d)", " cubed", text)
-    text = re.sub(r"\^-(\d+)", r" to the power of minus \1", text)
+    text = re.sub(r"\^3(?!\d)", " to the power of 3", text)
+    text = re.sub(r"\^-(\d+)", r" to the power of negative \1", text)
     text = re.sub(r"(?<!/cm)(?<!/m)\^(\d+)", r" to the power of \1", text)
     text = re.sub(r"(?<=(?:us|es) )j(?=\d)", "j ", text)
     text = re.sub(r"(?<![\w:.])(\d+(?:\.\d+)?):(\d(?:\.\d+)?)(?![\d:])", r"\1 to \2", text)
@@ -231,7 +224,7 @@ def speak_text(text, *, said=()):
     # A score is "9 out of 10", not nine tenths; "f/2" is a division.
     text = re.sub(r"(?<=: )(\d+(?:\.\d+)?)\s?/\s?10(?=[\s.]*$)", r"\1 out of 10", text)
     text = re.sub(r"(?<![\w/])([a-z])/(?=\d)", r"\1 over ", text)
-    text = re.sub(r"(?<![\w./])24/7(?![\w/])", "24 7", text)
+    text = re.sub(r"(?<![\w./])24/7(?![\w/])", "twenty-four seven", text)
     # Fractions, then the units after a number, then units on their own.
     text = re.sub(r"(?<![\w./])(?:(?P<whole>\d+)[ -])?(?P<top>\d{1,2})/(?P<bottom>\d{1,2})(?![\d/])(?P<joint>-(?=[a-z]))?",
                   _fraction, text)
@@ -240,6 +233,7 @@ def speak_text(text, *, said=()):
     text = re.sub("\0([^\0]+)\0" + r"(?:/(?:cm|m|s|km|h|kg|L|ft|V)(?:²|2|\^2)?)?", _per, text)
     text = re.sub(rf"(?<![\w-])({'|'.join(sorted(map(re.escape, _ALONE), key=len, reverse=True))})(?!\w)",
                   _alone, text)
+    text = re.sub(r"(?<![\w.,])\d+\.\d{4,}(?![\w.]*\d)", lambda match: long_decimal(match[0]), text)
     for sign, words in _SIGNS.items():
         text = text.replace(sign, words)
     # Every stroke still here is said: "VHF slash UHF", "80 slash 75 meters". (Fractions, "per" and the like are done.)
