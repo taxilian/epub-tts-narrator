@@ -39,8 +39,8 @@ _TEXT = {"\\text", "\\mathrm", "\\textrm", "\\mathbf", "\\textbf", "\\mathit", "
          "\\mathsf", "\\mbox"}
 _SPACES = {"\\,", "\\;", "\\:", "\\!", "\\ ", "~", "\\quad", "\\qquad", "\\left", "\\right", "\\displaystyle",
            "\\big", "\\Big", "\\bigl", "\\bigr", "\\Bigl", "\\Bigr", "\\limits", "\\nonumber"}
-_SUBSCRIPTS = {"p-p": "peak to peak", "pp": "peak to peak", "avg": "average", "max": "maximum", "min": "minimum",
-               "RMS": "R M S", "rms": "R M S", "0": "zero"}
+_SUBSCRIPTS = {"avg": "average", "max": "maximum", "min": "minimum",
+               "rms": "RMS", "0": "zero"}
 _POWERS = {"2": "squared", "3": "cubed"}
 _TOKEN = re.compile(r"\\[A-Za-z]+\*?|\\.|\d(?:[\d,]|\{,\})*(?:\.\d+)?|\.\d+|\s+|.", re.S)
 _PAUSE = re.compile(r",(?!\d{3})")
@@ -389,20 +389,17 @@ class _Reader:
         if base.function:
             base.words += " base " + self.render(self.nested(source))
             return
-        if inner in _SUBSCRIPTS:
-            words = _SUBSCRIPTS[inner]
+        # Every subscript is "sub ..."; only a unit ("f in megahertz") and "peak to peak" say what they are themselves.
+        if inner in {"p-p", "pp"}:
+            words = "peak to peak"
+        elif inner in _SUBSCRIPTS:
+            words = "sub " + _SUBSCRIPTS[inner]
         elif inner in UNITS and len(inner) > 1:
             words = "in " + unit_words(inner, None)
         elif re.fullmatch(r"\d{2,}", inner):
-            words = " ".join(inner)
-        elif re.fullmatch(r"\d", inner):
-            words = inner
-        elif re.fullmatch(r"[A-Za-z]", inner):
+            words = "sub " + " ".join(inner)
+        elif re.fullmatch(r"\d|[A-Za-z]|[A-Za-z][A-Za-z -]+", inner):
             words = "sub " + inner
-        elif re.fullmatch(r"[A-Z]{2,}", inner):
-            words = " ".join(inner)
-        elif re.fullmatch(r"[A-Za-z][A-Za-z -]+", inner):
-            words = inner
         else:
             words = "sub " + self.render(self.nested(source))
         base.words += " " + words

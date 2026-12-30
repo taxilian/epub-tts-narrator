@@ -118,6 +118,11 @@ class HambookTextTests(unittest.TestCase):
                           ("table", "2 meters. Frequency: 144 to 148 megahertz. Offset: plus or minus 600 kilohertz. "
                            "70 centimeters. Frequency: 420 to 450 megahertz. Offset: plus or minus 5 megahertz.")])
 
+    def test_a_list_set_in_two_columns_is_read_down_not_across(self):
+        lines = [line for _, line in said(table(["Letter", "Phonetic"] * 2, ["A", "Alpha", "C", "Charlie"], ["B", "Bravo", "D", "Delta"]))]
+        self.assertEqual(lines, ["The next table lists Letter and Phonetic.", "Letter A, Phonetic Alpha. Letter B, Phonetic Bravo. "
+                                 "Letter C, Phonetic Charlie. Letter D, Phonetic Delta."])
+
     def test_a_table_of_codes_is_read_digit_by_digit(self):
         lines = [line for _, line in said(table(["Decimal", "Binary"], ["1", "001"], ["4", "100"]))]
         self.assertEqual(lines[1], "Decimal 1, Binary 0 0 1. Decimal 4, Binary 1 0 0.")

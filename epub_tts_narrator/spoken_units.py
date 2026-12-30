@@ -23,6 +23,8 @@ UNITS.update({
     "mph": ("mile per hour", "miles per hour"), "wpm": ("word per minute", "words per minute"),
     "L": ("liter", "liters"), "mL": ("milliliter", "milliliters"), "ml": ("milliliter", "milliliters"),
     "kbps": ("kilobit per second", "kilobits per second"), "Mbps": ("megabit per second", "megabits per second"),
+    "bit/s": ("bit per second", "bits per second"), "bits/s": ("bit per second", "bits per second"),
+    "kbit/s": ("kilobit per second", "kilobits per second"), "Mbit/s": ("megabit per second", "megabits per second"),
     "bps": ("bit per second", "bits per second"), "h": ("hour", "hours"), "min": ("minute", "minutes"),
     "ppm": ("part per million", "parts per million"),
 })

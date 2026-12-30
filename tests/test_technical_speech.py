@@ -14,10 +14,30 @@ class TechnicalSpeechTests(unittest.TestCase):
     def test_formulas_are_read_the_way_a_teacher_says_them(self):
         self.check(lambda tex: speak(tex)[0], {
             r"X_C = \frac{1}{2\pi fC}": "X sub C equals 1 over 2 pi f C",
-            r"R_\text{total} = \frac{R_1 \times R_2}{R_1 + R_2}": "R total equals R 1 times R 2, over the quantity R 1 plus R 2",
+            r"R_\text{total} = \frac{R_1 \times R_2}{R_1 + R_2}": "R sub total equals R sub 1 times R sub 2, over the quantity R sub 1 plus R sub 2",
             r"P = \frac{E^2}{R}": "P equals E squared over R",
             r"10 \times \log_{10}(2) \approx 3\text{ dB}": "10 times the log base 10 of 2 is about 3 decibels",
         })
+
+    def test_every_kind_of_subscript_is_said_the_same_way(self):
+        self.check(lambda tex: speak(tex)[0], {
+            "X_C": "X sub C", "R_1": "R sub 1", "f_0": "f sub zero", "S_{21}": "S sub 2 1", "E_{RMS}": "E sub RMS",
+            r"R_\text{total}": "R sub total", "E_{peak}": "E sub peak", r"P_{\mathrm{avg}}": "P sub average",
+            "E_{p-p}": "E peak to peak", r"f_{\text{MHz}}": "f in megahertz",
+        })
+        self.check(speak_text, {"C₀": "C sub zero", "CO₂": "CO2"})
+
+    def test_a_slash_is_said_unless_it_means_something_else(self):
+        self.check(speak_text, {
+            "RTTY/data": "RTTY slash data", "80/75 m": "80 slash 75 meters", "anode / cathode": "anode slash cathode",
+            "PL-259/SO-239": "PL-259 slash SO-239", "“/CEPT”": "“slash CEPT”", "90°F/32°C": "90 degrees Fahrenheit slash 32 degrees Celsius",
+            "3/4": "three quarters", "5 bit/s": "5 bits per second", "4.5 dB/100 ft": "4.5 decibels per 100 feet",
+            "3 V/m": "3 volts per meter", "Clarity: 9/10": "Clarity: 9 out of 10", "24/7": "24 7", "f/2": "f over 2",
+        })
+
+    def test_a_hyphen_left_for_the_next_word_is_not_a_minus(self):
+        self.assertEqual(speak_text("FCC- or ITU-published"), "FCC- or ITU-published")
+        self.assertEqual(speak_text("DC+ -> D2 -> DC-"), "DC plus to D2 to DC minus")
 
     def test_an_unknown_formula_command_is_named(self):
         self.assertEqual(speak(r"\frobnicate{x}")[1], [r"\frobnicate"])
@@ -26,7 +46,7 @@ class TechnicalSpeechTests(unittest.TestCase):
         self.check(speak_text, {
             "146.52 MHz": "146.52 megahertz", "144–148 MHz": "144 to 148 megahertz", "1 V": "1 volt", "a -6 dB loss": "a minus 6 decibel loss",
             "a 2:1 SWR": "a 2 to 1 SWR", "T5D03": "T 5 D 0 3", "KD7BBC": "K D 7 B B C", "1 mW/cm²": "1 milliwatt per square centimeter",
-            "0.000001 volts": "one millionth of a volt", "00, 01, 11": "0 0, 0 1, 1 1", "RG-8 / RG-213": "RG-8, RG-213",
+            "0.000001 volts": "one millionth of a volt", "00, 01, 11": "0 0, 0 1, 1 1", "RG-8 / RG-213": "RG-8 slash RG-213",
             "20+ amps": "20 plus amps",
         })
 

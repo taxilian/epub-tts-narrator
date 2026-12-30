@@ -87,11 +87,11 @@ def _measure(match):
     following = match.string[match.end():match.end() + 24]
     # "a 50 Ω load", "the 70 cm band": before a noun the unit stays singular.
     adjective = joint == "-" or bool(re.match(r"\s?(?:bands?|antennas?|dipoles?|repeaters?|channels?|signals?|"
-                                                    r"gain|loss|boost|change|increase|decrease|drop|fuses?|loads?|resistors?|feed ?lines?|coax|supply|outlets?|circuits?)\b", following))
+                                                    r"gain|loss|boost|change|increase|decrease|drop|range|scale|fuses?|loads?|resistors?|feed ?lines?|coax|supply|outlets?|circuits?)\b", following))
     words = unit_words(unit, "1" if adjective and unit not in {"%"} else number)
     if joint == "-":
         return f"{number}-{words}"
-    per = re.match(r"/(cm|m|s|km|h|kg|L|ft)(²|2|\^2)?(?!\w)", following)
+    per = re.match(r"/(cm|m|s|km|h|kg|L|ft|V)(²|2|\^2)?(?!\w)", following)
     if per:
         return f"{number} {words}\0{per[0]}\0"
     return f"{number} {words}"
@@ -159,7 +159,11 @@ def speak_text(text, *, said=()):
     text = re.sub(r"\\([\\`*_{}\[\]()#+\-.!|$~<>&%])", r"\1", text)
     text = "".join("" if is_symbol(character) and character not in _SIGNS else character for character in text)
     text = text.replace("\u00a0", " ").replace("\u202f", " ").replace("‐", "-").replace("‑", "-").replace("μ", "µ")
-    text = text.replace("Ω", "Ω").translate(_SUBSCRIPTS)
+    text = text.replace("Ω", "Ω")
+    # "C₀" is "C sub zero"; the small number in a chemical formula ("CO₂", "H₂O") is only said.
+    text = re.sub(r"(?<![A-Za-z])((?!(?:CO|SO|NO|[HNO])[₀-₉])[A-Za-z]+)([₀-₉]+)(?!\w)", lambda match: (
+        f"{match[1]} sub {'zero' if match[2] == '₀' else _spell(match[2].translate(_SUBSCRIPTS))}"), text)
+    text = text.translate(_SUBSCRIPTS)
     # Addresses first: nothing inside one is a range, a fraction or a unit.
     kept = list(said)
 
@@ -207,7 +211,7 @@ def speak_text(text, *, said=()):
     text = re.sub(r"\(\+\)", "plus", text)
     text = re.sub(r"\([−-]\)", "minus", text)
     text = re.sub(r"(?<=\w)\+(?=[\s,.;:)]|$)", " plus", text)
-    text = re.sub(r"(?<=[A-Z])-(?=[\s,.;:)]|$)", " minus", text)
+    text = re.sub(r"(?<=[A-Z])-(?! (?:or|and)\b)(?=[\s,.;:)]|$)", " minus", text)
     text = re.sub(r"(?<![\w+])\+(?=[A-Z])", "plus ", text)
     text = re.sub(r"(?<=[a-z]-)dB(?!\w)", "decibel", text)
     text = re.sub(r"\s<\s?(?=[\d$])", " less than ", text)
@@ -223,29 +227,30 @@ def speak_text(text, *, said=()):
     text = re.sub(r"(?<![\w:.])(\d+(?:\.\d+)?):(\d(?:\.\d+)?)(?![\d:])", r"\1 to \2", text)
     text = re.sub(r"(?<![\w.:,-])0\d+(?![\w.:-])", lambda match: _spell(match[0]), text)
     text = _signed(text)
+    text = re.sub(rf"(?<=\d)(\s?(?:{_UNIT}))/(?={_NUMBER}\s?(?!°)(?:{_UNIT})(?!\w))", r"\1 per ", text)   # "4.5 dB/100 ft"
+    # A score is "9 out of 10", not nine tenths; "f/2" is a division.
+    text = re.sub(r"(?<=: )(\d+(?:\.\d+)?)\s?/\s?10(?=[\s.]*$)", r"\1 out of 10", text)
+    text = re.sub(r"(?<![\w/])([a-z])/(?=\d)", r"\1 over ", text)
+    text = re.sub(r"(?<![\w./])24/7(?![\w/])", "24 7", text)
     # Fractions, then the units after a number, then units on their own.
     text = re.sub(r"(?<![\w./])(?:(?P<whole>\d+)[ -])?(?P<top>\d{1,2})/(?P<bottom>\d{1,2})(?![\d/])(?P<joint>-(?=[a-z]))?",
                   _fraction, text)
     text = re.sub(r"(?<![\w./])1/(?=\d+(?![\d/]))", "1 over ", text)
-    text = re.sub(r"(?<=\d)/(?=\d)", " ", text)
     text = re.sub(rf"(?<![\w.])(?P<number>{_NUMBER})(?P<joint>\s?|-)(?P<unit>{_UNIT})(?![\w°])", _measure, text)
-    text = re.sub("\0([^\0]+)\0" + r"(?:/(?:cm|m|s|km|h|kg|L|ft)(?:²|2|\^2)?)?", _per, text)
+    text = re.sub("\0([^\0]+)\0" + r"(?:/(?:cm|m|s|km|h|kg|L|ft|V)(?:²|2|\^2)?)?", _per, text)
     text = re.sub(rf"(?<![\w-])({'|'.join(sorted(map(re.escape, _ALONE), key=len, reverse=True))})(?!\w)",
                   _alone, text)
     for sign, words in _SIGNS.items():
         text = text.replace(sign, words)
-    # "transmit/receive" and "VHF/UHF" are said without the stroke.
-    text = re.sub(r"(?<=[^\W\d_])\s?/\s?(?=[^\W\d_])", " ", text)
-    text = re.sub(r"(?<=[a-z])/(?=\d)|(?<=\d)/(?=[A-Z][A-Za-z])|(?<=\w) / (?=\w)", ", ", text)
-    text = re.sub(r"(?<=\d)/(?=[A-Za-z](?!\w))", " ", text)
-    text = re.sub(r"(?<!\w)/(?=[A-Z])", "slash ", text)
+    # Every stroke still here is said: "VHF slash UHF", "80 slash 75 meters". (Fractions, "per" and the like are done.)
+    text = re.sub(r"\s?/\s?(?=[\w(])", " slash ", text)
     text = re.sub(r"\s-{1,3}\s|\s–\s|--+", " — ", text)
     # "$10^6$ Hz": the unit after a formula that ends in a power.
     text = re.sub(f"\1(\\d+)\1 ({_UNIT})(?!\\w)", lambda match: f"\1{match[1]}\1 " + (
         unit_words(match[2], None) if re.search(r" to the [\w ]+$", kept[int(match[1])]) else match[2]), text)
     text = re.sub("\1(\\d+)\1", lambda match: kept[int(match[1])], text)
     text = re.sub(r"\s+([,.;:!?)])", r"\1", text)
-    text = re.sub(r"\(\s+", "(", text)
+    text = re.sub(r"(^|[(“])\s+", r"\1", text)
     return re.sub(r"\s+", " ", text).strip()
 
 

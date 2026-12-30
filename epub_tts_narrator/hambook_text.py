@@ -275,6 +275,12 @@ class Section:
         width = max((len(row) for row in rows), default=0)
         header += [""] * (width - len(header))
         body = [row + [""] * (width - len(row)) for row in body]
+        # "Letter | Phonetic | Letter | Phonetic" is one list set in two columns to save paper: read it down, not across.
+        for part in range(2, width // 2 + 1):
+            if len(body) > 1 and width % part == 0 and header[:part] * (width // part) == header and all(header):
+                body = [row[at:at + part] for at in range(0, width, part) for row in body if any(row[at:at + part])]
+                header, width = header[:part], part
+                break
         shown = [column for column in range(width) if any(row[column] for row in body) or not body and header[column]]
         header, body = [header[column] for column in shown], [[row[column] for column in shown] for row in body]
         kind = within or "table"
