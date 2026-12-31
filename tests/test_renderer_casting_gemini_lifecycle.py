@@ -10,6 +10,7 @@ from unittest.mock import patch
 from epub_tts_narrator.renderer import workflow
 from epub_tts_narrator.renderer.common import read_json, write_json
 from epub_tts_narrator.renderer.gemini_voice_design import GeminiVoiceDesigner, GeminiVoiceError, _RequestFailure
+from epub_tts_narrator.renderer.reference_parts import known_audio
 from epub_tts_narrator.renderer.workflow import RenderBlocked, VerificationUnavailable
 import test_renderer_gemini_fresh_regeneration as fixtures
 from test_renderer_voice_design_integration import FFMPEG
@@ -166,13 +167,13 @@ class CastingGeminiLifecycleTests(unittest.TestCase):
         from epub_tts_narrator.renderer.casting import CastingSession
         with patch.object(CastingSession, "_release_gemini_voice", return_value=True):
             path, record = self.make_pending(remote)
-        original = kept_audio.read_bytes(path.parent / record["audio_file"])
+        original = kept_audio.audio_hash(path.parent / record["audio_file"])
         self.assertFalse(list(self.root.rglob("gemini-voice-cleanup.json")))
 
         selected = self.session(remote).ensure_ready("voice_mara")
 
         self.assertEqual(selected["candidate_id"], record["request"]["nonce"])
-        self.assertEqual(kept_audio.read_bytes(selected["reference_audio"]), original)
+        self.assertIn(original, known_audio(selected), "the saved take, brought to the voices' level")
         self.assertEqual(self.events, [("create", "voice_test_1"), ("synthesize", "voice_test_1"),
                                       ("delete", "voice_test_1")])
 
@@ -283,13 +284,13 @@ class CastingGeminiLifecycleTests(unittest.TestCase):
     def test_deleted_remote_voice_does_not_prevent_saved_sample_verification(self):
         remote = self.remote()
         path, record = self.make_pending(remote)
-        original = kept_audio.read_bytes(path.parent / record["audio_file"])
+        original = kept_audio.audio_hash(path.parent / record["audio_file"])
         events = deepcopy(self.events)
 
         selected = self.session(remote).ensure_ready("voice_mara")
 
         self.assertEqual(selected["candidate_id"], record["request"]["nonce"])
-        self.assertEqual(kept_audio.read_bytes(selected["reference_audio"]), original)
+        self.assertIn(original, known_audio(selected), "the saved take, brought to the voices' level")
         self.assertEqual(self.events, events)
 
     def test_rejected_saved_sample_starts_fresh_request_after_remote_cleanup(self):

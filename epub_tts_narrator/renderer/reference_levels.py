@@ -18,6 +18,15 @@ key, never of a chapter take's). A voice's clips are brought to the quietest
 clip's speech level (``matched_gains``: attenuation only, so nothing clips
 and no noise is raised), each still its own file (``reference_parts``).
 
+Those clips agree with each other; ``level_recording`` also makes voices agree.
+Drama 3 speaks about as loud as its reference, so voices kept at different
+levels gave a book whose readers differ by many dB. Every new sample is kept at
+``TARGET_LUFS`` (perceived loudness, ITU-R BS.1770: signal level alone judges a
+deep and a bright voice differently): one plain gain per clip, no compression,
+and never past ``SAMPLE_PEAK_DBFS`` (then all the voice's clips stay equally
+lower). Voices saved before are levelled when a person asks (``level_voice``;
+cast ``=``), because every line in them renders again.
+
 ``review_book`` looks at a book's chosen voices (the cast tool and every
 render run it first): a voice whose clips differ in level by more than
 ``REPAIR_LEVEL_GAP_DB`` is saved again with its clips at matched levels, and a
@@ -53,6 +62,12 @@ LEVEL_TOLERANCE_DB = 1.0
 # A chosen voice is saved again at matched levels only when its clips' speech levels differ by more than this:
 # its lines all render again, which a small difference does not justify (new joins always match).
 REPAIR_LEVEL_GAP_DB = 4.0
+# Where every voice's sample is kept. Low enough that nearly every recording reaches it by a plain gain.
+TARGET_LUFS = -23.0
+SAMPLE_PEAK_DBFS = -1.0
+SAMPLE_TOLERANCE_DB = 0.5
+# A saved voice is offered for levelling only past this: all its lines render again.
+OFFER_LEVEL_DB = 1.0
 REASON = "background_noise"
 CHECKS_FILE = "reference-checks.json"
 
@@ -136,6 +151,111 @@ def matched_gains(levels):
     """Gain in dB per clip bringing each to the quietest clip's speech level (0 within ``LEVEL_TOLERANCE_DB``)."""
     target = min(levels)
     return [0.0 if level - target <= LEVEL_TOLERANCE_DB else round(target - level, 2) for level in levels]
+
+
+def _k_weighting(rate, frequencies):
+    """BS.1770's two filters' power response at ``frequencies`` (numpy)."""
+    import numpy
+    z = numpy.exp(-2j * numpy.pi * frequencies / rate)
+
+    def response(b, a):
+        return (b[0] + b[1] * z + b[2] * z * z) / (a[0] + a[1] * z + a[2] * z * z)
+    k, q = math.tan(math.pi * 1681.974450955533 / rate), 0.7071752369554196
+    high = 10 ** (3.999843853973347 / 20)
+    band = high ** 0.4996667741545416
+    shelf = response((high + band * k / q + k * k, 2 * (k * k - high), high - band * k / q + k * k),
+                     (1 + k / q + k * k, 2 * (k * k - 1), 1 - k / q + k * k))
+    k, q = math.tan(math.pi * 38.13547087602444 / rate), 0.5003270373238773
+    a0 = 1 + k / q + k * k
+    return shelf * response((1, -2, 1), (1, 2 * (k * k - 1) / a0, (1 - k / q + k * k) / a0))
+
+
+def loudness(samples, rate):
+    """``{"lufs", "peak_dbfs"}`` of a clip (gated integrated loudness), or None when it is too short, silent, or
+    there is no numpy."""
+    numpy = _numpy()
+    block = round(rate * 0.4)
+    if numpy is None or len(samples) < block:
+        return None
+    data = numpy.frombuffer(array("h", samples).tobytes(), dtype="<i2").astype(numpy.float64) / 32768
+    peak = float(numpy.abs(data).max())
+    if not peak:
+        return None
+    size = 1 << (len(data) + rate).bit_length()  # a second of room, so the filters' tail does not wrap round
+    weighted = numpy.fft.irfft(numpy.fft.rfft(data, size) * _k_weighting(rate, numpy.fft.rfftfreq(size, 1 / rate)),
+                               size)[:len(data)]
+    total = numpy.concatenate(([0.0], numpy.cumsum(weighted ** 2)))
+    starts = numpy.arange(0, len(data) - block + 1, block // 4)
+    power = (total[starts + block] - total[starts]) / block
+    power = power[power > 10 ** ((-70 + 0.691) / 10)]
+    if not len(power):
+        return None
+    power = power[power > power.mean() / 10]
+    return {"lufs": round(-0.691 + 10 * math.log10(power.mean()), 2), "peak_dbfs": round(20 * math.log10(peak), 2)}
+
+
+def sample_gains(measured):
+    """The gain per clip (``loudness`` each) bringing a voice's sample to ``TARGET_LUFS``, all clips alike; zeros
+    when one could not be measured."""
+    if not measured or not all(measured):
+        return [0.0] * len(measured)
+    # A clip with a sharp peak cannot be raised all the way: the others stay beside it.
+    target = min([TARGET_LUFS, *(max(item["lufs"], item["lufs"] + SAMPLE_PEAK_DBFS - item["peak_dbfs"])
+                                 for item in measured)])
+    gains = [round(target - item["lufs"], 2) for item in measured]
+    return [0.0 if abs(gain) <= SAMPLE_TOLERANCE_DB else gain for gain in gains]
+
+
+def clip_loudness(path):
+    """``loudness`` of a clip file, or None when it cannot be read as one."""
+    try:
+        return loudness(*read_samples(path))
+    except (OSError, ValueError, EOFError, RuntimeError, wave.Error):
+        return None
+
+
+def level_recording(recording, folder, *context):
+    """A voice's clips ``[{"audio", "text", ...}]`` at ``TARGET_LUFS``: ``(clips, record)``.
+
+    A clip that needs a gain becomes a new WAV in ``folder`` (its ``sha256`` updated
+    when it has one). ``record`` goes in ``creation["sample_level"]``: its ``from`` names the
+    recording they were, so what was made from it still counts as made from this
+    voice (``reference_parts.same_recording``). None when nothing needed a gain.
+    """
+    from .audio_naming import descriptive_audio_filename
+    from .common import digest, file_hash
+    from .stored_audio import audio_hash
+    measured = [clip_loudness(clip["audio"]) for clip in recording]
+    gains = sample_gains(measured)
+    if not any(gains):
+        return list(recording), None
+    hashes = [audio_hash(clip["audio"]) for clip in recording]
+    result = []
+    for number, (clip, gain) in enumerate(zip(recording, gains), 1):
+        if gain:
+            samples, rate = read_samples(clip["audio"])
+            wav = Path(folder) / descriptive_audio_filename(f"levelled-voice-sample-clip-{number}", *context,
+                                                            suffix=".wav")
+            write_wav(wav, scaled(samples, gain), rate)
+            clip = {**clip, "audio": wav, **({"sha256": file_hash(wav)} if "sha256" in clip else {})}
+        result.append(clip)
+    return result, {"version": 1, "target_lufs": TARGET_LUFS, "measured": measured, "gains_db": gains,
+                    "clips": hashes, "from": [hashes[0] if len(hashes) == 1 else digest({"clips": hashes})]}
+
+
+def levelled_creation(creation, record):
+    """``creation`` of a recording ``level_recording`` changed: every recording it was before stays known."""
+    creation = deepcopy(creation or {})
+    earlier = creation.get("sample_level") or {}
+    before = list(earlier.get("from") or [])
+    split = creation.get("split_from")
+    if isinstance(split, dict) and split.get("exact"):
+        # These clips are no longer the bytes cut from the joined recording, so takes made from it are not theirs.
+        creation.pop("split_from")
+        before.append(split.get("reference_sha256"))
+    creation["sample_level"] = {**record, "from": list(dict.fromkeys([*filter(None, before), *record["from"]])),
+                                "clips": list(dict.fromkeys([*(earlier.get("clips") or []), *(record.get("clips") or [])]))}
+    return creation
 
 
 def scaled(samples, gain_db):
@@ -251,11 +371,48 @@ def saved_checks(store):
     return checks["recordings"] if checks.get("version") == VERSION else {}
 
 
+def sample_level(binding):
+    """``{"lufs", "gain_db"}``: how loud the clip of a saved voice furthest from every voice's level is, and the change
+    it needs (0 when it is close enough); None when a clip cannot be measured."""
+    from .reference_parts import clips as voice_clips
+    measured = [clip_loudness(part["reference_audio"]) for part in voice_clips(binding)]
+    if not all(measured):
+        return None
+    clip, gain = max(zip(measured, sample_gains(measured)), key=lambda item: abs(item[1]))
+    return {"lufs": clip["lufs"], "gain_db": gain if abs(gain) > OFFER_LEVEL_DB else 0.0}
+
+
+def level_voice(store, voice_id):
+    """Save a voice again with its sample at ``TARGET_LUFS`` and use it; None when it needs no change.
+
+    No model runs: only the level changes. The recording it had stays among the voice's takes. The
+    caller holds the store's lock."""
+    binding = store.load(voice_id)
+    if binding is None or binding.get("inherited") or not (sample_level(binding) or {}).get("gain_db"):
+        return None
+    from .reference_parts import stored_recording
+    return _use_levelled(store, voice_id, binding, stored_recording(binding), deepcopy(binding["verification"]),
+                         deepcopy(binding.get("creation") or {}), "sample_level")
+
+
+def _use_levelled(store, voice_id, binding, recording, verification, creation, basis):
+    from .common import write_json
+    candidate_id = uuid.uuid4().hex
+    candidate = store.publish_candidate(voice_id, binding.get("profile"), recording, None, binding["created_with"],
+                                        verification, creation, candidate_id=candidate_id, level=True)
+    write_json(store.directory / "casting-acceptance" / (uuid.uuid4().hex + ".json"), {
+        "format": "audiobook-casting-acceptance", "version": 1, "series_id": store.series_id,
+        "voice_id": voice_id, "candidate_id": candidate_id, "asset_hash": candidate["asset_hash"],
+        "previous_asset_hash": binding.get("asset_hash"), "basis": basis,
+        "created_at": datetime.now(timezone.utc).isoformat(), "report": verification})
+    store.select_candidate(voice_id, candidate_id, expected_asset_hash=binding.get("asset_hash"))
+    return candidate
+
+
 def _relevelled(store, voice_id, binding, found, gains):
     """Publish and select the voice with its clips at matched levels, each still its own file."""
-    from .common import write_json
     from .reference_clips import CLIPS_BASIS
-    from .reference_parts import clips as voice_clips
+    from .reference_parts import clips as voice_clips, recording_sha256
     parts = voice_clips(binding)
     creation = deepcopy(binding.get("creation") or {})
     verification = deepcopy(binding["verification"])
@@ -279,15 +436,10 @@ def _relevelled(store, voice_id, binding, found, gains):
                                         "gains_db": gains,
                                         "noise_margins_db": [(item or {}).get("noise_margin_db")
                                                              for item in found["clips"]]}
-        candidate_id = uuid.uuid4().hex
-        candidate = store.publish_candidate(voice_id, binding.get("profile"), recording, None, binding["created_with"],
-                                            verification, creation, candidate_id=candidate_id)
-    write_json(store.directory / "casting-acceptance" / (uuid.uuid4().hex + ".json"), {
-        "format": "audiobook-casting-acceptance", "version": 1, "series_id": store.series_id,
-        "voice_id": voice_id, "candidate_id": candidate_id, "asset_hash": candidate["asset_hash"],
-        "previous_asset_hash": binding.get("asset_hash"), "basis": "reference_levels",
-        "created_at": datetime.now(timezone.utc).isoformat(), "report": verification})
-    store.select_candidate(voice_id, candidate_id, expected_asset_hash=binding.get("asset_hash"))
+        # Its lines render again anyway, so it is also brought to every voice's level.
+        creation = levelled_creation(creation, {"version": 1, "target_lufs": TARGET_LUFS, "gains_db": gains,
+                                                "from": [recording_sha256(binding)]})
+        candidate = _use_levelled(store, voice_id, binding, recording, verification, creation, "reference_levels")
     return candidate, None
 
 

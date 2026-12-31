@@ -47,6 +47,8 @@ Every kind of passage is a job, and every job is a member of the cast:
 
 Only the jobs a book has join its cast; when a later version of the book brings a new kind, its job joins then. Everything inside a box keeps the box's reader, except pictures. A formula inside a paragraph is read by whoever reads the paragraph.
 
+**Readers at different volumes.** Recordings you bring yourself can be much quieter than made voices, and a reader is about as loud as their recording. In cast, press `=` to bring the voices to one loudness; the lines of each voice you mark are rendered again.
+
 **One voice for several jobs.** In cast, press `d` on a job and choose the one whose voice it should use. This works before any voice is made, so set up the sharing first and then give voices only to the jobs that keep their own. `D` stops sharing. Every job needs a voice of its own or a shared one before `render`.
 
 A job renamed in cast (`N`) keeps its work, and one passage can be given to someone else in `review-ui`; importing again leaves both alone. A book imported when readers still had names is changed by the next import: Richard becomes Narrator, Ray becomes Key Information and Ben becomes Questions, each with its voice.

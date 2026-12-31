@@ -146,6 +146,8 @@ generate more, and change how it is described and sounds.
   **Use this one** makes a take the shared voice and offers to discard the others. **Discard** deletes one take,
   **Discard the other takes** all but the one in use, and **Remove this voice** the whole voice.
 - When a filter hides every voice, the page says which and offers to clear it.
+- **Level the voice samples** brings the samples the voices are cloned from to one loudness, so no reader is quieter
+  than the others. You choose which; every line in a changed voice is rendered again.
 - **Delete unused voices** deletes the voices that started in this book and that no line of it is said in: all of them,
   or the ones you choose. Voices from an earlier book, or that a later book uses, stay.
   With **Whole series** ticked, the cast's list shows them too, each with **Delete this voice** on its own page. What

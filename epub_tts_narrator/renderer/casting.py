@@ -20,7 +20,7 @@ import uuid
 
 from .audio_naming import validate_audio_filename
 from ..changed_voices import names as changed_names
-from .reference_parts import (clip_count as clip_files, clips as voice_clips, recording_sha256, same_recording,
+from .reference_parts import (alike, clip_count as clip_files, clips as voice_clips, known_audio, recording_sha256, same_recording,
                               scripts as voice_scripts, stored_recording)
 from .common import digest, file_hash, read_json, write_json
 from .diagnostics import configured_secrets, safe_error_text
@@ -1287,7 +1287,7 @@ class CastingSession:
         return {"voice_id": voice_id, "candidate_id": accepted["candidate_id"], "book": source["book"],
                 "label": source["label"], "accent": source["accent"], "speech_traits": source["speech_traits"]}
 
-    def _take_recording(self, voice_id, profile, source, creation, *, same):
+    def _take_recording(self, voice_id, profile, source, creation, *, same, level=False):
         """Copy ``source``'s recording in as ``voice_id``'s accepted take, with its accent, traits and description.
 
         ``source``: ``{"binding", "accent", "speech_traits", "prompt"}``, from another book (``copy_book_voice``)
@@ -1297,9 +1297,9 @@ class CastingSession:
         binding = source["binding"]
         with self._locked():
             selected = self.store.load(voice_id)
-            if selected is not None and recording_sha256(selected) == recording_sha256(binding):
+            if selected is not None and alike(selected, binding):
                 raise ValueError(same)
-            candidate = self._copy_recording(voice_id, deepcopy(profile), binding, creation)
+            candidate = self._copy_recording(voice_id, deepcopy(profile), binding, creation, level=level)
             accepted = self._accept_chosen(voice_id, candidate["candidate_id"])
             from .speech_traits import earlier_book
             if earlier_book(self.bundle, self.config, voice_id, store=self.store) is None:  # else it keeps its earlier book's accent
@@ -1312,10 +1312,40 @@ class CastingSession:
             self._samples.clear()
         return accepted
 
-    def _copy_recording(self, voice_id, profile, binding, creation):
+    def _copy_recording(self, voice_id, profile, binding, creation, *, level=False):
         return self.store.publish_candidate(
             voice_id, profile, stored_recording(binding), None, deepcopy(binding["created_with"]),
-            deepcopy(binding["verification"]), creation, candidate_id=uuid.uuid4().hex)
+            deepcopy(binding["verification"]), creation, candidate_id=uuid.uuid4().hex, level=level)
+
+    # The samples' loudness (``reference_levels``) ------------------------------
+
+    def uneven_samples(self):
+        """This book's own voices whose sample is not at every voice's loudness, furthest off first:
+        ``[{"voice_id", "lufs", "gain_db"}]``, and how many more are an earlier book's. Reads every sample."""
+        from .reference_levels import sample_level
+        found, earlier = [], 0
+        for voice_id in dict.fromkeys(self.store.canonical_id(voice_id) for voice_id in self._cast_ids):
+            binding = self.store.load(voice_id)
+            level = sample_level(binding) if binding is not None else None
+            if level is None or not level["gain_db"]:
+                continue
+            if binding.get("inherited"):
+                earlier += 1
+            else:
+                found.append({"voice_id": voice_id, **level})
+        return sorted(found, key=lambda item: -abs(item["gain_db"])), earlier
+
+    def level_samples(self, voice_ids):
+        """Bring these voices' samples to every voice's loudness; returns the voices changed. No model runs."""
+        from .reference_levels import level_voice
+        self._validate_paths()
+        changed = []
+        with self._locked():
+            for voice_id in voice_ids:
+                if level_voice(self.store, self.store.canonical_id(voice_id)) is not None:
+                    changed.append(voice_id)
+            self._samples.clear()
+        return changed
 
     # Shared voices (``shared_voices``) ----------------------------------------
 
@@ -1413,7 +1443,7 @@ class CastingSession:
         accepted = self._take_recording(
             voice_id, self._profile(voice_id), {"binding": binding, "accent": voice["accent"],
                                                 "speech_traits": voice["speech_traits"], "prompt": voice["description"]},
-            binding["creation"], same=f"This voice already uses the shared voice “{voice['name']}”")
+            binding["creation"], same=f"This voice already uses the shared voice “{voice['name']}”", level=True)
         return {"voice_id": voice_id, "candidate_id": accepted["candidate_id"], "name": voice["name"],
                 "accent": voice["accent"], "clips": len(positions)}
 
@@ -1474,7 +1504,8 @@ class CastingSession:
                                     + ", ".join(report.get("reasons") or ["unknown"]))
             reference_text = " ".join(voice_scripts(source))  # the same words, shifted
             creation = {key: deepcopy(value) for key, value in (source.get("creation") or {}).items()
-                        if key not in {"manual_acceptance", "pitch_shift", "copied_from_book", "shared_voice"}}
+                        if key not in {"manual_acceptance", "pitch_shift", "copied_from_book", "shared_voice",
+                                       "sample_level"}}  # another recording now, not this one at another level
             creation.update({
                 "pitch_shift": {"semitones": semitones, "method": METHOD, "source": {
                     "candidate_id": None if source.get("inherited") else source.get("candidate_id"),
@@ -1486,7 +1517,7 @@ class CastingSession:
                 "created_at": datetime.now(timezone.utc).isoformat()})
             candidate = self.store.publish_candidate(
                 voice_id, deepcopy(profile), stored_recording(shifted), None,
-                deepcopy(source["created_with"]), report, creation, candidate_id=uuid.uuid4().hex)
+                deepcopy(source["created_with"]), report, creation, candidate_id=uuid.uuid4().hex, level=True)
             self._accept_locked(voice_id, candidate["candidate_id"])
             if accent is not None and earlier_book(self.bundle, self.config, voice_id, store=self.store) is None:
                 save_accent(self.bundle, self.config, voice_id, accent)
@@ -2581,7 +2612,8 @@ class CastingSession:
                         **({} if change else {"sample_source": deepcopy(draft["sample_source"])}))
         self._say_modified(metadata, change)
         return self.store.publish_candidate(voice_id, deepcopy(profile), wav, metadata["reference_text"],
-                                            binding_identity, accepted["report"], metadata, candidate_id=nonce)
+                                            binding_identity, accepted["report"], metadata, candidate_id=nonce,
+                                            level=True)
 
     def _changed_from(self, voice_id, profile, draft, change=None):
         """What a changed voice's take is made from: ``(recording, first script, the others as {"text", "source"})``.
@@ -2733,7 +2765,7 @@ class CastingSession:
         }
         self._say_modified(metadata, change)
         candidate = self.store.publish_candidate(voice_id, deepcopy(profile), recording, None, binding_identity,
-                                                 accepted["report"], metadata, candidate_id=nonce)
+                                                 accepted["report"], metadata, candidate_id=nonce, level=True)
         store_casting_workspace(directory)
         return candidate
 
@@ -2880,7 +2912,7 @@ class CastingSession:
             }
             candidate = self.store.publish_candidate(
                 voice_id, deepcopy(profile), recording, None, binding_identity,
-                accepted["report"], metadata, candidate_id=nonce)
+                accepted["report"], metadata, candidate_id=nonce, level=True)
             # The voice store has its own copies now; this workspace's takes and clips
             # are kept as exact FLAC for listening and recovery.
             store_casting_workspace(directory)
@@ -3175,8 +3207,8 @@ class CastingSession:
             }
             candidate = self.store.publish_candidate(
                 voice_id, deepcopy(request["profile"]), saved["wav"], reference_text, binding_identity,
-                report, metadata, candidate_id=candidate_id)
-        elif (candidate["reference_sha256"] != saved["audio_hash"]
+                report, metadata, candidate_id=candidate_id, level=True)
+        elif (not same_recording(candidate, saved["audio_hash"])
               or candidate["reference_text"] != reference_text
               or candidate.get("creation", {}).get("recovered_from", {}).get("attempt_sha256")
               != saved["original_hash"]):
@@ -3241,7 +3273,7 @@ class CastingSession:
         profile = self._profile(voice_id)
         voice_id = self.store.canonical_id(voice_id)
         attempts = self._attempts_by_voice() if attempts is None else attempts
-        published = {candidate.get("reference_sha256") for candidate in self.store.list_candidates(voice_id)}
+        published = {checksum for candidate in self.store.list_candidates(voice_id) for checksum in known_audio(candidate)}
         found = []
         for path, record in attempts.get(voice_id, []):
             request, report = record.get("request") or {}, record.get("report") or {}

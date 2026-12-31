@@ -217,6 +217,7 @@ FLOWS = registry(
              help="Remove this voice from the shared voices; books that use it keep their own copy"),
     FlowSpec("to_book", "Back to the book", to_book, scope="cast", keys="V",
              help="Close the shared voices and open the book's cast again"),
+    _kept("level_samples", help="Bring the shared voices' samples to one loudness; books keep the copies they have"),
     _kept("clips"), _kept("instruct"), _kept("refresh_prompt"),
     _kept("bulk", help="Generate many voices: every one without a take, or the ones you choose"),
     _kept("retry"), _kept("cancel_job"), _kept("unload_model"),

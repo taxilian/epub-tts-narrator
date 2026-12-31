@@ -606,9 +606,11 @@ class VoiceStore:
         return self.load(voice_id)
 
     def _publish(self, voice_id, profile, wav_path, reference_text, engine_identity,
-                 report, metadata, *, candidate_id):
+                 report, metadata, *, candidate_id, level=False):
         """``wav_path``: one recording read with ``reference_text``, or a list of clips
-        ``[{"audio": path, "text": script}]``, each kept as its own file (``reference_text`` None)."""
+        ``[{"audio": path, "text": script}]``, each kept as its own file (``reference_text`` None).
+        ``level``: keep it at every voice's loudness (``reference_levels.level_recording``); for a new
+        recording, never for a copy that must stay the one it was."""
         clips = None
         if isinstance(wav_path, (list, tuple)):
             clips = [dict(clip) for clip in wav_path]
@@ -642,6 +644,16 @@ class VoiceStore:
                         display_name = profile[key]
                         break
             context = (voice_id, display_name) if display_name else (voice_id,)
+            if level:
+                from .reference_levels import level_recording, levelled_creation
+                levelled, change = level_recording(
+                    clips if clips is not None else [{"audio": wav_path, "text": reference_text}], stage, *context)
+                if change is not None:
+                    metadata = levelled_creation(metadata, change)
+                    if clips is None:
+                        wav_path = levelled[0]["audio"]
+                    else:
+                        clips = levelled
             record = {
                 "format": "audiobook-voice", "version": 1, "kind": "reference",
                 "series_id": self.series_id, "voice_id": voice_id, "profile": profile,
@@ -692,7 +704,7 @@ class VoiceStore:
                 raise
         return self.load_candidate(voice_id, candidate_id)
 
-    def publish(self, voice_id, profile, wav_path, reference_text, engine_identity, report, metadata):
+    def publish(self, voice_id, profile, wav_path, reference_text, engine_identity, report, metadata, *, level=False):
         voice_id = self.canonical_id(voice_id)
         destination = self.folder(voice_id)
         self._check_directory(destination)
@@ -701,17 +713,17 @@ class VoiceStore:
         if self.regeneration_status(voice_id) is not None:
             raise ValueError("Voice regeneration is pending or failed; explicitly recast and select a candidate")
         self._publish(voice_id, profile, wav_path, reference_text, engine_identity,
-                      report, metadata, candidate_id=self.LEGACY_CANDIDATE)
+                      report, metadata, candidate_id=self.LEGACY_CANDIDATE, level=level)
         return self.load(voice_id)
 
     def publish_candidate(self, voice_id, profile, wav_path, reference_text, engine_identity,
-                          report, metadata, *, candidate_id):
+                          report, metadata, *, candidate_id, level=False):
         """Save a verified alternative without selecting it or changing old assets."""
         voice_id = self.canonical_id(voice_id)
         self._validate_candidate_id(candidate_id, legacy=False)
         self.load(voice_id)  # Do not add revisions to an invalid active binding.
         return self._publish(voice_id, profile, wav_path, reference_text, engine_identity,
-                             report, metadata, candidate_id=candidate_id)
+                             report, metadata, candidate_id=candidate_id, level=level)
 
     def lock(self):
         from .run_locks import acquire_briefly

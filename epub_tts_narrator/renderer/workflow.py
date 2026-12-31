@@ -1751,7 +1751,7 @@ def ensure_voice(store, voice_id, profile, engine, verifier, config, work, *, no
             engine, verifier, config, base, profile, text, candidate_root, series_id=store.series_id,
             voice_id=voice_id, notify=notify, accent=accent)
         return store.publish(voice_id, profile, wav, metadata["reference_text"], binding_identity,
-                             accepted["report"], metadata)
+                             accepted["report"], metadata, level=True)
     owned_designer = None
     try:
         settings = resolve_voice_design(config)
@@ -1875,7 +1875,7 @@ def ensure_voice(store, voice_id, profile, engine, verifier, config, work, *, no
                                  "verifier": verifier.identity, "quality": config["quality"],
                                  "validation_key": make_validation_key(
                                      reference_text, verifier, config["quality"], purpose="reference"),
-                             })
+                             }, level=True)
             except (FreshGeminiVoiceRequired, SpeechVerificationFailed):
                 if not cleaned or generation_round:
                     raise
@@ -1953,7 +1953,7 @@ def import_voice(bundle, voice_id, audio, transcript, config, engine, verifier, 
                                  {"method": "supplied_reference", "description_applied": False,
                                   "engine": identity, "requested_reference_text": recording[0]["text"],
                                   **({"reference_text": text} if len(recording) == 1 else {}),
-                                  "verifier": verifier.identity, "quality": config["quality"]})
+                                  "verifier": verifier.identity, "quality": config["quality"]}, level=True)
     finally:
         lock.rmdir()
 

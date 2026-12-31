@@ -74,6 +74,21 @@ class SharedCastSessionTests(SharedCastFixture):
             self.assertEqual(stored_audio.locate(clip["reference_audio"]).suffix, ".flac")
         self.assertEqual(self.notices, [])
 
+    def test_levelling_a_shared_voice_updates_it_in_place_without_a_model(self):
+        from epub_tts_narrator.renderer.reference_levels import clip_loudness
+        voice_id = cast_id(self.published["id"])
+        with mock.patch("epub_tts_narrator.renderer.reference_levels.TARGET_LUFS", -30.0):
+            with self.cast(models=False) as session:
+                self.assertEqual([item["voice_id"] for item in session.uneven_samples()[0]], [voice_id])
+                self.assertEqual(session.level_samples([voice_id]), [voice_id])
+                self.assertEqual(session.reconcile(), ["Dry contralto"])
+                self.assertEqual(session.reconcile(), [])
+        now = self.library.load(self.published["id"])
+        for clip in clips(now):
+            self.assertAlmostEqual(clip_loudness(clip["reference_audio"])["lufs"], -30, delta=0.6)
+        self.assertEqual((scripts(now), now["description"], now["accent"]),
+                         (SCRIPTS, self.published["description"], self.published["accent"]))
+
     def test_a_new_take_updates_the_shared_voice_in_place_and_books_keep_theirs(self):
         voice_id = cast_id(self.published["id"])
         with contextlib.closing(self.session(self.second)) as book:

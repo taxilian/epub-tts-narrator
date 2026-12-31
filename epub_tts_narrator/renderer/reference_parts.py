@@ -67,13 +67,30 @@ def recording_sha256(voice):
 
 def same_recording(voice, checksum):
     """True when ``checksum`` (a ``recording_sha256`` recorded earlier) names ``voice``'s recording: its own,
-    or the joined recording its clips were cut from exactly (``clip_split``), which held these same clips."""
+    the joined recording its clips were cut from exactly (``clip_split``), which held these same clips, or what it
+    was before only its level changed (``reference_levels.level_recording``)."""
     if checksum is None:
         return False
     if checksum == recording_sha256(voice):
         return True
-    split = (voice.get("creation") or {}).get("split_from")
+    creation = voice.get("creation") or {}
+    level = creation.get("sample_level")
+    if isinstance(level, Mapping) and checksum in (level.get("from") or ()):
+        return True
+    split = creation.get("split_from")
     return isinstance(split, Mapping) and bool(split.get("exact")) and split.get("reference_sha256") == checksum
+
+
+def known_audio(voice):
+    """The checksum of each clip file ``voice`` has or had before only its level changed: what finds the saved
+    takes its clips came from."""
+    level = (voice.get("creation") or {}).get("sample_level") or {}
+    return {clip["reference_sha256"] for clip in clips(voice)} | set(level.get("clips") or ())
+
+
+def alike(one, other):
+    """True when two loaded voices have one recording, whichever of them had its level changed."""
+    return same_recording(one, recording_sha256(other)) or same_recording(other, recording_sha256(one))
 
 
 def stored_recording(voice):

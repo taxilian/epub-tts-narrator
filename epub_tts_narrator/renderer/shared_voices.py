@@ -57,7 +57,7 @@ _FIELDS = {"format", "version", "id", "name", "description", "accent", "speech_t
 # What of a recording's creation record means the same in any book. Everything else names files, takes
 # or voices of the book it was made in (a pitch shift's source take, a clone's base voice, a casting attempt).
 _PORTABLE = ("designer", "created_at", "requested_description", "description_applied", "validation_key", "quality",
-             "verifier", "manual_acceptance")
+             "verifier", "manual_acceptance", "sample_level")
 
 BUSY = "Another program is changing the shared voices; try again in a moment"
 
@@ -303,9 +303,11 @@ class SharedVoices:
         ``recording``: ``[{"audio", "text", "sha256"}]``, one per clip. ``replace``:
         the ID of the shared voice this one takes the place of. The new voice is
         complete before the old one is removed, and a taken name is refused otherwise.
-        ``voice_id``: the unused ID a voice made in ``shared_casting`` already has.
+        ``voice_id``: the unused ID a voice made in ``shared_casting`` already has; its clips are kept
+        exactly as they are there, any other's at every voice's loudness (``reference_levels``).
         """
         name, description = check_name(name), check_description(description)
+        level = voice_id is None
         with self._locked():
             self._sweep()
             if replace is not None and not self._folder(replace).is_dir():
@@ -317,6 +319,11 @@ class SharedVoices:
             with tempfile.TemporaryDirectory(prefix=".publishing-", dir=self.directory) as temporary:
                 staged = Path(temporary) / voice_id
                 staged.mkdir()
+                if level:
+                    from .reference_levels import level_recording, levelled_creation
+                    recording, change = level_recording(recording, temporary, name)
+                    if change is not None:
+                        creation = levelled_creation(creation, change)
                 clips = self._copy_clips(recording, staged, temporary, name)
                 self._write(staged, {
                     "format": FORMAT, "version": VERSION, "id": voice_id, "name": name, "description": description,

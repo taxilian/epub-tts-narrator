@@ -20,7 +20,7 @@ from epub_tts_narrator.renderer.book_context import resolve_book_config
 from epub_tts_narrator.renderer.cast_tui_model import CastController
 from epub_tts_narrator.renderer.common import digest, file_hash, read_json, write_json
 from epub_tts_narrator.renderer.quality import validation_key
-from epub_tts_narrator.renderer.reference_parts import clips, recording_sha256, scripts
+from epub_tts_narrator.renderer.reference_parts import alike, clips, recording_sha256, scripts
 from epub_tts_narrator.renderer.run_locks import acquire_directory_lock
 from epub_tts_narrator.renderer.shared_voices import RECORD, library_for
 from epub_tts_narrator.renderer.speech_traits import accent_cues, save_accent, save_speech_traits
@@ -117,7 +117,7 @@ class PublishAndImportTests(SharedVoiceFixture):
         self.assertEqual((result["clips"], result["accent"]), (3, "strong Welsh accent"))
         selected = row["selected"]
         self.assertEqual(scripts(selected), SCRIPTS)
-        self.assertEqual(recording_sha256(selected), recording_sha256(self.recorded))
+        self.assertTrue(alike(selected, self.recorded))
         for clip in clips(selected):
             path = Path(clip["reference_audio"])
             self.assertTrue(path.is_relative_to(self.second["directory"]))
@@ -169,7 +169,7 @@ class PublishAndImportTests(SharedVoiceFixture):
             session.share_voice(narrator, self.voice)
             save_accent(self.first, resolve_book_config(self.first, self.config), narrator, "soft Irish accent")
             published = session.publish_shared_voice(narrator, name="Shared", description="As the narrator sounds.")
-        self.assertEqual(recording_sha256(published), recording_sha256(self.recorded))
+        self.assertTrue(alike(published, self.recorded))
         self.assertEqual((scripts(published), published["accent"]), (SCRIPTS, "soft Irish accent"))
 
     def test_an_inherited_voice_is_published_from_the_later_book(self):
@@ -179,6 +179,33 @@ class PublishAndImportTests(SharedVoiceFixture):
             published = session.publish_shared_voice(self.voice, name="Inherited", description="Low.")
         self.assertEqual(scripts(published), SCRIPTS)
         self.assertEqual((published["accent"], published["source"]["book"]), ("strong Welsh accent", "Journey 3"))
+
+    def test_cast_levels_the_samples_a_person_marks_and_the_shared_copy_is_level_from_the_start(self):
+        from epub_tts_narrator.renderer.reference_levels import TARGET_LUFS, clip_loudness, sample_level
+        published = self.publish_mara()
+        for clip in clips(published):
+            self.assertAlmostEqual(clip_loudness(clip["reference_audio"])["lufs"], TARGET_LUFS, delta=0.6)
+        with contextlib.closing(self.session(self.first)) as session:
+            controller = CastController(session, FakePlayer())
+            self.addCleanup(controller.close)
+            flow = cast_flows.level_samples(controller)
+            wait = next(flow)
+            question = flow.send(wait.compute())
+            self.assertIn(self.voice, [option.value for option in question.choices])
+            self.assertIn(self.voice, question.selected)
+            self.assertIn("rendered again", question.help)
+            with self.assertRaises(StopIteration) as ended:
+                flow.send([self.voice])
+            ended.exception.value.work()
+            deadline = time.monotonic() + 20
+            while any(job.active for job in controller.jobs.jobs()) and time.monotonic() < deadline:
+                time.sleep(0.01)
+            levelled = session.store.load(self.voice)
+            self.assertNotEqual(levelled["asset_hash"], self.recorded["asset_hash"])
+            self.assertTrue(alike(levelled, self.recorded))
+            self.assertEqual(sample_level(levelled)["gain_db"], 0.0)
+            self.assertNotIn(self.voice, [item["voice_id"] for item in session.uneven_samples()[0]])
+            self.assertEqual(session.level_samples([self.voice]), [], "once")
 
     def test_the_same_recording_is_not_imported_twice_and_a_changed_one_is_not_taken_unseen(self):
         published = self.publish_mara()

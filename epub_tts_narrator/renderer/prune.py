@@ -488,13 +488,13 @@ def _prune_voices(bundle, store, work, plan):
             if (chosen == VoiceStore.LEGACY_CANDIDATE and revisions.is_dir() and not revisions.is_symlink()
                     and set(revisions.iterdir()) <= removed):
                 plan.remove_directory(revisions)  # Every revision went; so does their folder.
-    from .reference_parts import clips as voice_clips
-    # Every recording file in use: a voice's one recording, or each of its clips.
-    references = {clip["reference_sha256"] for binding in current.values() for clip in voice_clips(binding)}
+    from .reference_parts import known_audio
+    # Every recording file in use: a voice's one recording, or each of its clips, and what a levelled one came from.
+    references = {checksum for binding in current.values() for checksum in known_audio(binding)}
     for voice in bundle["cast"]["voices"]:
         loaded = store.load(voice["id"])
         if loaded is not None:
-            references.update(clip["reference_sha256"] for clip in voice_clips(loaded))
+            references.update(known_audio(loaded))
     # The casting folders the current choices' recordings came from: a re-joined or re-texted take
     # (reference_levels, sample_scripts) is a new candidate made from the same clips.
     in_use = set()

@@ -277,8 +277,8 @@ def together_warnings(clips):
     if len(levels) < 2:
         return []
     (quiet, low), (loud, high) = min(levels, key=lambda item: item[1]), max(levels, key=lambda item: item[1])
-    return ([f"Clip {loud} is {high - low:.0f} dB louder than clip {quiet}. Louder clips are turned down to the quietest "
-             "one when the voice is saved; clips recorded alike sound more like one voice."]
+    return ([f"Clip {loud} is {high - low:.0f} dB louder than clip {quiet}. They are brought to one loudness "
+             "when the voice is saved; clips recorded alike sound more like one voice."]
             if high - low > LEVEL_GAP_DB else [])
 
 

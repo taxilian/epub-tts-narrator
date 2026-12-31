@@ -169,7 +169,7 @@ class CastApp(VimKeysMixin, CapturePrintMixin, App):
                        "script", "sample_text", "pitch", "traits", "effects",
                        "accent", "notes", "accents", "share", "stop_sharing", "from_book", "publish", "import_voice",
                        "shared_library", "clone", "merge", "rename", "remove_voice", "remove_unused",
-                       "lines", "clips", "ensemble", "instruct", "refresh_prompt", "bulk", "pronounce", "retry",
+                       "level_samples", "lines", "clips", "ensemble", "instruct", "refresh_prompt", "bulk", "pronounce", "retry",
                        "unload_model", "cancel_job"),
     ]
 

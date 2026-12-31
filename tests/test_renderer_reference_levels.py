@@ -72,6 +72,29 @@ class GainTests(unittest.TestCase):
         self.assertAlmostEqual(levels[0], levels[1], delta=0.3)
 
 
+class LoudnessTests(unittest.TestCase):
+    def test_loudness_follows_the_standards_reference_tone(self):
+        import math
+        # BS.1770: a full-scale 997 Hz sine in one channel measures -3.01 LUFS; 20 dB lower, 20 less.
+        tone = array("h", (round(3276.7 * math.sin(2 * math.pi * 997 * n / RATE)) for n in range(RATE * 2)))
+        self.assertAlmostEqual(reference_levels.loudness(tone, RATE)["lufs"], -23.01, delta=0.1)
+        self.assertAlmostEqual(reference_levels.loudness(tone + array("h", bytes(RATE * 6)), RATE)["lufs"], -23.01,
+                               delta=0.5, msg="silence is gated out")
+        self.assertIsNone(reference_levels.loudness(array("h", bytes(RATE * 2)), RATE))
+        self.assertIsNone(reference_levels.loudness(tone[:1000], RATE))
+
+    def test_every_clip_is_brought_to_the_target_up_or_down(self):
+        gains = reference_levels.sample_gains([{"lufs": -27.0, "peak_dbfs": -9.0}, {"lufs": -18.0, "peak_dbfs": -1.0},
+                                               {"lufs": -23.3, "peak_dbfs": -5.0}])
+        self.assertEqual(gains, [4.0, -5.0, 0.0])
+
+    def test_a_clip_with_a_sharp_peak_is_never_clipped_and_the_others_stay_beside_it(self):
+        gains = reference_levels.sample_gains([{"lufs": -31.0, "peak_dbfs": -7.0}, {"lufs": -27.0, "peak_dbfs": -9.0}])
+        self.assertEqual(gains, [6.0, 2.0])
+        self.assertEqual(reference_levels.sample_gains([{"lufs": -30.0, "peak_dbfs": 0.0}]), [0.0])
+        self.assertEqual(reference_levels.sample_gains([None, {"lufs": -30.0, "peak_dbfs": -9.0}]), [0.0, 0.0])
+
+
 class ReviewBookTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -116,6 +139,51 @@ class ReviewBookTests(unittest.TestCase):
         self.assertEqual(scripts(after), scripts(before))
         self.assertTrue(any("clips were brought to matched levels" in message for message in self.messages))
         self.assertEqual(self.review(), {"relevelled": [], "noisy": []}, "checked once")
+
+    def lufs(self, voice_id):
+        from epub_tts_narrator.renderer.reference_parts import clips as voice_clips
+        return [reference_levels.clip_loudness(part["reference_audio"])["lufs"]
+                for part in voice_clips(self.store.load(voice_id))]
+
+    def test_a_new_sample_is_kept_at_the_common_loudness_and_a_copy_is_kept_as_it_was(self):
+        from epub_tts_narrator.renderer.reference_parts import alike, recording_sha256
+        quiet = write(self.root / "quiet-sample.wav", clip(speech=900))
+        report = {"passed": True, "purpose": "reference", "reasons": []}
+        for voice_id, level in (("v1", False), ("v2", True)):
+            self.store.publish(voice_id, {"id": voice_id}, quiet, "Words.", {"engine": "fixture"}, report,
+                               {"description_applied": True}, level=level)
+        copied, levelled = self.store.load("v1"), self.store.load("v2")
+        self.assertLess(self.lufs("v1")[0], -26)
+        self.assertAlmostEqual(self.lufs("v2")[0], reference_levels.TARGET_LUFS, delta=0.1)
+        self.assertNotIn("sample_level", copied["creation"])
+        self.assertNotEqual(recording_sha256(copied), recording_sha256(levelled))
+        self.assertTrue(alike(copied, levelled))
+        self.assertTrue(alike(levelled, copied))
+
+    def test_a_saved_voice_is_levelled_once_when_asked_and_what_was_cloned_from_it_still_is(self):
+        from epub_tts_narrator.renderer.reference_parts import recording_sha256, same_recording, scripts
+        before = self.publish("v1", [clip(speech=900), clip(speech=1000, seed=2)])
+        self.assertEqual(self.review()["relevelled"], [], "never without being asked: its lines would render again")
+        self.assertGreater(reference_levels.sample_level(before)["gain_db"], 1)
+        after = reference_levels.level_voice(self.store, "v1")
+        self.assertEqual(self.store.load("v1")["asset_hash"], after["asset_hash"])
+        for lufs in self.lufs("v1"):
+            self.assertAlmostEqual(lufs, reference_levels.TARGET_LUFS, delta=0.1)
+        self.assertEqual(scripts(after), scripts(before))
+        self.assertEqual(after["verification"], before["verification"])
+        self.assertTrue(same_recording(after, recording_sha256(before)))
+        self.assertIsNone(reference_levels.level_voice(self.store, "v1"), "done")
+        self.assertIsNotNone(self.store.load_candidate("v1", before["candidate_id"]), "its earlier recording stays")
+
+    def test_takes_of_a_joined_recording_are_not_taken_for_the_levelled_clips(self):
+        from epub_tts_narrator.renderer.reference_parts import identity, same_recording
+        creation = {"split_from": {"exact": True, "reference_sha256": "a" * 64, "reference_text": "Both."}}
+        changed = reference_levels.levelled_creation(creation, {"from": ["b" * 64]})
+        voice = {"creation": changed, "clips": [{"reference_sha256": digit * 64, "reference_text": "One."}
+                                                for digit in "cd"]}
+        self.assertIn("clips", identity(voice))
+        self.assertTrue(same_recording(voice, "a" * 64))
+        self.assertTrue(same_recording(voice, "b" * 64))
 
     def test_a_small_level_difference_leaves_a_chosen_voice_alone_and_writes_nothing(self):
         before = self.publish("v1", [clip(speech=7000), clip(speech=9000, seed=2)])

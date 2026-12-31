@@ -53,7 +53,7 @@ from epub_tts_narrator.ui_flows import (Cancelled, Choice, Confirm, Done, FlowSp
 from .cast_tui_model import (DESIGNERS, FIELDS, candidate_rows, display, label, murmur_choices, murmur_text, take_words,
                              takes_word, tuned_pitch)
 from .local_designers import CHANGERS, is_local, not_installed, settings_of, spec_of
-from .reference_parts import clip_count, clips as clips_of_voice, recording_sha256, scripts
+from .reference_parts import clip_count, clips as clips_of_voice, recording_sha256, same_recording, scripts
 
 # How a clone's change is sent (``workflow.derived_direction``), for the dialogs that edit one.
 CLONE_HELP = ("Each comma-separated part becomes its own tag after the voice's accent cue, e.g. \"older, rougher, "
@@ -768,7 +768,7 @@ def publish(ctl, target):
     voices = yield from _shared(ctl, check_audio=False)
     replaced = None
     same = next((voice for voice in voices if not voice["problem"]
-                 and recording_sha256(voice) == found["recording_sha256"]), None)
+                 and same_recording(voice, found["recording_sha256"])), None)
     if same is not None:
         again = yield Choice(
             f"This recording is already a shared voice, “{display(same['name'])}”",
@@ -979,6 +979,30 @@ def remove_unused(ctl, target=None):
                          help="Space marks voices · Enter goes on with the marked ones (or the highlighted one) · "
                               "Escape cancels. You confirm before anything is deleted.")
     return (yield from _remove(ctl, removals, chosen))
+
+
+@_refusing
+def level_samples(ctl, target=None):
+    from .reference_levels import TARGET_LUFS
+    found, earlier = yield from _found(ctl.session.uneven_samples, "Measuring how loud each voice's sample is")
+    stay = (f"{earlier} more voice(s) come from an earlier book: level them in that book's cast." if earlier else "")
+    if not found:
+        return Refused("\n".join(filter(None, ["This cast's own voice samples are all at one loudness already.", stay])))
+    options = []
+    for item in found:
+        users = [row for row in ctl.rows if (row.get("canonical_voice_id") or row["voice_id"]) == item["voice_id"]]
+        passages = sum(row.get("passages") or 0 for row in users)
+        options.append(Option(
+            item["voice_id"], ", ".join(label(row) for row in users) or item["voice_id"],
+            f"now {item['lufs']:.0f} LUFS: {abs(item['gain_db']):.0f} dB {'louder' if item['gain_db'] > 0 else 'quieter'}"
+            + (f"; {passages} passage(s) render again" if passages else "")))
+    chosen = yield Multi(
+        f"Bring which voice samples to one loudness ({TARGET_LUFS:.0f} LUFS)?", options,
+        selected=[item["voice_id"] for item in found], minimum=1, order="options",
+        help="Drama 3 speaks about as loud as the sample it copies. Only the level changes, but every line already "
+             "rendered in a voice you mark is rendered again; the recording it has now stays among its takes."
+             + (f" {stay}" if stay else "") + " Space marks voices · Enter levels the marked ones · Escape cancels")
+    return Run(lambda: ctl.level_samples(chosen))
 
 
 @_refusing
@@ -1561,6 +1585,9 @@ FLOWS = registry(
              available=_own_unused),
     FlowSpec("remove_unused", "Delete unused", remove_unused, button="Delete unused voices", scope="cast", keys="W",
              show=False, help="Delete the voices that started in this book and have no line in it: all, or the ones you choose"),
+    FlowSpec("level_samples", "Level samples", level_samples, button="Level the voice samples", scope="cast",
+             keys="equals_sign", show=False,
+             help="Bring the voices' samples to one loudness, so no reader is quieter than the others"),
     FlowSpec("lines", "Lines", lines, scope="voice", keys="L", show=False,
              help="List the voice's lines in the book and how each is heard (a group's mode per line)"),
     FlowSpec("clips", "Clips", clips, button="Clip count", scope="voice", keys="c", help="Reference clip count for the next generation",

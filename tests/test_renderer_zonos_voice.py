@@ -152,7 +152,8 @@ class TunedVoiceCastingTests(unittest.TestCase):
             with wave.open(str(target), "wb") as audio:
                 audio.setparams(settings)
                 audio.writeframes(frames[:-200])
-            self.transcripts[pcm_hash(target)] = self.transcripts[pcm_hash(source)]
+            self.transcripts[pcm_hash(target)] = (self.transcripts.get(pcm_hash(source))
+                                                  or list(self.transcripts.values())[-1])
         session, voice_id = self.ready(), "voice_mara_young"
         self.assertFalse(EffectsDraft(self.row(session)).pitch_changed)
         tuning = make_tuning({"age": -2, "pitch": 1})

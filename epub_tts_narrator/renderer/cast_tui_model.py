@@ -1830,10 +1830,10 @@ class CastController(LoggedJobs):
 
     def import_text(self, row, voice):
         """What giving ``row`` the shared ``voice`` does, asked before it is done; ``ValueError`` when it cannot."""
-        from .reference_parts import clip_count, recording_sha256
+        from .reference_parts import alike, clip_count
         from .shared_voices import clips_words
         name = display(voice["name"])
-        if row.get("selected") and recording_sha256(row["selected"]) == recording_sha256(voice):
+        if row.get("selected") and alike(row["selected"], voice):
             raise ValueError(f"{label(row)} already uses the shared voice “{name}”")
         positions, left_out = self.session.usable_shared_clips(voice)
         if not positions:
@@ -2118,6 +2118,14 @@ class CastController(LoggedJobs):
             self.reopen = True
             self.log(f"Deleted {plan.summary} from this book's cast; reopening the cast")
         return self.jobs.submit(f"Delete {plan.summary}", run, scope={"voice": []})
+
+    def level_samples(self, voice_ids):
+        """Bring these voices' samples to one loudness (no model); their lines render again."""
+        def run():
+            changed = self.session.level_samples(voice_ids)
+            self.log(f"Brought {len(changed)} voice sample(s) to one loudness; their earlier recordings stay among "
+                     "their takes")
+        return self.jobs.submit(f"Level {len(voice_ids)} voice sample(s)", run, scope={"voice": list(voice_ids)})
 
     # Collective voices ---------------------------------------------------------
 
