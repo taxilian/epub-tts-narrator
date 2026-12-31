@@ -198,7 +198,7 @@ def _failure_context(failure_report):
 
 
 class NoUsableTake(ValueError):
-    """No retained take may be published (all misread, echoed, tonal, judged bad or unusable)."""
+    """No retained take may be published (all misread, echoed, tonal, judged bad, unusable, or wrong in a number or label)."""
 
 
 def select_retained(directory, request, client, *, failure_report=None):
@@ -239,10 +239,14 @@ def select_retained(directory, request, client, *, failure_report=None):
     from .steady_tone import REASON as TONE
     tonal = {item['summary']['candidate_id'] for item in retained
              if TONE in ((item['record'].get('report') or {}).get('reasons') or [])}
+    # Nor one no recognizer heard say the passage's numbers digit for digit, or
+    # any of the label that opens it (acceptance_gate.unsaid).
+    from .acceptance_gate import unsaid as unsaid_words
+    unsaid = {item['summary']['candidate_id']: why for item in retained if (why := unsaid_words(item['record']))}
     candidates = [item for item in retained
                   if item['summary']['candidate_id'] not in echoes and item['summary']['candidate_id'] not in judged_bad
                   and item['summary']['candidate_id'] not in stopped and item['summary']['candidate_id'] not in misread
-                  and item['summary']['candidate_id'] not in tonal]
+                  and item['summary']['candidate_id'] not in tonal and item['summary']['candidate_id'] not in unsaid]
     if not candidates:
         context = _attempts_note(directory, retained) + _failure_context(failure_report) + f'. Inspect {directory}'
         if tonal and not misread:
@@ -253,6 +257,10 @@ def select_retained(directory, request, client, *, failure_report=None):
             raise NoUsableTake('Every usable retained take misread a name whose pronunciation you chose'
                              + (f' ({heard})' if heard else '') + ', so none is published; edit the passage, '
                              'its direction or the pronunciation and retry' + context)
+        if unsaid:
+            raise NoUsableTake('No usable retained take says every number and the opening label of its text, so none '
+                             'is published (' + '; '.join(sorted(set(unsaid.values()))) + '). Retry for new takes, or '
+                             'listen and choose one yourself' + context)
         if stopped and not echoes and not judged_bad:
             raise NoUsableTake('Every retained take went silent before finishing its text (or was finished '
                              'from such a start and still failed), so none is published' + context)
@@ -276,11 +284,11 @@ def select_retained(directory, request, client, *, failure_report=None):
         saved = read_json(regular_file(path))
         offered = {item.get('candidate_id') for item in
                    saved.get('audit', {}).get('payload', {}).get('candidates', [])}
-        if offered & (set(echoes) | judged_bad | set(misread) | tonal):
+        if offered & (set(echoes) | judged_bad | set(misread) | tonal | set(unsaid)):
             # A pending choice that offered echoes, takes a person marked bad
             # or takes that misread a chosen name is retired, not trusted.
             archive(directory, ['exhaustion-selection.json'],
-                    {'retired_candidates': sorted(offered & (set(echoes) | judged_bad | set(misread) | tonal))})
+                    {'retired_candidates': sorted(offered & (set(echoes) | judged_bad | set(misread) | tonal | set(unsaid)))})
     if path.exists() or path.is_symlink():
         state = unsigned(read_json(regular_file(path)))
         if state is None or state['audit']['identity'] != identity:

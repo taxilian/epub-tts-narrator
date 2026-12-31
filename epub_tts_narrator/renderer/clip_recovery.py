@@ -185,14 +185,15 @@ def select_or_filter(directory, request, client, failure_context, text, verifier
     """The exhaustion chooser's take, else the faintest tonal take filtered when its words verify.
 
     Filtering is tried when every usable take carried the tone, or the takes
-    without it all misread a chosen name. Tonal takes were never heard (the
+    without it all misread a chosen name, a number or the opening label. Tonal takes were never heard (the
     tone is rejected before recognition), so they may say the name right.
     """
     try:
         return select_retained(directory, request, client, failure_report=failure_context)
     except ValueError as exc:
         if ('steady high-pitched tone' not in str(exc)
-                and 'misread a name whose pronunciation you chose' not in str(exc)):
+                and 'misread a name whose pronunciation you chose' not in str(exc)
+                and 'says every number and the opening label' not in str(exc)):
             raise
         from .steady_tone import filtered_fallback
         result = filtered_fallback(directory, request, text, verifier, config, notify=notify)

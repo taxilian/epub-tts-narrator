@@ -41,3 +41,27 @@ def with_full_stops(text):
 def as_sent(text, history):
     """The composed request's line and history turns as Drama 3 is sent them."""
     return with_full_stops(text), [(with_full_stops(words), codes) for words, codes in history]
+
+
+def left_out(expected_text, transcripts):
+    """The passage's opening label when no transcript has any word of it, or ``None``.
+
+    A label heard in part, or as another word, is not left out: names are
+    often misheard, and that is judged elsewhere.
+    """
+    match = _OPENING.match(expected_text)
+    transcripts = [text for text in transcripts if isinstance(text, str) and text.strip()]
+    if match is None or not _is_label(match[2]) or not transcripts:
+        return None
+    from .close_match import _alignment
+    from .quality import normalize_words
+    label = normalize_words(match[2])
+    expected = normalize_words(expected_text)[:400]
+    if not label or expected[:len(label)] != label:
+        return None
+    for transcript in transcripts:
+        changes = _alignment(expected, normalize_words(transcript)[:400])
+        if any(change["expected_start"] < len(label) and change["operation"] != "deleted"
+               for change in changes if change["expected"]):
+            return None
+    return match[2].strip()

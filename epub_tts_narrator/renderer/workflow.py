@@ -2997,7 +2997,8 @@ def _recheck_saved_whole_take(text, directory, request, verifier, config, *, not
                 return None  # An obsolete input audit cannot bypass the existing split plan.
         proven = (report.get("metrics", {}).get("wer") == 0
                   or report.get("text_confirmation_method") in {
-                      "word_spacing", "double_metaphone", "close_match", "pronunciation_rewrite"})
+                      "word_spacing", "double_metaphone", "technical_notation", "close_match",
+                      "pronunciation_rewrite"})
         if report.get("passed") is not True or not proven:
             return None
         report["saved_whole_take_recheck"] = {
@@ -3707,6 +3708,16 @@ def _render(bundle, config, engine, verifier, *, notify, chapters_only, voice_st
         if misread:
             notify(f"Rendering {len(misread)} passage(s) again whose chosen pronunciation was heard "
                    "with its syllables rearranged.")
+        # Best-effort takes in use that say a number wrong or leave out the label
+        # opening their line (chosen before that was refused) are rendered again.
+        from .acceptance_gate import retire_unsaid
+        try:
+            unsaid = retire_unsaid(work)
+        except (ValueError, OSError) as exc:
+            raise RenderBlocked(f"Could not check the takes in use for wrong numbers: {exc}") from exc
+        if unsaid:
+            notify(f"Rendering {len(unsaid)} passage(s) again whose best-effort or rescued take says a number wrong "
+                   "or leaves out its opening label.")
         # Takes in use carrying a steady high-pitched tone (accepted before the
         # check existed) are rendered again, so later takes stop hearing it.
         from .steady_tone import retire_tonal

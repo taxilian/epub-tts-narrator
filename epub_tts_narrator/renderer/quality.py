@@ -125,6 +125,11 @@ def validation_key(expected_text: str, verifier, policy: dict | None = None, *,
             from . import name_phonemes
             if name_phonemes.available():
                 identity["name_phoneme_version"] = name_phonemes.STRICTNESS
+    if purpose == "speech":
+        # Only passages with a number are compared by its digits; a take rejected before that is checked again.
+        from .spoken_numbers import VERSION as NUMBERS_VERSION, has_numbers
+        if has_numbers(expected_text):
+            identity["spoken_numbers_version"] = NUMBERS_VERSION
     judge_identity = getattr(verifier, "reference_judge_identity", None)
     if judge_identity is not None:
         from .speech_coverage import SPEECH_COVERAGE_VERSION
@@ -304,7 +309,8 @@ def notation_equivalence(expected_text: str, actual_text: str) -> dict | None:
     """The same words, one of them written in symbols: "146.52 megahertz" heard and written as "146.52 MHz".
 
     Each is compared as written and put into spoken words by the same rules, and one form of each must be equal
-    in full. A letter in a code ("T 5 A 0 5", heard and written as "T5A05") so never has to be a unit.
+    in full. Or the words are equal and every number is the same digit for digit ("one million", "1,000,000").
+    A letter in a code ("T 5 A 0 5", heard and written as "T5A05") so never has to be a unit.
     """
     from epub_tts_narrator.technical_speech import spelled_forms
     heard = [(form, normalize_words(form)) for form in spelled_forms(actual_text)]
@@ -313,7 +319,8 @@ def notation_equivalence(expected_text: str, actual_text: str) -> dict | None:
         for actual, actual_words in heard if words else ():
             if words == actual_words or word_spacing_equivalence(expected, actual) is not None:
                 return {"method": "technical_notation_v2", "expected": expected, "transcript": actual}
-    return None
+    from .spoken_numbers import number_equivalence
+    return number_equivalence(expected_text, actual_text)
 
 
 def word_spacing_equivalence(expected_text: str, actual_text: str) -> dict | None:
@@ -984,10 +991,15 @@ def _confirm_text_variation(path: Path, verifier, report: dict, close_fraction: 
                 "Accepted secondary recognition; primary word timings are not used.")
         return True
 
+    # Another number heard where the passage has one is never a variation, whatever
+    # a judge, a sound review or the second recognizer says: a listener cannot
+    # tell that a number is wrong. The second transcript is still kept.
+    from .spoken_numbers import changed_number
+    changed = report["purpose"] == "speech" and changed_number(expected, primary)
     report["text_judge_source"] = "primary"
-    if _judge_reference(verifier, report, None):
+    if _judge_reference(verifier, report, None) and not changed:
         return accept(primary, "jev_primary")
-    if _confirm_phonetics(verifier, report, primary, "primary"):
+    if not changed and _confirm_phonetics(verifier, report, primary, "primary"):
         return accept(primary, "phonetic_primary")
     if text_confirmation_unavailable(report):
         return False
@@ -1007,11 +1019,16 @@ def _confirm_text_variation(path: Path, verifier, report: dict, close_fraction: 
     secondary_exact = compare_words(expected, secondary)["wer"] == 0
     spacing = word_spacing_equivalence(expected, secondary)
     phonetic = phonetic_equivalence(expected, secondary)
+    notation = (notation_equivalence(expected, secondary) if report["purpose"] == "speech"
+                and not secondary_exact and spacing is None and phonetic is None else None)
+    if changed or (report["purpose"] == "speech" and changed_number(expected, secondary)):
+        corroboration["decision"] = "different_number_heard"
+        return False
     # Normalized equality between recognizers can hide a useful punctuation
     # difference: "source,palace" and "source palace" have identical tokens,
     # but only the latter supplies a valid spacing match to "sourcepalace".
     if (compare_words(primary, secondary)["wer"] == 0
-            and not secondary_exact and spacing is None and phonetic is None):
+            and not secondary_exact and spacing is None and phonetic is None and notation is None):
         corroboration["decision"] = "same_transcript"
         return False
     first_judgment = report.pop("text_judge")
@@ -1032,6 +1049,11 @@ def _confirm_text_variation(path: Path, verifier, report: dict, close_fraction: 
         report["phonetic_comparison"] = phonetic
         corroboration["decision"] = "secondary_matches_requested_phonetically"
         return accept(secondary, "secondary_double_metaphone")
+    if notation is not None:
+        report.pop("text_judge_source", None)
+        report["notation_comparison"] = notation
+        corroboration["decision"] = "secondary_matches_requested_notation"
+        return accept(secondary, "secondary_technical_notation")
     if report["purpose"] == "speech":
         from .close_match import close_transcript
         close = close_transcript(expected, secondary, close_fraction)
@@ -1316,6 +1338,10 @@ def _checked_audio_report(path, expected_text: str, verifier,
         # ("Erutown" heard as "there a town") says nothing about the voice.
         from .close_match import close_transcript
         close = close_transcript(expected_text, transcript, settings["max_close_mismatch_fraction"])
+        if close is not None and purpose == "speech":
+            from .spoken_numbers import changed_number
+            if changed_number(expected_text, transcript):
+                close = None
     if spacing is not None:
         report["word_boundary_comparison"] = spacing
         report["verified_transcript"] = transcript
