@@ -21,6 +21,10 @@ KEPT = frozenset({"qid", "audiobook-only", "web-skip", "captioned"})
 SHORT, LIMIT = 90, 260   # characters: short list items and table rows are read together up to LIMIT
 _MATH = re.compile(r"(?<!\\)\$\$(?P<block>.+?)(?<!\\)\$\$|(?<![\\$])\$(?=\S)(?P<inline>[^$]*?[^\s\\$]|[^\s$])\$(?!\d)", re.S)
 _UNIT_NAMES = frozenset(many for _, many in UNITS.values())
+_ALL_UNITS = "|".join(sorted(map(re.escape, _UNIT_NAMES), key=len, reverse=True))
+_STATED_UNIT = re.compile(rf"\bin ({_ALL_UNITS})\b")
+_BARE = r"\d[\d,]*(?:\.\d+)?"
+_BARE_NUMBERS = re.compile(rf"{_BARE}(?: to {_BARE})?(?:\s*;\s*{_BARE}(?: to {_BARE})?)*")
 _MARKUP = r"(?:[*_`~\[]|\]\([^)\s]*\)|\])*"
 
 
@@ -302,9 +306,30 @@ class Section:
                 for row in body:
                     if re.fullmatch(r"[01]{2,}", row[column]):
                         row[column] = " ".join(row[column])
+            self.capitals(body, column)
+            self.give_units(header[column], body, column)
         # Every value after its column's name, so a row is understood by itself.
         self.add_grouped(kind, [", ".join(f"{_plain(name)}: {_open(value)}" if name else _open(value)
                                           for name, value in zip(header, row) if value) for row in body])
+
+    @staticmethod
+    def capitals(body, column):
+        """"m" is milli and "M" is mega: where a column has a letter both ways, the capital is said."""
+        letters = {row[column] for row in body if re.fullmatch(r"[A-Za-z]", row[column])}
+        for row in body:
+            if row[column] in letters and row[column].isupper() and row[column].lower() in letters:
+                row[column] = "capital " + row[column]
+
+    def give_units(self, name, body, column):
+        """Bare numbers take the unit the paragraph before the table gives them ("privileges ..., in MHz")."""
+        before = self.passages[-1] if self.passages else {}
+        units = set(_STATED_UNIT.findall(before.get("text", ""))) if before.get("class") == "text" else set()
+        if (len(units) != 1 or _STATED_UNIT.search(_plain(name))
+                or any(re.search(rf"\d (?:{_ALL_UNITS})\b", row[column]) for row in body)):
+            return
+        for row in body:
+            if _BARE_NUMBERS.fullmatch(row[column]):
+                row[column] = re.sub(r"\s*;\s*", ", and ", row[column]) + " " + next(iter(units))
 
     def cells(self, row):
         result = []

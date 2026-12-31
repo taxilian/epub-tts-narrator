@@ -119,6 +119,17 @@ class HambookTextTests(unittest.TestCase):
                          [("table", "Band: 2 meters, Frequency: 144 to 148 megahertz, Offset: plus or minus 600 kilohertz. "
                            "Band: 70 centimeters, Frequency: 420 to 450 megahertz, Offset: plus or minus 5 megahertz.")])
 
+    def test_letters_that_differ_only_in_case_are_told_apart(self):
+        self.assertEqual(said(table(["Prefix", "Symbol"], ["milli", "m"], ["mega", "M"], ["giga", "G"])),
+                         [("table", "Prefix: milli, Symbol: m. Prefix: mega, Symbol: capital M. Prefix: giga, Symbol: G.")])
+
+    def test_bare_numbers_take_the_unit_the_paragraph_before_the_table_states(self):
+        rows = table(["Band", "CW", "Power", "Notes"], ["80 m", "3.525–3.600; 3.800–4.000", "100 W", "2 segments"])
+        self.assertEqual(said(paragraph("The privileges, in MHz."), rows)[1][1],
+                         "Band: 80 meters, CW: 3.525 to 3.600, and 3.800 to 4.000 megahertz, Power: 100 watts, "
+                         "Notes: 2 segments.")
+        self.assertIn("3.600; 3.800 to 4.000, Power", said(paragraph("Some privileges."), rows)[1][1])
+
     def test_a_list_set_in_two_columns_is_read_down_not_across(self):
         lines = [line for _, line in said(table(["Letter", "Phonetic"] * 2, ["A", "Alpha", "C", "Charlie"], ["B", "Bravo", "D", "Delta"]))]
         self.assertEqual(lines, ["Letter: A, Phonetic: Alpha. Letter: B, Phonetic: Bravo. "

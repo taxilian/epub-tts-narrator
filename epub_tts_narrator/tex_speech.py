@@ -364,7 +364,12 @@ class _Reader:
         base.product = base.product and not base.group
 
     def exponent(self, source):
-        return "squared" if source == "2" else "to the power of " + self.render(self.nested(source))
+        if source == "2":
+            return "squared"
+        words = self.render(self.nested(source))
+        # "10 to the power of 2 over 10" would also be ten squared, divided by ten.
+        divided = re.search(r" (?:over|slash) ", words) and not words.startswith("the quantity ")
+        return "to the power of " + (f"the quantity {words.rstrip(',')}," if divided else words)
 
     def subscript(self, result):
         source = self.raw_group()

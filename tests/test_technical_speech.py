@@ -24,6 +24,11 @@ class TechnicalSpeechTests(unittest.TestCase):
                 "Equation block: Equation 1: P equals E times I. Equation 2: equals 138 watts. End equation",
         })
 
+    def test_a_fraction_in_a_power_is_said_as_one_quantity(self):
+        self.assertEqual(speak(r"200\times10^{2/10}\approx317")[0],
+                         "200 times 10 to the power of the quantity 2 over 10, is about 317")
+        self.assertEqual(speak(r"\frac{10^{2}}{10}")[0], "10 squared over 10")
+
     def test_every_kind_of_subscript_is_said_the_same_way(self):
         self.check(lambda tex: speak(tex)[0], {
             "X_C": "X sub C", "R_1": "R sub 1", "f_0": "f sub zero", "S_{21}": "S sub 2 1", "E_{RMS}": "E sub RMS",

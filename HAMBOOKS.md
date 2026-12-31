@@ -83,6 +83,7 @@ The words are hambook-print's own: `md-to-speech/src/json2speech.js`, `normalize
 - **Web addresses** written with `https://` are read out in full ("https hamstudy dot org slash sessions"); others stay as written.
 - **Question IDs, call signs and grid squares** are spelled one character at a time.
 - **Tables** give every value after its column's name: "Band: 2 meters, Offset: plus or minus 600 kilohertz." A list set in two columns side by side is read down, not across. Columns of binary codes are read digit by digit.
+- **Different from hambook-print,** where its wording could be heard as something else: a column holding both "m" and "M" says "capital M"; a fraction inside a power is "10 to the power of the quantity 2 over 10"; and bare numbers in a table take the unit the paragraph before it states ("privileges …, in MHz": "3.525 to 3.600, and 3.800 to 4.000 megahertz").
 - **Lists:** the last item starts with "and", and numbered items with their number ("1: … And 2: …"). A few bare words become one sentence. Short items share a passage, because a take of two words is hard to say well.
 - **Pictures** are read from their description, after "Image:". A picture with the class `hide-audio` is silent; one with no description is reported.
 - **Questions** come at the end of each section with the correct answer. `questionReadAs` and `answerReadAs` are used where the pool has them. For "all of these are correct", that answer comes first, then the choices, then "So on the exam you will choose …".
