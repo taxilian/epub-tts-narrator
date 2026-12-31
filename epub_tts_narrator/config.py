@@ -74,6 +74,8 @@ DEFAULTS = {
     "performance_policy": dict(DEFAULT_POLICY),
     "jev": deepcopy(JEV_DEFAULTS),
     "huggingface": {"api_key": ""},
+    # HamBook imports (import-hambook): the Markdown parser, and who reads what kind of passage.
+    "hambook": {"parser": None, "readers": {}, "directions": {}, "descriptions": {}},
 }
 
 
@@ -210,6 +212,13 @@ def load_config(path: Path | str | None = None) -> dict[str, Any]:
         if section == "huggingface":
             result[section] = validate_huggingface_settings(
                 known_settings(settings, DEFAULTS[section], section=section))
+            continue
+        if section == "hambook":
+            from .hambook import validate_settings
+            result[section] = validate_settings(known_settings(settings, DEFAULTS[section], section=section))
+            if result[section]["parser"]:
+                path = Path(result[section]["parser"]).expanduser()
+                result[section]["parser"] = str(path if path.is_absolute() else configuration_path.parent / path)
             continue
         if section in RENDERER_DEFAULTS:
             if section == "voices" and "aliases" in settings:

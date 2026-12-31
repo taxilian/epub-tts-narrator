@@ -41,6 +41,7 @@ class ConfigTests(unittest.TestCase):
             "performance_policy": DEFAULT_POLICY,
             "jev": JEV_DEFAULTS,
             "huggingface": {"api_key": ""},
+            "hambook": {"parser": None, "readers": {}, "directions": {}, "descriptions": {}},
         })
 
     def test_default_file_is_loaded_from_current_directory(self):

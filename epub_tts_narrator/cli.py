@@ -309,6 +309,20 @@ def parser():
     directions.add_argument("--resume", metavar="RUN_ID",
                             help="Finish one printed direction run after an interruption; ordinary runs always ask afresh")
     directions.add_argument("--workers", type=int, default=3, help="Concurrent model requests, 1-5 (default 3)")
+    from .hambook import CLASSES as HAMBOOK_CLASSES
+    hambook = commands.add_parser(
+        "import-hambook", help="Make a book from a HamStudy HamBook prepared for audio by hambook-print, or update one "
+                               "(no model calls; see HAMBOOKS.md)")
+    hambook.add_argument("prepared", type=Path, help="The aud-BOOK folder made by hambook-print's npm run tts:prep:BOOK")
+    hambook.add_argument("-o", "--output", type=Path,
+                         help="Book directory; defaults to ./<folder name>.audiobook. An imported book there is updated: "
+                              "unchanged passages keep their audio")
+    hambook.add_argument("--direction", action="append", metavar="KIND=WORDS",
+                         help="How one kind of passage is read, for example --direction \"answer=confident\"; repeatable, "
+                              f"kept with the book, and empty words clear it. Kinds: {', '.join(HAMBOOK_CLASSES)}")
+    hambook.add_argument("--parser", type=Path,
+                         help="hambook-print's md-to-json parser; found by itself when the folder is inside hambook-print")
+    hambook.add_argument("--config", type=Path, help="Global TOML file, for its [hambook] section")
     review_ui = commands.add_parser(
         "review-ui", help="Browse and edit passages in a published book with an interactive terminal UI")
     review_ui.add_argument("directory", type=Path, help="Completed analysis directory to review")
@@ -998,6 +1012,20 @@ def main(argv=None, *, in_shell=False):
     allow_connection_waits()
     previous_interrupt = _stop_waits_on_interrupt()
     try:
+        if args.command == "import-hambook":
+            from . import hambook
+            output = args.output or Path(f"{args.prepared.resolve().name}.audiobook")
+            hambook.import_book(args.prepared, output, configured=load_config(args.config)["hambook"], parser=args.parser,
+                                directions=hambook.pairs(args.direction), progress=progress)
+            print(f"Book: {output.resolve()}")
+            return 0
+        if args.command in {"analyze", "resolve-speakers", "verify-attribution", "refresh-directions",
+                            "refresh-voice-profiles"}:
+            from .hambook import refuse_analysis
+            for path in (*(getattr(args, "directories", None) or []), getattr(args, "directory", None),
+                         getattr(args, "input", None), getattr(args, "output", None)):
+                if path is not None:
+                    refuse_analysis(path, args.command)
         if args.command == "resolve-speakers":
             from .analysis_revision import read_for_revision
             from .speaker_completion import unassigned_segments

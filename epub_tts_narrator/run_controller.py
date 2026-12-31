@@ -8,8 +8,9 @@ and what follows when the command ends. It changes ``RunModel`` and says what ha
 web page as notices. The questions before each action are flows (``run_flows``).
 
 ``RunPolicy`` is what differs between front ends: whether chapters a person asked to retry while
-no render could take them resume when the run ends (never for a ``--remote`` run on the web), and
-how long a web render with nothing to do waits before it finishes.
+no render could take them resume when the run ends (never for a ``--remote`` run on the web),
+how long a web render with nothing to do waits before it finishes, and why a run is not run again
+when it is not resumable.
 """
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ from .run_views import format_seconds, members_text, state_label
 class RunPolicy:
     auto_resume: bool = True
     idle_finish_minutes: float | None = None
+    no_resume: str = "Running this command again would redo finished work; rerun it yourself if you mean to."
 
 
 TERMINAL_POLICY = RunPolicy()
@@ -342,8 +344,7 @@ class RunController:
                      "completed work is reused.")
             self.resume(books=[scope["book"]] if scope.get("book") is not None else None)
         else:
-            self.say("Running this command again would redo finished work, so it is not rerun here; run it "
-                     "yourself if you mean to.", "warning", 10)
+            self.say(self.policy.no_resume, "warning", 10)
 
     # Takes ---------------------------------------------------------------------------
 
@@ -643,7 +644,7 @@ class RunController:
         if self.model.running:
             return "Still running; resume is for a run that has ended"
         if not self.resumable:
-            return "Running this command again would redo finished work; rerun it yourself if you mean to."
+            return self.policy.no_resume
         return None
 
     def resume(self, books=None):

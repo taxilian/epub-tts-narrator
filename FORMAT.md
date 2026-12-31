@@ -220,6 +220,10 @@ Chapter-name repairs also record `retitled_chapters` as `{id, number, previous_t
 
 Book-local sidecars bound to the source fingerprint (`pronunciations.json`, `scoped-pronunciations.json`, and the renderer's `audition-scripts.json`, which also binds the cast) are rebound atomically with the update and their entries revalidated. A pronunciation choice citing a removed paragraph cites its replacement, or another paragraph containing the whole word; a choice for a word no longer in the book is retired. A legacy `name-script.json` is left as it is and becomes stale. Originals and a journal are kept in `.analysis-revisions/<id>/`; progress is checkpointed in `.analysis-update/` until publication.
 
+## Imported HamBooks
+
+A book made by `import-hambook` ([HAMBOOKS.md](HAMBOOKS.md)) has `source.extraction_policy` `hambook-markdown-v1`. A block's text is the words read aloud, and `source.tag` says what it is: `h1`–`h6`, `p`, `li`, `tr`, `math`, `figcaption`, `key-information`, `blockquote`, `figure`, `question-intro`, `question` or `answer`. `source.href` names the section's Markdown file. Each block is one narration or heading segment with attribution basis `explicit`; the first reader has role `narrator_main`, others `reader_<name>`, each a narration role with a `character_id`. `provenance.hambook` holds `version`, `readers` (every kind's reader) and `directions` (kinds that have one). The book ID is the SHA-256 of the book's own `publication-details.epub`.
+
 ## Audition scripts
 
 Fresh CLI analysis records `provenance.voice_samples` with version, source/cast fingerprints, a `scripts` map keyed by voice ID, and a `samples` map of selected audition text and provenance. Auditions contain 25–60 words and at most 650 characters. `scripts` holds only generated text with `{text, basis: "casting", reason}`. These invented lines are production casting material and never replace a source segment or claim textual evidence for a character trait.

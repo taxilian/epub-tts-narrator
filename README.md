@@ -62,6 +62,7 @@ just assemble runs/book-01
 just resolve-speakers runs/book-01   # find speakers for unassigned lines (model first, then you)
 just notes runs/book-02     # your series notes: what this and later books should know
 just runpod-cleanup          # delete every Runpod Pod this deployment created (asks first)
+just import-hambook ../hambook-print/aud-tech2026 -o runs/tech2026   # a HamStudy HamBook (HAMBOOKS.md)
 just test
 just test -p test_epub.py     # optional unittest discovery arguments
 ```
@@ -81,6 +82,9 @@ epub-tts-narrator analyze book-two.epub -o runs/book-02 --continue-from runs/boo
 # A serial got new chapters or revisions: analyze only the new and edited text
 # into the same book, report new characters, and keep unchanged audio reusable.
 epub-tts-narrator analyze serial-latest.epub -o runs/serial
+
+# Import a HamStudy HamBook prepared by hambook-print (no model calls; see HAMBOOKS.md).
+epub-tts-narrator import-hambook ../hambook-print/aud-tech2026 -o runs/tech2026
 
 # Refresh existing voice profiles in a completed book directory under the
 # current profile guidance; only each voice's description, traits, and

@@ -98,6 +98,10 @@ class EventBus:
             self._subscribers.append(callback)
             return list(self.history)
 
+    def unsubscribe(self, callback):
+        with self._lock:
+            self._subscribers = [item for item in self._subscribers if item != callback]
+
     def publish(self, kind, text="", *, severity=None, scope=None, data=None):
         event = Event(kind, self._clock(), str(text), severity or "info", dict(scope or {}), data)
         with self._lock:

@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api";
 import type { Job, JobSummary, LibraryBook } from "./api.gen";
 import { InTheWay } from "./InTheWay";
-import { isOpen, words } from "./jobs";
+import { isOpen, mayStop, words } from "./jobs";
 import { inScope, Log } from "./Log";
 import { useNotify } from "./notices";
 import { JobQuestions, useJobNotices } from "./Questions";
@@ -54,7 +54,7 @@ function Live({ jobId, book }: { jobId: string; book: LibraryBook }) {
   if (!job) return <p className="quiet pad" role="status">Reading the render…</p>;
   const run = job.surfaces.find((surface) => surface.kind === "run");
   const stop = (now: boolean) => {
-    if (now && !window.confirm("Stop now? Work in progress is cut off; the next render goes on from what was saved.")) return;
+    if (!mayStop(job, now)) return;
     api.stopJob(jobId, now).then(() => {
       void client.invalidateQueries({ queryKey: ["job", jobId] });
       void client.invalidateQueries({ queryKey: ["jobs"] });
@@ -76,9 +76,10 @@ function LiveHead({ job, book, onStop }: { job: Job; book: LibraryBook; onStop: 
   return (
     <header className="job-head">
       <span className={`badge ${job.held ? "warn" : "busy"}`}>{job.held ? "ended, waiting for you" : job.state === "stopping" ? "stopping" : "rendering"}</span>
+      {job.outside && <span className="quiet">{job.held ? "Its terminal is still open; close it there" : "Runs in a terminal; it goes on without this page"}</span>}
       {more > 0 && <span className="quiet">{book.title} and {more} more book{more === 1 ? "" : "s"}</span>}
       <span className="spacer" />
-      {job.held ? <button type="button" onClick={() => onStop(false)}>Close this render</button> : (
+      {job.held ? !job.outside && <button type="button" onClick={() => onStop(false)}>Close this render</button> : (
         <>
           <button type="button" onClick={() => onStop(false)} disabled={job.state === "stopping"}>Stop</button>
           <button type="button" className="danger" onClick={() => onStop(true)}>Stop now</button>

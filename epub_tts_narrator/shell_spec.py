@@ -41,13 +41,15 @@ class ShellSpec:
     remote: bool = False                  # renders through the paid managed chapter service
     route: Route = field(default_factory=Route)
     books: tuple = ()                     # the book directories it names, first the one it writes
+    config: Any = None                    # the settings file it was given, or None for the default one
 
     def shell_options(self):
         """The keyword arguments ``run_shell.run_in_shell`` takes."""
         return {"title": self.title, "graceful_render_stop": self.graceful_render_stop,
                 "interactive_input": self.interactive_input, "resumable": self.resumable,
                 "resume_command": self.resume_command(), "layout": self.layout,
-                "exit_meanings": self.exit_meanings}
+                "exit_meanings": self.exit_meanings, "books": self.books, "remote": self.remote,
+                "config": self.config}
 
     def resume_command(self):
         """The run shell's ``resume_command``: ``resume_argv`` run by ``main``."""

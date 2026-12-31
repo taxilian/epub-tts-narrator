@@ -72,6 +72,12 @@ class VoiceLinesTests(unittest.TestCase):
         found = voice_lines(bundle("alternate"), "v-guards", NAMES)
         self.assertIn("taking turns: Guards this time", found["lines"][0]["how"])
 
+    def test_a_voice_that_reads_only_headings_says_them(self):
+        book = bundle()
+        book["chapters"][0]["rows"][3]["kind"] = "heading"
+        self.assertEqual(voice_lines(book, "v-narrator", NAMES)["count"], 1)
+        self.assertIn("The gate opened.", describe(book, "v-narrator", NAMES))
+
     def test_a_pool_voice_lists_the_group_lines_it_is_heard_in(self):
         heard = [line for voice in ("v-guards-pool-2", "v-guards-pool-3")
                  for line in voice_lines(bundle(), voice, NAMES)["lines"]]

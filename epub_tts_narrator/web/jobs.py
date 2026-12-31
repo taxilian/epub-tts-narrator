@@ -20,6 +20,13 @@ opens it again on the next visit).
 
 A job's questions wait here for the person's answer; verify-attribution's
 findings are a surface the worker hosts (``JobSurface`` relays its flow calls).
+
+A render running in a terminal of this machine is followed as a job too
+(``follow_renders``, ``Job.outside``): shown and worked with like the others,
+but its terminal's own. It is no reason to refuse anything here (the locks on
+the book decide, as beside any other program), and ending the server leaves it
+running.
+
 Records: ``state_dir/jobs/<id>/job.json`` and ``result.json`` (0600, in 0700
 folders: argv may hold a person's instructions).
 """
@@ -57,6 +64,8 @@ PRONOUNCE = ("renderer:pronounce", "renderer:pronounce-name", "renderer:pronunci
 _VIEW_OF = {"renderer:cast": "cast", "renderer:accents": "accents", "analyzer:notes": "notes", **{key: "pronunciations" for key in PRONOUNCE}}
 SCREENS = {"cast", "accents", "pronounce", "queue", "notes"}
 CLOSE_SECONDS = 30
+LOOK_SECONDS = 2.0      # how often renders in terminals are looked for, at most
+AGAIN_SECONDS = 30.0    # before one that could not be followed, or stopped answering, is tried again
 _NAME = re.compile(r"^[^./\\\-][^/\\]*$")
 _UPLOAD = re.compile(r"^upload:[A-Za-z0-9_-]{8,64}$")
 
@@ -176,6 +185,7 @@ class Job:
         self.process = None
         self.counter = 0
         self.calls = {}
+        self.outside = False             # a render in a terminal: followed, not started here
         self.lock = threading.Lock()
 
     @property
@@ -193,7 +203,7 @@ class Job:
                 "state": self.state, "status": self.status, "words": self.words, "started": self.started,
                 "ended": self.ended, "books": [book for book, _ in self.books if book],
                 "questions": len(self.questions), "view_kind": self.view_kind, "held": self.held,
-                "counter": self.counter, "next_job": self.next_job,
+                "counter": self.counter, "next_job": self.next_job, "outside": self.outside,
                 "then": self.then[0].split(":", 1)[-1] if self.then else None,
                 "can_run_again": self.state in {"failed", "stopped", "needs you"} and self.resumable}
 
@@ -245,6 +255,9 @@ class Jobs:
         self.opening = {}                 # (view, book ID) -> its lock: one open view of a kind per book
         self._catalog = None
         self._sweeper = None
+        self._looking = threading.Lock()  # one look for renders in terminals at a time
+        self._looked = 0.0
+        self._passed = {}                 # a render's ID -> when it may be tried again
 
     # The forms ------------------------------------------------------------------------------
 
@@ -504,9 +517,75 @@ class Jobs:
             return False
         return any(resolved.is_relative_to(Path(root).resolve()) for root in self.audio_roots)
 
+    # Renders in a terminal --------------------------------------------------------------------
+
+    def follow_renders(self):
+        """Follow every render in a terminal of this machine that has a book of this library (``render_link``)."""
+        from . import render_link
+        if time.monotonic() - self._looked < LOOK_SECONDS or not self._looking.acquire(blocking=False):
+            return
+        try:
+            now = time.monotonic()
+            with self.lock:
+                followed = {job.link_id for job in self.jobs.values() if job.outside and job.running}
+            for link_id in render_link.running():
+                if link_id in followed or self._passed.get(link_id, 0) > now:
+                    continue
+                self._passed[link_id] = now + AGAIN_SECONDS
+                found = render_link.connect(link_id)
+                if found is not None:
+                    self._follow(link_id, *found)
+            self._looked = time.monotonic()
+        finally:
+            self._looking.release()
+
+    def _follow(self, link_id, conn, hello):
+        from ..shell_spec import ShellSpec
+        ids = self._library_ids()
+        books = [(ids.get(str(Path(path).resolve())), Path(path)) for path in hello.get("books") or []]
+        if not any(book for book, _ in books):
+            conn.close(flush_seconds=0)
+            return
+        spec = self.catalog()["renderer:render"]
+        job_id = tokens.token_urlsafe(9)
+        job = Job(job_id, spec, [], ShellSpec(title=self.shown(str(hello.get("title") or "render")), layout="render"),
+                  books, self.folder / job_id)
+        job.outside, job.link_id = True, link_id
+        job.has_model = job.writes = job.resumable = False
+        job.started = float(hello.get("started") or job.started)
+        job.conn, job.state, job.pid = conn, "running", hello.get("pid")
+        with self.lock:
+            # One it was followed as before a lost connection gives way to this one.
+            for old in [old for old in self.jobs.values() if old.outside and old.link_id == link_id]:
+                del self.jobs[old.id]
+            self.jobs[job_id] = job
+        conn.send({"type": "books", "books": self._other_books(job)})
+        threading.Thread(target=self._read, args=(job, []), name=f"web-job-{job_id}", daemon=True).start()
+        self._changed(job)
+
+    def _library_ids(self):
+        """``{resolved folder: book ID}`` of the library's books."""
+        from .library import resolve_book, scan
+        found = {}
+        for book in scan(self.roots)["books"]:
+            try:
+                found[str(resolve_book(self.roots, book["book_id"]).resolve())] = book["book_id"]
+            except LookupError:
+                continue
+        return found
+
+    def _note_books(self, job, paths):
+        """Books a running render was given since it started are its books too."""
+        known = {str(Path(path).resolve()) for _, path in job.books}
+        new = [path for path in paths if path and str(Path(path).resolve()) not in known]
+        if new:
+            ids = self._library_ids()
+            job.books = [*job.books, *((ids.get(str(Path(path).resolve())), Path(path)) for path in new)]
+
     def live_for(self, book_path, *, job_id=None, after=0):
-        """A web render of ``book_path`` (running or held): its chapter states, the passages it makes now, and the
+        """A followed render of ``book_path`` (running or held): its chapter states, the passages it makes now, and the
         takes it accepted (only those after ``after``, for a page that already follows ``job_id``)."""
+        self.follow_renders()
         target = str(Path(book_path).resolve())
         with self.lock:
             jobs = [job for job in self.jobs.values() if job.layout == "render" and job.running]
@@ -721,6 +800,10 @@ class Jobs:
                     job.view = self.shown(message.get("view") or {})
                     if job.view.get("running") is not False:
                         job.resuming = False
+                    elif job.layout == "render" and job.state == "stopping":
+                        job.state = "running"   # it has stopped, and stays open for the person (``held``)
+                    if job.view.get("stopping") and job.view.get("running") and job.state == "running":
+                        job.state = "stopping"  # stopped from the run view, or in its terminal
                 elif kind == "question":
                     job.questions[message["id"]] = self.shown(self._question(message))
                 elif kind == "question_withdrawn":
@@ -751,6 +834,7 @@ class Jobs:
                             "seq": job.live["seq"]}
                     job.live["books"] = message.get("books") or {}
                     job.live["working"] = message.get("working") or []
+                self._note_books(job, [entry.get("key") for entry in (message.get("books") or {}).values()])
                 self.hub.publish("live_changed", {"job_id": job.id,
                                                   "books": [book for book, _ in job.books if book]})
             if kind == "surface":
@@ -779,6 +863,13 @@ class Jobs:
             result = {"status": code if isinstance(code, int) else 1, "words": "ended without a result",
                       "closing": ["The job's process ended without saying how; its book may need its last command "
                                   "run again."]}
+            if job.outside:
+                self._passed[job.link_id] = time.monotonic() + AGAIN_SECONDS
+                result.update(words="no longer followed", resumable=False, closing=[
+                    "The connection to this render ended without a result: its terminal was closed or killed, or it "
+                    "stopped answering. If it still runs, it is shown again here by itself."])
+        if job.outside:
+            job.conn.close(flush_seconds=0)
         self._end(job, result, reserved)
 
     def _question(self, message):
@@ -884,6 +975,7 @@ class Jobs:
         return job
 
     def list(self):
+        self.follow_renders()
         return [job.summary() for job in sorted(self.jobs.values(), key=lambda item: -item.started)]
 
     def answer(self, job_id, question_id, answer, request_id=None):
@@ -965,6 +1057,8 @@ class Jobs:
         if job.running and job.conn is not None:
             if not now and job.state == "stopping":
                 return job.summary()
+            if job.outside and job.view.get("running") is False:
+                raise forms.FormError("This render has ended; its terminal closes it (q there).")
             job.state = "stopping"
             job.conn.send({"type": "stop_now" if now else "stop"})
             self._changed(job)
@@ -1012,12 +1106,16 @@ class Jobs:
     # Ending -----------------------------------------------------------------------------------
 
     def busy(self):
-        return [job.title for job in self.jobs.values() if job.running]
+        return [job.title for job in self.jobs.values() if job.running and not job.outside]
 
     def shutdown(self, *, now=False):
-        """Ask every running job to stop (at safe boundaries, or ``now``); their sockets close with the server."""
+        """Ask every running job to stop (at safe boundaries, or ``now``); their sockets close with the server.
+        A render in a terminal goes on without this server."""
+        self._looked = float("inf")
         for job in list(self.jobs.values()):
-            if job.running and job.conn is not None:
+            if job.running and job.outside:
+                job.conn.close(flush_seconds=0)
+            elif job.running and job.conn is not None:
                 job.conn.send({"type": "stop_now" if now else "stop"})
 
 

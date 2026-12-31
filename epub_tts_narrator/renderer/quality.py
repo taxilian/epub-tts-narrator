@@ -300,6 +300,19 @@ _NUMBER_COMPONENTS = frozenset(_SMALL + _TENS + [
 ])
 
 
+def notation_equivalence(expected_text: str, actual_text: str) -> dict | None:
+    """The same words, one of them written in symbols: "146.52 megahertz" heard and written as "146.52 MHz".
+
+    Both are put into spoken words by the same rules, and must then be equal in full.
+    """
+    from epub_tts_narrator.technical_speech import spelled_plainly
+    expected, actual = spelled_plainly(expected_text), spelled_plainly(actual_text)
+    words = normalize_words(expected)
+    if not words or (words != normalize_words(actual) and word_spacing_equivalence(expected, actual) is None):
+        return None
+    return {"method": "technical_notation_v1", "expected": expected, "transcript": actual}
+
+
 def word_spacing_equivalence(expected_text: str, actual_text: str) -> dict | None:
     """Prove complete written-content equality, ignoring case and word boundaries.
 
@@ -1289,10 +1302,12 @@ def _checked_audio_report(path, expected_text: str, verifier,
     if purpose == "reference":
         report["reference_comparison"] = compare_reference_words(expected_text, transcript)
     spacing = word_spacing_equivalence(expected_text, transcript) if metrics["wer"] != 0 else None
+    notation = (notation_equivalence(expected_text, transcript)
+                if purpose == "speech" and metrics["wer"] != 0 and spacing is None else None)
     phonetic = (phonetic_equivalence(expected_text, transcript)
-                if metrics["wer"] != 0 and spacing is None else None)
+                if metrics["wer"] != 0 and spacing is None and notation is None else None)
     close = None
-    if metrics["wer"] != 0 and spacing is None and phonetic is None:
+    if metrics["wer"] != 0 and spacing is None and notation is None and phonetic is None:
         # Accent and name mishearings: accepted locally, before any judge. A
         # voice sample too: a recognizer that does not know a book's names
         # ("Erutown" heard as "there a town") says nothing about the voice.
@@ -1304,6 +1319,10 @@ def _checked_audio_report(path, expected_text: str, verifier,
         report["text_confirmation_method"] = "word_spacing"
         if purpose == "reference":
             report.update(reference_text=transcript, reference_text_adjusted=transcript != expected_text)
+    elif notation is not None:
+        report["notation_comparison"] = notation
+        report["verified_transcript"] = transcript
+        report["text_confirmation_method"] = "technical_notation"
     elif phonetic is not None:
         report["phonetic_comparison"] = phonetic
         report["verified_transcript"] = transcript
