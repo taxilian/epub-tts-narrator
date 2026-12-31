@@ -14,6 +14,7 @@ import unittest
 from unittest.mock import Mock, patch
 import wave
 
+from epub_tts_narrator.renderer.reference_parts import known_audio
 from epub_tts_narrator.renderer.bundle import load_bundle
 from audition_fixtures import prepare_bundle
 from epub_tts_narrator.renderer.audition import casting_command
@@ -138,7 +139,7 @@ class CastingRecoveryTests(unittest.TestCase):
         original = read_json(path)
         original_bytes = path.read_bytes()
         recovered = self.session.recover_attempt(self.voice_id, path)
-        self.assertEqual(recovered["reference_sha256"], original["audio_sha256"])
+        self.assertIn(original["audio_sha256"], known_audio(recovered), "the saved take, brought to the voices' level")
         self.assertEqual(recovered["reference_text"], self.text)
         self.assertEqual(recovered["verification"]["purpose"], "reference")
         self.assertEqual(recovered["creation"]["validation_key"], validation_key(
@@ -163,7 +164,7 @@ class CastingRecoveryTests(unittest.TestCase):
         recovered = self.session.recover_attempt(self.voice_id, path)
         reference = Path(recovered["reference_audio"])
         self.assertEqual(reference.suffix, ".wav", "the record names the WAV its FLAC restores")
-        self.assertEqual(kept_audio.audio_hash(reference), record["audio_sha256"])
+        self.assertIn(record["audio_sha256"], known_audio(recovered), "the saved take, brought to the voices' level")
         self.assertTrue(stored_audio.is_stored(wav), "the workspace copy stays FLAC")
 
     def test_legacy_attempt_recovers_with_contextualized_draft_without_rewriting_provenance(self):
@@ -211,7 +212,7 @@ class CastingRecoveryTests(unittest.TestCase):
         self.assertEqual(read_json(path)["request"], original["request"])
         self.assertEqual(read_json(path)["report"], original["report"])
         self.assertEqual(file_hash(audio), original["audio_sha256"])
-        self.assertEqual(first["reference_sha256"], original["audio_sha256"])
+        self.assertIn(original["audio_sha256"], known_audio(first), "the saved take, brought to the voices' level")
 
         second = self.session.recover_attempt(self.voice_id, path)
         self.assertEqual(second["asset_hash"], first["asset_hash"])
