@@ -17,10 +17,10 @@ _INCIDENTAL_SOURCE_FIELDS = frozenset({"book", "chapters", "blocks", "warnings",
 
 def source_for_title_refresh(document, source, *, epub_sha256=None):
     """Recognize title equivalence without restoring recorded narrator omissions."""
-    from .book_update import accepted_epub_digests, saved_strategy
+    from .book_update import accepted_epub_digests
     saved = document["source"]
     current = deepcopy(source)
-    if (saved_strategy(document) == "narrator" and epub_sha256 is not None
+    if (epub_sha256 is not None
             and epub_sha256 == source["book"]["id"]
             and epub_sha256 in accepted_epub_digests(document)):
         omissions = [(entry.get("href"), entry.get("block_id")) for entry in saved["exclusions"]

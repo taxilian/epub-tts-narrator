@@ -18,19 +18,18 @@ from epub_tts_narrator.renderer.quality import validate_policy
 from epub_tts_narrator.renderer.voice_prompts import audiobook_voice_prompt
 from epub_tts_narrator.cli import export_bundle
 from epub_tts_narrator.contracts import validate_document
-from epub_tts_narrator.pipeline import analyze
 from epub_tts_narrator.series import load_registry, save_registry
 from test_contracts import valid_document
-from test_pipeline import FakeClient
+from narrator_fixtures import FakeClient, analyze
 from test_renderer_voice_design_integration import (
     FFMPEG, FFPROBE, ReferenceDesigner, TranscriptVerifier,
 )
 
 
-INITIAL_DESCRIPTION = (
-    "An adult woman's low alto voice has warm chest resonance, a slight rasp, and crisp consonants."
+DESCRIPTION = (
+    "Female, an adult low alto voice has warm chest resonance, a slight rasp, and crisp consonants."
+    " She speaks with a steady conversational cadence."
 )
-DESCRIPTION = INITIAL_DESCRIPTION + " She speaks with a steady conversational cadence."
 EVIDENCE_QUOTE = "her voice always had a rough edge"
 SCRIPT = (
     "“We should take the lantern with us before we leave, because the narrow path "
@@ -40,78 +39,40 @@ SCRIPT = (
 
 
 class FreshSeriesClient(FakeClient):
-    """Supply source traits, then author the final profile in the ensemble."""
+    """Design Mara's voice in full; in a later book she is recognized by what she is called."""
 
-    def discover(self, payload):
-        patch = super().discover(payload)
-        if not patch["characters"]:
-            return patch
-        character = patch["characters"][0]
-        evidence_unit = next(unit for unit in payload["target_units"]
-                             if EVIDENCE_QUOTE in unit["text"])
-        profile = patch["voices"][0]
-        profile.update(description=INITIAL_DESCRIPTION, traits=[
-            {"name": "timbre", "value": "a slight rasp", "basis": "text",
-             "evidence": [{"block_id": evidence_unit["block_id"], "quote": EVIDENCE_QUOTE}]},
-            {"name": "pitch", "value": "low alto", "basis": "casting", "evidence": []},
-            {"name": "articulation", "value": "crisp consonants", "basis": "casting", "evidence": []},
-        ])
-        # Deliberately retain a separate narration profile. The renderer must
-        # resolve this identity relationship before generating either role.
-        narrator = deepcopy(next(role for role in payload["known_cast"]["roles"]
-                                 if role["id"] == "narrator_main"))
-        narrator.update(character_id=character["id"], description="Mara narrates her own journey.")
-        patch["roles"].insert(0, narrator)
-        prior = payload.get("series_cast", {}).get("characters", [])
-        if prior:
-            character["series_identity"] = {
-                "character_id": prior[0]["id"], "basis": "context", "review_required": False,
-                "reason": "Mara is again identified as the lighthouse keeper.",
-                "evidence": [{"block_id": evidence_unit["block_id"],
-                              "quote": "Mara, the lighthouse keeper"}],
-            }
-            # This new proposal must not replace the established series voice.
-            profile["description"] = "A different proposed voice for this later book."
-        return patch
+    context = {"Mara": "Mara, the lighthouse keeper"}
 
-    def complete(self, system, payload):
-        if payload.get("mode") != "voice_ensemble":
-            return super().complete(system, payload)
-        self.calls.append((system, deepcopy(payload)))
-        character_voices = {character["voice_id"] for character in payload["cast"]["characters"]}
-        upserts = []
-        for voice in payload["cast"]["voices"]:
-            if voice["id"] not in character_voices or voice.get("series_origin"):
-                continue
-            traits = deepcopy(voice["traits"])
-            traits.append({"name": "pace", "value": "steady conversational cadence",
-                           "basis": "casting", "evidence": []})
-            upserts.append({"id": voice["id"], "description": DESCRIPTION, "traits": traits,
-                            "speechTraits": "slightly raspy low alto with crisp consonants and steady cadence"})
-        return {"voices": upserts, "reasons": {voice["id"]: "Coordinate the established source traits."
-                                               for voice in upserts}}
+    def answer_narrator_voices(self, payload):
+        answer = super().answer_narrator_voices(payload)
+        for row, asked in zip(answer["v"], payload["voices"]):
+            if asked[1] == "Mara":
+                row[1:] = [DESCRIPTION, "crisp consonants, steady cadence",
+                           "timbre=a slight rasp;pitch=low alto;articulation=crisp consonants;"
+                           "pace=steady conversational cadence"]
+        return answer
 
 
 @unittest.skipUnless(FFMPEG, "FFmpeg is required for the fresh series casting test")
 class FreshSeriesCastingTests(unittest.TestCase):
-    def test_normal_analysis_generates_one_shared_voice_and_sequel_reuses_it(self):
+    def test_normal_analysis_generates_each_voice_and_sequel_reuses_it(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary).resolve()
             registry_path = root / "series.json"
             source = deepcopy(valid_document()["source"])
             source["blocks"][0]["text"] = "Mara said softly, " + SCRIPT
             source["blocks"][1]["text"] = (
-                "Mara, the lighthouse keeper, knew that " + EVIDENCE_QUOTE + "."
+                "Mara, the lighthouse keeper, knew that " + EVIDENCE_QUOTE + ". The lamp had burned above the "
+                "harbor for forty years, and every evening the boats came home along the same line of light."
             )
             registry = load_registry(registry_path)
             self.assertEqual(registry["books"], [])
             first_client = FreshSeriesClient()
-            first = analyze(source, first_client, root / "cache-1", series_registry=registry,
-                            identity_consensus=False)
+            first = analyze(source, first_client, root / "cache-1", series_registry=registry)
             self.assertEqual(validate_document(first), [])
             self.assertTrue(first["readiness"]["ready"])
             self.assertEqual([call[1].get("mode", "attribute") for call in first_client.calls],
-                             ["casting_discovery", "casting_coverage", "voice_ensemble", "attribute"])
+                             ["narrator_prep", "narrator_markup", "narrator_voices"])
             save_registry(registry_path, registry, first)
             registry = load_registry(registry_path)
             self.assertEqual(len(registry["books"]), 1)
@@ -122,15 +83,14 @@ class FreshSeriesCastingTests(unittest.TestCase):
             voice_id = character["voice_id"]
             narrator = next(role for role in first_bundle["cast"]["roles"]
                             if role["id"] == "narrator_main")
-            self.assertEqual(narrator["character_id"], character["id"])
+            self.assertIsNone(narrator["character_id"])
             self.assertNotEqual(narrator["voice_id"], voice_id)
             profile = next(voice for voice in first_bundle["cast"]["voices"]
                            if voice["id"] == voice_id)
             self.assertEqual(profile["description"], DESCRIPTION)
             self.assertEqual(profile["traits"][-1]["name"], "pace")
-            self.assertEqual(profile["traits"][0]["evidence"][0]["quote"], EVIDENCE_QUOTE)
             dialogue = next(segment for segment in first["segments"] if segment["kind"] == "dialogue")
-            self.assertEqual(dialogue["delivery"]["direction"], "softly")
+            self.assertEqual(dialogue["delivery"]["direction"], "soft and quiet")
 
             config = deepcopy(DEFAULTS)
             config["engine"]["checkpoint"] = str(root / "drama-model")
@@ -150,23 +110,23 @@ class FreshSeriesCastingTests(unittest.TestCase):
                 # No prepare_samples(), update_prompt(), manual aliases, or
                 # explicit acceptance occurs anywhere in this workflow.
                 generated = session.generate_missing()
-                self.assertEqual(len(generated), 1)
-                self.assertEqual(len(engine.calls), 1)
-                self.assertEqual(len(verifier.calls), 1)
-                call = engine.calls[0]
+                self.assertEqual(len(generated), 2)
+                self.assertEqual(len(engine.calls), 2)
+                self.assertEqual(len(verifier.calls), 2)
+                call = next(call for call in engine.calls if call["text"] == SCRIPT[1:-1])
                 self.assertEqual(call["prompt"], audiobook_voice_prompt(DESCRIPTION))
                 for trait in profile["traits"]:
                     self.assertIn(trait["value"], call["prompt"])
                 self.assertNotIn(EVIDENCE_QUOTE, call["prompt"])
                 self.assertNotIn("softly", call["prompt"])
-                self.assertEqual(call["text"], SCRIPT[1:-1])
                 self.assertEqual(first_bundle["source"]["blocks"][0]["text"], "Mara said softly, " + SCRIPT)
                 self.assertNotEqual(call["text"], config["voices"]["reference_text"])
                 selected = session.store.load(voice_id)
                 selected_bytes = kept_audio.read_bytes(selected["reference_audio"])
                 self.assertEqual(selected["creation"]["sample_source"]["kind"], "book_excerpt")
                 self.assertEqual(selected["creation"]["sample_source"]["book_id"], source["book"]["id"])
-                self.assertEqual(session.store.load(narrator["voice_id"])["asset_hash"], selected["asset_hash"])
+                hashes = {row["voice_id"]: row["selected"]["asset_hash"] for row in session.rows()}
+                self.assertNotEqual(hashes[narrator["voice_id"]], hashes[voice_id])
                 self.assertTrue(all(row["selected"] is not None for row in session.rows()))
 
             sequel_source = deepcopy(source)
@@ -176,7 +136,7 @@ class FreshSeriesCastingTests(unittest.TestCase):
                 "show you the old maps that explain how the ships found their way home.”"
             )
             sequel = analyze(sequel_source, FreshSeriesClient(), root / "cache-2",
-                             series_registry=registry, identity_consensus=False)
+                             series_registry=registry)
             self.assertEqual(validate_document(sequel), [])
             self.assertTrue(sequel["readiness"]["ready"])
             self.assertEqual(sequel["cast"]["characters"][0]["id"], character["id"])
@@ -200,12 +160,11 @@ class FreshSeriesCastingTests(unittest.TestCase):
                                         notify=lambda _: None)) as session:
                 self.assertEqual(session.generate_missing(), [])
                 for row in session.rows():
-                    self.assertEqual(row["canonical_voice_id"], voice_id)
-                    self.assertEqual(row["selected"]["asset_hash"], selected["asset_hash"])
-                    self.assertEqual(row["reference_text"], SCRIPT[1:-1])
+                    self.assertEqual(row["selected"]["asset_hash"], hashes[row["voice_id"]])
+                self.assertEqual(session.store.load(voice_id)["reference_text"], SCRIPT[1:-1])
                 self.assertEqual(kept_audio.read_bytes(session.store.load(voice_id)["reference_audio"]), selected_bytes)
-            self.assertEqual(len(engine.calls), 1)
-            self.assertEqual(len(verifier.calls), 1)
+            self.assertEqual(len(engine.calls), 2)
+            self.assertEqual(len(verifier.calls), 2)
 
 
 if __name__ == "__main__":

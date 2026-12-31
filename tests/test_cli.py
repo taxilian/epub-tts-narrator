@@ -17,41 +17,23 @@ from epub_tts_narrator.provider import ProviderError
 from epub_tts_narrator.series import link_analysis, load_registry, save_registry
 from shared_fixtures import make_epub
 from test_contracts import valid_document
-from audition_fixtures import script_response
+from narrator_fixtures import FakeClient
 
 
-class NarrativeClient:
-    calls = 0
+class NarrativeClient(FakeClient):
+    calls = 0   # requests of every client a test makes
 
     def __init__(self, model, base_url, **kwargs):
-        self.model, self.base_url = model, base_url
+        self.model, self.base_url, self.unresolved = model, base_url, False
         self.identity = {"model": model, "base_url": base_url}
 
     def complete(self, system, payload):
         type(self).calls += 1
-        if payload.get("mode") == "pronunciation_discovery":
-            return {"candidates": []}
-        if payload.get("mode") == "pronunciation_proposal":
-            return {"phonemes": "M AA1 R AH0"}
-        if payload.get("mode") == "speech_spelling_scan":
-            return {"segments": [{"segment_id": row["segment_id"], "edits": []}
-                                 for row in payload["target_segments"]]}
-        if payload.get("mode") == "audition_script":
-            return script_response()
         if payload.get("mode") == "attribution_review_scan":
             return {"corrections": []}
-        if payload.get("mode") == "identity_scan":
-            return {"cases": []}
-        if payload.get("mode") == "casting_coverage":
-            return {"characters": [], "roles": [], "voices": [], "issues": [], "merges": [],
-                    "summary": "Narrative text.", "findings": [], "certified": True}
-        if "mode" in payload:
-            return {"characters": [], "roles": [], "voices": [], "issues": [], "merges": [], "summary": "Narrative text."}
-        return {"units": [{"unit_id": unit["unit_id"], "segments": [{
-            "text": unit["text"], "kind": "narration", "role_id": "narrator_main",
-            "basis": "explicit", "reason": "Narrative prose.", "evidence": [], "candidates": [],
-            "review_required": False, "delivery": {"direction": "", "evidence": []},
-        }]} for unit in payload["target_units"]]}
+        if payload.get("mode") == "author_find":
+            return {"a": []}
+        return getattr(self, "answer_" + payload["mode"])(payload)
 
 
 class StyledNarrativeClient(NarrativeClient):
@@ -103,7 +85,7 @@ class CLITests(unittest.TestCase):
     def test_fresh_analyze_preserves_stylized_spelling_without_automatic_cleanup(self):
         output = self.root / "styled-book"
         with patch("epub_tts_narrator.cli.OpenAICompatibleClient", StyledNarrativeClient):
-            status, _, stderr = self.run_cli("analyze", "--strategy", "consensus", self.make_epub("Nooooooo!"),
+            status, _, stderr = self.run_cli("analyze", self.make_epub("Nooooooo!"),
                                            "-o", output, "--config", self.config)
         self.assertEqual(status, 0, stderr)
         analysis = read_json(output / "analysis.json")
@@ -123,27 +105,24 @@ class CLITests(unittest.TestCase):
         self.assertEqual(rendered["text"], "Nooooooo!")
         self.assertNotIn("spoken_text", rendered)
 
-    def test_explicit_consensus_cli_extract_analyze_cached_export_round_trip(self):
+    def test_cli_extract_analyze_cached_export_round_trip(self):
         epub = self.make_epub()
         source = self.root / "source.json"
         output = self.root / "new-analysis.json"
         self.assertEqual(self.run_cli("extract", epub, "-o", source)[0], 0)
         status, stdout, stderr = self.run_cli("plan", source)
         self.assertEqual(status, 0, stderr)
-        self.assertEqual(json.loads(stdout)["baseline_model_requests"], 5)
         self.assertNotIn("pronunciation_scan_requests_minimum", json.loads(stdout))
         self.assertNotIn("speech_spelling_scan_requests_minimum", json.loads(stdout))
-        self.assertEqual(json.loads(stdout)["identity_scan_requests_minimum"], 1)
-        self.assertEqual(json.loads(stdout)["voice_ensemble_requests_estimate"], 1)
-        self.assertTrue(json.loads(stdout)["baseline_assumptions"]["ensemble_design_needed"])
         NarrativeClient.calls = 0
         with patch("epub_tts_narrator.cli.OpenAICompatibleClient", NarrativeClient):
-            status, _, stderr = self.run_cli("analyze", "--strategy", "consensus", source, "-o", output, "--config", self.config)
+            status, _, stderr = self.run_cli("analyze", source, "-o", output, "--config", self.config)
             self.assertEqual(status, 0, stderr)
-            self.assertEqual(NarrativeClient.calls, 5)
-            status, _, stderr = self.run_cli("analyze", "--strategy", "consensus", source, "-o", self.root / "second.json", "--config", self.config)
+            made = NarrativeClient.calls
+            self.assertGreater(made, 0)
+            status, _, stderr = self.run_cli("analyze", source, "-o", self.root / "second.json", "--config", self.config)
             self.assertEqual(status, 0, stderr)
-            self.assertEqual(NarrativeClient.calls, 5)
+            self.assertEqual(NarrativeClient.calls, made)
         self.assertEqual(self.run_cli("validate", output, "--ready")[0], 0)
         bundle = self.root / "bundle"
         self.assertEqual(self.run_cli("export", output, "-o", bundle)[0], 0)
@@ -160,151 +139,30 @@ class CLITests(unittest.TestCase):
         self.assertEqual([s["sequence"] for s in script], [0, 1])
         self.assertTrue(all(s["break_after"] == "paragraph" for s in script))
 
-    def test_plan_includes_scan_overhead_but_not_unknown_case_count(self):
-        source_path = self.root / "long-source.json"
-        source = valid_document()["source"]
-        for block in source["blocks"]:
-            block["text"] = "A paragraph of narrative prose. " * 20
-        write_json(source_path, {"format": "epub-audiobook-source", "version": 1, "source": source})
-        for whole_book in (False, True):
-            for consensus in (False, True):
-                with self.subTest(whole_book=whole_book, consensus=consensus):
-                    self.config.write_text('[analysis]\nchunk_chars = 256\n'
-                                           f'whole_book_discovery = {str(whole_book).lower()}\n'
-                                           f'identity_consensus = {str(consensus).lower()}\n')
-                    with patch("epub_tts_narrator.cli.OpenAICompatibleClient") as provider:
-                        status, output, stderr = self.run_cli("plan", source_path, "--config", self.config)
-                    self.assertEqual(status, 0, stderr)
-                    provider.assert_not_called()
-                    result = json.loads(output)
-                    batches = result["analysis_batches"]
-                    self.assertGreater(batches, 1)
-                    scans = int(consensus)
-                    base = batches + 3
-                    self.assertEqual(result["identity_consensus"], consensus)
-                    self.assertEqual(result["identity_scan_requests_minimum"], scans)
-                    self.assertEqual(result["baseline_model_requests"], base + scans)
-                    if consensus:
-                        self.assertEqual(result["identity_verdicts_per_case"], 3)
-                    self.assertTrue(result["request_count_is_estimate"])
-
-    def test_file_can_explicitly_disable_identity_consensus(self):
-        self.config.write_text('[provider]\nmodel = "test-model"\n'
-                               'base_url = "http://127.0.0.1:8000/v1"\n'
-                               '[analysis]\nidentity_consensus = false\n')
-        NarrativeClient.calls = 0
-        with patch("epub_tts_narrator.cli.OpenAICompatibleClient", NarrativeClient):
-            status, _, stderr = self.run_cli("analyze", "--strategy", "consensus", self.make_epub(), "--config", self.config,
-                                           "-o", self.root / "without-consensus.json")
-        self.assertEqual(status, 0, stderr)
-        self.assertEqual(NarrativeClient.calls, 4)
-
-    def test_plan_uses_source_bounds_instead_of_legacy_round_and_mode_settings(self):
-        source_path = self.root / "long-source.json"
-        source = valid_document()["source"]
-        for block in source["blocks"]:
-            block["text"] = "A paragraph of narrative prose. " * 20
-        write_json(source_path, {"format": "epub-audiobook-source", "version": 1, "source": source})
-        for whole_book in (False, True):
-            for consensus in (False, True):
-                for rounds in (2, 3):
-                    with self.subTest(whole_book=whole_book, consensus=consensus, rounds=rounds):
-                        self.config.write_text('[analysis]\nchunk_chars = 256\n'
-                                               f'whole_book_discovery = {str(whole_book).lower()}\n'
-                                               f'identity_consensus = {str(consensus).lower()}\n'
-                                               f'cast_reconciliation_rounds = {rounds}\n')
-                        with patch("epub_tts_narrator.cli.OpenAICompatibleClient") as provider:
-                            status, stdout, stderr = self.run_cli("plan", source_path, "--config", self.config)
-                        self.assertEqual(status, 0, stderr)
-                        provider.assert_not_called()
-                        result = json.loads(stdout)
-                        batches = result["analysis_batches"]
-                        self.assertGreater(batches, 1)
-                        self.assertNotIn("cast_reconciliation_rounds", result)
-                        self.assertEqual(result["work_limits"], "derived_from_source")
-                        self.assertEqual(result["baseline_model_requests"], batches + 3 + int(consensus))
-
-    def test_legacy_round_setting_does_not_force_work_but_review_notes_survive(self):
-        self.config.write_text('[provider]\nmodel = "test-model"\n'
-                               'base_url = "http://127.0.0.1:8000/v1"\n'
-                               '[analysis]\ncast_reconciliation_rounds = 2\n'
-                               'cast_reconciliation_notes = ["", "Check source context."]\n')
-        NarrativeClient.calls = 0
-        output = self.root / "cumulative.json"
-        with patch("epub_tts_narrator.cli.OpenAICompatibleClient", NarrativeClient):
-            status, _, stderr = self.run_cli("analyze", "--strategy", "consensus", self.make_epub(), "--config", self.config, "-o", output)
-        self.assertEqual(status, 0, stderr)
-        self.assertEqual(NarrativeClient.calls, 5)
-        self.assertEqual(read_json(output)["provenance"]["casting"]["strategy"], "adaptive_evidence_first")
-        self.assertEqual(read_json(output)["provenance"]["cast_reconciliation_notes"], ["", "Check source context."])
-
-    def test_plan_budgets_series_scan_only_for_prior_books_and_identity_audit(self):
+    def test_plan_adds_the_series_check_only_for_earlier_books(self):
         registry_path = self.root / "series.json"
         empty = load_registry(registry_path)
-        linked = link_analysis(valid_document(), empty)
-        save_registry(registry_path, empty, linked)
+        save_registry(registry_path, empty, link_analysis(valid_document(), empty))
         registry_before = registry_path.read_bytes()
         new_registry_path = self.root / "empty-series.json"
-        source = self.make_epub()
-        for whole_book in (False, True):
-            for consensus in (False, True):
-                for prior_books in (False, True):
-                    with self.subTest(whole_book=whole_book, consensus=consensus, prior_books=prior_books):
-                        self.config.write_text('[analysis]\n'
-                                               f'whole_book_discovery = {str(whole_book).lower()}\n'
-                                               f'identity_consensus = {str(consensus).lower()}\n')
-                        selected = registry_path if prior_books else new_registry_path
-                        with patch("epub_tts_narrator.cli.OpenAICompatibleClient") as provider:
-                            status, stdout, stderr = self.run_cli("plan", source, "--config", self.config,
-                                                                 "--series", selected)
-                        self.assertEqual(status, 0, stderr)
-                        provider.assert_not_called()
-                        result = json.loads(stdout)
-                        expected = int(prior_books and consensus)
-                        self.assertEqual(result["series_identity_scan_requests_minimum"], expected)
-                        self.assertEqual(result["series"]["books"], int(prior_books))
-                        self.assertEqual(result["baseline_model_requests"],
-                                         result["analysis_batches"] + 3 + int(consensus) + expected)
-                        if expected:
-                            self.assertEqual(result["series_continuity_rounds_maximum"], 2)
-                            self.assertEqual(result["identity_verdicts_per_case"], 3)
-                        else:
-                            self.assertEqual(result["series_continuity_rounds_maximum"], 0)
+        source, counts = self.make_epub(), []
+        for selected, books in ((new_registry_path, 0), (registry_path, 1)):
+            with self.subTest(books=books), patch("epub_tts_narrator.cli.OpenAICompatibleClient") as provider:
+                status, stdout, stderr = self.run_cli("plan", source, "--config", self.config, "--series", selected)
+                self.assertEqual(status, 0, stderr)
+                provider.assert_not_called()
+                result = json.loads(stdout)
+                self.assertEqual(result["series"]["books"], books)
+                self.assertEqual(result["series_check_requests_minimum"], books)
+                counts.append(result["baseline_model_requests"])
+        self.assertEqual(counts[1], counts[0] + 1)
         self.assertEqual(registry_path.read_bytes(), registry_before)
         self.assertFalse(new_registry_path.exists())
 
-    def test_attribution_review_configuration_reaches_analyze_and_plan(self):
-        self.config.write_text('[provider]\nmodel = "test-model"\n'
-                               'base_url = "http://127.0.0.1:8000/v1"\n'
-                               '[analysis]\nattribution_review = true\n'
-                               'attribution_review_chunk_chars = 512\nattribution_workers = 8\n'
-                               'cast_review_notes = "Fallback clue"\n'
-                               'attribution_review_notes = "Specific clue"\n')
-        source = self.make_epub()
-        status, stdout, stderr = self.run_cli("plan", source, "--config", self.config)
-        self.assertEqual(status, 0, stderr)
-        plan = json.loads(stdout)
-        self.assertTrue(plan["attribution_review"])
-        self.assertEqual(plan["attribution_review_scan_requests"], 1)
-        self.assertEqual(plan["baseline_model_requests"], 6)
-        self.assertEqual(plan["attribution_review_verdicts_per_proposal"], 3)
-        observed = {}
-
-        def review(document, requests, **kwargs):
-            observed.update(kwargs)
-            observed["requests"] = requests
-            self.assertIn("bracket_delivery", document["provenance"])
-            return document
-
-        with patch("epub_tts_narrator.cli.OpenAICompatibleClient", NarrativeClient), \
-                patch("epub_tts_narrator.attribution_review.audit_attribution", side_effect=review):
-            status, _, stderr = self.run_cli("analyze", "--strategy", "consensus", source, "--config", self.config,
-                                           "-o", self.root / "review-enabled.json")
-        self.assertEqual(status, 0, stderr)
-        self.assertEqual(observed["workers"], 5)
-        self.assertEqual(observed["review_chunk_chars"], 512)
-        self.assertEqual(observed["review_notes"], "Specific clue")
-        self.assertEqual(observed["requests"].repair_attempts, 1)
+    def test_the_removed_strategy_option_is_refused(self):
+        with patch("epub_tts_narrator.cli.OpenAICompatibleClient") as provider, self.assertRaises(SystemExit):
+            self.run_cli("analyze", self.make_epub(), "-o", self.root / "book", "--strategy", "consensus")
+        provider.assert_not_called()
 
     def test_standalone_attribution_review_is_cached_and_does_not_write_series(self):
         registry = self.root / "series.json"
@@ -313,7 +171,7 @@ class CLITests(unittest.TestCase):
                                'base_url = "http://127.0.0.1:9000/v1"\napi_key = "file-only-secret"\n'
                                '[analysis]\nseries_registry = "series.json"\n'
                                'cache_dir = "review-cache"\nrepair_attempts = 2\n'
-                               'attribution_review = false\ncast_review_notes = "Fallback clue"\n')
+                               'cast_review_notes = "Fallback clue"\n')
         original = self.analysis.read_bytes()
         output = self.root / "reviewed-attribution.json"
         NarrativeClient.calls = 0
@@ -526,7 +384,7 @@ class CLITests(unittest.TestCase):
 
     def test_existing_output_prevents_any_model_calls(self):
         with patch("epub_tts_narrator.cli.OpenAICompatibleClient") as provider:
-            status, _, _ = self.run_cli("analyze", "--strategy", "consensus", self.root / "missing.epub", "-o", self.analysis, "--config", self.config)
+            status, _, _ = self.run_cli("analyze", self.root / "missing.epub", "-o", self.analysis, "--config", self.config)
         self.assertEqual(status, 1)
         provider.assert_not_called()
 
@@ -535,7 +393,7 @@ class CLITests(unittest.TestCase):
         output = self.root / "configured.json"
         with patch.dict("os.environ", {"EPUB_ANALYZER_MODEL": "wrong-model", "EPUB_ANALYZER_API_KEY": "wrong-secret"}):
             with patch("epub_tts_narrator.cli.OpenAICompatibleClient", side_effect=NarrativeClient) as factory:
-                status, stdout, stderr = self.run_cli("analyze", "--strategy", "consensus", self.make_epub(), "--config", self.config, "-o", output)
+                status, stdout, stderr = self.run_cli("analyze", self.make_epub(), "--config", self.config, "-o", output)
         self.assertEqual(status, 0, stderr)
         self.assertEqual(factory.call_args.kwargs["model"], "file-model")
         self.assertEqual(factory.call_args.kwargs["api_key"], "file-only-secret")

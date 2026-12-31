@@ -163,7 +163,7 @@ class ReReadTests(unittest.TestCase):
     def test_rerunning_analyze_reads_a_misread_paragraph_again_once(self):
         epub = make_serial_epub(self.root / "book.epub", "Tide", "book-tide", [("One", self.PARAGRAPHS)])
         with patch.dict(quote_spans._FINDERS, {"double": old_double_quotes}):
-            status, stdout, stderr = self.run_cli("analyze", epub, "-o", self.book, "--strategy", "narrator")
+            status, stdout, stderr = self.run_cli("analyze", epub, "-o", self.book)
         self.assertIn(status, (0, 2), stderr + stdout)
         before = self.analysis()
         broken = next(block for block in before["source"]["blocks"] if block["text"].startswith("before the light"))
@@ -229,7 +229,7 @@ class ReReadTests(unittest.TestCase):
     def misread_book(self):
         epub = make_serial_epub(self.root / "book.epub", "Tide", "book-tide", [("One", self.PARAGRAPHS)])
         with patch.dict(quote_spans._FINDERS, {"double": old_double_quotes}):
-            status, stdout, stderr = self.run_cli("analyze", epub, "-o", self.book, "--strategy", "narrator")
+            status, stdout, stderr = self.run_cli("analyze", epub, "-o", self.book)
         self.assertIn(status, (0, 2), stderr + stdout)
         before = self.analysis()
         self.assertEqual(len(misread_blocks(before)), 1)
@@ -266,7 +266,7 @@ class ReReadTests(unittest.TestCase):
         epub = make_serial_epub(self.root / "book.epub", "Tide", "book-tide",
                                 [("One", self.PARAGRAPHS), ("Two", ["Jon walked home alone."])])
         with patch.dict(quote_spans._FINDERS, {"double": old_double_quotes}):
-            status, stdout, stderr = self.run_cli("analyze", epub, "-o", self.book, "--strategy", "narrator")
+            status, stdout, stderr = self.run_cli("analyze", epub, "-o", self.book)
         self.assertIn(status, (0, 2), stderr + stdout)
         published = (self.book / "manifest.json").read_bytes()
         status, stdout, stderr = self.run_cli("verify-attribution", self.book, "--chapter", "2", "--apply")

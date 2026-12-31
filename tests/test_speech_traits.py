@@ -6,20 +6,11 @@ import unittest
 
 from epub_tts_narrator.cli import export_bundle
 from epub_tts_narrator.contracts import validate_document
-from epub_tts_narrator.pipeline import analyze
 from epub_tts_narrator.series import link_analysis, load_registry, save_registry, series_context
 from epub_tts_narrator.speech_traits import speech_traits, validate_speech_traits
 from test_contracts import valid_document
-from test_pipeline import FakeClient
+from narrator_fixtures import FakeClient, analyze
 from test_series import fixture, propose
-
-
-class SpeechTraitClient(FakeClient):
-    def discover(self, payload):
-        response = super().discover(payload)
-        for voice in response["voices"]:
-            voice["speechTraits"] = "neutral General American accent; quick, clipped cadence"
-        return response
 
 
 class SpeechTraitsTests(unittest.TestCase):
@@ -51,7 +42,7 @@ class SpeechTraitsTests(unittest.TestCase):
         source = deepcopy(valid_document()["source"])
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            document = analyze(source, SpeechTraitClient(), root / "cache", identity_consensus=False)
+            document = analyze(source, FakeClient(), root / "cache")
             target = root / "bundle"
             export_bundle(document, target)
             exported = json.loads((target / "cast.json").read_text(encoding="utf-8"))
@@ -59,27 +50,17 @@ class SpeechTraitsTests(unittest.TestCase):
         analyzed = next(voice for voice in document["cast"]["voices"]
                         if voice["id"] != "voice_narrator_main")
         saved = next(voice for voice in exported["voices"] if voice["id"] == analyzed["id"])
+        self.assertEqual(saved["speechTraits"], "even pace, crisp consonants")
         self.assertEqual(saved["speechTraits"], analyzed["speechTraits"])
 
-    def test_old_generated_profiles_without_field_remain_valid_and_omitted(self):
-        source = deepcopy(valid_document()["source"])
+    def test_older_profiles_without_the_field_remain_valid_and_omitted(self):
+        document = valid_document()
+        self.assertTrue(all("speechTraits" not in voice for voice in document["cast"]["voices"]))
         with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            document = analyze(source, FakeClient(), root / "cache", identity_consensus=False)
-            replay_client = FakeClient()
-            replayed = analyze(source, replay_client, root / "cache", identity_consensus=False)
-            export_bundle(document, root / "bundle")
-            exported = json.loads((root / "bundle" / "cast.json").read_text(encoding="utf-8"))
-
+            export_bundle(document, Path(temporary) / "bundle")
+            exported = json.loads((Path(temporary) / "bundle" / "cast.json").read_text(encoding="utf-8"))
         self.assertEqual(validate_document(document), [])
-        self.assertEqual(replayed, document)
-        self.assertEqual(replay_client.calls, [])
-        legacy_response_voices = [voice for voice in document["cast"]["voices"]
-                                  if voice["id"] != "voice_narrator_main"]
-        self.assertTrue(all("speechTraits" not in voice for voice in legacy_response_voices))
-        exported_legacy = [voice for voice in exported["voices"]
-                           if voice["id"] != "voice_narrator_main"]
-        self.assertTrue(all("speechTraits" not in voice for voice in exported_legacy))
+        self.assertTrue(all("speechTraits" not in voice for voice in exported["voices"]))
 
     def test_series_continuation_preserves_field_in_context_and_reused_voice(self):
         first = fixture()

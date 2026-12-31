@@ -20,7 +20,7 @@ from .config import load_config, resolve_config_path
 from .contracts import manifest_provenance, readiness, review_items, validate_document
 from .epub import extract_epub
 from .source_epub import SOURCE_EPUB_HINT, copy_source_epub_hint, remember_source_epub
-from .pipeline import (CachedRequests, analyze, apply_edits, check_cast, fingerprint,
+from .pipeline import (CachedRequests, apply_edits, check_cast, fingerprint,
                        seed_cast, write_json)
 from .attribution_review import audit_attribution
 from .speaker_decisions import prompt_speaker_decisions
@@ -245,10 +245,6 @@ def parser():
     run.add_argument("--force", action="store_true",
                      help="Replace legacy .json output only; completed directories are never overwritten")
     run.add_argument("--edits", type=Path, help="Reapply source-bound human corrections after analysis")
-    run.add_argument("--strategy", choices=("consensus", "narrator"), default=None,
-                     help="Analysis strategy: narrator (default for a new book) or consensus. "
-                          "Narrator uses one sequential prep read, then terse chapter markup. "
-                          "Updating a saved book from a new EPUB defaults to the strategy it was analyzed with")
     run.add_argument("--instructions",
                      help="Your notes about the book for the reviews a rerun makes (1-2000 characters): which cast "
                           "entries are one person or different people, or, only when you ask for it, that each "
@@ -268,7 +264,7 @@ def parser():
                           "joint lines, every paragraph's speakers and every line's direction), not only what changed "
                           "since it was checked; a terminal asks instead. An interrupted recheck resumes on the next "
                           "rerun")
-    passage_review = input_command("review-attribution", "Review an existing script with source evidence and three-way consensus")
+    passage_review = input_command("review-attribution", "Review an existing script with source evidence and three independent reviewers")
     output_options(passage_review)
     verification = commands.add_parser(
         "verify-attribution", help="Freshly re-read risky speaker assignments, then accept, edit-review, or leave findings unchanged")
@@ -341,7 +337,7 @@ def parser():
     notes.add_argument("--plain", action="store_true", help="Print the notes in effect instead of opening the screen")
     notes.add_argument("--config", type=Path,
                        help="Global TOML file, for the model that sorts notes saved before series notes (m)")
-    speakers = commands.add_parser("resolve-speakers", help="Resolve unassigned passages by consensus and refresh existing book directories")
+    speakers = commands.add_parser("resolve-speakers", help="Resolve unassigned passages and refresh existing book directories")
     speakers.add_argument("directories", nargs="+", type=Path, help="Analyzed book directories to repair in place; originals are backed up")
     speakers.add_argument("--config", type=Path, help="Global TOML file (default: ./epub-tts-narrator.toml; legacy fallback: ./epub-audiobook.toml)")
     refresh_profiles = commands.add_parser(
@@ -608,8 +604,8 @@ def main(argv=None, *, in_shell=False):
             if not ancestors or args.continue_from.resolve() != ancestors[0]:
                 raise ValueError("--continue-from differs from this book's saved continuation parent; resume with the recorded parent or omit the option")
         if not args.input.is_dir() and not after_fresh:
-            from .book_update import (accepted_epub_digests, clear_finished_workspace, epub_digest, latest_epub_sha256,
-                                      merged_source, update_book)
+            from .book_update import (accepted_epub_digests, clear_finished_workspace, compare_sources, delta_source,
+                                      epub_digest, latest_epub_sha256, merged_source, update_book)
             from .chapter_title_update import source_for_title_refresh
             title_source = source_for_title_refresh(
                 original, source,
@@ -629,7 +625,7 @@ def main(argv=None, *, in_shell=False):
                           "The saved analysis is unchanged.")
                     return _speaker_completion_status(original)
                 updated = _when_free(lambda: update_book(
-                    directory, title_source, config=config, input_path=args.input, strategy=args.strategy,
+                    directory, title_source, config=config, input_path=args.input,
                     client_factory=provider_client, announce_cache=announce_cache, progress=progress,
                     config_path=resolve_config_path(args.config)), "saving the new chapter titles")
                 return _speaker_completion_status(updated if updated is not None else original)
@@ -641,12 +637,32 @@ def main(argv=None, *, in_shell=False):
                 if args.edits:
                     raise ValueError("--edits cannot be combined with updating the book from a new EPUB; "
                                      "update the book first")
+                # Entries that are one person are merged before the new chapters are read, so a returning
+                # character is one entry to find, and again after, for any the new chapters added.
+                def merge_duplicates(added=None):
+                    from .cast_review import review_cast
+                    from .series_notes import step_notes
+                    try:
+                        _when_free(lambda: review_cast(directory, config, args.config, provider_client, progress,
+                                                       instructions=step_notes(directory, "cast") or None, only=added),
+                                   "the cast's duplicate entries")
+                    except SaveFailed as error:
+                        progress(str(error))
+                        unsaved.append("cast")
+                reads = config["provider"]["model"] and delta_source(compare_sources(
+                    original["source"], source, preserve_citations_from=original["cast"])) is not None
+                if reads:
+                    merge_duplicates()
                 updated = _when_free(lambda: update_book(
-                    directory, source, config=config, input_path=args.input, strategy=args.strategy,
+                    directory, source, config=config, input_path=args.input,
                     client_factory=provider_client, speaker_judge=_speaker_judge(config, provider_client),
                     announce_cache=announce_cache, progress=progress, config_path=resolve_config_path(args.config)),
                     "updating the book with the new and edited chapters")
-                return _speaker_completion_status(updated if updated is not None else original)
+                added = updated["provenance"]["book_updates"][-1]["new_characters"] if updated is not None else []
+                if reads and added:
+                    merge_duplicates(set(added))
+                    updated = _completed_directory(directory)[0]
+                return status(updated if updated is not None else original)
             clear_finished_workspace(directory)
             if args.input.suffix.lower() == ".epub":
                 accepted = accepted_epub_digests(original)
@@ -742,7 +758,7 @@ def main(argv=None, *, in_shell=False):
             if misread:
                 free(lambda: reread_misread_splits(
                     directory, config, client_factory=provider_client, speaker_judge=_speaker_judge(config, provider_client),
-                    announce_cache=announce_cache, progress=progress, strategy=args.strategy, document=repaired,
+                    announce_cache=announce_cache, progress=progress, document=repaired,
                     misread=misread, config_path=resolve_config_path(args.config)), "splits")
             # A recheck asks every check again with fresh answers (--recheck, or yes when asked).
             from . import recheck as rechecks
@@ -1085,10 +1101,6 @@ def main(argv=None, *, in_shell=False):
         if (args.command in {"extract", "analyze", "apply", "review-attribution"}
                 and not directory_mode and args.output.exists() and not args.force):
             raise FileExistsError(f"Output already exists: {args.output}; choose another path or use --force")
-        if args.command == "analyze" and args.strategy is None:
-            # Completed books returned above with their saved strategy; only
-            # new analyses receive the new-book default.
-            args.strategy = "narrator"
         if args.command in {"extract", "plan", "analyze"}:
             config = load_config(args.config)
             include_auxiliary = config["extraction"]["include_auxiliary"] if args.input.suffix.lower() == ".epub" else False
@@ -1097,7 +1109,7 @@ def main(argv=None, *, in_shell=False):
             # A saved book's own range (plan of an update); a new book takes only the options.
             saved = saved_range_of(args.output or default_output(args.input)) if args.command == "plan" else None
             source = for_book(source, saved, args.first_chapter, args.last_chapter)
-            if args.command == "analyze" and args.strategy == "narrator":
+            if args.command == "analyze":
                 from .front_matter import drop_front_matter
                 source = drop_front_matter(source)
             for warning in source["warnings"]:
@@ -1167,7 +1179,7 @@ def main(argv=None, *, in_shell=False):
                 registry = load_registry(series_path)
             if args.command == "plan":
                 from .analysis_plan import plan_analysis
-                planned = plan_analysis(source, config["analysis"], config["performance_policy"], registry)
+                planned = plan_analysis(source, registry)
                 if directory_mode:
                     planned["output_directory"] = str(args.output)
                     planned["continue_from"] = str(args.continue_from.resolve()) if args.continue_from else None
@@ -1190,9 +1202,6 @@ def main(argv=None, *, in_shell=False):
                 fingerprints = [analysis_options_fingerprint(settings, config["performance_policy"], edits_fingerprint),
                                 *equivalent_options_fingerprints(settings, config["performance_policy"],
                                                                  edits_fingerprint)]
-                if args.strategy not in (None, "consensus"):
-                    # A different strategy must never resume another's checkpoints.
-                    fingerprints = [fingerprint([value, args.strategy]) for value in fingerprints]
                 options_fingerprint, equivalent = fingerprints[0], fingerprints[1:]
                 identity = pending_identity(source, client.identity, options_fingerprint)
                 resumed = resume_document(args.output, identity, equivalent,
@@ -1213,41 +1222,29 @@ def main(argv=None, *, in_shell=False):
             try:
                 if resume_index <= 0:
                     begin("analyzed")
-                    if args.strategy == "narrator":
-                        from .narrator_read import narrated_analyze, settings_notes
-                        from .series_notes import for_read as series_notes_for_read
-                        from .cast_review import apart_names, kept_apart_records
-                        known = {}
-                        if args.continue_from is not None:
-                            # A person's notes about the earlier books' characters go with them.
-                            from .renderer.character_notes import series_character_notes
-                            known = series_character_notes(args.continue_from.resolve(), resolve_config_path(args.config),
-                                                           warn=lambda message: print(message, file=sys.stderr))
-                        document = narrated_analyze(
-                            source, client, model_cache, series_registry=registry,
-                            policy=config["performance_policy"], workers=settings["attribution_workers"],
-                            repair_attempts=settings["repair_attempts"],
-                            max_request_chars=settings["max_request_chars"], progress=progress,
-                            meter_callback=stream_console.set_progress, character_notes=known,
-                            series_notes=(series_notes_for_read(args.continue_from.resolve(), new_book=True)
-                                          if args.continue_from is not None else None),
-                            kept_apart=(apart_names(kept_apart_records(args.continue_from.resolve()))
-                                        if args.continue_from is not None else ()),
-                            **settings_notes(settings))
-                    else:
-                        document = analyze(source, client, model_cache, chunk_chars=settings["chunk_chars"],
-                            repair_attempts=settings["repair_attempts"], max_request_chars=settings["max_request_chars"],
-                            whole_book_discovery=settings["whole_book_discovery"], attribution_workers=settings["attribution_workers"],
-                            identity_consensus=settings["identity_consensus"],
-                            attribution_review=settings["attribution_review"],
-                            attribution_review_chunk_chars=settings["attribution_review_chunk_chars"],
-                            attribution_review_notes=settings["attribution_review_notes"],
-                            cast_review_notes=settings["cast_review_notes"],
-                            cast_reconciliation_rounds=settings["cast_reconciliation_rounds"],
-                            cast_reconciliation_notes=settings["cast_reconciliation_notes"],
-                            series_registry=registry,
-                            policy=config["performance_policy"], progress=progress,
-                            meter=stream_console.set_progress)
+                    from .book_update import unheard_duplicates
+                    from .narrator_read import narrated_analyze, settings_notes
+                    from .series_notes import for_read as series_notes_for_read
+                    from .cast_review import apart_names, kept_apart_records
+                    known = {}
+                    if args.continue_from is not None:
+                        # A person's notes about the earlier books' characters go with them.
+                        from .renderer.character_notes import series_character_notes
+                        known = series_character_notes(args.continue_from.resolve(), resolve_config_path(args.config),
+                                                       warn=lambda message: print(message, file=sys.stderr))
+                    document = narrated_analyze(
+                        source, client, model_cache, series_registry=registry,
+                        policy=config["performance_policy"], workers=settings["attribution_workers"],
+                        repair_attempts=settings["repair_attempts"],
+                        max_request_chars=settings["max_request_chars"], progress=progress,
+                        meter_callback=stream_console.set_progress, character_notes=known,
+                        series_notes=(series_notes_for_read(args.continue_from.resolve(), new_book=True)
+                                      if args.continue_from is not None else None),
+                        kept_apart=(apart_names(kept_apart_records(args.continue_from.resolve()))
+                                    if args.continue_from is not None else ()),
+                        leave_out=(unheard_duplicates(args.continue_from.resolve())
+                                   if args.continue_from is not None else ()),
+                        **settings_notes(settings))
                     if edits is not None:
                         document = apply_edits(document, edits)
                     complete("analyzed")

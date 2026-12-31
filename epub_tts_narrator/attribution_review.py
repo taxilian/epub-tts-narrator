@@ -160,15 +160,6 @@ def _batches(source, chunk_chars):
     return result
 
 
-def count_review_batches(source, review_chunk_chars=60000):
-    """Count minimum scan calls for a plan; each nonempty scan needs 3 juries."""
-    if type(review_chunk_chars) is not int or review_chunk_chars < 256:
-        raise ValueError("review_chunk_chars must be an integer of at least 256")
-    if not isinstance(source, dict) or not isinstance(source.get("blocks"), list) or not source["blocks"]:
-        raise ValueError("Review planning requires nonempty source blocks")
-    return len(_batches(source, review_chunk_chars))
-
-
 def _restrict_batch(batch, target_ids, positions):
     """Keep every previously visible source unit; only selected blocks writable."""
     targets = [unit for unit in batch["target_units"] if unit["block_id"] in target_ids]

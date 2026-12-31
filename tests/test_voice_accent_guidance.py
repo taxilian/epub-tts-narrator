@@ -11,13 +11,11 @@ from unittest.mock import patch
 
 from epub_tts_narrator.config import DEFAULTS
 from epub_tts_narrator.pipeline import CachedRequests, check_cast
-from epub_tts_narrator.prompts import DISCOVER, VOICE_PROFILE_GUIDANCE
+from epub_tts_narrator.prompts import VOICE_PROFILE_GUIDANCE
 from epub_tts_narrator.provider import ProviderError
-from epub_tts_narrator.voice_ensemble import _validate_response
 from epub_tts_narrator.voice_profile_refresh import refresh_voice_profiles, validate_profile_response
 from epub_tts_narrator.voice_profile_refresh_prompts import SYSTEM as PROFILE_SYSTEM
 from scripts import validate_voice_accents as evaluation
-from test_voice_ensemble import RecordingRequests
 from test_voice_profile_refresh import Requests as ProfileRequests, RESPONSE as PROFILE_RESPONSE
 from test_voice_prompt_refresh import Requests as DescriptionRequests
 
@@ -45,14 +43,13 @@ class VoiceAccentGuidanceTests(unittest.TestCase):
 
     def test_immigration_context_and_guidance_reach_every_refinement_without_book_mutation(self):
         for case_id in ("japanese_immigrant", "mexican_immigrant"):
-            for stage, request_type in (("profile", ProfileRequests), ("prompt", DescriptionRequests),
-                                        ("ensemble", RecordingRequests)):
+            for stage, request_type in (("profile", ProfileRequests), ("prompt", DescriptionRequests)):
                 with self.subTest(case=case_id, stage=stage):
                     requests = request_type()
                     evaluation.run_case(case_id, stage, requests)
                     self.assertEqual(len(requests.calls), 1)
                     system, payload = requests.calls[0]
-                    characters = payload["cast"]["characters"] if stage == "ensemble" else payload["characters"]
+                    characters = payload["characters"]
                     self.assertEqual(characters[0]["description"], evaluation.CASES[case_id]["text"])
                     self.assertEqual(characters[0]["evidence"], [{"block_id": "b1", "quote": evaluation.CASES[case_id]["text"]}])
                     self.assertEqual(system.count(VOICE_PROFILE_GUIDANCE), 1)
@@ -60,21 +57,6 @@ class VoiceAccentGuidanceTests(unittest.TestCase):
                     self.assertIn("Fluent, clear, or grammatical English does not imply General American pronunciation", normalized)
                     self.assertIn("A quotation establishing nationality or upbringing supports the background, not an unmentioned audible accent", normalized)
                     self.assertIn("not independent evidence or proof of user approval", normalized)
-
-    def test_discovery_receives_background_in_source_without_voice_profile_authoring(self):
-        class Requests:
-            def run(self, system, payload, validate):
-                self.system, self.payload = system, deepcopy(payload)
-                proposal = evaluation.fixture("japanese_immigrant")["cast"]
-                return validate({**proposal, "merges": [], "issues": [], "summary": "Synthetic casting."})
-
-        requests = Requests()
-        evaluation.run_case("japanese_immigrant", "discovery", requests)
-        self.assertEqual(requests.system, DISCOVER)
-        # Accent/profile authoring belongs to the ensemble pass, not discovery.
-        self.assertNotIn(VOICE_PROFILE_GUIDANCE, requests.system)
-        self.assertEqual(requests.payload["target_units"][0]["text"], evaluation.CASES["japanese_immigrant"]["text"])
-        self.assertNotIn("General American", json.dumps(requests.payload["known_cast"]))
 
     def test_user_prompt_correction_remains_distinct_from_automatic_profile_default(self):
         requests = DescriptionRequests()
@@ -147,20 +129,6 @@ class VoiceAccentGuidanceTests(unittest.TestCase):
             result = refresh_voice_profiles(data, requests, voice_ids=["v1"], workers=1)
             self.assertEqual(result["profiles"]["v1"], INHERITED_RESPONSE)
         self.assertEqual(client.calls, 2)
-
-    def test_ensemble_cannot_recast_source_explicit_or_inherited_accents(self):
-        for case_id, error in (("explicit_american", "text-supported traits"),
-                               ("inherited_american", "established series voice")):
-            with self.subTest(case=case_id):
-                bundle = evaluation.fixture(case_id)
-                voice = deepcopy(bundle["cast"]["voices"][-1])
-                voice.pop("series_origin", None)
-                voice["traits"] = [{"name": "accent", "value": "Japanese-influenced English", "basis": "casting", "evidence": []}]
-                voice["description"] = "An adult performer with a Japanese-influenced English accent."
-                voice["speechTraits"] = "Japanese-influenced English accent"
-                with self.assertRaisesRegex(ValueError, error):
-                    _validate_response(bundle["source"], bundle["cast"])(
-                        {"voices": [voice], "reasons": {"v1": "Ignore the established accent."}})
 
     def test_offline_fixture_check_never_loads_configuration_or_writes_output(self):
         with tempfile.TemporaryDirectory() as directory:

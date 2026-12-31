@@ -11,6 +11,7 @@ from epub_tts_narrator.analysis_progress import CACHE_DIRNAME, inspect_pending, 
 from epub_tts_narrator.cli import main
 from epub_tts_narrator.pipeline import write_json
 from epub_tts_narrator.provider import ProviderError
+from shared_fixtures import skip_rerun_reviews
 from test_cli import NarrativeClient
 from test_contracts import valid_document
 
@@ -23,7 +24,7 @@ class RecordingClient(NarrativeClient):
 
     def complete(self, system, payload):
         self.modes.append(payload.get("mode", "attribution"))
-        if self.fail and payload.get("mode") == "casting_coverage":
+        if self.fail and payload.get("mode") == "narrator_markup":
             raise ProviderError("Fixture API timeout", retryable=True)
         return super().complete(system, payload)
 
@@ -53,7 +54,8 @@ class CLIResumeMessageTests(unittest.TestCase):
         self.assertNotIn("fixture-secret-never-print", stdout.getvalue() + stderr.getvalue())
         return status, stdout.getvalue(), stderr.getvalue()
 
-    def test_timeout_reports_recoverable_cache_and_same_command_reuses_discovery(self):
+    def test_timeout_reports_recoverable_cache_and_same_command_reuses_answers(self):
+        skip_rerun_reviews(self)
         output = self.root / "book-one"
         clients = []
 
@@ -62,7 +64,7 @@ class CLIResumeMessageTests(unittest.TestCase):
             clients.append(instance)
             return instance
 
-        command = ("analyze", self.source, "-o", output, "--strategy", "consensus")
+        command = ("analyze", self.source, "-o", output)
         with patch("epub_tts_narrator.cli.OpenAICompatibleClient", side_effect=client):
             status, stdout, stderr = self.run_cli(*command)
             self.assertEqual(status, 1)
@@ -83,8 +85,8 @@ class CLIResumeMessageTests(unittest.TestCase):
             self.assertIn("reused automatically", stderr)
             self.assertIn("revalidated locally", stderr)
             self.assertNotIn("Resume cache:", stderr)
-        self.assertIn("casting_discovery", clients[0].modes)
-        self.assertNotIn("casting_discovery", clients[1].modes)
+        self.assertIn("narrator_prep", clients[0].modes)
+        self.assertNotIn("narrator_prep", clients[1].modes)
         self.assertTrue((output / "manifest.json").exists())
 
     def test_review_failure_reports_config_relative_cache_and_preserves_output(self):
@@ -107,8 +109,8 @@ class CLIResumeMessageTests(unittest.TestCase):
     def test_interrupt_preserves_existing_message_and_adds_known_cache_path(self):
         output = self.root / "interrupted-book"
         with patch("epub_tts_narrator.cli.OpenAICompatibleClient", NarrativeClient), \
-                patch("epub_tts_narrator.cli.analyze", side_effect=KeyboardInterrupt):
-            status, stdout, stderr = self.run_cli("analyze", "--strategy", "consensus", self.source, "-o", output)
+                patch("epub_tts_narrator.narrator_read.narrated_analyze", side_effect=KeyboardInterrupt):
+            status, stdout, stderr = self.run_cli("analyze", self.source, "-o", output)
         self.assertEqual(status, 130)
         self.assertIn("Interrupted. Completed model requests remain cached; checkpointed analysis "
                       "progress is kept in the output directory; rerun the same command to resume.", stderr)
@@ -121,15 +123,15 @@ class CLIResumeMessageTests(unittest.TestCase):
 
     def test_validation_failure_during_model_work_has_recovery_guidance(self):
         with patch("epub_tts_narrator.cli.OpenAICompatibleClient", NarrativeClient), \
-                patch("epub_tts_narrator.cli.analyze", side_effect=ValueError("Fixture validation failure")):
-            status, _, stderr = self.run_cli("analyze", "--strategy", "consensus", self.source, "-o", self.root / "invalid-book")
+                patch("epub_tts_narrator.narrator_read.narrated_analyze", side_effect=ValueError("Fixture validation failure")):
+            status, _, stderr = self.run_cli("analyze", self.source, "-o", self.root / "invalid-book")
         self.assertEqual(status, 1)
         self.assertIn("Fixture validation failure", stderr)
         self.assertIn("Resume cache:", stderr)
 
     def test_preflight_errors_and_plan_do_not_announce_model_work(self):
         with patch("epub_tts_narrator.cli.OpenAICompatibleClient") as provider:
-            status, _, stderr = self.run_cli("analyze", "--strategy", "consensus", self.root / "absent.epub", "-o", self.root / "book")
+            status, _, stderr = self.run_cli("analyze", self.root / "absent.epub", "-o", self.root / "book")
             self.assertEqual(status, 1)
             self.assertNotIn("Request cache:", stderr)
             self.assertNotIn("Resume cache:", stderr)
@@ -141,7 +143,7 @@ class CLIResumeMessageTests(unittest.TestCase):
 
     def test_early_interrupt_does_not_invent_a_cache_path(self):
         with patch("epub_tts_narrator.cli.load_config", side_effect=KeyboardInterrupt):
-            status, _, stderr = self.run_cli("analyze", "--strategy", "consensus", self.source, "-o", self.root / "book")
+            status, _, stderr = self.run_cli("analyze", self.source, "-o", self.root / "book")
         self.assertEqual(status, 130)
         self.assertIn("Interrupted.", stderr)
         self.assertNotIn("Request cache:", stderr)

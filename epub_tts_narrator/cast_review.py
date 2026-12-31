@@ -36,7 +36,8 @@ A pair the text shows is one person is merged at once through
 ``merge-characters``' plan and publication (``character_merge_command``:
 the earlier book's entry, else the one with a voice, else the one with more
 lines is kept; backups, later books follow) when neither entry has a voice
-yet. When either has a voice, or only a person's notes say so, the merge
+yet, or when the model says "y" and the entry that goes away has none. When
+both have a voice, or only a person's notes say so, the merge
 would change a voice a person has, so it is shown and asked about in a
 terminal or the run shell ([M] merge, [K] keep apart, [L] decide later; the
 run shell shows both entries side by side, ``rerun_review_tui.MergeScreen``);
@@ -420,8 +421,10 @@ def _renderer_context(directory, config_path):
 
 
 def review_cast(directory, config, config_path, client_factory, progress, *, interactive=None, instructions=None,
-                recheck_cache=None):
+                recheck_cache=None, only=None):
     """``analyze BOOK``: find and merge cast entries that are one person; True when the book changed.
+
+    ``only``: check just the pairs with one of these character IDs (the characters a book update added).
 
     ``recheck_cache``: a recheck's own request cache (``recheck.Recheck.cache``), so every answer is fresh."""
     from .analysis_directory import _completed_directory
@@ -474,7 +477,7 @@ def review_cast(directory, config, config_path, client_factory, progress, *, int
         return _key(a, b) in apart or apart_by_name(
             *({name_key(name) for name in [rows[entry]["name"], *rows[entry].get("aliases", [])]} for entry in (a, b)),
             by_name)
-    pairs = [pair for pair in pairs if not kept(*pair) and not (pair[0] in earlier and pair[1] in earlier)]
+    pairs = [pair for pair in pairs if (only is None or set(pair) & set(only)) and not kept(*pair) and not (pair[0] in earlier and pair[1] in earlier)]
     unique = list({_key(*pair): pair for pair in pairs}.values())
     verdicts = check_pairs(document, requests, unique, workers=min(5, settings["attribution_workers"]))
     reasons = {_key(*pair): text for pair, text in from_notes.items()}
@@ -508,8 +511,8 @@ def review_cast(directory, config, config_path, client_factory, progress, *, int
                   f"merged here: {error}")
             continue
         why = f"the book's text shows they are one person: “{quote}”" if verdict == "y" else note
-        automatic = (verdict == "y" and context is not None
-                     and plan.kept_voice == NO_VOICE and plan.absorbed_voice == NO_VOICE)
+        # The entry that goes away has no voice yet, so nothing recorded is lost and no line is heard differently.
+        automatic = verdict == "y" and context is not None and plan.absorbed_voice == NO_VOICE
         if not automatic:
             print(f"Cast review: {why}.\n{plan.text}")
             if not interactive:

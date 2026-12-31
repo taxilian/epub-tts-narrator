@@ -92,8 +92,7 @@ def run_attribution_verification(args, config, client_factory, progress):
         selected = sample_blocks(risk, args.sample)
     block_chapters = {block["id"]: block["chapter_id"] for block in document["source"]["blocks"]}
     covered = list(dict.fromkeys(block_chapters[block_id] for block_id in selected))
-    strategy = document["provenance"].get("strategy", "consensus")
-    print(f"Verification selection: strategy={strategy}; {len(selected)}/{len(document['source']['blocks'])} "
+    print(f"Verification selection: {len(selected)}/{len(document['source']['blocks'])} "
           f"blocks across {len(covered)} chapter(s); instructions={'yes' if instructions else 'no'}.")
     # A write-capable invocation secures the whole publication scope before any
     # model work: stale revision locks fail here, and later renders refuse

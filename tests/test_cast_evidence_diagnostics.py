@@ -5,10 +5,10 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from epub_tts_narrator.pipeline import CachedRequests, check_cast, check_evidence, merge_patch
+from epub_tts_narrator.pipeline import CachedRequests, check_cast, check_evidence
 from epub_tts_narrator.series import validate_series_proposals
 from test_contracts import valid_document
-from test_series_identity_scan import fixture
+from series_scan_fixtures import fixture
 
 
 class CastEvidenceDiagnosticTests(unittest.TestCase):
@@ -51,22 +51,6 @@ class CastEvidenceDiagnosticTests(unittest.TestCase):
         self.assertIn("Copy evidence quotations verbatim", message)
         self.assertLessEqual(len(message), 1800)
         self.assertEqual((source, cast), before)
-
-    def test_merge_evidence_uses_response_path_and_preserves_every_input(self):
-        source, cast, _ = fixture()
-        patch = {"characters": [], "roles": [], "voices": [], "issues": [], "summary": "No changes.",
-                 "merges": [{"from_character_id": "c1", "into_character_id": "c2",
-                             "evidence": [{"block_id": "b01", "quote": "Mara"}]}]}
-        available = {"characters": [], "roles": [], "voices": []}
-        before = deepcopy((source, cast, patch))
-        with self.assertRaises(ValueError) as raised:
-            merge_patch(source, cast, patch, available)
-        message = str(raised.exception)
-        self.assertIn("merges[0].evidence[0]", message)
-        self.assertIn('block_id="b01"', message)
-        self.assertIn("unknown source block ID", message)
-        self.assertIn("leading zero", message)
-        self.assertEqual((source, cast, patch), before)
 
     def test_many_invalid_citations_and_arbitrary_values_produce_bounded_feedback(self):
         source, cast, _ = fixture()

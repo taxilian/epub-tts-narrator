@@ -9,10 +9,27 @@ import unittest
 from epub_tts_narrator.attribution_review import audit_attribution
 from epub_tts_narrator.contracts import validate_document
 from epub_tts_narrator.pipeline import (
-    CachedRequests, align_attribution_response, align_units, base_document,
+    CachedRequests, align_units, base_document, seed_cast,
 )
 from test_attribution_review import Requests, fixture as review_fixture
-from test_repeated_runs import fixture
+from test_contracts import valid_document
+
+
+def fixture(text, pieces):
+    source = deepcopy(valid_document()["source"])
+    source["blocks"] = [dict(source["blocks"][0], text=text)]
+    source["chapters"][0]["block_ids"] = ["b1"]
+    cast = seed_cast()
+    cast["characters"] = [{"id": "actor", "name": "Mara", "aliases": [], "description": "The speaker.", "voice_id": "actor_voice", "evidence": []}]
+    cast["roles"].append({"id": "actor_role", "kind": "dialogue", "character_id": "actor", "voice_id": "actor_voice", "description": "The speaker's dialogue."})
+    cast["voices"].append({"id": "actor_voice", "description": "A distinct voice.", "traits": []})
+    units = [{"unit_id": "u1", "block_id": "b1", "chapter_id": "ch1", "start": 0, "text": text}]
+    response = {"units": [{"unit_id": units[0]["unit_id"], "segments": [
+        {"text": piece, "kind": "narration" if index == 0 else "dialogue",
+         "role_id": "narrator_main" if index == 0 else "actor_role", "basis": "explicit",
+         "reason": "Original attribution reason.", "evidence": [], "candidates": [], "review_required": False,
+         "delivery": {"direction": "", "evidence": []}} for index, piece in enumerate(pieces)]}]}
+    return source, cast, units, response
 
 
 class DeliveryDefaultTests(unittest.TestCase):
@@ -21,7 +38,7 @@ class DeliveryDefaultTests(unittest.TestCase):
             'Mara said, "I ssssaid stop."', ['Mara said, ', '"I ssssaid stop."'])
 
     def accept(self, response):
-        return align_attribution_response(self.source, self.cast, self.units, response)
+        return align_units(self.source, self.cast, self.units, response)
 
     def test_empty_model_defaults_preserve_text_roles_and_raw_response(self):
         expected = self.accept(self.response)

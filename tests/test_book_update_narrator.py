@@ -66,13 +66,13 @@ class NarratorSourceEditTests(unittest.TestCase):
         first = self.epub("one-v1", "One", "book-one", [("One", ['"You nevver listen," Jon said.'])])
         second = self.epub("two-v1", "Two", "book-two", [
             ("Two", ['Jon returned to the lighthouse. "Back again," Jon said.'])])
-        status, _, stderr = self.run_cli("analyze", ancestor, "-o", self.ancestor, "--strategy", "narrator")
+        status, _, stderr = self.run_cli("analyze", ancestor, "-o", self.ancestor)
         self.assertEqual(status, 0, stderr)
         status, _, stderr = self.run_cli(
-            "analyze", first, "-o", self.parent, "--strategy", "narrator", "--continue-from", self.ancestor)
+            "analyze", first, "-o", self.parent, "--continue-from", self.ancestor)
         self.assertEqual(status, 0, stderr)
         status, _, stderr = self.run_cli(
-            "analyze", second, "-o", self.child, "--strategy", "narrator", "--continue-from", self.parent)
+            "analyze", second, "-o", self.child, "--continue-from", self.parent)
         self.assertEqual(status, 0, stderr)
         original = json.loads((self.parent / "analysis.json").read_text(encoding="utf-8"))
         cited = next(block for block in original["source"]["blocks"] if "nevver" in block["text"])

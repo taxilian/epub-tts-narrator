@@ -9,8 +9,6 @@ from epub_tts_narrator.contracts import validate_document
 from epub_tts_narrator.performance_plan import text_sha256, validate_performance
 from epub_tts_narrator.spoken_text import build_spoken
 from test_contracts import valid_document
-from test_pipeline import FakeClient
-from epub_tts_narrator.pipeline import analyze
 
 
 class BracketInlinePerformanceTests(unittest.TestCase):
@@ -113,33 +111,3 @@ class BracketInlinePerformanceTests(unittest.TestCase):
 
         row["spoken_text"] = "Rewrite the book instead."
         self.assertTrue(validate_document(document))
-
-    def test_analysis_reviews_cross_bracket_styles_before_projecting_onto_source_pieces(self):
-        source = valid_document()["source"]
-        source["blocks"][0]["text"] = "Mara said softly in a whisper, “A [spark] lights the way.”"
-
-        class Model(FakeClient):
-            def complete(self, system, payload):
-                if payload.get("mode") == "inline_performance_review":
-                    self.calls.append((system, deepcopy(payload)))
-                    return {"decisions": [{"id": item["id"], "verdict": "keep"}
-                                          for item in payload["proposals"]]}
-                return super().complete(system, payload)
-
-            def attribute(self, payload):
-                response = super().attribute(payload)
-                for unit in response["units"]:
-                    for piece in unit["segments"]:
-                        if piece["kind"] == "dialogue":
-                            piece["proposals"] = {"controls": [{"kind": "delivery", "tag": "whisper",
-                                "original": piece["text"], "reason": "The source explicitly specifies a whisper."}]}
-                return response
-
-        client = Model()
-        with tempfile.TemporaryDirectory() as temporary:
-            result = analyze(source, client, Path(temporary), identity_consensus=False)
-
-        styled = [row for row in result["segments"] if row.get("performance_controls", {}).get("controls")]
-        self.assertEqual([row["text"] for row in styled], ["“A ", "[spark]", " lights the way.”"])
-        self.assertEqual(validate_document(result), [])
-        self.assertEqual(sum(payload.get("mode") == "inline_performance_review" for _, payload in client.calls), 1)

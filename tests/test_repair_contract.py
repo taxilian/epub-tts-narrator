@@ -7,9 +7,11 @@ import tempfile
 import unittest
 
 from epub_tts_narrator.pipeline import (
-    CachedRequests, align_units, fingerprint, make_units, request_cache_key, seed_cast, write_json,
+    CachedRequests, align_units, fingerprint, request_cache_key, seed_cast, write_json,
 )
-from epub_tts_narrator.prompts import ATTRIBUTE, PROMPT_VERSION
+from epub_tts_narrator.prompts import PROMPT_VERSION
+
+ATTRIBUTE = "Fixture system prompt."
 from test_contracts import valid_document
 
 
@@ -35,9 +37,10 @@ class RepairContractTests(unittest.TestCase):
         self.source["blocks"] = [dict(template, id=f"b{index:03}", text=f'"Sssstay," said the rider {index}.')
                                  for index in range(3)]
         self.source["chapters"][0]["block_ids"] = [row["id"] for row in self.source["blocks"]]
-        self.units = [unit for batch in make_units(self.source) for unit in batch]
+        self.units = [{"unit_id": row["id"], "block_id": row["id"], "chapter_id": row["chapter_id"], "start": 0,
+                       "text": row["text"]} for row in self.source["blocks"]]
         self.cast = seed_cast()
-        self.payload = {"final_cast": self.cast, "target_units": self.units,
+        self.payload = {"mode": "fixture_review", "cast": self.cast, "target_units": self.units,
                         "context_units": [], "prior_segments": []}
         self.response = {"units": [{"unit_id": unit["unit_id"], "segments": [{
             "text": unit["text"], "kind": "narration", "role_id": "narrator_main",
@@ -69,19 +72,7 @@ class RepairContractTests(unittest.TestCase):
         self.assertEqual({key: value for key, value in repair.items() if key != "correction"}, original)
         correction = repair["correction"]
         self.assertEqual(correction["previous_response"], partial)
-        self.assertEqual(correction["target_unit_count"], len(self.units))
-        self.assertEqual(correction["target_unit_ids"], [unit["unit_id"] for unit in self.units])
-        self.assertIn("including unaffected units", correction["instruction"])
-        self.assertIn("not a patch", correction["instruction"])
-        self.assertIn("Do not emit context_units or prior_segments", correction["instruction"])
-        guidance = " ".join(correction["guidance"])
-        self.assertIn("straight/curly", guidance)
-        self.assertIn("unusual spelling", guidance)
-        self.assertIn("repeated letters", guidance)
-        self.assertIn('EVERY delivery object', guidance)
-        self.assertIn('{"direction":"","evidence":[]}', guidance)
-        self.assertIn("Copy evidence verbatim", guidance)
-        self.assertIn("short, sufficient exact substring", guidance)
+        self.assertIn("original schema and scope", correction["instruction"])
         self.assertEqual(json.loads((self.cache / f"{self.key()}.json").read_text()), self.response)
 
     def test_partial_repairs_remain_rejected_with_the_same_bounded_call_limit(self):
@@ -152,7 +143,6 @@ class RepairContractTests(unittest.TestCase):
         self.assertEqual(len(client.calls), 1)
         correction = client.calls[0][1]["correction"]
         self.assertEqual(correction["previous_response"], partial)
-        self.assertEqual(correction["target_unit_count"], 3)
         self.assertEqual(json.loads(path.read_text()), partial)
 
     def test_discovery_and_semantic_modes_keep_original_schema_and_upsert_scope(self):
@@ -164,24 +154,18 @@ class RepairContractTests(unittest.TestCase):
                 correction = repaired["correction"]
                 self.assertIn("original schema and scope", correction["instruction"])
                 self.assertIn("upsert contract", correction["instruction"])
-                self.assertNotIn("units array", correction["instruction"])
-                self.assertNotIn("target_unit_ids", correction)
-                self.assertNotIn("target_unit_count", correction)
-                self.assertNotIn("delivery", " ".join(correction["guidance"]))
                 self.assertIn("Copy evidence verbatim", " ".join(correction["guidance"]))
 
-    def test_budget_drops_previous_response_before_duplicate_ids_and_guidance(self):
+    def test_budget_drops_previous_response_before_guidance(self):
         system, error = "System", ValueError("Invalid evidence quote")
         previous = {"units": [], "large": "x" * 50000}
         requests = CachedRequests(Client([]), self.cache)
         full = requests._repair_payload(system, self.payload, previous, error)
         without_previous = deepcopy(full)
         without_previous["correction"].pop("previous_response")
-        without_ids = deepcopy(without_previous)
-        without_ids["correction"].pop("target_unit_ids")
-        without_guidance = deepcopy(without_ids)
+        without_guidance = deepcopy(without_previous)
         without_guidance["correction"].pop("guidance")
-        for expected in (without_previous, without_ids, without_guidance):
+        for expected in (without_previous, without_guidance):
             with self.subTest(keys=sorted(expected["correction"])):
                 budget = self.size(system, expected)
                 requests.max_request_chars = budget
@@ -202,7 +186,6 @@ class RepairContractTests(unittest.TestCase):
                 self.assertEqual({key: value for key, value in repaired.items() if key != "correction"}, self.payload)
                 if "correction" in repaired:
                     self.assertIn("complete", repaired["correction"]["instruction"])
-                    self.assertIn("unaffected", repaired["correction"]["instruction"])
         self.assertIs(requests._repair_payload("x" * requests.max_request_chars, self.payload,
                                               self.response, error), self.payload)
 

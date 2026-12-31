@@ -273,8 +273,7 @@ class NarrationRulesTests(unittest.TestCase):
         self.assertIn(NARRATION_RULES, NARRATION_SPANS)
 
     def test_every_request_that_can_give_narration_a_reader_carries_the_narration_rules(self):
-        from epub_tts_narrator import (attribution_compact_prompts, attribution_review_prompts, casting_prompts,
-                                       identity_prompts, narrator_prompts, prompts, rerun_review_prompts,
+        from epub_tts_narrator import (attribution_review_prompts, narrator_prompts, rerun_review_prompts,
                                        speaker_completion_prompts)
         from epub_tts_narrator.voice_rules import NARRATION_RULES
         for name, prompt in (("prep", narrator_prompts.PREP), ("markup", narrator_prompts.MARKUP),
@@ -282,10 +281,7 @@ class NarrationRulesTests(unittest.TestCase):
                              ("scan", attribution_review_prompts.SCAN), ("vote", attribution_review_prompts.VOTE),
                              ("scan with notes", attribution_review_prompts.SCAN_WITH_NOTES),
                              ("vote with notes", attribution_review_prompts.VOTE_WITH_NOTES),
-                             ("completion", speaker_completion_prompts.SYSTEM),
-                             ("consensus", prompts.ATTRIBUTE), ("compact", attribution_compact_prompts.ATTRIBUTE_COMPACT),
-                             ("discovery", casting_prompts.DISCOVERY_SYSTEM), ("coverage", casting_prompts.COVERAGE_SYSTEM),
-                             ("identity split", identity_prompts.PREPARE_SPLIT)):
+                             ("completion", speaker_completion_prompts.SYSTEM)):
             with self.subTest(name):
                 self.assertIn(NARRATION_RULES, prompt)
         # A request that only reads narration is told once, in the shared words, that its reader is decided.
@@ -296,7 +292,7 @@ class NarrationRulesTests(unittest.TestCase):
         # Every request that divides a paragraph into segments shares one statement of how.
         from epub_tts_narrator.voice_rules import SEGMENT_RULES
         for prompt in (attribution_review_prompts.SCAN, attribution_review_prompts.VOTE,
-                       speaker_completion_prompts.SYSTEM, prompts.ATTRIBUTE):
+                       speaker_completion_prompts.SYSTEM):
             self.assertIn(SEGMENT_RULES, prompt)
             self.assertEqual(prompt.count("simultaneous_role_ids\":[\"existing dialogue role ID"), 0)
 
@@ -315,8 +311,8 @@ class SpeakerRulesTests(unittest.TestCase):
     """One rule text for who speaks each line, in every request that decides or checks it."""
 
     def test_every_speaker_request_carries_the_same_speaker_rules(self):
-        from epub_tts_narrator import (attribution_compact_prompts, attribution_review_prompts, narrator_prompts,
-                                       prompts, rerun_review_prompts, speaker_completion_prompts,
+        from epub_tts_narrator import (attribution_review_prompts, narrator_prompts, rerun_review_prompts,
+                                       speaker_completion_prompts,
                                        speaker_suggestion_prompts)
         from epub_tts_narrator.voice_rules import SPEAKER_RULES
         for name, prompt in (("markup", narrator_prompts.MARKUP), ("verify", narrator_prompts.VERIFY),
@@ -325,7 +321,6 @@ class SpeakerRulesTests(unittest.TestCase):
                              ("scan with notes", attribution_review_prompts.SCAN_WITH_NOTES),
                              ("vote with notes", attribution_review_prompts.VOTE_WITH_NOTES),
                              ("completion", speaker_completion_prompts.SYSTEM),
-                             ("consensus", prompts.ATTRIBUTE), ("compact", attribution_compact_prompts.ATTRIBUTE_COMPACT),
                              ("joint lines", rerun_review_prompts.JOINT_CHECK),
                              ("groups", rerun_review_prompts.GROUP_CHECK),
                              ("known speakers", rerun_review_prompts.KNOWN_SPEAKER_CHECK),

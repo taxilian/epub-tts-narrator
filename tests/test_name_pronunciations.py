@@ -590,7 +590,7 @@ class SeriesInheritanceTests(unittest.TestCase):
                           '[analysis]\nattribution_workers=1\nrepair_attempts=0\n')
         output, error = StringIO(), StringIO()
         with (contextlib.redirect_stdout(output), contextlib.redirect_stderr(error),
-              patch("epub_tts_narrator.cli.analyze", side_effect=AssertionError("Must reuse saved analysis")),
+              patch("epub_tts_narrator.narrator_read.narrated_analyze", side_effect=AssertionError("Must reuse saved analysis")),
               patch("epub_tts_narrator.cli.OpenAICompatibleClient", return_value=model) as provider):
             status = main(["analyze", str(directory), "--config", str(config)])
         return status, output.getvalue() + error.getvalue(), provider

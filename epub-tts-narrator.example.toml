@@ -64,20 +64,11 @@ timeout_seconds = 30
 threshold = 0.75
 
 [analysis]
-chunk_chars = 12000
 max_request_chars = 200000
 repair_attempts = 1
-# Casting automatically partitions the book and verifies source-backed findings.
-# No whole-book switch, reconciliation-round count, or partition limit is needed.
-# Scan for merged/split identities and require three independent approvals.
-# Disabling this skips the additional identity checks; merges remain reviewable.
-identity_consensus = true
-# Optional source-backed review after initial passage attribution; adds model calls.
-attribution_review = false
 # Soft source-character target per review batch, keeping whole blocks (minimum 256).
 attribution_review_chunk_chars = 60000
-# Shared concurrency ceiling for attribution, identity, and passage-review requests.
-# Identity reviewers run at most three concurrently; analysis phases do not overlap.
+# How many requests may run at once while labeling lines and checking them (1 to 8).
 attribution_workers = 1
 # After a new book is analyzed and saved, check it at once the way rerunning analyze
 # would: wrongly divided speech, cast entries that are one person, names, genders,

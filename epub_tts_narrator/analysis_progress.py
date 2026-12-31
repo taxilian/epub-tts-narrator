@@ -42,9 +42,8 @@ _IDENTITY_FIELDS = ("source_fingerprint", "prompt_version", "analyzer_version",
 _ERROR_LIMIT = 2000
 
 
-_OPTIONS_FIELDS = ("chunk_chars", "repair_attempts", "max_request_chars",
-                   "attribution_workers", "identity_consensus", "attribution_review",
-                   "attribution_review_chunk_chars", "attribution_review_notes", "cast_review_notes",
+_OPTIONS_FIELDS = ("repair_attempts", "max_request_chars",
+                   "attribution_workers", "attribution_review_notes", "cast_review_notes",
                    "cast_reconciliation_notes")
 
 
@@ -64,7 +63,7 @@ def _options_fingerprint(settings, performance_policy, edits_fingerprint, worker
     options["attribution_workers"] = workers
     options["performance_policy"] = performance_policy
     options["edits"] = edits_fingerprint
-    options["casting_policy"] = "adaptive_evidence_first_v1"
+    options["analysis"] = "narrator_read"
     return fingerprint(options)
 
 

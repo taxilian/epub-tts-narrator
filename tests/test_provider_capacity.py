@@ -6,7 +6,6 @@ from unittest import TestCase
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 
-from epub_tts_narrator.adaptive_requests import capacity_error
 from epub_tts_narrator.provider import OpenAICompatibleClient, ProviderError, ResponseCapacityError
 
 
@@ -46,7 +45,6 @@ class ProviderCapacityTests(TestCase):
                 self.assertEqual(caught.exception.code, "context_length_exceeded")
                 self.assertEqual(caught.exception.status_code, status)
                 self.assertFalse(caught.exception.retryable)
-                self.assertTrue(capacity_error(caught.exception))
                 self.assertNotIn("private", str(caught.exception))
                 self.opener.open.assert_called_once()
                 sleep.assert_not_called()
@@ -62,7 +60,6 @@ class ProviderCapacityTests(TestCase):
                     OpenAICompatibleClient("model", max_retries=5).complete("private system", {})
                 self.assertIsNone(caught.exception.code)
                 self.assertFalse(caught.exception.retryable)
-                self.assertFalse(capacity_error(caught.exception))
                 self.assertNotIn("private", str(caught.exception))
                 self.opener.open.assert_called_once()
                 sleep.assert_not_called()
@@ -76,7 +73,6 @@ class ProviderCapacityTests(TestCase):
                 with self.assertRaises(ProviderError) as caught:
                     OpenAICompatibleClient("glm-fixture", base_url="https://api.z.ai/api/paas/v4").complete("Analyze", {})
                 self.assertEqual(caught.exception.code, expected)
-                self.assertEqual(capacity_error(caught.exception), expected is not None)
                 self.assertNotIn("private", str(caught.exception))
                 self.opener.open.assert_called_once()
 
@@ -85,14 +81,12 @@ class ProviderCapacityTests(TestCase):
         with self.assertRaises(ProviderError) as caught:
             OpenAICompatibleClient("model", base_url="https://example.invalid/v1").complete("Analyze", {})
         self.assertIsNone(caught.exception.code)
-        self.assertFalse(capacity_error(caught.exception))
 
     def test_zai_capacity_error_inside_a_success_envelope_is_still_explicit(self):
         self.opener.open.return_value = FakeResponse(json.dumps({"error": {"code": "1261"}}).encode())
         with self.assertRaises(ProviderError) as caught:
             OpenAICompatibleClient("glm-fixture", base_url="https://api.z.ai/api/paas/v4").complete("Analyze", {})
         self.assertEqual(caught.exception.code, "context_length_exceeded")
-        self.assertTrue(capacity_error(caught.exception))
 
     def test_nonstream_response_size_limit_raises_typed_capacity_without_retry(self):
         self.opener.open.return_value = FakeResponse(b"x" * 100)
@@ -100,7 +94,6 @@ class ProviderCapacityTests(TestCase):
                 patch("epub_tts_narrator.provider.time.sleep") as sleep, \
                 self.assertRaises(ResponseCapacityError) as caught:
             OpenAICompatibleClient("model", max_retries=5).complete("Analyze", {})
-        self.assertTrue(capacity_error(caught.exception))
         self.assertFalse(caught.exception.retryable)
         self.opener.open.assert_called_once()
         sleep.assert_not_called()
@@ -112,7 +105,6 @@ class ProviderCapacityTests(TestCase):
                 patch("epub_tts_narrator.provider.time.sleep") as sleep, \
                 self.assertRaises(ResponseCapacityError) as caught:
             OpenAICompatibleClient("model", max_retries=5).complete("Analyze", {})
-        self.assertTrue(capacity_error(caught.exception))
         self.assertFalse(caught.exception.retryable)
         self.opener.open.assert_called_once()
         sleep.assert_not_called()

@@ -323,7 +323,7 @@ class AnalyzeRefreshesOutdatedDirectionsTests(unittest.TestCase):
     """Rerunning analyze on a saved book directs its lines again when older rules made them."""
 
     def setUp(self):
-        skip_rerun_reviews(self)
+        skip_rerun_reviews(self, keep=("epub_tts_narrator.direction_refresh_command.refresh_outdated_directions",))
 
     def publish(self, *, refreshed):
         temporary = tempfile.TemporaryDirectory()
@@ -382,14 +382,14 @@ class AnalyzeRefreshesOutdatedDirectionsTests(unittest.TestCase):
         document, _, _ = _completed_directory(book)
         self.assertEqual(document["provenance"]["direction_refreshes"][-1]["policy"], DIRECTION_POLICY)
 
-    def test_a_never_refreshed_consensus_book_keeps_its_directions(self):
+    def test_a_book_of_the_removed_consensus_analysis_is_directed_by_the_same_rules(self):
         book = self.publish(refreshed=False)
-        before = (book / "manifest.json").read_bytes()
         code, output, errors, client = self.analyze(book)
         self.assertIn(code, (0, 2), errors + output)
-        self.assertIn("run refresh-directions on this book", output)
-        self.assertEqual(client.calls, [])
-        self.assertEqual((book / "manifest.json").read_bytes(), before)
+        self.assertIn("made with older direction rules", output)
+        self.assertTrue(client.calls)
+        document, _, _ = _completed_directory(book)
+        self.assertEqual(document["provenance"]["direction_refreshes"][-1]["policy"], DIRECTION_POLICY)
 
 
 if __name__ == "__main__":

@@ -58,18 +58,13 @@ DEFAULTS = {
         "retry_max_delay": 60.0,
     },
     "analysis": {
-        "chunk_chars": 12000,
         "max_request_chars": 200000,
         "repair_attempts": 1,
         "cache_dir": None,
-        "whole_book_discovery": False,
-        "identity_consensus": True,
-        "attribution_review": False,
         "attribution_review_chunk_chars": 60000,
         "attribution_review_notes": "",
         "attribution_workers": 1,
         "cast_review_notes": "",
-        "cast_reconciliation_rounds": 1,
         "cast_reconciliation_notes": [],
         "series_registry": None,
         # After a new book is saved, run the checks a rerun of analyze makes (speakers, splits, cast, directions).
@@ -94,6 +89,16 @@ def validate_huggingface_settings(settings: dict[str, Any]) -> dict[str, str]:
             for character in api_key):
         raise ValueError("Configuration huggingface.api_key must be a string without whitespace or control characters.")
     return {"api_key": api_key}
+
+
+# Settings only the consensus analysis read; it was removed, so an older file may still have them.
+RETIRED_ANALYSIS = frozenset({"chunk_chars", "whole_book_discovery", "identity_consensus", "attribution_review",
+                              "cast_reconciliation_rounds"})
+
+
+def without_retired(settings: dict[str, Any]) -> dict[str, Any]:
+    """``[analysis]`` without the settings of the removed consensus analysis; they change nothing now."""
+    return {key: value for key, value in settings.items() if key not in RETIRED_ANALYSIS}
 
 
 def _nonempty_string(value: Any, section: str, key: str) -> None:
@@ -144,19 +149,17 @@ def _validate(section: str, key: str, value: Any) -> None:
         if key in {"cast_review_notes", "attribution_review_notes"}:
             if not isinstance(value, str):
                 raise ValueError(f"Configuration analysis.{key} must be a string.")
-        elif key in {"whole_book_discovery", "identity_consensus", "attribution_review", "check_new_book"}:
+        elif key == "check_new_book":
             if type(value) is not bool:
                 raise ValueError(f"Configuration analysis.{key} must be a boolean.")
         elif key == "attribution_workers":
             _integer(value, section, key, minimum=1, maximum=8)
-        elif key == "cast_reconciliation_rounds":
-            _integer(value, section, key, minimum=1, maximum=3)
         elif key == "cast_reconciliation_notes":
             if not isinstance(value, list) or any(not isinstance(note, str) for note in value):
                 raise ValueError("Configuration analysis.cast_reconciliation_notes must be a list of strings.")
         elif key in {"cache_dir", "series_registry"}:
             _nonempty_string(value, section, key)
-        elif key in {"chunk_chars", "attribution_review_chunk_chars"}:
+        elif key == "attribution_review_chunk_chars":
             _integer(value, section, key, minimum=256)
         elif key == "repair_attempts":
             _integer(value, section, key, minimum=0, maximum=5)
@@ -224,6 +227,8 @@ def load_config(path: Path | str | None = None) -> dict[str, Any]:
             allowed = QUALITY_DEFAULTS if section == "quality" else RENDERER_DEFAULTS[section]
             known_settings(settings, allowed, section=section)
             continue
+        if section == "analysis":
+            settings = without_retired(settings)
         settings = known_settings(settings, DEFAULTS[section], section=section)
         for key, value in settings.items():
             _validate(section, key, value)

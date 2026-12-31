@@ -73,8 +73,7 @@ PERFORMANCE_NOTE_MODES = frozenset({"narrator_voices"})
 
 
 def settings_notes(settings):
-    """The narrator read's notes from ``[analysis]`` settings, combined as the
-    consensus pipeline combines them: cast review plus reconciliation notes for
+    """The narrator read's notes from ``[analysis]`` settings: cast review plus reconciliation notes for
     the cast, attribution review notes (else cast review notes) for attribution."""
     cast_review = settings.get("cast_review_notes") or ""
     cast = "\n".join(note for note in [cast_review, *(settings.get("cast_reconciliation_notes") or [])] if note)
@@ -608,7 +607,7 @@ def check_series(source, requests, meter, ledger, labels=None, spans=(), *, work
                  progress=lambda message: None):
     """Confirm every returning series character seen in this book.
 
-    One batched check per 25 characters replaces the consensus jury: "y" needs an
+    One batched check per 25 characters: "y" needs an
     exact quote beyond the bare name and authorizes voice reuse; "n" makes the
     entry a new character of this book (and an advisory issue); "?" leaves the
     series link to the conservative name rule and human review. Each item shows
@@ -1844,7 +1843,7 @@ def _attach_notes(rows, notes, block, by_qid, stats, cues=None):
     review decides every survivor except scene-read delivery changes, italics and
     cues (``prekept_direction``).
     """
-    from .attribution_compact import parse_proposals
+    from .inline_proposals import parse_proposals
     block_text, block_id = block["text"], block["id"]
     pending, shifts = _cue_controls(rows, cues or {}, notes, by_qid, stats), {}
     for note in notes:
@@ -2315,9 +2314,9 @@ def attach_changed_voices(cast, ledger, speaking, *, registry, source, id_map):
 def narrated_analyze(source, client, cache_dir, *, series_registry=None, policy=None, workers=1,
                      repair_attempts=1, max_request_chars=200000, prep_window_chars=PREP_WINDOW_CHARS,
                      markup_chars=MARKUP_CHARS, cast_notes="", attribution_notes="", character_notes=None,
-                     series_notes=None, kept_apart=(), progress=lambda message: None,
+                     series_notes=None, kept_apart=(), leave_out=(), progress=lambda message: None,
                      meter_callback=lambda fraction, stage: None):
-    """Run the experimental narrator read and return a validated analysis document.
+    """Run the narrator read and return a validated analysis document.
 
     ``cast_notes`` and ``attribution_notes`` are optional operator notes (the
     configured review notes), sent as fallible "hints" to the ledger/identity
@@ -2328,6 +2327,7 @@ def narrated_analyze(source, client, cache_dir, *, series_registry=None, policy=
     ``series_notes.for_read``), sent by topic as ``series_notes`` (``SERIES_NOTE_TOPICS``).
     ``kept_apart`` are the names of characters a person kept apart in the series
     (``cast_review.apart_names``): the identity checks never merge entries carrying them.
+    ``leave_out`` are saved characters not offered as returning ones (``book_update.unheard_duplicates``).
     """
     from .contracts import readiness
     from .narration_boundaries import repair_narration_boundaries
@@ -2347,7 +2347,8 @@ def narrated_analyze(source, client, cache_dir, *, series_registry=None, policy=
     meter = Meter(client, hints, series_note_modes(series_notes))
     started_all = time.monotonic()
     try:
-        prior = series_context(series_registry, source)["characters"] if series_registry is not None else []
+        prior = [row for row in series_context(series_registry, source)["characters"]
+                 if row["id"] not in leave_out] if series_registry is not None else []
         ledger = new_ledger(prior, character_notes)
         spans = quote_spans(source)
 

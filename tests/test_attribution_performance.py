@@ -7,7 +7,7 @@ import tempfile
 from threading import Event, Lock
 import unittest
 
-from epub_tts_narrator.attribution_compact import parse_proposals
+from epub_tts_narrator.inline_proposals import parse_proposals
 from epub_tts_narrator.attribution_performance import mechanical_stretch, review_inline_performance
 from epub_tts_narrator.performance_plan import text_sha256, validate_performance
 from epub_tts_narrator.pipeline import CachedRequests, fingerprint

@@ -12,12 +12,11 @@ from unittest.mock import patch
 from epub_tts_narrator.cli import main
 from epub_tts_narrator.config import load_config
 from epub_tts_narrator.contracts import validate_document
-from epub_tts_narrator.pipeline import analyze, fingerprint, write_json
-from epub_tts_narrator.identity_prompts import LENSES
+from epub_tts_narrator.pipeline import write_json
 from epub_tts_narrator.series import (link_analysis, load_registry, reconcile_series_cast,
                                    save_registry, series_context, validate_registry, validate_series_proposals)
 from test_contracts import valid_document
-from test_pipeline import FakeClient
+from narrator_fixtures import FakeClient, analyze, result_of
 
 
 def fixture(*, sequel=False, narrator_character=False):
@@ -52,32 +51,6 @@ def propose(document, character_id):
         "reason": "The earlier name and lighthouse occupation establish narrative continuity.",
         "evidence": [{"block_id": "b1", "quote": document["source"]["blocks"][0]["text"]}],
     }
-
-
-def consensus_for(document, registry):
-    """Build the provenance shape emitted by the independent identity jury."""
-    source, cast = document["source"], document["cast"]
-    source_hash, cast_hash, registry_hash = fingerprint(source), fingerprint(cast), fingerprint(registry)
-    cases = []
-    for character in cast["characters"]:
-        proposal = character.get("series_identity")
-        if proposal is None:
-            continue
-        case = {"id": "identity_series_" + fingerprint([character["id"], proposal["character_id"]])[:20],
-                "kind": "series_match", "character_ids": [character["id"]],
-                "prior_character_id": proposal["character_id"], "reason": proposal["reason"],
-                "evidence": deepcopy(proposal["evidence"]), "scan_indexes": [], "status": "confirmed"}
-        case["votes"] = [{"reviewer_id": reviewer, "lens": lens, "verdict": "approve",
-                          "reason": proposal["reason"], "evidence": deepcopy(proposal["evidence"]),
-                          "source_fingerprint": source_hash, "series_registry_fingerprint": registry_hash,
-                          "original_cast_fingerprint": cast_hash, "proposed_cast_fingerprint": cast_hash,
-                          "patch_fingerprint": fingerprint({"series_identity": proposal}),
-                          "request_fingerprint": fingerprint({"case": case["id"], "reviewer": reviewer})}
-                         for reviewer, lens in LENSES]
-        cases.append(case)
-    return {"policy": "unanimous_3", "source_fingerprint": source_hash,
-            "series_registry_fingerprint": registry_hash, "final_cast_fingerprint": cast_hash,
-            "series_cases": cases}
 
 
 class SeriesTests(unittest.TestCase):
@@ -133,77 +106,25 @@ class SeriesTests(unittest.TestCase):
         self.assertEqual(linked["issues"][0]["kind"], "series_identity")
         self.assertTrue(linked["readiness"]["ready"])
 
-    def test_unanimous_source_bound_identity_reuses_voice_without_any_name_overlap(self):
+    def test_a_checked_match_reuses_the_voice_without_any_name_overlap(self):
         first, registry = self.seed()
         current, old = fixture(sequel=True), first["cast"]["characters"][0]
         current["cast"]["characters"][0].update(name="The returning visitor", aliases=[])
         propose(current, old["id"])
-        # Neither a model flag nor an ordinary import can bypass the name guard.
-        current["cast"]["characters"][0]["consensus_confirmed"] = True
+        # An ordinary import cannot bypass the name guard.
         plain, _, _ = reconcile_series_cast(current["source"], current["cast"], registry)
         self.assertNotEqual(plain["characters"][0]["id"], old["id"])
-        consensus = consensus_for(current, registry)
         updated, issues, provenance = reconcile_series_cast(current["source"], current["cast"], registry,
-                                                           confirmed_identity_matches=consensus)
+                                                           checked_matches={current["cast"]["characters"][0]["id"]: old["id"]})
         self.assertEqual(updated["characters"][0]["id"], old["id"])
         self.assertEqual(updated["characters"][0]["voice_id"], old["voice_id"])
         self.assertEqual(issues, [])
         self.assertEqual(provenance["identity_matches"][0]["basis"],
-                         "unanimous_identity_consensus_with_current_source_evidence")
+                         "narrator_read_series_check_with_current_source_evidence")
         inherited = next(voice for voice in updated["voices"] if voice["id"] == old["voice_id"])
         self.assertEqual(inherited["description"], first["cast"]["voices"][1]["description"])
 
-    def test_supplied_consensus_requires_three_distinct_bound_approve_votes(self):
-        first, registry = self.seed()
-        current, old = fixture(sequel=True), first["cast"]["characters"][0]
-        propose(current, old["id"])
-        # Even an overlapping name cannot bypass a supplied but failing jury.
-        consensus = consensus_for(current, registry)
-        mutations = [
-            lambda votes: votes[1].update(verdict="reject"),
-            lambda votes: votes[1].update(verdict="uncertain"),
-            lambda votes: votes[1].update(reviewer_id=votes[0]["reviewer_id"]),
-            lambda votes: votes[1].update(request_fingerprint=votes[0]["request_fingerprint"]),
-            lambda votes: votes[1].update(source_fingerprint="0" * 64),
-            lambda votes: votes[1].update(series_registry_fingerprint="0" * 64),
-            lambda votes: votes[1].update(original_cast_fingerprint="0" * 64),
-            lambda votes: votes[1].update(proposed_cast_fingerprint="0" * 64),
-            lambda votes: votes[1].update(patch_fingerprint="0" * 64),
-            lambda votes: votes[1].update(evidence=[{"block_id": "b1", "quote": "not in this source"}]),
-            lambda votes: votes[1].update(evidence=[{"block_id": "b1", "quote": "Mara Vale"}]),
-            lambda votes: votes.pop(),
-        ]
-        for mutate in mutations:
-            with self.subTest(mutation=mutate):
-                invalid = deepcopy(consensus)
-                mutate(invalid["series_cases"][0]["votes"])
-                updated, issues, _ = reconcile_series_cast(current["source"], current["cast"], registry,
-                                                           confirmed_identity_matches=invalid)
-                self.assertNotEqual(updated["characters"][0]["id"], old["id"])
-                self.assertEqual(issues[0]["kind"], "series_identity")
-
-    def test_consensus_rejects_stale_source_registry_cast_and_mismatched_cases(self):
-        first, registry = self.seed()
-        current = fixture(sequel=True)
-        propose(current, first["cast"]["characters"][0]["id"])
-        consensus = consensus_for(current, registry)
-        for field in ("source_fingerprint", "series_registry_fingerprint", "final_cast_fingerprint"):
-            with self.subTest(field=field):
-                invalid = deepcopy(consensus)
-                invalid[field] = "0" * 64
-                with self.assertRaisesRegex(ValueError, "current source, registry, and cast"):
-                    reconcile_series_cast(current["source"], current["cast"], registry,
-                                          confirmed_identity_matches=invalid)
-        for changes in ({"prior_character_id": "unknown"}, {"character_ids": ["unknown"]},
-                        {"evidence": [{"block_id": "b1", "quote": "Mara"}]}, {"id": "wrong-case"}):
-            with self.subTest(changes=changes):
-                invalid = deepcopy(consensus)
-                invalid["series_cases"][0].update(changes)
-                with self.assertRaisesRegex(ValueError, "consensus"):
-                    reconcile_series_cast(current["source"], current["cast"], registry,
-                                          confirmed_identity_matches=invalid)
-
-    def test_two_unanimous_current_claims_cannot_share_one_prior_identity(self):
+    def test_two_checked_claims_cannot_share_one_prior_identity(self):
         first, registry = self.seed()
         current, old = fixture(sequel=True), first["cast"]["characters"][0]
         propose(current, old["id"])
@@ -214,77 +135,10 @@ class SeriesTests(unittest.TestCase):
         current["cast"]["roles"].append({"id": "other", "kind": "dialogue", "character_id": "c2",
                                          "voice_id": "v2", "description": "Separate visitor."})
         updated, issues, _ = reconcile_series_cast(current["source"], current["cast"], registry,
-                                                   confirmed_identity_matches=consensus_for(current, registry))
+                                                   checked_matches={"c1": old["id"], "c2": old["id"]})
         self.assertNotIn(old["id"], {character["id"] for character in updated["characters"]})
         self.assertEqual(len({character["voice_id"] for character in updated["characters"]}), 2)
         self.assertEqual(len(issues), 2)
-
-    def test_verified_ambiguous_alias_match_survives_another_rejected_case_downgrade(self):
-        original = fixture()
-        extra = deepcopy(original["cast"]["characters"][0])
-        extra.update(id="c2", name="Other Mara", aliases=["Mara"], voice_id="v2")
-        original["cast"]["characters"].append(extra)
-        original["cast"]["voices"].append({"id": "v2", "description": "Another distinct voice.", "traits": []})
-        original["cast"]["roles"].append({"id": "other", "kind": "dialogue", "character_id": "c2",
-                                           "voice_id": "v2", "description": "Another Mara."})
-        first, registry = self.seed(original)
-        current = fixture(sequel=True)
-        old_ids = [character["id"] for character in first["cast"]["characters"]]
-        propose(current, old_ids[0])
-        second = deepcopy(current["cast"]["characters"][0])
-        second.update(id="c2", name="Second visitor", aliases=[], voice_id="v2")
-        second["series_identity"]["character_id"] = old_ids[1]
-        current["cast"]["characters"].append(second)
-        current["cast"]["voices"].append({"id": "v2", "description": "Another distinct voice.", "traits": []})
-        current["cast"]["roles"].append(deepcopy(original["cast"]["roles"][2]))
-        consensus = consensus_for(current, registry)
-        consensus["series_cases"][1]["status"] = "unresolved"
-        consensus["series_cases"][1]["votes"][0]["verdict"] = "reject"
-        second["series_identity"].update(basis="uncertain", review_required=True)
-        consensus["final_cast_fingerprint"] = fingerprint(current["cast"])
-        updated, issues, _ = reconcile_series_cast(current["source"], current["cast"], registry,
-                                                   confirmed_identity_matches=consensus)
-        self.assertEqual(updated["characters"][0]["id"], old_ids[0])
-        self.assertNotEqual(updated["characters"][1]["id"], old_ids[1])
-        self.assertEqual(len(issues), 1)
-
-    def test_uncertain_series_scan_retains_nameless_candidates_without_voice_reuse(self):
-        from epub_tts_narrator.identity import audit_identities
-        from epub_tts_narrator.pipeline import make_units
-        from test_series_identity_scan import fixture as scan_fixture, ScanRequests, decision
-        source, cast, registry = scan_fixture()
-        cast["characters"][0].update(name="An unnamed visitor", aliases=[])
-        prior = registry["books"][0]["cast"]
-        prior["characters"].append(dict(deepcopy(prior["characters"][0]), id="prior_other",
-                                         name="Another captain", aliases=[], voice_id="prior_voice_other"))
-        prior["voices"].append({"id": "prior_voice_other", "description": "Distinct second captain.", "traits": []})
-        original_source = deepcopy(source)
-        for candidates in (["prior_mara", "prior_other"], []):
-            with self.subTest(candidates=candidates):
-                requests = ScanRequests({"c1": decision(cast["characters"][0], "uncertain", candidates)})
-                audited, _, consensus = audit_identities(source, cast, requests, make_units(source),
-                                                         series_registry=registry, whole_book=True, workers=5)
-                plain, _, _ = reconcile_series_cast(source, audited, registry)
-                linked, issues, provenance = reconcile_series_cast(source, audited, registry,
-                                                                   confirmed_identity_matches=consensus)
-                self.assertEqual(linked, plain)
-                self.assertEqual(source, original_source)
-                current_id = linked["characters"][0]["id"]
-                self.assertEqual(provenance["unresolved_identity_candidates"],
-                                 [{"character_id": current_id, "candidates": candidates}])
-                self.assertEqual(provenance["identity_matches"], [])
-                self.assertNotIn(linked["characters"][0]["voice_id"], {"prior_voice_mara", "prior_voice_other"})
-                self.assertTrue(any(issue["target"] == current_id and issue["kind"] == "series_identity" for issue in issues))
-                self.assertFalse(any(payload["mode"] == "identity_vote" for payload in requests.calls))
-                for invalid_ids in (["unknown_prior"], ["prior_mara", "prior_mara"]):
-                    invalid = deepcopy(consensus)
-                    invalid["series_scan"]["decisions"][0]["prior_character_ids"] = invalid_ids
-                    with self.assertRaisesRegex(ValueError, "Uncertain series scan candidates"):
-                        reconcile_series_cast(source, audited, registry, confirmed_identity_matches=invalid)
-                invalid = deepcopy(consensus)
-                invalid["series_scan"]["decisions"][0]["character_id"] = "unknown_current"
-                with self.assertRaisesRegex(ValueError, "Uncertain series scan candidates"):
-                    reconcile_series_cast(source, audited, registry, confirmed_identity_matches=invalid)
 
     def test_ambiguous_shared_alias_does_not_allow_model_to_pick_arbitrarily(self):
         original = fixture()
@@ -552,38 +406,20 @@ class SeriesTests(unittest.TestCase):
         self.assertIn(linked["issues"][0]["target"], voice_ids)
         self.assertEqual(linked["issues"][0]["target"], linked["cast"]["roles"][0]["voice_id"])
 
-    def test_pipeline_opt_in_passes_context_and_reuses_validated_cache(self):
+    def test_the_read_checks_an_earlier_character_and_reuses_its_validated_cache(self):
         first, registry = self.seed()
-        prior_id = first["cast"]["characters"][0]["id"]
-
-        class ContinuityClient(FakeClient):
-            def discover(self, payload):
-                response = super().discover(payload)
-                for character in response["characters"]:
-                    character["series_identity"] = {"character_id": prior_id, "basis": "context", "review_required": False,
-                        "reason": "The same named speaker and scene establish continuity.",
-                        "evidence": [{"block_id": "b1", "quote": "Mara said softly"}]}
-                return response
-
-        client = ContinuityClient()
-        source = fixture()["source"]
-        output = analyze(source, client, self.root / "cache", series_registry=registry, identity_consensus=False)
-        self.assertEqual(output["cast"]["characters"][0]["id"], prior_id)
-        self.assertEqual(len(client.calls), 4)
-        # The ensemble pass sees inherited profiles inside the resolved cast,
-        # so only discovery and reconciliation receive raw series context.
-        discovery = [payload for _, payload in client.calls if payload.get("mode") == "casting_discovery"]
-        self.assertEqual(len(discovery), 1)
-        self.assertIn("series_cast", discovery[0])
-        coverage = next(payload for _, payload in client.calls if payload.get("mode") == "casting_coverage")
-        self.assertEqual(len(coverage["cast_view"]["records"]["characters"]), 1)
-        cached = analyze(source, client, self.root / "cache", series_registry=registry, identity_consensus=False)
-        self.assertEqual(output, cached)
-        self.assertEqual(len(client.calls), 4)
-        default_client = FakeClient()
-        default = analyze(source, default_client, self.root / "plain-cache", identity_consensus=False)
-        self.assertNotIn("series", default["provenance"])
-        self.assertFalse(any("series_cast" in payload for _, payload in default_client.calls))
+        source, client = fixture()["source"], FakeClient()
+        client.context = {"Mara": "Mara said softly"}
+        output = analyze(source, client, self.root / "cache", series_registry=registry)
+        self.assertEqual(output["cast"]["characters"][0]["id"], first["cast"]["characters"][0]["id"])
+        self.assertIn("narrator_series_check", client.modes())
+        calls = len(client.calls)
+        repeated = analyze(source, client, self.root / "cache", series_registry=registry)
+        self.assertEqual(result_of(repeated), result_of(output))
+        self.assertEqual(len(client.calls), calls)
+        plain = FakeClient()
+        self.assertNotIn("series", analyze(source, plain, self.root / "plain-cache")["provenance"])
+        self.assertNotIn("narrator_series_check", plain.modes())
 
     def test_cli_import_without_provider_and_relative_file_config(self):
         original = self.root / "analysis.json"

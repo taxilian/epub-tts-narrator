@@ -7,20 +7,24 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import tempfile
 import unittest
 from unittest.mock import patch
 import zipfile
 from xml.sax.saxutils import escape
 
-from epub_tts_narrator.book_update import compare_sources
+from epub_tts_narrator import cast_review
+from epub_tts_narrator.book_update import compare_sources, unheard_duplicates
 from epub_tts_narrator.cli import main, read_json, source_from
+from epub_tts_narrator.narrator_read import narrated_analyze
 from epub_tts_narrator.pipeline import fingerprint
 from epub_tts_narrator.renderer.bundle import chunk_identity_fingerprint, load_bundle
 from epub_tts_narrator.series import validate_registry
 from shared_fixtures import make_serial_epub, snapshot, skip_rerun_reviews
-from test_pipeline import FakeClient
+from narrator_fixtures import FakeClient
 
+REVIEW_CAST = cast_review.review_cast   # the tests' setup replaces it
 CHAPTER_ONE = ("One", ["Mara, the lighthouse keeper, said softly, “Hello.”", "They left."])
 CHAPTER_TWO = ("Two", ["Mara said, “The lamp is lit.”"])
 CHAPTER_THREE = ("Three", ["Tobin the ferryman called out, “Wait for me.”",
@@ -132,86 +136,55 @@ def publication_snapshot(directory):
 
 
 class SerialClient(FakeClient):
-    """Discovers Mara and Tobin; links Mara to her prior record with source context."""
+    """Casts Tobin and Mara; a returning one is the earlier one where the text describes them again."""
+
+    NAMES = {"Tobin": "m", "Mara": "f"}
+    context = CONTEXT
 
     def __init__(self, model, base_url, *, misread=None, **kwargs):
         super().__init__()
         self.model, self.base_url = model, base_url
         self.identity = {"model": model, "base_url": base_url}
-        # Text whose speaker this client reads as plain narration.
+        # Text whose quotation this client says is not speech.
         self.misread = misread
+        self.same_person, self.returning = "y", True
 
-    def complete(self, system, payload):
-        if payload.get("mode") == "speech_spelling_scan":
-            self.calls.append((system, deepcopy(payload)))
-            return {"segments": [{"segment_id": row["segment_id"], "edits": []}
-                                 for row in payload["target_segments"]]}
-        return super().complete(system, payload)
+    def speaker(self, paragraph, ids):
+        if self.misread is not None and self.misread in paragraph:
+            return "-"
+        return super().speaker(paragraph, ids)
 
-    def discover(self, payload):
-        if payload["known_cast"]["characters"]:
-            return self.patch()
-        ids, units = payload["available_ids"], payload["target_units"]
-        prior = {character["name"]: character
-                 for character in payload.get("series_cast", {}).get("characters", [])}
-        characters, roles, voices = [], [], []
-        names = [name for name in ("Mara", "Tobin") if any(name in unit["text"] for unit in units)]
-        for index, name in enumerate(names):
-            unit = next(unit for unit in units if name in unit["text"])
-            character = {"id": ids["characters"][index], "name": name, "aliases": [],
-                         "description": f"{name}, who speaks in this story.",
-                         "evidence": [{"block_id": unit["block_id"], "quote": name}],
-                         "voice_id": ids["voices"][index]}
-            context = CONTEXT[name]
-            keeper = next((unit for unit in units if context in unit["text"]), None)
-            if name in prior and keeper is not None:
-                character["series_identity"] = {
-                    "character_id": prior[name]["id"], "basis": "context", "review_required": False,
-                    "reason": "The same described role establishes continuity beyond the name.",
-                    "evidence": [{"block_id": keeper["block_id"], "quote": context}]}
-            characters.append(character)
-            roles.append({"id": ids["roles"][index], "kind": "dialogue", "character_id": character["id"],
-                          "voice_id": character["voice_id"], "description": f"Dialogue spoken by {name}."})
-            voices.append({"id": character["voice_id"], "description": f"Proposed distinct voice for {name}.",
-                           "traits": [{"name": "timbre", "value": "light and clear" if name == "Mara" else "deep",
-                                       "basis": "casting", "evidence": []}]})
-        return self.patch(characters=characters, roles=roles, voices=voices)
+    def answer_narrator_verify(self, payload):
+        rows = super().answer_narrator_verify(payload)["r"]
+        return {"r": [[number, "-" if self.misread is not None and self.misread in item["text"] else who]
+                      for (number, who), item in zip(rows, payload["items"])]}
 
-    def reconcile(self, payload):
-        if not any(character["name"] == "Mara" for character in payload["known_cast"]["characters"]):
-            return self.patch()
-        return super().reconcile(payload)
+    def answer_narrator_series_check(self, payload):
+        if self.returning:
+            return super().answer_narrator_series_check(payload)
+        return {"r": [[item["id"], "n"] for item in payload["items"]]}
 
-    def attribute(self, payload):
-        cast = payload["final_cast"]
-        dialogue = {character["name"]: next(role for role in cast["roles"] if role["kind"] == "dialogue"
-                                            and role["character_id"] == character["id"])
-                    for character in cast["characters"]}
-        units = []
-        for unit in payload["target_units"]:
-            text = unit["text"]
-            speaker = next((name for name in ("Tobin", "Mara") if name in text and name in dialogue), None)
-            if self.misread is not None and self.misread in text:
-                speaker = None
-            start, finish = text.find("“"), text.find("”")
-            spans = [(text, "narration")]
-            if speaker is not None and start >= 0 and finish > start:
-                spans = [(text[:start], "narration"), (text[start:finish + 1], "dialogue"),
-                         (text[finish + 1:], "narration")]
-            pieces = []
-            for exact, kind in spans:
-                if not exact:
-                    continue
-                pieces.append({
-                    "text": exact, "kind": kind,
-                    "role_id": dialogue[speaker]["id"] if kind == "dialogue" else "narrator_main",
-                    "basis": "explicit", "reason": f"The narration names {speaker} as speaker.",
-                    "evidence": [{"block_id": unit["block_id"], "quote": exact}] if kind == "dialogue" else [],
-                    "candidates": [], "review_required": False,
-                    "delivery": {"direction": "", "evidence": []},
-                })
-            units.append({"unit_id": unit["unit_id"], "segments": pieces})
-        return {"units": units}
+    def answer_direction_refresh(self, payload):
+        return {"q": [[span, ""] for span in re.findall(r"‹(q\d+)", payload["text"])]}
+
+    def answer_cast_review_nominate(self, payload):
+        return {"r": []}
+
+    def answer_cast_review_same_person(self, payload):
+        rows = []
+        for item in payload["items"]:
+            number, text = item["text"].splitlines()[0].split("|", 1)
+            rows.append([item["id"], "y", int(number), text[:12]] if self.same_person == "y"
+                        else [item["id"], self.same_person])
+        return {"r": rows}
+
+    def answer_narrator_prep(self, payload):
+        """Quotes how Mara sounds, so the cast cites a paragraph of the book."""
+        answer = super().answer_narrator_prep(payload)
+        lines = [line.partition("|") for line in payload["text"].splitlines()]
+        answer["voice"] = [["Mara", int(number), "Mara, the lighthouse keeper, said softly"] for number, _, text in lines
+                           if "Mara, the lighthouse keeper, said softly" in text][:1]
+        return answer
 
 
 class BookUpdateTests(unittest.TestCase):
@@ -223,7 +196,7 @@ class BookUpdateTests(unittest.TestCase):
         self.config = self.root / "epub-tts-narrator.toml"
         self.config.write_text(
             '[provider]\nmodel = "fixture-model"\nbase_url = "http://offline.invalid/v1"\n'
-            '[analysis]\nidentity_consensus = false\nattribution_review = false\n'
+            '[analysis]\n'
             'repair_attempts = 0\nattribution_workers = 1\n', encoding="utf-8")
         self.clients = []
         self.book = self.root / "serial"
@@ -253,28 +226,25 @@ class BookUpdateTests(unittest.TestCase):
     def epub(self, name, chapters, identifier):
         return make_serial_epub(self.root / f"{name}.epub", "The Serial", identifier, chapters)
 
-    def analyze(self, epub, *, fresh=False):
-        args = ["analyze", epub, "-o", self.book]
-        if fresh:
-            args += ["--strategy", "consensus"]
-        return self.run_cli(*args)
+    def analyze(self, epub):
+        return self.run_cli("analyze", epub, "-o", self.book)
 
     def seed(self):
         first = self.epub("serial-v1", [CHAPTER_ONE, CHAPTER_TWO], "download-1")
-        status, stdout, stderr = self.analyze(first, fresh=True)
+        status, stdout, stderr = self.analyze(first)
         self.assertEqual(status, 0, stderr)
         return first
 
     def seed_series(self):
         earlier = (self.root / "book-one").resolve()
         status, _, stderr = self.run_cli(
-            "analyze", "--strategy", "consensus",
+            "analyze",
             self.epub("book-one", [CHAPTER_ONE, CHAPTER_THREE], "book-one"), "-o", earlier)
         self.assertEqual(status, 0, stderr)
         morning = ("Four", ["Mara, the lighthouse keeper, said, “Morning.”"])
         status, _, stderr = self.run_cli(
             "analyze", self.epub("serial-v1", [morning], "serial-1"), "-o", self.book,
-            "--continue-from", earlier, "--strategy", "consensus")
+            "--continue-from", earlier)
         self.assertEqual(status, 0, stderr)
         return earlier
 
@@ -364,7 +334,7 @@ class BookUpdateTests(unittest.TestCase):
         self.assertTrue(any("Wait for me" in payload for payload in sent))
         # Update provenance, render identity and series snapshot.
         update = document["provenance"]["book_updates"][-1]
-        self.assertEqual(update["strategy"], "consensus")
+        self.assertEqual(update["strategy"], "narrator")
         self.assertEqual(update["previous_source_fingerprint"], fingerprint(original["source"]))
         self.assertEqual([chapter["title"] for chapter in update["added_chapters"]], ["Three"])
         self.assertEqual(update["new_characters"], [tobin["id"]])
@@ -408,7 +378,7 @@ class BookUpdateTests(unittest.TestCase):
     def test_a_book_imported_before_packed_chapters_were_split_is_divided_without_the_model(self):
         chapters = [CHAPTER_ONE, ("Two", ["Mara said, “The lamp is lit.”", "Night fell."])]
         old = make_packed_epub(self.root / "packed-v1.epub", "packed", chapters, anchors=False, line_breaks=False)
-        status, _, stderr = self.analyze(old, fresh=True)
+        status, _, stderr = self.analyze(old)
         self.assertEqual(status, 0, stderr)
         original = read_json(self.book / "analysis.json")
         self.assertEqual(len(original["source"]["chapters"]), 1)
@@ -456,7 +426,7 @@ class BookUpdateTests(unittest.TestCase):
                              + "".join(f"<p>{paragraph}</p>" for paragraph in paragraphs) + "</body></html>")
         # As the extractor read it before run-in headings were set apart.
         with patch("epub_tts_narrator.epub._split_run_in_headings", lambda rows: (rows, False)):
-            status, _, stderr = self.analyze(epub, fresh=True)
+            status, _, stderr = self.analyze(epub)
         self.assertEqual(status, 0, stderr)
         original = read_json(self.book / "analysis.json")
         self.assertEqual([chapter["title"] for chapter in original["source"]["chapters"]],
@@ -492,12 +462,12 @@ class BookUpdateTests(unittest.TestCase):
     def test_a_book_later_books_continue_from_can_have_its_paragraphs_split(self):
         earlier = (self.root / "book-one").resolve()
         joined = ("One", ["Mara, the lighthouse keeper, said softly, “Hello.” They left."])
-        status, _, stderr = self.run_cli("analyze", "--strategy", "consensus",
+        status, _, stderr = self.run_cli("analyze",
                                          self.epub("book-one", [joined, CHAPTER_THREE], "book-one"), "-o", earlier)
         self.assertEqual(status, 0, stderr)
         morning = ("Four", ["Mara, the lighthouse keeper, said, “Morning.”"])
         status, _, stderr = self.run_cli("analyze", self.epub("serial-v1", [morning], "serial-1"), "-o", self.book,
-                                         "--continue-from", earlier, "--strategy", "consensus")
+                                         "--continue-from", earlier)
         self.assertEqual(status, 0, stderr)
         calls_before = len(self.model_payloads())
         split = ("One", ["\u00a0\u00a0\u00a0Mara, the lighthouse keeper, said softly, “Hello.”<br/>\u00a0\u00a0\u00a0They left."])
@@ -526,7 +496,7 @@ class BookUpdateTests(unittest.TestCase):
 
     def seed_long(self):
         self.seed_epub = self.epub("serial-v1", [LONG_ONE, CHAPTER_TWO], "download-1")
-        status, _, stderr = self.analyze(self.seed_epub, fresh=True)
+        status, _, stderr = self.analyze(self.seed_epub)
         self.assertEqual(status, 0, stderr)
         return read_json(self.book / "analysis.json")
 
@@ -1043,7 +1013,7 @@ class BookUpdateTests(unittest.TestCase):
         self.config.write_text(self.config.read_text(encoding="utf-8")
                                + "[extraction]\ninclude_auxiliary = true\n", encoding="utf-8")
         analyzed = with_auxiliary_chapter(self.epub("auxiliary-v1", [CHAPTER_ONE, CHAPTER_TWO], "download-1"))
-        status, _, stderr = self.analyze(analyzed, fresh=True)
+        status, _, stderr = self.analyze(analyzed)
         self.assertEqual(status, 0, stderr)
         bundle = load_bundle(self.book)
         saved = bundle["source"]
@@ -1135,11 +1105,11 @@ class BookUpdateTests(unittest.TestCase):
 
     def test_character_from_an_earlier_book_returns_with_that_books_voice(self):
         earlier = self.root / "book-one"
-        status, _, stderr = self.run_cli("analyze", "--strategy", "consensus", self.epub("book-one", [CHAPTER_ONE, CHAPTER_THREE], "book-one"),
+        status, _, stderr = self.run_cli("analyze", self.epub("book-one", [CHAPTER_ONE, CHAPTER_THREE], "book-one"),
                                          "-o", earlier)
         self.assertEqual(status, 0, stderr)
         morning = ("Four", ["Mara, the lighthouse keeper, said, “Morning.”"])
-        status, _, stderr = self.run_cli("analyze", "--strategy", "consensus", self.epub("serial-v1", [morning], "serial-1"),
+        status, _, stderr = self.run_cli("analyze", self.epub("serial-v1", [morning], "serial-1"),
                                          "-o", self.book, "--continue-from", earlier)
         self.assertEqual(status, 0, stderr)
         tobin = next(character for character in read_json(earlier / "analysis.json")["cast"]["characters"]
@@ -1172,18 +1142,18 @@ class BookUpdateTests(unittest.TestCase):
 
     def test_source_typo_updates_parent_and_rebinds_descendant_without_reanalysis(self):
         earlier = self.root / "book-one"
-        status, _, stderr = self.run_cli("analyze", "--strategy", "consensus", self.epub("book-one", [CHAPTER_ONE, CHAPTER_THREE], "book-one"),
+        status, _, stderr = self.run_cli("analyze", self.epub("book-one", [CHAPTER_ONE, CHAPTER_THREE], "book-one"),
                                          "-o", earlier)
         self.assertEqual(status, 0, stderr)
         status, _, stderr = self.run_cli(
             "analyze", self.epub("serial-typo-source", [("Four", ["Mara said, “Morning.”"])], "serial-typo-1"),
-            "-o", self.book, "--continue-from", earlier, "--strategy", "consensus")
+            "-o", self.book, "--continue-from", earlier)
         self.assertEqual(status, 0, stderr)
         script_names = [f"scripts/{path.name}" for path in (self.book / "scripts").glob("*.jsonl")]
         before = {name: (self.book / name).read_bytes() for name in ["analysis.json", *script_names]}
         fixed = self.epub("book-one-fixed", [
             ("One", [CHAPTER_ONE[1][0], "They leIt."]), CHAPTER_THREE], "book-one-2")
-        status, stdout, stderr = self.run_cli("analyze", "--strategy", "consensus", fixed, "-o", earlier)
+        status, stdout, stderr = self.run_cli("analyze", fixed, "-o", earlier)
         self.assertEqual(status, 0, stderr)
         self.assertIn("Original analysis files and revision journal", stdout)
         for name, data in before.items():
@@ -1197,12 +1167,12 @@ class BookUpdateTests(unittest.TestCase):
         from epub_tts_narrator.analysis_directory import _completed_directory, continuation_directories
         from epub_tts_narrator.analysis_revision import revise_directories
         earlier = self.root / "book-one"
-        status, _, stderr = self.run_cli("analyze", "--strategy", "consensus",
+        status, _, stderr = self.run_cli("analyze",
                                          self.epub("book-one", [CHAPTER_ONE, CHAPTER_THREE], "book-one"), "-o", earlier)
         self.assertEqual(status, 0, stderr)
         status, _, stderr = self.run_cli(
             "analyze", self.epub("serial-gain", [("Four", ["Mara said, “Morning.”"])], "serial-gain-1"),
-            "-o", self.book, "--continue-from", earlier, "--strategy", "consensus")
+            "-o", self.book, "--continue-from", earlier)
         self.assertEqual(status, 0, stderr)
         document = read_json(earlier / "analysis.json")
         cast = document["cast"]
@@ -1266,7 +1236,7 @@ class BookUpdateTests(unittest.TestCase):
             return source
 
         with patch("epub_tts_narrator.cli.source_from", side_effect=read_then_rewrite):
-            status, stdout, stderr = self.run_cli("analyze", epub, "-o", book, "--strategy", "consensus",
+            status, stdout, stderr = self.run_cli("analyze", epub, "-o", book,
                                                   "--first-chapter", "Two")
         self.assertEqual(status, 0, stderr + stdout)
         document = read_json(book / "analysis.json")
@@ -1291,13 +1261,13 @@ class BookUpdateTests(unittest.TestCase):
         # plan lists the titles a range can name.
         status, stdout, stderr = self.run_cli("plan", omnibus, "-o", self.root / "unplanned")
         self.assertEqual((status, json.loads(stdout)["chapters"]), (0, ["One", "Two", "Three"]), stderr)
-        status, _, stderr = self.run_cli("analyze", omnibus, "-o", one, "--strategy", "consensus",
+        status, _, stderr = self.run_cli("analyze", omnibus, "-o", one,
                                          "--first-chapter", "one", "--last-chapter", "Two")
         self.assertEqual(status, 0, stderr)
         first = read_json(one / "analysis.json")
         self.assertEqual([chapter["title"] for chapter in first["source"]["chapters"]], ["One", "Two"])
         self.assertEqual(first["source"]["chapter_range"], {"first": "One", "last": "Two"})
-        status, _, stderr = self.run_cli("analyze", omnibus, "-o", self.book, "--strategy", "consensus",
+        status, _, stderr = self.run_cli("analyze", omnibus, "-o", self.book,
                                          "--first-chapter", "Three", "--continue-from", one)
         self.assertEqual(status, 0, stderr)
         second = read_json(self.book / "analysis.json")
@@ -1343,6 +1313,94 @@ class BookUpdateTests(unittest.TestCase):
         self.assertEqual(snapshot(self.book), before)
         # Refused before any book text is sent to the model.
         self.assertEqual(len(self.model_payloads()), calls)
+
+    def seed_consensus(self):
+        """A book as the removed consensus analysis left it: a returning character cast a second time, never heard."""
+        def consensus(*args, **kwargs):
+            document = narrated_analyze(*args, **kwargs)
+            document["provenance"] = {key: value for key, value in document["provenance"].items()
+                                      if key not in ("strategy", "narrator_read")}
+            document["provenance"]["identity_consensus"] = {"cases": []}
+            cast = document["cast"]
+            mara = cast["characters"][0]
+            voice = next(row for row in cast["voices"] if row["id"] == mara["voice_id"])
+            role = next(row for row in cast["roles"] if row["character_id"] == mara["id"])
+            cast["voices"].append(dict(deepcopy(voice), id="voice_again"))
+            cast["characters"].append(dict(deepcopy(mara), id="mara_again", voice_id="voice_again"))
+            cast["roles"].append(dict(deepcopy(role), id="role_again", character_id="mara_again", voice_id="voice_again"))
+            return document
+
+        with patch("epub_tts_narrator.narrator_read.narrated_analyze", side_effect=consensus):
+            self.seed()
+        document = read_json(self.book / "analysis.json")
+        self.assertEqual([row["name"] for row in document["cast"]["characters"]], ["Mara", "Mara"])
+        return document
+
+    def update_with_reviews(self, **answers):
+        """Adds chapter three with the cast review running; the client answers as ``answers`` say."""
+        make = self.client
+
+        def client(*args, **kwargs):
+            made = make(*args, **kwargs)
+            for name, value in answers.items():
+                setattr(made, name, value)
+            return made
+
+        updated = self.epub("serial-v2", [CHAPTER_ONE, CHAPTER_TWO, CHAPTER_THREE], "download-2")
+        before = len(self.clients)
+        with patch("epub_tts_narrator.cast_review.review_cast", REVIEW_CAST), patch.object(self, "client", client):
+            status, stdout, stderr = self.analyze(updated)
+        self.assertEqual(status, 0, stderr + stdout)
+        calls = [payload for made in self.clients[before:] for _, payload in made.calls]
+        return read_json(self.book / "analysis.json"), calls
+
+    def speaker_of(self, document, text):
+        row = next(row for row in document["segments"] if row["text"] == text)
+        return next(role["character_id"] for role in document["cast"]["roles"] if role["id"] == row["role_id"])
+
+    def test_a_consensus_book_updates_with_the_narrator_read_after_its_duplicates_are_merged(self):
+        original = self.seed_consensus()
+        mara, again = (row["id"] for row in original["cast"]["characters"])
+        self.assertEqual(set(unheard_duplicates(self.book)), {again})
+
+        document, calls = self.update_with_reviews()
+
+        self.assertEqual([row["name"] for row in document["cast"]["characters"]], ["Mara", "Tobin"])
+        self.assertEqual(self.speaker_of(document, "“Hurry.”"), mara)
+        self.assertEqual(document["provenance"]["book_updates"][-1]["strategy"], "narrator")
+        modes = [payload["mode"] for payload in calls]
+        self.assertLess(modes.index("cast_review_same_person"), modes.index("narrator_prep"))
+
+    def test_a_duplicate_the_review_could_not_settle_is_not_offered_to_the_read(self):
+        original = self.seed_consensus()
+        mara, again = (row["id"] for row in original["cast"]["characters"])
+
+        document, calls = self.update_with_reviews(same_person="?")
+
+        self.assertEqual([row["name"] for row in document["cast"]["characters"]], ["Mara", "Mara", "Tobin"])
+        self.assertEqual(self.speaker_of(document, "“Hurry.”"), mara)
+        # One question about one earlier Mara, not a choice between two of the same name.
+        items = [item for payload in calls if payload["mode"] == "narrator_series_check" for item in payload["items"]]
+        self.assertEqual(len(items), 1)
+
+    def test_a_duplicate_the_new_chapters_added_is_merged_after_the_update(self):
+        self.seed()
+        original = read_json(self.book / "analysis.json")
+        mara = original["cast"]["characters"][0]["id"]
+
+        document, calls = self.update_with_reviews(returning=False)
+
+        self.assertEqual(sorted(row["name"] for row in document["cast"]["characters"]), ["Mara", "Tobin"])
+        self.assertEqual(self.speaker_of(document, "“Hurry.”"), mara)
+        self.assertEqual(self.speaker_of(document, "“Hello.”"), mara)
+        self.assertGreater(len([payload for payload in calls if payload["mode"] == "cast_review_same_person"]), 0)
+
+    def test_same_named_characters_a_person_kept_apart_are_both_offered(self):
+        original = self.seed_consensus()
+        mara, again = (row["id"] for row in original["cast"]["characters"])
+        cast_review.keep_apart(self.book, mara, again, ["Mara", "Mara"])
+        self.assertFalse(unheard_duplicates(self.book))
+
 
 
 class SourceComparisonTests(unittest.TestCase):

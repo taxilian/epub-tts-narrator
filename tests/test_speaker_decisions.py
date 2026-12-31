@@ -587,11 +587,10 @@ class SpeakerDecisionTests(unittest.TestCase):
         self.enterContext(contextlib.chdir(workspace.name))
         config = {"provider": {"model": "test"}, "extraction": {"include_auxiliary": False},
                   # Publication is a stub here, so there is no saved book to check afterwards.
-                  "analysis": {"series_registry": None, "cache_dir": None, "chunk_chars": 1000, "check_new_book": False,
-                               "repair_attempts": 0, "max_request_chars": 200000, "whole_book_discovery": True,
-                               "attribution_workers": 5, "identity_consensus": True, "attribution_review": True,
-                               "attribution_review_chunk_chars": 1000, "attribution_review_notes": None,
-                               "cast_review_notes": None, "cast_reconciliation_rounds": 1,
+                  "analysis": {"series_registry": None, "cache_dir": None, "check_new_book": False,
+                               "repair_attempts": 0, "max_request_chars": 200000,
+                               "attribution_workers": 5, "attribution_review_chunk_chars": 1000, "attribution_review_notes": None,
+                               "cast_review_notes": None,
                                "cast_reconciliation_notes": None}, "performance_policy": {}}
         published, preparations = [], []
 
@@ -619,7 +618,7 @@ class SpeakerDecisionTests(unittest.TestCase):
                 patch("epub_tts_narrator.cli.fresh_registry", return_value={}), \
                 patch("epub_tts_narrator.cli.OpenAICompatibleClient", return_value=Client()), \
                 patch("epub_tts_narrator.cli.create_pending", return_value=Mock()), \
-                patch("epub_tts_narrator.cli.analyze", side_effect=lambda *args, **kwargs: deepcopy(document)), \
+                patch("epub_tts_narrator.narrator_read.narrated_analyze", side_effect=lambda *args, **kwargs: deepcopy(document)), \
                 patch("epub_tts_narrator.audition_scripts.prepare_document_samples", side_effect=prepare), \
                 patch("epub_tts_narrator.speech_normalization.normalize_document_speech", side_effect=lambda doc, *args, **kwargs: deepcopy(doc)), \
                 patch("epub_tts_narrator.cli.publish_directory", side_effect=publish), \
@@ -628,7 +627,7 @@ class SpeakerDecisionTests(unittest.TestCase):
                 patch("sys.stdin", input_stream), \
                 patch("sys.stdout", new_callable=StringIO) as output, \
                 patch("sys.stderr", new_callable=StringIO) as diagnostics:
-            self.assertEqual(main(["analyze", "input.epub", "-o", "fresh-book", "--strategy", "consensus"]), expected_status)
+            self.assertEqual(main(["analyze", "input.epub", "-o", "fresh-book"]), expected_status)
         self.assertEqual(len(published), 1)
         # The refresh after user input must have no request client available.
         self.assertEqual([no_requests for _, no_requests in preparations], [False, True])
@@ -706,11 +705,10 @@ class SpeakerDecisionTests(unittest.TestCase):
         events, prepared_roles, published = [], [], []
         config = {"provider": {"model": "test"}, "extraction": {"include_auxiliary": False},
                   # Publication is a stub here, so there is no saved book to check afterwards.
-                  "analysis": {"series_registry": None, "cache_dir": None, "chunk_chars": 1000, "check_new_book": False,
-                               "repair_attempts": 0, "max_request_chars": 200000, "whole_book_discovery": True,
-                               "attribution_workers": 5, "identity_consensus": True, "attribution_review": True,
-                               "attribution_review_chunk_chars": 1000, "attribution_review_notes": None,
-                               "cast_review_notes": None, "cast_reconciliation_rounds": 1,
+                  "analysis": {"series_registry": None, "cache_dir": None, "check_new_book": False,
+                               "repair_attempts": 0, "max_request_chars": 200000,
+                               "attribution_workers": 5, "attribution_review_chunk_chars": 1000, "attribution_review_notes": None,
+                               "cast_review_notes": None,
                                "cast_reconciliation_notes": None}, "performance_policy": {}}
         class Client:
             model, base_url = "test", "https://example.invalid"
@@ -737,12 +735,12 @@ class SpeakerDecisionTests(unittest.TestCase):
                 patch("epub_tts_narrator.cli.fresh_registry", return_value={}), \
                 patch("epub_tts_narrator.cli.OpenAICompatibleClient", return_value=Client()), \
                 patch("epub_tts_narrator.cli.create_pending", return_value=Mock()), \
-                patch("epub_tts_narrator.cli.analyze", side_effect=analyze), \
+                patch("epub_tts_narrator.narrator_read.narrated_analyze", side_effect=analyze), \
                 patch("epub_tts_narrator.cli.prompt_speaker_decisions", side_effect=decide), \
                 patch("epub_tts_narrator.audition_scripts.prepare_document_samples", side_effect=prepare), \
                 patch("epub_tts_narrator.cli.publish_directory", side_effect=publish), \
                 patch("sys.stdout", new_callable=StringIO), patch("sys.stderr", new_callable=StringIO):
-            self.assertEqual(main(["analyze", "input.epub", "-o", "fresh-book", "--strategy", "consensus"]), 2)
+            self.assertEqual(main(["analyze", "input.epub", "-o", "fresh-book"]), 2)
         self.assertEqual(events, ["automatic", "auditions", "decisions", "auditions", "publish"])
         self.assertEqual(prepared_roles, [None, "mara"])
         self.assertEqual(published[0]["segments"][1]["role_id"], "mara")

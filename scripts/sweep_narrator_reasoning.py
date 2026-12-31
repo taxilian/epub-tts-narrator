@@ -92,7 +92,7 @@ def main(argv=None):
     parser.add_argument("--commented-provider", metavar="BASE_URL",
                         help="Use a provider block that is commented out in --config (base_url and api_key)")
     parser.add_argument("--cache-dir", type=Path,
-                        help="Reuse one existing request cache (e.g. from an analyze --strategy narrator run); single cell only")
+                        help="Reuse one existing request cache (e.g. from an earlier analyze run); single cell only")
     parser.add_argument("-o", "--output", type=Path, required=True)
     args = parser.parse_args(argv)
     if args.cache_dir is not None and (len(args.cell) != 1 or args.repeats != 1):

@@ -219,7 +219,7 @@ def route_mlx_takes_to_fake_generate(testcase):
 
 
 def skip_rerun_reviews(testcase, keep=()):
-    """Rerunning ``analyze BOOK`` here skips its reviews of a saved book (author, chapter titles, cast, genders, narrators, groups and their setup, speakers and splits, known speakers, voice changes and their pitch, directions).
+    """Rerunning ``analyze BOOK`` here skips its reviews of a saved book (author, chapter titles, cast, genders, narrators, groups and their setup, speakers and splits, known speakers, voice changes and their pitch, directions and their refresh by newer rules).
 
     For tests of other rerun behaviour whose fake models do not answer those
     reviews; ``test_cast_review``, ``test_gender_review``, ``test_narrator_review``, ``test_attribution_recheck``
@@ -235,6 +235,7 @@ def skip_rerun_reviews(testcase, keep=()):
                    "epub_tts_narrator.joint_lines.review_joint_lines",
                    "epub_tts_narrator.character_split.review_splits",
                    "epub_tts_narrator.direction_review.review_book_directions",
+                   "epub_tts_narrator.direction_refresh_command.refresh_outdated_directions",
                    "epub_tts_narrator.gender_review.review_genders",
                    "epub_tts_narrator.name_review.review_names",
                    "epub_tts_narrator.known_speakers.review_known_speakers",
