@@ -17,7 +17,7 @@ class TechnicalSpeechTests(unittest.TestCase):
             r"R_\text{total} = \frac{R_1 \times R_2}{R_1 + R_2}": "R sub total equals R sub 1 times R sub 2, over the quantity R sub 1 plus R sub 2",
             r"P = \frac{E^2}{R}": "P equals E squared over R",
             r"10 \times \log_{10}(2) \approx 3\text{ dB}": "10 times the log base 10 of 2 is about 3 decibels",
-            r"I = \frac{12V}{4\Omega} = 3A": "I equals 12 volts over 4 ohms, equals 3 amperes",
+            r"I = \frac{12V}{4\Omega} = 3A": "I equals 12 volts over 4 ohms, equals 3 amps",
             r"10^{-6}": "10 to the power of negative 6", "x^3": "x to the power of 3", "468/14.25": "468 slash 14.25",
             "X/R": "X slash R", "2/10": "2 over 10", "-60": "negative 60", r"\frac{1}{4}": "one quarter",
             r"\begin{align*} P &= E \times I\\ &= 138 \text{ watts} \end{align*}":
@@ -52,7 +52,7 @@ class TechnicalSpeechTests(unittest.TestCase):
             "146.52 MHz": "146.52 megahertz", "144–148 MHz": "144 to 148 megahertz", "1 V": "1 volt", "a -6 dB loss": "a minus 6 decibel loss",
             "a 2:1 SWR": "a 2 to 1 SWR", "T5D03": "T 5 D 0 3", "KD7BBC": "K D 7 B B C", "1 mW/cm²": "1 milliwatt per square centimeter",
             "0.000001 volts": "0 point 0 zero 0 zero 0 one volts", "00, 01, 11": "0 0, 0 1, 1 1", "RG-8 / RG-213": "RG-8 slash RG-213",
-            "20+ amps": "20 plus amps", "15 A": "15 amperes", "300-3000 MHz": "300 to 3000 megahertz", "555-1234": "555-1234",
+            "20+ amps": "20 plus amps", "15 A": "15 amps", "300-3000 MHz": "300 to 3000 megahertz", "555-1234": "555-1234",
             "14.280 - 5.280 = 9.000 MHz": "14.280 minus 5.280 equals 9.000 megahertz",
             "See https://hamstudy.org/find-a-session.": "See https hamstudy dot org slash find a session.",
             "See hamstudy.org.": "See hamstudy.org.",

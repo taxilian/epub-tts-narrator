@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 
 _PREFIXES = {"p": "pico", "n": "nano", "µ": "micro", "m": "milli", "k": "kilo", "M": "mega", "G": "giga", "T": "tera"}
-_BASES = {"Hz": ("hertz", "hertz"), "V": ("volt", "volts"), "A": ("ampere", "amperes"), "W": ("watt", "watts"),
+_BASES = {"Hz": ("hertz", "hertz"), "V": ("volt", "volts"), "A": ("amp", "amps"), "W": ("watt", "watts"),
           "Ω": ("ohm", "ohms"), "F": ("farad", "farads"), "H": ("henry", "henries"), "s": ("second", "seconds"),
           "m": ("meter", "meters"), "g": ("gram", "grams"), "Wh": ("watt hour", "watt hours"),
           "Ah": ("amp-hour", "amp-hours"), "S": ("siemens", "siemens")}
