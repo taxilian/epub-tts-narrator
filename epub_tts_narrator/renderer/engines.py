@@ -310,6 +310,9 @@ class HistorySynthesis:
         applied, text, history, layout = apply_recovery(
             requested, text, history, self.builds_layout, kind=scope.get("kind") if scope else None,
             continuation=scope is not None and _CONTINUATION.get() is not None)
+        # Last, on the line and every turn it hears: a short opening label ends with a full stop.
+        from .opening_label import as_sent
+        text, history = as_sent(text, history)
         options = {"layout": layout} if layout != "directing" else {}
         metadata, codes, codebook_size = self._generate_wire(text, references, history, output_path,
                                                              seed=seed, **options)

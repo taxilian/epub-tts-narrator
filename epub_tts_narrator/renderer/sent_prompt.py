@@ -187,9 +187,12 @@ def describe(clip_directory, *, voice_names=None):
             note = "Only turns saying the line's chosen reading were heard."
         # The prompt keeps a prefix (Fish's fallback drops the latest turns) or, for a reading-only
         # retry, the turns saying the reading: find the kept turns whose digest the take recorded.
-        from itertools import combinations
+        # A turn's opening label is sent with a full stop (``opening_label``); takes made before that heard
+        # the turn's recorded words.
+        from itertools import combinations, product
+        from .opening_label import with_full_stops
         for size in range(len(available), -1, -1):
-            for picked in combinations(available, size):
+            for picked, worded in product(combinations(available, size), (with_full_stops, str)):
                 mapped_order, turns = list(order), []
                 for turn in picked:
                     mapping = {}
@@ -197,7 +200,7 @@ def describe(clip_directory, *, voice_names=None):
                         if asset not in mapped_order:
                             mapped_order.append(asset)
                         mapping[index] = mapped_order.index(asset)
-                    turns.append((_retag(turn["codes"]["text"], mapping), turn))
+                    turns.append((worded(_retag(turn["codes"]["text"], mapping)), turn))
                 if digest([{"text_sha256": digest(words), "codes_sha256": digest(turn["codes"]["codes"])}
                            for words, turn in turns]) == metadata.get("history_sha256"):
                     history, order, confirmed = turns, mapped_order, True

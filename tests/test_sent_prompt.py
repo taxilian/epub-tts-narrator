@@ -165,6 +165,19 @@ class DescribeTakes(unittest.TestCase):
         self.assertIn("Run!", described["prompt"])
         self.assertNotIn("Five times.", described["prompt"])
 
+    def test_an_earlier_line_s_opening_label_is_shown_as_it_was_sent(self):
+        # Labels are sent with a full stop; a take made before that heard the colon.
+        first = self.clip("first", text="<|speaker:0|> Bob: Run!", spoken="Bob: Run!")
+        reworded = "<|speaker:0|> Bob. Run!"
+        self.clip("now", text="<|speaker:0|> Where?", spoken="Where?", history=[first],
+                  history_sha256=history_digest([(reworded, first["codes"])]))
+        self.clip("before", text="<|speaker:0|> Where?", spoken="Where?", history=[first])
+        for name, words in (("now", reworded), ("before", first["text"])):
+            with self.subTest(name=name):
+                described = sent_prompt.describe(self.clips / name)
+                self.assertTrue(described["confirmed"])
+                self.assertEqual(described["wire"]["history"], [(words, first["codes"])])
+
     def test_records_that_do_not_match_are_never_shown_as_confirmed(self):
         first = self.clip("first", text="<|speaker:0|> Run!", spoken="Run!")
         self.clip("line", text="<|speaker:0|> Where?", spoken="Where?", history=[first], history_sha256="0" * 64)

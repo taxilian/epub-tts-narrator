@@ -500,6 +500,17 @@ requests; there is no setting to turn it off.
   (`history_turns`).
 - **Chapters start fresh.** Silent controls do not reset history.
 
+#### Opening labels
+
+Drama 3 often leaves off a short label that opens a line ("Key Information:
+You can renew…", "2: …", "Bob: Hey") when it has just heard an earlier line
+open the same way. So a label of at most three words (single letters and
+digits, as in a question number, are not counted) is sent with a full stop in
+place of its colon, on the line and on the earlier lines it hears. Only what
+the model is sent changes: the script, what verification expects and finished
+takes keep the colon, and nothing renders again because of it. `o` in
+`review-ui` shows the words each take was really sent.
+
 #### History echo
 
 Fish's history layout is a take-revision conversation: Drama 3 was trained to

@@ -263,6 +263,9 @@ def _check_recorded_text(metadata, expected, chunk=None):
             raise ValueError("Saved engine metadata must be an object")
         if chunk is not None:
             expected = _role_tagged_forms(metadata, chunk, expected)
+            # A worker records the text it was sent, a short opening label ended by a full stop.
+            from .opening_label import with_full_stops
+            expected = (*expected, *(with_full_stops(text) for text in expected))
         if "synthesis_text" in metadata:
             recorded = metadata["synthesis_text"]
             if (not isinstance(recorded, str) or
