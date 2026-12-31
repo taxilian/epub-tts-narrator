@@ -82,6 +82,7 @@ The words are hambook-print's own: `md-to-speech/src/json2speech.js`, `normalize
 - **Units, signs, ranges and ratios** are written out: "146.52 megahertz", "15 amps" (hambook-print says "amperes"), "minus 6 decibels", "144 to 148 megahertz", "2 to 1". Where the text explains an abbreviation, the abbreviation is spelled. 0.000001 is "0 point 0 zero 0 zero 0 one".
 - **Fractions** are "one half", "three quarters", "one eighth", and otherwise "5 over 16".
 - **Slashes** are said: "RTTY slash data", "80 slash 75 meters". "Per" ("bits per second") and scores ("9 out of 10") are said as what they mean.
+- **Square and angle brackets** are silent and what they hold is said: "this is your callsign". Several in a row are a list: "Prefix, Number, Suffix". Drama 3 takes brackets for its own commands, so they never stay in a passage (hambook-print leaves them in). A `<` or `>` between two things is "less than" or "more than".
 - **Web addresses** written with `https://` are read out in full ("https hamstudy dot org slash sessions"); others stay as written.
 - **Question IDs, call signs and grid squares** are spelled one character at a time.
 - **Tables** give every value after its column's name: "Band: 2 meters, Offset: plus or minus 600 kilohertz." A list set in two columns side by side is read down, not across. Columns of binary codes are read digit by digit.

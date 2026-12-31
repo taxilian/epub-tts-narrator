@@ -147,6 +147,16 @@ def keep_said(words, kept):
     return f"\1{len(kept) - 1}\1" + (match[2] or "")
 
 
+def _without_brackets(text):
+    """Square and angle brackets are never said, and Drama 3 would take them for its own commands.
+
+    What they hold is said as it stands ("this is [your callsign]"); brackets set against each other
+    ("[Prefix][Number][Suffix]") are separate things, so they are said as a list.
+    """
+    text = re.sub(r"(?<=[^\s\[<])[\]>]\s?[\[<](?=[^\s\]>])", ", ", text)
+    return re.sub(r"[\[\]<>]", "", text)
+
+
 def speak_text(text, *, said=()):
     text = html.unescape(text)
     text = re.sub(r"\\([\\`*_{}\[\]()#+\-.!|$~<>&%])", r"\1", text)
@@ -207,8 +217,8 @@ def speak_text(text, *, said=()):
     text = re.sub(r"(?<=[A-Z])-(?! (?:or|and)\b)(?=[\s,.;:)]|$)", " minus", text)
     text = re.sub(r"(?<![\w+])\+(?=[A-Z])", "plus ", text)
     text = re.sub(r"(?<=[a-z]-)dB(?!\w)", "decibel", text)
-    text = re.sub(r"\s<\s?(?=[\d$])", " less than ", text)
-    text = re.sub(r"\s>\s?(?=[\d$])", " more than ", text)
+    text = re.sub(r"\s<(?:\s?(?=[\d$])|\s(?=\S))", " less than ", text)
+    text = re.sub(r"\s>(?:\s?(?=[\d$])|\s(?=\S))", " more than ", text)
     text = re.sub(r"(?<=[A-Z]) / (?=[A-Z](?!\w))|(?<=\bequals [A-Z])/(?=[A-Z]\b)", " over ", text)
     text = re.sub(r"\s&\s", " and ", text)
     # A square after a unit is left for the unit ("per square centimeter").
@@ -243,6 +253,7 @@ def speak_text(text, *, said=()):
     text = re.sub(f"\1(\\d+)\1 ({_UNIT})(?!\\w)", lambda match: f"\1{match[1]}\1 " + (
         unit_words(match[2], None) if re.search(r" to the [\w ]+$", kept[int(match[1])]) else match[2]), text)
     text = re.sub("\1(\\d+)\1", lambda match: kept[int(match[1])], text)
+    text = _without_brackets(text)
     text = re.sub(r"\s+([,.;:!?)])", r"\1", text)
     text = re.sub(r"(^|[(“])\s+", r"\1", text)
     return re.sub(r"\s+", " ", text).strip()

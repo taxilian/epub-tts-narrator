@@ -49,6 +49,15 @@ class TechnicalSpeechTests(unittest.TestCase):
         self.assertEqual(speak_text("FCC- or ITU-published"), "FCC- or ITU-published")
         self.assertEqual(speak_text("DC+ -> D2 -> DC-"), "DC plus to D2 to DC minus")
 
+    def test_brackets_are_left_out_and_what_they_hold_is_said(self):
+        # Drama 3 reads "[…]" and "<…>" as commands, so its engine refuses a line that still has them.
+        self.check(speak_text, {
+            'this is [your callsign]" (twice)': 'this is your callsign" (twice)',
+            "structured as follows: [Prefix][Number][Suffix]": "structured as follows: Prefix, Number, Suffix",
+            "press [Enter] [Tab]": "press Enter, Tab", "\\[optional\\]": "optional", "<callsign> de <callsign>":
+            "callsign de callsign", "&lt;name&gt;": "name", "a stray ] or [ here": "a stray or here",
+            "V < 5 and A > B": "V less than 5 and A more than B", "DC -> AC": "DC to AC"})
+
     def test_an_unknown_formula_command_is_named(self):
         self.assertEqual(speak(r"\frobnicate{x}")[1], [r"\frobnicate"])
 
