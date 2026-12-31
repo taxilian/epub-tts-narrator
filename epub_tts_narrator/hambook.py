@@ -5,8 +5,8 @@ file per section and ``questions.json``. ``import_book`` reads it through hamboo
 ``md-to-json/parser``, so tables, lists, boxes, pictures and formulas are known for what they are, and
 saves an ordinary book directory: cast, review-ui, pronounce and render work on it as on any other.
 
-No model is asked anything. What a passage is (its *class*) decides who reads it, so a book has a few
-readers instead of characters. Importing into the same directory again updates the book: unchanged
+No model is asked anything. What a passage is (its *class*) decides who reads it: each has a cast
+member named for the job (``JOBS``), and which of them share a voice is chosen in cast. Importing into the same directory again updates the book: unchanged
 passages keep their audio, and everything a person changed in it stays.
 """
 
@@ -25,25 +25,32 @@ import zipfile
 
 from .hambook_text import read_questions, read_section
 
-VERSION = 1
+VERSION = 2                           # 1: readers with names, chosen at import
 KEY = "hambook"                       # its section in ``provenance`` and in the TOML file
 POLICY = "hambook-markdown-v1"
 MAIN_ROLE = "narrator_main"
 PUBLICATION = "publication-details.epub"   # the cover and details the finished audiobook carries
 
-# Each class with the one that decides for it when it is not given a reader of its own.
+# Each class with the one whose direction it takes when it has none of its own.
 CLASSES = {
-    "text": None, "heading": "text", "list": "text", "table": "text", "equation": "text", "caption": "text",
-    "key_information": None, "note": "key_information", "image": None,
+    "text": None, "chapter_title": "heading", "heading": "text", "list": "text", "table": "text", "equation": "text",
+    "caption": "text", "key_information": None, "note": "key_information", "image": None,
     "question": None, "question_intro": "question", "answer": "question",
 }
-READERS = {"text": "Richard", "key_information": "Ray", "image": "Ben", "question": "Ben"}
-CLASS_WORDS = {
-    "text": "ordinary paragraphs", "heading": "headings", "list": "lists", "table": "tables",
-    "equation": "formulas on their own line", "caption": "captions", "key_information": "key information boxes",
-    "note": "other boxes", "image": "picture descriptions", "question": "exam questions",
-    "question_intro": "the line before the exam questions", "answer": "exam answers",
+# The cast member who reads each class. One voice for several of them is a choice made in cast (share).
+JOBS = {
+    "text": "Narrator", "chapter_title": "Chapter Titles", "heading": "Headings", "list": "Lists", "table": "Tables",
+    "equation": "Formulas", "caption": "Captions", "key_information": "Key Information", "note": "Side Notes",
+    "image": "Pictures", "question": "Questions", "question_intro": "Question Introductions", "answer": "Answers",
 }
+CLASS_WORDS = {
+    "text": "ordinary paragraphs", "chapter_title": "chapter titles", "heading": "headings inside chapters",
+    "list": "lists", "table": "tables", "equation": "formulas on their own line", "caption": "captions",
+    "key_information": "key information boxes", "note": "other boxes", "image": "picture descriptions",
+    "question": "exam questions", "question_intro": "the line before the exam questions", "answer": "exam answers",
+}
+# A book imported before jobs (record version 1) had readers with names. Each becomes the job it mostly did.
+_FIRST_JOBS = ("text", "key_information", "question", *CLASSES)
 _TAGS = {"text": "p", "list": "li", "table": "tr", "equation": "math", "caption": "figcaption",
          "key_information": "key-information", "note": "blockquote", "image": "figure", "question": "question",
          "question_intro": "question-intro", "answer": "answer"}
@@ -60,33 +67,24 @@ class HambookError(ValueError):
 # Settings -----------------------------------------------------------------------------------------
 
 def validate_settings(settings):
-    """The ``[hambook]`` table: ``parser``, ``readers``, ``directions`` and ``descriptions``."""
-    unknown = set(settings) - {"parser", "readers", "directions", "descriptions"}
+    """The ``[hambook]`` table: ``parser``, ``directions`` and ``descriptions``."""
+    unknown = set(settings) - {"parser", "directions", "descriptions"}
     if unknown:
-        raise ValueError("Configuration hambook accepts only parser, readers, directions and descriptions.")
-    result = {"parser": settings.get("parser"), "readers": {}, "directions": {}, "descriptions": {}}
+        raise ValueError("Configuration hambook accepts only parser, directions and descriptions.")
+    result = {"parser": settings.get("parser"), "directions": {}, "descriptions": {}}
     if result["parser"] is not None and (not isinstance(result["parser"], str) or not result["parser"].strip()):
         raise ValueError("Configuration hambook.parser must be the path of hambook-print's md-to-json parser.")
-    for table in ("readers", "directions", "descriptions"):
+    for table, check in (("directions", check_direction), ("descriptions", _description)):
         values = settings.get(table, {})
         if not isinstance(values, dict):
             raise ValueError(f"Configuration hambook.{table} must be a table.")
-        for key, value in values.items():
-            result[table][key] = (check_reader(key, value) if table == "readers" else
-                                  check_direction(key, value) if table == "directions" else _description(key, value))
+        result[table] = {kind: check(kind, value) for kind, value in values.items()}
     return result
 
 
 def _check_class(kind):
     if kind not in CLASSES:
         raise ValueError(f"There is no kind of passage called {str(kind)[:40]!r}; use one of: {', '.join(CLASSES)}")
-
-
-def check_reader(kind, name):
-    _check_class(kind)
-    if not isinstance(name, str) or not re.search(r"\w", name) or len(name.strip()) > 60:
-        raise ValueError(f"The reader of {kind} must be a name of at most 60 characters")
-    return " ".join(name.split())
 
 
 def check_direction(kind, direction):
@@ -97,28 +95,22 @@ def check_direction(kind, direction):
     return direction.strip()
 
 
-def _description(name, value):
+def _description(kind, value):
+    _check_class(kind)
     if not isinstance(value, str) or not value.strip():
-        raise ValueError(f"The description of the reader {name!r} must be a nonempty string")
+        raise ValueError(f"The description of the voice for {kind} must be a nonempty string")
     return value.strip()
 
 
-def pairs(values, check):
-    """``CLASS=VALUE`` options as a table."""
+def pairs(values):
+    """``KIND=WORDS`` options as a table."""
     result = {}
     for value in values or []:
         kind, separator, rest = value.partition("=")
         if not separator:
-            raise ValueError(f"Write it as KIND={'NAME' if check is check_reader else 'WORDS'}, for example "
-                             f"table=Ben, not {value[:60]!r}")
-        result[kind.strip()] = check(kind.strip(), rest)
+            raise ValueError(f"Write it as KIND=WORDS, for example answer=confident, not {value[:60]!r}")
+        result[kind.strip()] = check_direction(kind.strip(), rest)
     return result
-
-
-def reader_of(kind, readers):
-    while kind not in readers and CLASSES[kind]:
-        kind = CLASSES[kind]
-    return readers.get(kind) or READERS[kind]
 
 
 def direction_of(kind, directions):
@@ -354,9 +346,20 @@ def save_publication(directory, epub, book_id):
 
 # The book -----------------------------------------------------------------------------------------
 
-def class_of(block):
-    tag = block["source"]["tag"]
-    return "heading" if re.fullmatch(r"h[1-6]", tag) else _CLASS_OF_TAG.get(tag)
+def classes_of(source):
+    """``{block ID: class}``. A heading that opens its chapter is the chapter's title."""
+    opening = {chapter["block_ids"][0] for chapter in source["chapters"] if chapter["block_ids"]}
+    result = {}
+    for block in source["blocks"]:
+        tag = block["source"]["tag"]
+        heading = "chapter_title" if block["id"] in opening else "heading"
+        result[block["id"]] = heading if re.fullmatch(r"h[1-6]", tag) else _CLASS_OF_TAG.get(tag)
+    return result
+
+
+def _reader(readers, kind):
+    """The name a book's record gives for ``kind``; a book from before chapter titles were a job had none for them."""
+    return readers.get(kind) or readers[CLASSES[kind]]
 
 
 def make_source(details, sections, book_id):
@@ -410,24 +413,24 @@ def reader_role(cast, name):
 def readers_in(document):
     """``{name: role}`` of the readers a saved book was imported with, also of one renamed or merged since:
     whoever reads most of the passages given to that name."""
-    names = document["provenance"][KEY]["readers"]
-    kinds = {block["id"]: class_of(block) for block in document["source"]["blocks"]}
+    names, kinds = document["provenance"][KEY]["readers"], classes_of(document["source"])
     roles = {role["id"]: role for role in document["cast"]["roles"]}
     heard = {}
     for segment in document["segments"]:
         if segment["attribution"]["basis"] != "user":
-            heard.setdefault(names[kinds[segment["block_id"]]], Counter())[segment["role_id"]] += 1
-    found = {name: reader_role(document["cast"], name) or (heard[name].most_common(1)[0][0] if name in heard else None)
+            heard.setdefault(_reader(names, kinds[segment["block_id"]]), Counter())[segment["role_id"]] += 1
+    found = {name: reader_role(document["cast"], name) or (roles[heard[name].most_common(1)[0][0]] if name in heard else None)
              for name in set(names.values())}
-    return {name: roles[role] if isinstance(role, str) else role for name, role in found.items() if role}
+    return {name: role for name, role in found.items() if role}
 
 
-def with_readers(cast, names, descriptions):
-    """``cast`` with a character, voice and narration role for each reader it lacks."""
+def with_readers(cast, kinds, descriptions, known=()):
+    """``cast`` with a character, voice and narration role for each job in ``kinds`` that nobody does yet."""
     cast = deepcopy(cast)
     used = {row["id"] for rows in cast.values() for row in rows}
-    for name in names:
-        if reader_role(cast, name):
+    for kind in CLASSES:
+        name = JOBS[kind]
+        if kind not in kinds or name in known or reader_role(cast, name):
             continue
         slug, number = _slug(name), 2
         while {slug, f"voice_{slug}", f"reader_{slug}"} & used:
@@ -435,41 +438,44 @@ def with_readers(cast, names, descriptions):
         main = not any(role["id"] == MAIN_ROLE for role in cast["roles"])
         role_id = MAIN_ROLE if main else f"reader_{slug}"
         used |= {slug, f"voice_{slug}", role_id}
+        does = f"Reads this book's {CLASS_WORDS[kind].removeprefix('the ')} aloud."
         cast["characters"].append({"id": slug, "name": name, "aliases": [], "evidence": [], "voice_id": f"voice_{slug}",
-                                   "description": f"{name}, one of the readers of this book."})
-        cast["voices"].append({"id": f"voice_{slug}", "description": descriptions.get(name, DESCRIPTION), "traits": []})
+                                   "description": does})
+        cast["voices"].append({"id": f"voice_{slug}", "description": descriptions.get(kind, DESCRIPTION), "traits": []})
         cast["roles"].append({"id": role_id, "kind": "narration", "character_id": slug, "voice_id": f"voice_{slug}",
-                              "description": f"{name} reads this book aloud."})
+                              "description": does})
     return cast
 
 
-def make_segment(block, cast, settings, known=None):
-    kind = class_of(block)
-    name = reader_of(kind, settings["readers"])
+def make_segment(block, kind, cast, directions, *, name=None, known=None):
+    name = name or JOBS[kind]
     role = (known or {}).get(name) or reader_role(cast, name)
     return {"id": f"{block['id']}:0:{len(block['text'])}", "block_id": block["id"], "start": 0, "end": len(block["text"]),
-            "text": block["text"], "kind": "heading" if kind == "heading" else "narration",
+            "text": block["text"], "kind": "heading" if kind in {"chapter_title", "heading"} else "narration",
             "role_id": role["id"], "voice_id": role["voice_id"],
-            "delivery": {"direction": direction_of(kind, settings["directions"]), "evidence": []},
+            "delivery": {"direction": direction_of(kind, directions), "evidence": []},
             "attribution": {"basis": "explicit", "reason": f"The import gives {CLASS_WORDS[kind]} to {name}.",
                             "evidence": [], "candidates": [], "review_required": False}}
 
 
-def _names(settings):
-    return list(dict.fromkeys(reader_of(kind, settings["readers"]) for kind in CLASSES))
+def _kinds(source):
+    """The jobs a book has; its narrator also reads the opening and the credits."""
+    return {"text", *classes_of(source).values()}
 
 
 def _record(settings):
-    return {"version": VERSION, "readers": {kind: reader_of(kind, settings["readers"]) for kind in CLASSES},
+    return {"version": VERSION, "readers": dict(JOBS),
             "directions": {kind: direction for kind in CLASSES
                            if (direction := direction_of(kind, settings["directions"]))}}
 
 
 def make_document(source, settings):
     from .pipeline import fingerprint
-    cast = with_readers({"characters": [], "roles": [], "voices": []}, _names(settings), settings["descriptions"])
+    kinds = classes_of(source)
+    cast = with_readers({"characters": [], "roles": [], "voices": []}, _kinds(source), settings["descriptions"])
     return {"format": "epub-audiobook-analysis", "version": 1, "source": source, "cast": cast,
-            "segments": [make_segment(block, cast, settings) for block in source["blocks"]], "issues": [],
+            "segments": [make_segment(block, kinds[block["id"]], cast, settings["directions"])
+                         for block in source["blocks"]], "issues": [],
             "provenance": {"method": "Imported from a prepared HamBook; no model requests.",
                            "source_fingerprint": fingerprint(source), KEY: _record(settings)}}
 
@@ -494,24 +500,21 @@ def refuse_analysis(directory, command):
 
 # Importing ----------------------------------------------------------------------------------------
 
-def merged_settings(configured, saved, readers, directions):
+def merged_settings(configured, saved, directions):
     """What is chosen now over the configuration file, over what the book was last imported with.
 
     A choice for a class also reaches the classes that follow it, unless they are named as well."""
-    result = {"parser": configured.get("parser"), "descriptions": configured.get("descriptions", {})}
-    for table, chosen in (("readers", readers), ("directions", directions)):
-        values = dict((saved or {}).get(table, {}))
-        for layer in (configured.get(table, {}), chosen):
-            for kind in layer:
-                for other, parent in CLASSES.items():
-                    if parent == kind and other not in layer:
-                        values.pop(other, None)
-            values.update(layer)
-        result[table] = values
-    return result
+    values = dict((saved or {}).get("directions", {}))
+    for layer in (configured.get("directions", {}), directions):
+        for kind in layer:
+            for other, parent in CLASSES.items():
+                if parent == kind and other not in layer:
+                    values.pop(other, None)
+        values.update(layer)
+    return {"parser": configured.get("parser"), "descriptions": configured.get("descriptions", {}), "directions": values}
 
 
-def import_book(prepared, output, *, configured=None, readers=None, directions=None, parser=None,
+def import_book(prepared, output, *, configured=None, directions=None, parser=None,
                 progress=lambda message: None, log=print):
     """Import ``prepared`` into ``output``, or update the HamBook already there. Returns the document."""
     configured = configured or validate_settings({})
@@ -531,7 +534,7 @@ def import_book(prepared, output, *, configured=None, readers=None, directions=N
             raise HambookError(f"{output} is a book this import did not make; choose another output directory")
     else:
         output = validate_output(output, allow_pending=True)
-    settings = merged_settings(configured, saved[0]["provenance"][KEY] if saved else None, readers or {}, directions or {})
+    settings = merged_settings(configured, saved[0]["provenance"][KEY] if saved else None, directions or {})
     parse = Parser(find_parser(prepared, parser or settings["parser"]))
     wording = Wording(special_cases(parse.path))
     details, sections = read_prepared(prepared, parse, wording=wording, progress=progress)
@@ -549,24 +552,19 @@ def import_book(prepared, output, *, configured=None, readers=None, directions=N
         document = _update(output, saved, make_source(details, sections, saved[0]["source"]["book"]["id"]),
                            settings, checksum, log=log)
         save_publication(output, epub, document["source"]["book"]["id"])
-    for kind, names in _spoken_readers(document).items():
-        log(f"  {kind}: {names}")
+    counts = Counter(classes_of(document["source"]).values())
+    called = {name: role["character_id"] for name, role in readers_in(document).items()}
+    names = {row["id"]: row["name"] for row in document["cast"]["characters"]}
+    for kind in CLASSES:
+        if counts[kind]:
+            log(f"  {names.get(called.get(JOBS[kind]), JOBS[kind])}: {CLASS_WORDS[kind]} ({counts[kind]})")
+    log("Each of them needs a voice in cast; there, d lets one use another's voice.")
     for warning in document["source"]["warnings"]:
         log(f"Warning: {warning}")
     if wording.respelled:
         log(f"hambook-print respells {', '.join(sorted(wording.respelled))} by sound. They keep their spelling here; "
             f"if a voice says one wrong, run: audiobook-render pronounce {output} WORD")
     return document
-
-
-def _spoken_readers(document):
-    record = document["provenance"][KEY]
-    result = {}
-    present = {class_of(block) for block in document["source"]["blocks"]}
-    for kind in CLASSES:
-        if kind in present:
-            result.setdefault(record["readers"][kind], []).append(CLASS_WORDS[kind])
-    return {name: ", ".join(kinds) for name, kinds in result.items()}
 
 
 def _create(source, settings, output):
@@ -604,16 +602,21 @@ def _update(directory, saved, source, settings, epub_sha256, *, log):
                              "removed or moved. Import this version into another directory, then bring the voices along "
                              "with audiobook-render import-voices NEW_BOOK --from OLD_BOOK; the saved book was not "
                              "changed") from None
+    if before["version"] == 1:
+        if _name_the_jobs(directory, original, log):
+            original, _, receipt = read_for_revision(directory)
     changed = set(comparison["changed_blocks"])
-    known = readers_in(original)
+    known, kinds = readers_in(original), classes_of(comparison["source"])
     old_epub = latest_epub_sha256(original) or original["source"]["book"]["id"]
     if comparison["source"] != original["source"] or old_epub != epub_sha256:
-        old_settings = {**settings, "readers": before["readers"], "directions": before["directions"]}
         fresh = [block for block in comparison["source"]["blocks"] if block["id"] in changed]
-        cast = with_readers(original["cast"], [name for name in _names(old_settings) if name not in known],
-                            settings["descriptions"])
+        named = {kind: _reader(before["readers"], kind) for kind in CLASSES}
+        cast = with_readers(original["cast"], {kinds[block["id"]] for block in fresh
+                                               if named[kinds[block["id"]]] == JOBS[kinds[block["id"]]]},
+                            settings["descriptions"], known)
         delta = {"source": comparison["source"], "cast": cast, "issues": [],
-                 "segments": [make_segment(block, cast, old_settings, known) for block in fresh],
+                 "segments": [make_segment(block, kinds[block["id"]], cast, before["directions"],
+                                               name=named[kinds[block["id"]]], known=known) for block in fresh],
                  "provenance": {"method": "Imported from a prepared HamBook; no model requests.",
                                 "source_fingerprint": fingerprint(comparison["source"])}} if fresh else None
         document = merge_update(original, delta, comparison, epub_sha256=epub_sha256)
@@ -636,6 +639,26 @@ def _update(directory, saved, source, settings, epub_sha256, *, log):
     return read_for_revision(directory)[0]
 
 
+def _name_the_jobs(directory, document, log):
+    """Call the readers of a book imported before jobs by the job each mostly did, so their voices stay with it.
+
+    True when something was renamed."""
+    from .renderer.bundle import load_bundle
+    from .renderer.character_rename_command import apply_rename, plan_rename
+    readers, known, done = document["provenance"][KEY]["readers"], readers_in(document), []
+    names = {row["id"]: row["name"] for row in document["cast"]["characters"]}
+    for name in dict.fromkeys(readers.values()):
+        character = known[name]["character_id"] if name in known else None
+        job = JOBS[next(kind for kind in _FIRST_JOBS if readers.get(kind) == name)]
+        if character not in names or reader_role(document["cast"], job):
+            continue
+        apply_rename(plan_rename(load_bundle(directory), character, job, basis="analysis"), progress=lambda message: None)
+        done.append(f"{names[character]} is now {job}")
+    if done:
+        log("; ".join(done) + ". They keep their voices.")
+    return bool(done)
+
+
 def _with_settings(document, before, settings):
     """``document`` with the readers and directions chosen now, leaving every passage a person changed alone."""
     record = _record(settings)
@@ -643,12 +666,11 @@ def _with_settings(document, before, settings):
         return document
     result = deepcopy(document)
     known = readers_in(document)
-    result["cast"] = cast = with_readers(document["cast"], [name for name in _names(settings) if name not in known],
-                                         settings["descriptions"])
-    kinds = {block["id"]: class_of(block) for block in document["source"]["blocks"]}
+    result["cast"] = cast = with_readers(document["cast"], _kinds(document["source"]), settings["descriptions"], known)
+    kinds = classes_of(document["source"])
     for segment in result["segments"]:
         kind = kinds[segment["block_id"]]
-        old, new = before["readers"][kind], record["readers"][kind]
+        old, new = _reader(before["readers"], kind), JOBS[kind]
         role = known.get(old)
         chosen = segment["attribution"]["basis"] == "user" or "simultaneous_speakers" in segment
         if not _same(old, new) and not chosen and role and segment["role_id"] == role["id"]:
@@ -662,4 +684,4 @@ def _with_settings(document, before, settings):
     return result
 
 
-__all__ = ["CLASSES", "READERS", "HambookError", "import_book", "is_hambook", "refuse_analysis", "validate_settings"]
+__all__ = ["CLASSES", "JOBS", "HambookError", "import_book", "is_hambook", "refuse_analysis", "validate_settings"]

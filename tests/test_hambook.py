@@ -13,6 +13,7 @@ import stat
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import shared_fixtures  # noqa: F401  (keeps tests off the shared local server)
 from epub_tts_narrator import hambook
@@ -173,6 +174,10 @@ class HambookTextTests(unittest.TestCase):
         self.assertEqual(hambook.Wording(Path(folder) / "missing.json")("VHF/UHF"), "VHF/UHF")
 
 
+OLD_READERS = {kind: {"key_information": "Ray", "note": "Ray", "image": "Ben", "question": "Ben", "question_intro": "Ben",
+                      "answer": "Ben"}.get(kind, "Richard") for kind in hambook.CLASSES}
+
+
 class HambookImportTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -231,10 +236,16 @@ class HambookImportTests(unittest.TestCase):
         self.assertEqual(validate_document(document), [])
         self.assertTrue(json.loads((self.book / "manifest.json").read_text())["readiness"]["ready"])
         readers = self.readers()
-        self.assertEqual(readers["Radio is fun."], "Richard")
-        self.assertEqual(readers["Key Information: Listen first."], "Ray")
-        self.assertEqual(readers["Band: 2 meters, Use: Local."], "Richard")
-        self.assertEqual(readers["Answer: You."], "Ben")
+        self.assertEqual(readers["Radio is fun."], "Narrator")
+        self.assertEqual(readers["Key Information: Listen first."], "Key Information")
+        self.assertEqual(readers["Band: 2 meters, Use: Local."], "Tables")
+        self.assertEqual(readers["Answer: You."], "Answers")
+        self.assertEqual(readers["Section 1."], "Chapter Titles")
+        self.assertEqual({row["name"] for row in document["cast"]["characters"]},   # none for what the book does not have
+                         {"Narrator", "Chapter Titles", "Tables", "Key Information", "Questions", "Question Introductions",
+                          "Answers"})
+        self.assertEqual(next(role["voice_id"] for role in document["cast"]["roles"] if role["id"] == hambook.MAIN_ROLE),
+                         next(row["voice_id"] for row in document["cast"]["characters"] if row["name"] == "Narrator"))
         self.assertEqual(document["source"]["book"]["authors"], ["HamStudy.org", "A Writer"])
         self.assertEqual(sorted(path.name for path in self.prepared.iterdir()),
                          ["1.md", "book.json", "cover.png", "questions.json"])
@@ -272,8 +283,8 @@ class HambookImportTests(unittest.TestCase):
         self.run_import()
         after = {row["text"]: row["id"] for row in self.document()["segments"]}
         self.assertNotIn("Radio is fun.", after)
-        self.assertEqual(self.readers()["Radio is great fun."], "Richard")
-        self.assertEqual(self.readers()["A new section."], "Richard")
+        self.assertEqual(self.readers()["Radio is great fun."], "Narrator")
+        self.assertEqual(self.readers()["A new section."], "Narrator")
         self.assertEqual(after["Key Information: Listen first."], before["Key Information: Listen first."])
         self.assertEqual(len(self.document()["source"]["chapters"]), 2)
 
@@ -292,29 +303,55 @@ class HambookImportTests(unittest.TestCase):
         from epub_tts_narrator.renderer.bundle import load_bundle
         from epub_tts_narrator.renderer.character_rename_command import apply_rename, plan_rename
         self.run_import()
-        apply_rename(plan_rename(load_bundle(self.book), "Ray", "Raymond"), progress=lambda message: None)
+        apply_rename(plan_rename(load_bundle(self.book), "Key Information", "Raymond"), progress=lambda message: None)
         self.write([paragraph("Radio is fun."), node("Blockquote", paragraph("Key Information: Listen twice."))])
-        self.run_import("--reader", "answer=Ray")
+        self.assertIn("Raymond: key information boxes (1)", self.run_import())
         self.assertEqual(self.readers()["Key Information: Listen twice."], "Raymond")
-        self.assertEqual(self.readers()["Answer: You."], "Raymond")
 
-    def test_a_reader_and_direction_chosen_for_one_kind_change_only_that_kind_and_are_kept(self):
+    def test_a_kind_of_passage_the_book_did_not_have_joins_the_cast_with_it(self):
+        self.run_import()
+        before = {row["name"]: row["voice_id"] for row in self.document()["cast"]["characters"]}
+        self.write([paragraph("Radio is fun."), heading("Inside", 3), node("Blockquote", paragraph("Key Information: Listen first.")),
+                    table(["Band", "Use"], ["2 meters", "Local"], ["20 meters", LONG_USE])])
+        self.run_import()
+        self.assertEqual(self.readers()["Inside."], "Headings")
+        self.assertEqual(self.readers()["Section 1."], "Chapter Titles")
+        after = {row["name"]: row["voice_id"] for row in self.document()["cast"]["characters"]}
+        self.assertEqual({name: after[name] for name in before}, before)
+        self.assertEqual(set(after) - set(before), {"Headings"})
+
+    def test_a_direction_chosen_for_one_kind_changes_only_that_kind_and_is_kept(self):
         self.run_import()
         before = self.document()
-        self.run_import("--reader", "table=Sam", "--direction", "table=slow and even")
-        self.assertEqual(self.readers()["Band: 2 meters, Use: Local."], "Sam")
-        after = self.document()
-        for old, new in zip(before["segments"], after["segments"]):
-            if self.readers()[new["text"]] != "Sam":
-                self.assertEqual(old, new)
-            else:
+        self.run_import("--direction", "table=slow and even")
+        for old, new in zip(before["segments"], self.document()["segments"]):
+            if self.readers()[new["text"]] == "Tables":
                 self.assertEqual(new["delivery"]["direction"], "slow and even")
+            else:
+                self.assertEqual(old, new)
         self.assertIn("Nothing changed", self.run_import())
-        self.assertEqual(self.readers()["Band: 2 meters, Use: Local."], "Sam")
+
+    def test_a_book_imported_with_named_readers_gets_the_jobs_and_keeps_its_voices(self):
+        with mock.patch.dict(hambook.JOBS, OLD_READERS), mock.patch.object(hambook, "VERSION", 1):
+            self.run_import()
+        old = {row["name"]: row["voice_id"] for row in self.document()["cast"]["characters"]}
+        self.assertEqual(set(old), {"Richard", "Ray", "Ben"})
+        self.write([paragraph("Radio is great fun."), node("Blockquote", paragraph("Key Information: Listen first.")),
+                    table(["Band", "Use"], ["2 meters", "Local"], ["20 meters", LONG_USE])])
+        self.assertIn("Richard is now Narrator", self.run_import())
+        new = {row["name"]: row["voice_id"] for row in self.document()["cast"]["characters"]}
+        self.assertEqual([new["Narrator"], new["Key Information"], new["Questions"]], [old["Richard"], old["Ray"], old["Ben"]])
+        self.assertFalse(set(old) & set(new))
+        readers = self.readers()
+        self.assertEqual([readers["Radio is great fun."], readers["Section 1."], readers["Answer: You."]],
+                         ["Narrator", "Chapter Titles", "Answers"])
+        self.assertEqual(validate_document(self.document()), [])
+        self.assertIn("Nothing changed", self.run_import())
 
     def test_a_passage_a_person_changed_keeps_its_reader(self):
         from epub_tts_narrator.analysis_revision import publish, read_for_revision
-        self.run_import()
+        with mock.patch.dict(hambook.JOBS, OLD_READERS), mock.patch.object(hambook, "VERSION", 1):
+            self.run_import()
         document, _, receipt = read_for_revision(self.book)
         ben = next(role for role in document["cast"]["roles"] if role["id"] == "reader_ben")
         chosen = next(row for row in document["segments"] if row["text"] == "Band: 2 meters, Use: Local.")
@@ -322,14 +359,9 @@ class HambookImportTests(unittest.TestCase):
         chosen["attribution"].update(basis="user", reason="Chosen by a person.")
         with contextlib.redirect_stdout(io.StringIO()):
             publish({self.book: document}, "attribution", receipt)
-        self.run_import("--reader", "table=Sam")
-        self.assertEqual(self.readers()["Band: 2 meters, Use: Local."], "Ben")
-        self.assertEqual({name for words, name in self.readers().items() if LONG_USE in words}, {"Sam"})
-
-    def test_the_configuration_file_chooses_readers_and_an_option_wins(self):
-        (self.root / "config.toml").write_text('[hambook.readers]\ntable = "Sam"\nimage = "Sam"\n')
-        self.run_import("--reader", "table=Lee")
-        self.assertEqual(self.readers()["Band: 2 meters, Use: Local."], "Lee")
+        self.run_import()
+        self.assertEqual(self.readers()["Band: 2 meters, Use: Local."], "Questions")
+        self.assertEqual({name for words, name in self.readers().items() if LONG_USE in words}, {"Tables"})
 
     def test_model_checks_of_a_novel_refuse_this_book_and_say_what_to_run(self):
         self.run_import()
@@ -342,7 +374,7 @@ class HambookImportTests(unittest.TestCase):
         cases = [("aud-BOOK", lambda: (self.prepared / "book.json").unlink(), ()),
                  ("English", lambda: self.write([paragraph("Hola.")], language="es"), ()),
                  ("outside", lambda: self.write([paragraph("x")], sections=[{"title": "x", "filename": "../config.toml"}]), ()),
-                 ("no kind of passage", lambda: self.write([paragraph("x")]), ("--reader", "tables=Ben"))]
+                 ("no kind of passage", lambda: self.write([paragraph("x")]), ("--direction", "tables=slow"))]
         for words, prepare, options in cases:
             with self.subTest(words):
                 self.write([paragraph("x")])
@@ -364,7 +396,7 @@ class HambookImportTests(unittest.TestCase):
 
     def test_configuration_mistakes_are_named(self):
         path = self.root / "config.toml"
-        for text_, words in (('[hambook.readers]\ntables = "Ben"\n', "no kind of passage"), ("[hambook]\nparser = 3\n", "parser"),
+        for text_, words in (('[hambook.descriptions]\ntables = "Low."\n', "no kind of passage"), ("[hambook]\nparser = 3\n", "parser"),
                              ('[hambook.directions]\ntext = "[loud]"\n', "brackets")):
             with self.subTest(words):
                 path.write_text(text_)

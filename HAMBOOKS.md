@@ -19,7 +19,7 @@ No model is asked anything during the import. What a passage is (a paragraph, a 
    just import-hambook ~/code/hambook-print/aud-tech2026 -o runs/tech2026
    ```
 
-3. Give each reader a voice in `just cast runs/tech2026`, then `just render runs/tech2026`.
+3. Give each job a voice in `just cast runs/tech2026` (`d` lets one use another's), then `just render runs/tech2026`.
 
 For the next HamBook, bring the voices along instead of casting again: `just import-voices runs/general2023 --from runs/tech2026`. Chosen pronunciations move with `just export-pronunciations` and `just import-pronunciations`.
 
@@ -27,44 +27,47 @@ For the next HamBook, bring the voices along instead of casting again: `just imp
 
 ## Who reads what
 
-| Kind | What it is | Reader |
+Every kind of passage is a job, and every job is a member of the cast:
+
+| Cast member | Reads | Kind |
 |------|------------|--------|
-| `text` | ordinary paragraphs | Richard |
-| `heading` | headings | as `text` |
-| `list` | list items | as `text` |
-| `table` | tables | as `text` |
-| `equation` | formulas on a line of their own | as `text` |
-| `caption` | captions | as `text` |
-| `key_information` | boxes that open with "Key Information" | Ray |
-| `note` | every other box | as `key_information` |
-| `image` | picture descriptions | Ben |
-| `question` | exam questions | Ben |
-| `question_intro` | the line before a section's questions | as `question` |
-| `answer` | exam answers | as `question` |
+| Narrator | ordinary paragraphs, the opening and the credits | `text` |
+| Chapter Titles | the heading that opens a chapter | `chapter_title` |
+| Headings | every other heading | `heading` |
+| Lists | lists | `list` |
+| Tables | tables | `table` |
+| Formulas | formulas on a line of their own | `equation` |
+| Captions | captions | `caption` |
+| Key Information | boxes that open with "Key Information" | `key_information` |
+| Side Notes | every other box | `note` |
+| Pictures | picture descriptions | `image` |
+| Questions | exam questions | `question` |
+| Question Introductions | the line before a section's questions | `question_intro` |
+| Answers | exam answers | `answer` |
 
-Everything inside a box keeps the box's reader, except pictures, which are always `image`.
+Only the jobs a book has join its cast; when a later version of the book brings a new kind, its job joins then. Everything inside a box keeps the box's reader, except pictures. A formula inside a paragraph is read by whoever reads the paragraph.
 
-Change any of them, now or later, and add as many readers as you like:
+**One voice for several jobs.** In cast, press `d` on a job and choose the one whose voice it should use. This works before any voice is made, so set up the sharing first and then give voices only to the jobs that keep their own. `D` stops sharing. Every job needs a voice of its own or a shared one before `render`.
+
+A job renamed in cast (`N`) keeps its work, and one passage can be given to someone else in `review-ui`; importing again leaves both alone. A book imported when readers still had names is changed by the next import: Richard becomes Narrator, Ray becomes Key Information and Ben becomes Questions, each with its voice.
+
+How a kind is read can be chosen too:
 
 ```sh
-just import-hambook PREPARED -o runs/tech2026 --reader table=Sam --reader image=Ray
 just import-hambook PREPARED -o runs/tech2026 --direction "answer=confident"
 ```
 
-A reader named for the first time joins the cast and needs a voice. Choices are kept with the book, so the next import needs no options. To use the same ones for every HamBook, put them in the configuration file; an option on the command line wins over it, and it wins over what the book has saved:
+Directions are kept with the book. `answer` and `question_intro` follow `question`, `note` follows `key_information` and `chapter_title` follows `heading`, unless they have their own. To use the same ones for every HamBook, put them in the configuration file; an option on the command line wins over it, and it wins over what the book has saved:
 
 ```toml
 [hambook]
 parser = "/path/to/hambook-print/md-to-speech/md-to-json/parser"
 
-[hambook.readers]
-table = "Sam"
-
 [hambook.directions]
 answer = "confident"
 
-[hambook.descriptions]   # for designing a new reader's voice in cast
-Sam = "A woman in her forties, warm and precise."
+[hambook.descriptions]   # for designing a job's voice in cast
+chapter_title = "A woman in her forties, warm and precise."
 ```
 
 ## How things are worded

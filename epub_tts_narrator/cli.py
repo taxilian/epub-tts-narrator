@@ -321,12 +321,9 @@ def parser():
     hambook.add_argument("-o", "--output", type=Path,
                          help="Book directory; defaults to ./<folder name>.audiobook. An imported book there is updated: "
                               "unchanged passages keep their audio")
-    hambook.add_argument("--reader", action="append", metavar="KIND=NAME",
-                         help="Who reads one kind of passage, for example --reader table=Ben; repeatable and kept with "
-                              f"the book. Kinds: {', '.join(HAMBOOK_CLASSES)}")
     hambook.add_argument("--direction", action="append", metavar="KIND=WORDS",
                          help="How one kind of passage is read, for example --direction \"answer=confident\"; repeatable, "
-                              "kept with the book, and empty words clear it")
+                              f"kept with the book, and empty words clear it. Kinds: {', '.join(HAMBOOK_CLASSES)}")
     hambook.add_argument("--parser", type=Path,
                          help="hambook-print's md-to-json parser; found by itself when the folder is inside hambook-print")
     hambook.add_argument("--config", type=Path, help="Global TOML file, for its [hambook] section")
@@ -1003,8 +1000,7 @@ def main(argv=None, *, in_shell=False):
             from . import hambook
             output = args.output or Path(f"{args.prepared.resolve().name}.audiobook")
             hambook.import_book(args.prepared, output, configured=load_config(args.config)["hambook"], parser=args.parser,
-                                readers=hambook.pairs(args.reader, hambook.check_reader),
-                                directions=hambook.pairs(args.direction, hambook.check_direction), progress=progress)
+                                directions=hambook.pairs(args.direction), progress=progress)
             print(f"Book: {output.resolve()}")
             return 0
         if args.command in {"analyze", "resolve-speakers", "verify-attribution", "refresh-directions",

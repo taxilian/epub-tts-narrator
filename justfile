@@ -8,7 +8,7 @@ default:
 analyze *args:
     @"{{ python }}" -m epub_tts_narrator analyze "$@"
 
-# PREPARED_FOLDER -o BOOK [--reader KIND=NAME] [--direction KIND=WORDS]: import a HamBook, or update one (HAMBOOKS.md).
+# PREPARED_FOLDER -o BOOK [--direction KIND=WORDS]: import a HamBook, or update one (HAMBOOKS.md).
 import-hambook *args:
     @"{{ python }}" -m epub_tts_narrator import-hambook "$@"
 

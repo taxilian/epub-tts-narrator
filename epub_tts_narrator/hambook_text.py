@@ -2,7 +2,7 @@
 
 The input is the token tree ``md-to-speech/md-to-json/parser`` makes from a section's Markdown. Each
 passage is ``{"class", "text"}``: what it is (a paragraph, a table row, a question) and the words said
-for it. A class decides who reads a passage (``hambook.READERS``); this module only decides the words, and
+for it. A class decides who reads a passage (``hambook.JOBS``); this module only decides the words, and
 follows hambook-print's own narration (``json2speech.js`` and ``blocks2speech.js``) in how it does.
 """
 

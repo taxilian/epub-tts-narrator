@@ -90,11 +90,9 @@ check_new_book = true
 # The legacy series_registry setting is deprecated and rejected in directory mode.
 # Use --continue-from PREVIOUS_OUTPUT_DIRECTORY on the command instead.
 
-# HamBook imports (HAMBOOKS.md): the parser, and who reads each kind of passage.
+# HamBook imports (HAMBOOKS.md): the parser, and how each kind of passage is read.
 # [hambook]
 # parser = "/path/to/hambook-print/md-to-speech/md-to-json/parser"
-# [hambook.readers]
-# table = "Ben"
 # [hambook.directions]
 # answer = "confident"
 
