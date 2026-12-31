@@ -248,12 +248,19 @@ def speak_text(text, *, said=()):
     return re.sub(r"\s+", " ", text).strip()
 
 
-def spelled_plainly(text):
-    """``text`` for comparing a transcript with its script: one spelling for each spoken form."""
-    spoken = speak_text(text)
+def _separated(text):
     # A digit after a letter, or a string of digits said one at a time ("0 3" and "03").
-    spoken = re.sub(r"(?<=[A-Za-z])(?=\d)|(?<=\d)(?=[A-Za-z])", " ", spoken)
-    return re.sub(r"(?<![\d.,])0\d+(?![\d.,]*\d)", lambda match: " ".join(match[0]), spoken)
+    text = re.sub(r"(?<=[A-Za-z])(?=\d)|(?<=\d)(?=[A-Za-z])", " ", text)
+    return re.sub(r"(?<![\d.,])0\d+(?![\d.,]*\d)", lambda match: " ".join(match[0]), text)
 
 
-__all__ = ["speak_text", "spelled_plainly", "is_symbol", "is_one"]
+def spelled_forms(text):
+    """``text`` for comparing a transcript with its script: as written, then with its symbols in words.
+
+    A script already in words has nothing left to turn into a unit: the "5 A" of "T 5 A 0 5" is part of a
+    question's number, never "5 amps", so what is written comes first.
+    """
+    return tuple(dict.fromkeys((_separated(text), _separated(speak_text(text)))))
+
+
+__all__ = ["speak_text", "spelled_forms", "is_symbol", "is_one"]

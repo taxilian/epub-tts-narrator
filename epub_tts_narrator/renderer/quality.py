@@ -303,14 +303,17 @@ _NUMBER_COMPONENTS = frozenset(_SMALL + _TENS + [
 def notation_equivalence(expected_text: str, actual_text: str) -> dict | None:
     """The same words, one of them written in symbols: "146.52 megahertz" heard and written as "146.52 MHz".
 
-    Both are put into spoken words by the same rules, and must then be equal in full.
+    Each is compared as written and put into spoken words by the same rules, and one form of each must be equal
+    in full. A letter in a code ("T 5 A 0 5", heard and written as "T5A05") so never has to be a unit.
     """
-    from epub_tts_narrator.technical_speech import spelled_plainly
-    expected, actual = spelled_plainly(expected_text), spelled_plainly(actual_text)
-    words = normalize_words(expected)
-    if not words or (words != normalize_words(actual) and word_spacing_equivalence(expected, actual) is None):
-        return None
-    return {"method": "technical_notation_v1", "expected": expected, "transcript": actual}
+    from epub_tts_narrator.technical_speech import spelled_forms
+    heard = [(form, normalize_words(form)) for form in spelled_forms(actual_text)]
+    for expected in spelled_forms(expected_text):
+        words = normalize_words(expected)
+        for actual, actual_words in heard if words else ():
+            if words == actual_words or word_spacing_equivalence(expected, actual) is not None:
+                return {"method": "technical_notation_v2", "expected": expected, "transcript": actual}
+    return None
 
 
 def word_spacing_equivalence(expected_text: str, actual_text: str) -> dict | None:

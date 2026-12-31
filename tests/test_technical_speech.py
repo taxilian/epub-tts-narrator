@@ -84,6 +84,17 @@ class TechnicalSpeechTests(unittest.TestCase):
             with self.subTest(said, heard=heard):
                 self.assertIsNone(notation_equivalence(said, heard))
 
+    def test_a_letter_in_a_question_number_is_never_a_unit(self):
+        for said, right, wrong in (
+                ("Question T 5 A 0 5: What is it?", "Question T5A05. What is it?", "Question T5A06. What is it?"),
+                ("Question T 5 A 0 5: What is it?", "Question T 5 A 0 5. What is it?", "Question T5A5. What is it?"),
+                ("T 1 F 0 1 and 15 amps", "T1F01 and 15A", "T1F01 and 50A"),
+                ("Question E 9 V 1 0: Why?", "Question E9V10. Why?", "Question E9B10. Why?")):
+            with self.subTest(right):
+                self.assertIsNotNone(notation_equivalence(said, right))
+                self.assertIsNone(notation_equivalence(said, wrong))
+        self.assertIsNone(notation_equivalence("T 5 A 0 5", "T 5 amps 0 5 amps"))
+
 
 if __name__ == "__main__":
     unittest.main()
