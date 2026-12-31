@@ -1,4 +1,4 @@
-"""What a voice says in the book: its lines, and how each is heard (cast ``L``).
+"""What a voice says in the book: its lines, headings included, and how each is heard (cast ``L``).
 
 A group's lines show how each is heard (``ensemble_plan.resolve_chapter``, as
 the render plans them): together in unison, taking turns, one of a pool's
@@ -86,7 +86,7 @@ def voice_lines(bundle, voice_id, names=None, *, limit=LIMIT):
             heard = {row.get("voice_id"), *(speaker.get("voice_id") for speaker in row.get("simultaneous_speakers") or [])}
             if resolution:
                 heard.update(performer["voice_id"] for performer in resolution["performers"])
-            if voice_id not in heard or row.get("kind") == "heading":
+            if voice_id not in heard:
                 continue
             chapters.add(number)
             if resolution:
