@@ -198,7 +198,7 @@ def _failure_context(failure_report):
 
 
 class NoUsableTake(ValueError):
-    """No retained take may be published (all misread, echoed, tonal, judged bad, unusable, or wrong in a number or label)."""
+    """No retained take may be published (all misread, echoed, tonal, judged bad, unusable, wrong in a number or label, or skipping words)."""
 
 
 def select_retained(directory, request, client, *, failure_report=None):
@@ -240,9 +240,12 @@ def select_retained(directory, request, client, *, failure_report=None):
     tonal = {item['summary']['candidate_id'] for item in retained
              if TONE in ((item['record'].get('report') or {}).get('reasons') or [])}
     # Nor one no recognizer heard say the passage's numbers digit for digit, or
-    # any of the label that opens it (acceptance_gate.unsaid).
+    # any of the label that opens it, nor one that skips words (acceptance_gate.unsaid).
     from .acceptance_gate import unsaid as unsaid_words
-    unsaid = {item['summary']['candidate_id']: why for item in retained if (why := unsaid_words(item['record']))}
+    # A take already excluded for replaying, stopping short or a person's verdict keeps that exact reason.
+    explained = set(echoes) | judged_bad | stopped
+    unsaid = {item['summary']['candidate_id']: why for item in retained
+              if item['summary']['candidate_id'] not in explained and (why := unsaid_words(item['record']))}
     candidates = [item for item in retained
                   if item['summary']['candidate_id'] not in echoes and item['summary']['candidate_id'] not in judged_bad
                   and item['summary']['candidate_id'] not in stopped and item['summary']['candidate_id'] not in misread
@@ -258,8 +261,8 @@ def select_retained(directory, request, client, *, failure_report=None):
                              + (f' ({heard})' if heard else '') + ', so none is published; edit the passage, '
                              'its direction or the pronunciation and retry' + context)
         if unsaid:
-            raise NoUsableTake('No usable retained take says every number and the opening label of its text, so none '
-                             'is published (' + '; '.join(sorted(set(unsaid.values()))) + '). Retry for new takes, or '
+            raise NoUsableTake('No usable retained take says every number, the opening label and all the words of its '
+                             'text, so none is published (' + '; '.join(sorted(set(unsaid.values()))) + '). Retry for new takes, or '
                              'listen and choose one yourself' + context)
         if stopped and not echoes and not judged_bad:
             raise NoUsableTake('Every retained take went silent before finishing its text (or was finished '

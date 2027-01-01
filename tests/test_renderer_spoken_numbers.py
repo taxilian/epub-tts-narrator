@@ -1,4 +1,4 @@
-"""A finished line says its numbers digit for digit and starts with its label."""
+"""A finished line says its numbers digit for digit, starts with its label and skips no words."""
 
 from pathlib import Path
 import tempfile
@@ -8,6 +8,7 @@ from epub_tts_narrator.renderer.acceptance_gate import retire_unsaid, refusal, u
 from epub_tts_narrator.renderer.common import read_json, write_json
 from epub_tts_narrator.renderer.opening_label import left_out
 from epub_tts_narrator.renderer.quality import notation_equivalence, validate_audio, validation_key
+from epub_tts_narrator.renderer.skipped_words import skipped_run
 from epub_tts_narrator.renderer.spoken_numbers import (
     changed_number, has_numbers, number_equivalence, says_numbers, wrong_numbers)
 from epub_tts_narrator.renderer.exhaustion_selection import NoUsableTake, select_retained
@@ -75,6 +76,37 @@ class LabelTests(unittest.TestCase):
         self.assertIsNone(left_out("Bob: Hey, are you there?", []))
 
 
+class SkippedWordsTests(unittest.TestCase):
+    PASSAGE = "Note: The blue lantern is responsible for lighting the harbour at 20 meters."
+
+    def test_words_every_recognizer_missed_are_skipped(self):
+        for passage, heard, words in (
+                (self.PASSAGE, "Note for lighting the harbour at 20 meters.", "the blue lantern is responsible"),
+                (self.PASSAGE, "Note: The blue lantern is responsible.", "for lighting the harbour at twenty meters"),
+                ("Note: A drawback of lanterns is smoke.", "Note of lanterns is smoke.", "a drawback"),
+                ("It was late. Nobody had seen the ferry leave.", "It was late. Thank you.", "nobody had seen the ferry leave")):
+            with self.subTest(heard=heard):
+                self.assertEqual(skipped_run(passage, [heard, heard]), words)
+                self.assertEqual(skipped_run(passage, [heard, None]), words)
+
+    def test_one_recognizer_hearing_them_is_enough(self):
+        self.assertIsNone(skipped_run(self.PASSAGE, ["Note for lighting the harbour at 20 meters.", self.PASSAGE]))
+        # Each missed other words, so every word was heard by one of them.
+        self.assertIsNone(skipped_run(self.PASSAGE, ["Note for lighting the harbour at 20 meters.",
+                                                     "Note: The blue lantern is responsible."]))
+        self.assertIsNone(skipped_run(self.PASSAGE, [None, " "]))
+
+    def test_words_written_or_heard_another_way_are_not_skipped(self):
+        for passage, heard in (
+                ("Tune to 144 to 148 megahertz at 5 watts.", "Tune to 144-148 MHz at 5 W."),
+                ("Ask Tor-Vell about the Q S O.", "Ask Torvel about the QSO."),
+                ("Oh, well, the harbour or the ferry.", "Well, the harbour, the ferry."),
+                ("He met Sinedra Valcourt there.", "He met Cynedra Valkor there."),
+                ("The quick brown fox ran home.", "The large grey dog ran home.")):
+            with self.subTest(heard=heard):
+                self.assertIsNone(skipped_run(passage, [heard]))
+
+
 def best_effort(expected, heard, second=None, **metadata):
     failed = {"passed": False, "reasons": ["text_mismatch"], "expected_text": expected, "transcript": heard,
               "corroboration": {"transcript": second}}
@@ -105,6 +137,8 @@ class GateTests(unittest.TestCase):
         self.assertIn('"Answer"', refusal(best_effort(self.PASSAGE, "300,000,000 meters."), folder))
         self.assertIsNone(refusal(best_effort(self.PASSAGE, "300,000 metres.", "Answer 300 million metres."), folder))
         self.assertIsNone(refusal(best_effort(self.PASSAGE, "300 meters.", manual_selection={}), folder))
+        skipped = best_effort("Note: The blue lantern is out.", "Note is out.", "Note. Is out.")
+        self.assertIn('skips the words "the blue lantern"', refusal(skipped, folder))
         # Ordinary verification compared every word itself.
         ordinary = best_effort(self.PASSAGE, "300,000,000 meters.")
         ordinary["engine_metadata"] = {}
@@ -126,6 +160,11 @@ class GateTests(unittest.TestCase):
         self.assertTrue(all((folder / "accepted.json").exists() for folder in kept))
         self.assertEqual(retire_unsaid(self.work), [])
 
+    def test_takes_an_older_sweep_passed_are_read_again(self):
+        skipped = self.accept("a", best_effort("Note: The blue lantern is out.", "Note is out."))
+        write_json(self.work / "unsaid-sweep.json", {"version": 1, "checked_through": 4102444800})
+        self.assertEqual(retire_unsaid(self.work), [skipped])
+
 
 class ChooserTests(unittest.TestCase):
     def setUp(self):
@@ -134,11 +173,11 @@ class ChooserTests(unittest.TestCase):
         self.directory = Path(temporary.name)
         self.request = candidates.speech_request(candidates.reference(), "Answer: 300,000,000 meters.")
 
-    def take(self, number, heard):
+    def take(self, number, heard, expected="Answer: 300,000,000 meters."):
         candidates.ExhaustionCandidatesTests.candidate(self, number, transcript=heard)
         path = self.directory / f"attempt-{number:03d}.json"
         record = read_json(path)
-        record["report"]["expected_text"] = "Answer: 300,000,000 meters."
+        record["report"]["expected_text"] = expected
         write_json(path, record)
 
     def test_the_chooser_is_only_offered_takes_with_the_right_number_and_label(self):
@@ -157,6 +196,24 @@ class ChooserTests(unittest.TestCase):
         with self.assertRaisesRegex(NoUsableTake, "leaves out the opening.*says a number wrong"):
             select_retained(self.directory, self.request, client)
         self.assertEqual(client.calls, [])
+
+    def test_a_take_that_skips_words_is_never_offered(self):
+        text = "Note: The blue lantern is out."
+        self.request = candidates.speech_request(candidates.reference(), text)
+        self.take(1, "Note is out.", text)
+        client = ChooserClient()
+        with self.assertRaisesRegex(NoUsableTake, "skips the words"):
+            select_retained(self.directory, self.request, client)
+        self.assertEqual(client.calls, [])
+        # A take set aside for its tone may say every word, so it is tried next.
+        from unittest import mock
+        from epub_tts_narrator.renderer import clip_recovery
+        with mock.patch("epub_tts_narrator.renderer.steady_tone.filtered_fallback", return_value="filtered") as fallback:
+            self.assertEqual(clip_recovery.select_or_filter(
+                self.directory, self.request, client, None, text, None, {}, notify=lambda _: None), "filtered")
+        fallback.assert_called_once()
+        self.take(2, "Note the blew lantern is out.", text)
+        self.assertEqual(select_retained(self.directory, self.request, client)[1]["attempt"], 2)
 
 
 class VerificationTests(unittest.TestCase):

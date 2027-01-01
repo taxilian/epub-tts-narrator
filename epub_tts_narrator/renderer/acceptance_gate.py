@@ -14,7 +14,9 @@ Whatever path proposes a take, ``refusal`` says why it must never be published:
 - it carries a steady high-pitched tone, unless it is the filtered copy;
 - on paths that skip ordinary word verification, no recognizer heard its
   numbers digit for digit (``spoken_numbers``) or any of its opening label
-  (``opening_label.left_out``): a listener cannot tell a wrong number is wrong.
+  (``opening_label.left_out``), or every recognizer missed the same run of its
+  words (``skipped_words``): a listener cannot tell that a number is wrong or
+  that words were skipped.
 
 A take a person chose themselves (``manual_selection``) is their decision and
 is never refused. Each caller decides what a refusal means on its path: a new
@@ -53,19 +55,23 @@ def unsaid(record):
     transcripts = [report.get("transcript"), corroboration.get("transcript") if isinstance(corroboration, dict) else None]
     expected = report.get("expected_text") or ""
     from .opening_label import left_out
+    from .skipped_words import skipped_run
     from .spoken_numbers import wrong_numbers
     numbers = wrong_numbers(expected, transcripts)
     if numbers:
         return f"it says a number wrong ({numbers})"
     label = left_out(expected, transcripts)
-    return f"it leaves out the opening \"{label}\"" if label else None
+    if label:
+        return f"it leaves out the opening \"{label}\""
+    skipped = skipped_run(expected, transcripts)
+    return f"it skips the words \"{skipped}\"" if skipped else None
 
 
-SWEEP_FILENAME, SWEEP_VERSION = "unsaid-sweep.json", 1
+SWEEP_FILENAME, SWEEP_VERSION = "unsaid-sweep.json", 2
 
 
 def retire_unsaid(work):
-    """Retire every take in use accepted without ordinary word verification that says a number wrong or leaves out its label; their folders.
+    """Retire every take in use accepted without ordinary word verification that says a number wrong, leaves out its label or skips words; their folders.
 
     Read from saved transcripts; nothing is recognized again. A take a person
     chose or marked good is theirs and is kept. Each acceptance is read once
