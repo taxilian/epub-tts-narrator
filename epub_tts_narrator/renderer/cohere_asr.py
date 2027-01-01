@@ -1,7 +1,7 @@
 """Cohere Transcribe 2 on Apple silicon: the recognizer that checks every take (``[verification] type = "mlx_cohere"``).
 
 Chosen over Whisper large-v3-turbo on 499 saved takes: it leaves out no spoken
-label or bracketed words, is never alone in hearing a number wrong, and its
+label and hardly ever bracketed words, is never alone in hearing a number wrong, and its
 word timings stay out of the silences (8 of 232 seconds of silence fell inside
 a word, against 103 for Whisper's).
 
