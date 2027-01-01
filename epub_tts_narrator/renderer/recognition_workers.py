@@ -95,9 +95,9 @@ def build_recognizers(settings):
     if not settings or not settings.get("model"):
         return None
     kind = settings.get("type", "mlx_whisper")
-    if kind == "mlx_whisper":
-        from .quality import MlxWhisperVerifier
-        primary = MlxWhisperVerifier(settings["model"], language=settings.get("language", "en"))
+    from .verification import LOCAL_TYPES, local_recognizer
+    if kind in LOCAL_TYPES:
+        primary = local_recognizer(settings)
         reference = None
         if settings.get("reference_model"):
             from .reference_asr import MlxParakeetVerifier
@@ -112,7 +112,7 @@ def build_recognizers(settings):
                 compute_type=settings.get("compute_type", "int8"), cpu_threads=settings.get("cpu_threads", 4))
         return create(settings["model"]), (create(settings["reference_model"])
                                            if settings.get("reference_model") else None)
-    raise EngineError("verification.type must be mlx_whisper or faster_whisper to offer recognition")
+    raise EngineError("verification.type must be mlx_cohere, mlx_whisper or faster_whisper to offer recognition")
 
 
 def plain_transcript(value):

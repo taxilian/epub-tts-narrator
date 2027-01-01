@@ -38,6 +38,9 @@ DRAMA = _Model("drama", DEFAULT_DRAMA3_MODEL, get_drama3_model(DEFAULT_DRAMA3_MO
 WHISPER = _Model("whisper", "mlx-community/whisper-large-v3-turbo",
                  "a4aaeec0636e6fef84abdcbe3544cb2bf7e9f6fb",
                  "MLX Whisper large-v3-turbo", "about 1.6 GB")
+COHERE = _Model("cohere", "CohereLabs/cohere-transcribe-2.0",
+                "e7a14c47621a0b2f905fe22e42f601ac0e218201",
+                "Cohere Transcribe 2", "about 4.3 GB")
 PARAKEET = _Model("parakeet", "mlx-community/parakeet-tdt-0.6b-v3",
                   "ed2b7e8c15f9aaa0b5772e2efb986255eaef7e15",
                   "MLX Parakeet", "about 2.5 GB")
@@ -172,7 +175,8 @@ def _missing(path, model):
     metadata = _json(path / "config.json")
     model_type = metadata.get("model_type") if metadata else None
     expected = {"drama": {"fish_omni"}, "drama_mlx_audio": {"fish_drama3"}, "whisper": {"whisper"},
-                "qwen": {"qwen3_tts"}, "parakeet": {"parakeet"}}[model.kind]
+                "qwen": {"qwen3_tts"}, "parakeet": {"parakeet"},
+                "cohere": {"cohere_asr_v2"}}[model.kind]
     if model_type is not None and (not isinstance(model_type, str) or model_type not in expected):
         raise ModelSetupError(
             f"The checkpoint at {path} identifies a different model ({model_type}). "
@@ -213,6 +217,11 @@ def _missing(path, model):
             raise ModelSetupError(
                 f"Converted Drama 3 checkpoint is incomplete at {path}: {', '.join(missing)}. "
                 "Restore its converted files or select another directory; official release files will not be mixed into it.")
+    elif model.kind == "cohere":
+        from .cohere_asr import FILES, weight_files
+        missing += [name for name in FILES if name != "config.json" and not _file(path / name)]
+        if not any(map(_file, weight_files(path))):
+            missing.append("model safetensors weights")
     elif model.kind == "whisper":
         if not any(_file(path / name) for name in ("weights.safetensors", "weights.npz")):
             missing.append("weights.safetensors or weights.npz")
@@ -264,8 +273,9 @@ class ModelSetup:
         requested = []
         if component == "engine" and settings.get("type") == "drama3_mlx":
             requested.append((settings.get("checkpoint"), drama_model_spec(settings), True, "engine.checkpoint"))
-        elif component == "verification" and settings.get("type", "mlx_whisper") == "mlx_whisper":
-            requested.append((settings.get("model"), WHISPER, False, "verification.model"))
+        elif component == "verification" and settings.get("type", "mlx_whisper") in ("mlx_cohere", "mlx_whisper"):
+            recognizer = COHERE if settings.get("type") == "mlx_cohere" else WHISPER
+            requested.append((settings.get("model"), recognizer, False, "verification.model"))
             if settings.get("reference_model"):
                 requested.append((settings["reference_model"], PARAKEET, False, "verification.reference_model"))
         elif component == "verification" and settings.get("type") == "faster_whisper":

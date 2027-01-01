@@ -2,6 +2,18 @@
 
 from .quality import MlxWhisperVerifier
 
+# The recognizers that run on this Mac, by ``[verification] type``.
+LOCAL_TYPES = ("mlx_cohere", "mlx_whisper")
+
+
+def local_recognizer(settings):
+    """The recognizer a local ``[verification] type`` names, for a render, cast or ``serve`` alike."""
+    language = settings.get("language", "en")
+    if settings.get("type", "mlx_whisper") == "mlx_cohere":
+        from .cohere_asr import MlxCohereVerifier
+        return MlxCohereVerifier(settings["model"], language=language)
+    return MlxWhisperVerifier(settings["model"], language=language)
+
 
 class ReferenceCorroboratingVerifier:
     """Keep timed audiobook verification separate from reference rechecking."""
@@ -168,7 +180,7 @@ def create_verifier(settings, jev_settings=None, provider_settings=None):
         # Keep the configured backend when they share the server's global file.
         from .chapter_verification import create_chapter_verifier
         return create_chapter_verifier(settings, jev_settings, provider_settings)
-    if kind != "mlx_whisper":
+    if kind not in LOCAL_TYPES:
         raise ValueError("Unsupported verifier type")
 
     def reference_builder():
@@ -176,5 +188,5 @@ def create_verifier(settings, jev_settings=None, provider_settings=None):
         return MlxParakeetVerifier(settings["reference_model"])
 
     return assemble_verifier(
-        MlxWhisperVerifier(settings["model"], language=settings["language"]),
+        local_recognizer(settings),
         settings, jev_settings, provider_settings, reference_builder)

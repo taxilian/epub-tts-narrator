@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from epub_tts_narrator.renderer.model_setup import (
-    DRAMA, PARAKEET, QWEN, WHISPER, ModelSetup, ModelSetupError,
+    COHERE, DRAMA, PARAKEET, QWEN, WHISPER, ModelSetup, ModelSetupError,
 )
 from shared_fixtures import Terminal
 
@@ -30,6 +30,10 @@ def complete(path, kind="drama"):
                      "model-1.safetensors": "first shard", "model-2.safetensors": "second shard"})
     elif kind == "whisper":
         files(path, {"config.json": {"model_type": "whisper"}, "weights.safetensors": "weights"})
+    elif kind == "cohere":
+        files(path, {"config.json": {"model_type": "cohere_asr_v2"}, "tokenizer.json": "tokenizer",
+                     "processor_config.json": {"feature_extractor": {}}, "alignment_tokenizer/tokenizer.json": "tokenizer",
+                     "model.safetensors": "weights"})
     elif kind == "parakeet":
         files(path, {"config.json": {"encoder": {}}, "model.safetensors": "weights"})
     elif kind == "qwen":
@@ -242,6 +246,21 @@ class ModelSetupTests(unittest.TestCase):
         setup.ensure("voice_design")
         self.assertEqual(self.downloader.call_args.kwargs["repo_id"], QWEN.repo)
         self.assertFalse(self.checkpoint.exists())
+
+    def test_cohere_transcribe_is_downloaded_whole_and_never_into_another_models_folder(self):
+        target = self.root / "cohere-transcribe-2.0"
+        self.config["verification"] = {"type": "mlx_cohere", "model": str(target)}
+        self.downloader.side_effect = lambda **kw: complete(Path(kw["local_dir"]), "cohere")
+        self.setup().ensure("verification")
+        self.assertEqual(self.downloader.call_args.kwargs["repo_id"], COHERE.repo)
+        self.assertEqual(self.downloader.call_args.kwargs["revision"], COHERE.revision)
+        (target / "alignment_tokenizer" / "tokenizer.json").unlink()
+        with self.assertRaises(ModelSetupError):
+            self.setup("n\n").ensure("verification")
+        self.assertIn("Missing: alignment_tokenizer/tokenizer.json\n", self.output.getvalue())
+        complete(target, "whisper")
+        with self.assertRaisesRegex(ModelSetupError, "different model"):
+            self.setup().ensure("verification")
 
     def test_custom_complete_asr_is_accepted_but_missing_unknown_asr_is_not_guessed(self):
         custom = self.root / "my-custom-asr"

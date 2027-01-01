@@ -1,7 +1,7 @@
 """Known-text timing for accepted speech; never a speech acceptance decision.
 
 Call on the verifier's inference thread after chapter verification has drained,
-before submitting CPU assembly. MLX Whisper's shared ModelHolder is reused and
+before submitting CPU assembly. The recognizer's loaded model is reused and
 must not be accessed concurrently by another verifier in the same process.
 """
 
@@ -21,7 +21,8 @@ from .run_locks import acquire_directory_lock
 
 _FORMAT = "epub-tts-censorship-alignment"
 _VERSION = 2
-_METHOD = "mlx_whisper_attention_dtw"
+# How each local recognizer places known words in the audio.
+METHODS = {"mlx-whisper": "mlx_whisper_attention_dtw", "mlx-cohere": "cohere_forced_alignment"}
 _MLX_LOCK = RLock()
 _LEXICAL = re.compile(r"[^\W_]", re.UNICODE)
 _WORD = re.compile(r"[^\W_]+(?:['’\-‐‑][^\W_]+)*", re.UNICODE)
@@ -79,12 +80,12 @@ def _primary_verifier(verifier):
     while verifier is not None and id(verifier) not in seen:
         seen.add(id(verifier))
         state = vars(verifier) if hasattr(verifier, "__dict__") else {}
-        if (state.get("identity", {}).get("backend") == "mlx-whisper"
+        if (state.get("identity", {}).get("backend") in METHODS
                 and state.get("model_path") is not None):
             return verifier
         verifier = state.get("primary", state.get("verifier", state.get("_verifier")))
     raise CensorshipAlignmentUnavailable(
-        "Censorship needs reliable word timings; automatic forced alignment currently requires the configured local MLX Whisper verifier")
+        "Censorship needs reliable word timings; automatic forced alignment needs a recognizer that runs on this Mac (verification.type mlx_cohere or mlx_whisper)")
 
 
 def _serialized_verifier(verifier):
@@ -105,9 +106,9 @@ def _model_identity(verifier):
     identity = verifier.identity
     result = {key: identity[key] for key in ("backend", "package_version", "packages", "model_sha256", "language")
               if key in identity}
-    if (result.get("backend") != "mlx-whisper" or not isinstance(result.get("model_sha256"), dict)
+    if (result.get("backend") not in METHODS or not isinstance(result.get("model_sha256"), dict)
             or not result["model_sha256"] or not isinstance(result.get("language"), str)):
-        raise CensorshipAlignmentUnavailable("Censorship alignment requires a fingerprinted local Whisper model")
+        raise CensorshipAlignmentUnavailable("Censorship alignment requires a fingerprinted local recognizer")
     for filename, state in getattr(verifier, "_model_file_state", {}).items():
         current = Path(filename).stat()
         if (current.st_size, current.st_mtime_ns) != state:
@@ -216,6 +217,16 @@ def _mlx_align(path, text, verifier, windows):
         return words
 
 
+def _known_text_align(path, text, verifier, windows):
+    if verifier.identity["backend"] == "mlx-whisper":
+        return _mlx_align(path, text, verifier, windows)
+    try:
+        with _MLX_LOCK:
+            return verifier.align(path, text)
+    except ValueError as exc:
+        raise CensorshipAlignmentFailed(str(exc)) from exc
+
+
 def align_saved_audio(audio_path, expected_text, verifier, cache_dir, *, report=None, runner=None):
     """Return real word timings bound to immutable accepted audio and known text.
 
@@ -253,10 +264,10 @@ def align_saved_audio(audio_path, expected_text, verifier, cache_dir, *, report=
                 raise CensorshipAlignmentUnavailable("Saved censorship alignment belongs to different audio or text")
             if saved.get("status") == "complete" and (model is None or model == saved.get("model")):
                 result = saved.get("result")
-                if (not isinstance(saved.get("model"), dict) or saved["model"].get("backend") != "mlx-whisper"
+                if (not isinstance(saved.get("model"), dict) or saved["model"].get("backend") not in METHODS
                         or not saved["model"].get("model_sha256") or not isinstance(result, dict)
                         or saved.get("result_sha256") != digest(result) or result.get("text") != expected_text
-                        or result.get("alignment_method") != _METHOD or result.get("word_timing_status") != "available"
+                        or result.get("alignment_method") != METHODS[saved["model"]["backend"]] or result.get("word_timing_status") != "available"
                         or not _covers(expected_text, result.get("alignment_recognized_text"))):
                     raise CensorshipAlignmentFailed("Saved censorship alignment is invalid; original speech has not changed")
                 _checked_words(result.get("words"), expected_text, duration)
@@ -311,6 +322,12 @@ def align_saved_audio(audio_path, expected_text, verifier, cache_dir, *, report=
                     write_json(target, state)
                 if not _covers(expected_text, coverage.get("text")):
                     raise CensorshipAlignmentFailed("Saved censorship coverage no longer proves the known words")
+                if model["backend"] == "mlx-cohere":
+                    # It aligns a recording of any length at once; only Whisper hears 30 seconds at a time.
+                    windows, source = [{"start": 0.0, "end": duration, "text": expected_text}], "whole_clip"
+                    state.update(windows=windows, windows_sha256=digest(windows), segment_source=source)
+                    write_json(target, state)
+                    return (runner or _known_text_align)(tool_path(path), expected_text, primary, windows)
                 guidance = {"segments": state["windows"]} if "windows" in state else report
                 segment_source = state.get("segment_source", "whole_clip" if duration <= 30 else "accepted_report")
                 try:
@@ -325,7 +342,7 @@ def align_saved_audio(audio_path, expected_text, verifier, cache_dir, *, report=
                     segment_source = "fresh_audio_only_asr"
                 state.update(windows=windows, windows_sha256=digest(windows), segment_source=segment_source)
                 write_json(target, state)
-                return (runner or _mlx_align)(tool_path(path), expected_text, primary, windows)
+                return (runner or _known_text_align)(tool_path(path), expected_text, primary, windows)
             words = facade._call("align_saved_audio", align, (), {}) if facade is not None else align()
             words = _checked_words(words, expected_text, duration)
             if audio_hash(path) != binding["audio_sha256"]:
@@ -333,7 +350,7 @@ def align_saved_audio(audio_path, expected_text, verifier, cache_dir, *, report=
             if _model_identity(primary) != model:
                 raise CensorshipAlignmentUnavailable("ASR model changed during censorship alignment")
             result = {"text": expected_text, "transcript": expected_text, "words": words,
-                      "word_timing_status": "available", "alignment_method": _METHOD,
+                      "word_timing_status": "available", "alignment_method": METHODS[model["backend"]],
                       "alignment_segment_source": state["segment_source"],
                       "alignment_recognized_text": state["coverage"]["text"],
                       "alignment_coverage_source": state["coverage"]["source"],

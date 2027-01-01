@@ -30,7 +30,7 @@ Rerun the install command when test dependencies change; do not recreate an exis
 
 Unknown configuration keys, such as `engine.old_option`, warn and are ignored. Engine selection uses `engine.type`, `engine.model`, and `engine.checkpoint`; plugin-specific settings belong in `engine.options`. Invalid recognized values and unknown configuration sections still stop with an error. Ignored fields do not participate in audio cache identity.
 
-Both original and prequantized Drama 3 models use this environment, with stable MLX-Audio `>=0.6.1,<0.7` and MLX Whisper `0.4.3`. The vendored Sogni port retains the inference code from commit `3b76bf84714d3766d7872f3409639a438e296cc8`; version `0.1.1+epub.1` updates its dependency metadata for the shared runtime. See [provenance](vendor/drama3-mlx/PROVENANCE.md). Upgrade an existing environment by rerunning the requirements install command above; there is no need to recreate it.
+Both original and prequantized Drama 3 models use this environment, with MLX-Audio `0.6.13` (Cohere Transcribe, Parakeet) and MLX Whisper `0.4.3`. The vendored Sogni port retains the inference code from commit `3b76bf84714d3766d7872f3409639a438e296cc8`; version `0.1.1+epub.1` updates its dependency metadata for the shared runtime. See [provenance](vendor/drama3-mlx/PROVENANCE.md). Upgrade an existing environment by rerunning the requirements install command above; there is no need to recreate it.
 
 A local MLX-Audio 0.6.1 compatibility pilot exercised Sogni reference cloning and scene voice design, MLX-Audio 4-bit cloning, Qwen3 voice design, Whisper, and Parakeet. Every accepted clip had zero normalized word errors; three first attempts were rejected and retried by the normal quality checks. The usual renderer environment also passed a first-attempt 4-bit generation using the current config. Audio and verification records are in `output/shared-runtime-pilot/`. These short checks establish runtime compatibility, not full-book or perceptual quality.
 
@@ -54,9 +54,9 @@ You can also download the local model files manually:
   --revision b2b5ee998034b2975720906c815e7fb0e9f007bd \
   --local-dir "./models/drama-3"
 
-.venv-renderer/bin/hf download mlx-community/whisper-large-v3-turbo \
-  --revision a4aaeec0636e6fef84abdcbe3544cb2bf7e9f6fb \
-  --local-dir "./models/whisper-large-v3-turbo"
+.venv-renderer/bin/hf download CohereLabs/cohere-transcribe-2.0 \
+  --revision e7a14c47621a0b2f905fe22e42f601ac0e218201 \
+  --local-dir "./models/cohere-transcribe-2.0"
 ```
 
 If those exact files already exist elsewhere, point the configuration at their existing directories instead of making duplicate downloads. Downloads use the configured paths, resolved relative to your config file, so remove paths copied from the old computer. `hf download` stores download metadata in the chosen directory. The standalone `hf` command uses its own authentication settings, not the application's TOML file. [Hugging Face download documentation](https://huggingface.co/docs/huggingface_hub/guides/cli#hf-download)
@@ -92,8 +92,8 @@ max_new_tokens = 2048
 type = "auto" # Gemini when its key is configured; otherwise the local engine
 
 [verification]
-type = "mlx_whisper"
-model = "./models/whisper-large-v3-turbo"
+type = "mlx_cohere"
+model = "./models/cohere-transcribe-2.0"
 language = "en"
 
 [render]
@@ -287,7 +287,7 @@ port = 8080
 api_key = "" # serve generates and saves a random key if missing or empty.
 ```
 
-These settings belong in each machine's existing global config; no book-specific config is needed. The server does not need analyzer credentials or a book directory, and needs Whisper only to act as a [recognition worker](#recognition-workers). Start it from the project directory:
+These settings belong in each machine's existing global config; no book-specific config is needed. The server does not need analyzer credentials or a book directory, and needs a recognizer only to act as a [recognition worker](#recognition-workers). Start it from the project directory:
 
 ```sh
 .venv-renderer/bin/audiobook-render serve --host 0.0.0.0 --port 8080
@@ -323,7 +323,7 @@ When rendering starts, each TTS worker is asked once over `/health` whether it c
 
 ### Recognition workers
 
-Speech recognition (Whisper, plus the reference recognizer used for second opinions) can also run on `serve` machines. The controlling machine always recognizes on its own recognition thread; each worker whose `roles` include `"recognition"` adds `recognition_concurrency` more slots, and every take's recognition call joins one FIFO queue and claims the first free slot, so several clips are recognized at once across machines. A worker with `roles = ["recognition"]` only recognizes and adds no TTS slots. Everything else in verification (acoustic checks, word comparison, JEV and phonetic review, acceptance) stays on the controller, and censorship alignment and casting always use the local recognizer.
+Speech recognition (the main recognizer, plus the reference recognizer used for second opinions) can also run on `serve` machines. The controlling machine always recognizes on its own recognition thread; each worker whose `roles` include `"recognition"` adds `recognition_concurrency` more slots, and every take's recognition call joins one FIFO queue and claims the first free slot, so several clips are recognized at once across machines. A worker with `roles = ["recognition"]` only recognizes and adds no TTS slots. Everything else in verification (acoustic checks, word comparison, JEV and phonetic review, acceptance) stays on the controller, and censorship alignment and casting always use the local recognizer.
 
 A `serve` process offers recognition when its own config sets `[verification] model` (and `reference_model` to provide second opinions); its `/health` then lists the `recognition` role and the recognizers' identity: model file hashes, package versions, language and options, never local paths. When rendering starts, the controller requires each recognition worker's identity to equal its own recognizers' exactly; a worker with different models or package versions stops the render with the names of the differing fields (install the same model files and versions there, or remove `recognition` from its roles). Because a matching worker runs exactly the controller's recognizers, saved verification identities do not change and existing accepted takes stay valid. Each response is also checked against the identity verified at startup, so a worker restarted with other models is refused. With remote recognizers configured, each attempt report records `recognized_by` (`local` or the worker name). A Runpod CUDA worker uses faster-whisper, which cannot match an MLX Whisper controller, so it stays TTS-only unless the controller also uses `faster_whisper`.
 
@@ -1666,7 +1666,7 @@ To generate the remaining chapters and package later:
   --epub /path/to/book-one.epub
 ```
 
-`assemble` uses the verified chapter checkpoints and never loads a TTS model. Ordinary assembly needs no transcription model; changing censorship can require a separate alignment pass using the configured Whisper model. Missing, changed, or incompatible checkpoints stop assembly with an explanation; use `render` to prepare them. Changing only chapter format or bitrate can re-encode from saved lossless PCM during assembly. Censorship changes rebuild from saved original clips, without synthesizing speech. Changes to text, voices, pauses, or loudness require `render` again; unchanged accepted speech is reused. Verification-policy changes alone do not invalidate accepted clips or chapters. Use the same `--work-dir` if it was overridden. To package a subset, pass the same `--chapters` selection to `assemble` and choose a separate `-o` directory, preserving the final output location for the full book. Assembly can update the same book's existing output using the same replacement checks as rendering.
+`assemble` uses the verified chapter checkpoints and never loads a TTS model. Ordinary assembly needs no transcription model; changing censorship can require a separate alignment pass using the configured recognizer. Missing, changed, or incompatible checkpoints stop assembly with an explanation; use `render` to prepare them. Changing only chapter format or bitrate can re-encode from saved lossless PCM during assembly. Censorship changes rebuild from saved original clips, without synthesizing speech. Changes to text, voices, pauses, or loudness require `render` again; unchanged accepted speech is reused. Verification-policy changes alone do not invalidate accepted clips or chapters. Use the same `--work-dir` if it was overridden. To package a subset, pass the same `--chapters` selection to `assemble` and choose a separate `-o` directory, preserving the final output location for the full book. Assembly can update the same book's existing output using the same replacement checks as rendering.
 
 Chapter-title-only repairs also reuse saved lossless PCM. First run `just analyze "path/to/original.epub" -o runs/book-01` to refresh the bundle's TOC labels, then `just assemble runs/book-01 --epub "path/to/original.epub"`. The title refresh performs no model requests when source text and chapter layout are unchanged; assembly checks the old-title checkpoint against every other current audio input before retagging the chapter and M4B. Accepted speech, verification evidence, PCM samples, and synchronization stay unchanged. See [repairing saved chapter names](ANALYSIS.md#repairing-saved-chapter-names) for series and performance-plan details. `refresh-metadata` refreshes artwork and book tags; it does not replace this chapter-title repair.
 
@@ -1938,9 +1938,9 @@ audiobook-render assemble BOOK --censor
 
 Numbers select manifest entries, including front matter; use `plan BOOK` to find the desired chapter. The command prints the encoded chapter path. Reuse the original work directory: changed censorship needs the retained individual clips, including every original simultaneous speaker lane. Deleting the render cache removes this ability. `--chapters-only` updates chapter checkpoints without replacing a published full book. To keep separate published editions, use different `-o` output directories when packaging them.
 
-Reliable saved word timestamps are reused. If they are missing, ambiguous, overlapping, shorter than the supported 20-millisecond timing resolution, or cannot locate the target safely, a separate alignment pass reads the existing audio and known text. The current fallback uses local MLX Whisper and caches its results; it does not regenerate or re-accept speech. Before forcing the known text onto audio, independent ASR must confirm complete lexical coverage, allowing case, punctuation, and word-spacing differences. If the saved transcript cannot establish that, one audio-only recognition pass is saved and checked. Remaining missing or different words stop censorship instead of forcing an absent word onto neighboring speech. This can conservatively stop an accepted pronunciation variant without changing its original speech acceptance.
+Reliable saved word timestamps are reused. If they are missing, ambiguous, overlapping, shorter than the supported 20-millisecond timing resolution, or cannot locate the target safely, a separate alignment pass reads the existing audio and known text. It uses the configured recognizer (Cohere Transcribe or MLX Whisper, on this Mac) and caches its results; it does not regenerate or re-accept speech. Before forcing the known text onto audio, independent ASR must confirm complete lexical coverage, allowing case, punctuation, and word-spacing differences. If the saved transcript cannot establish that, one audio-only recognition pass is saved and checked. Remaining missing or different words stop censorship instead of forcing an absent word onto neighboring speech. This can conservatively stop an accepted pronunciation variant without changing its original speech acceptance.
 
-Alignment may load the configured Whisper model even during `assemble`. If it cannot establish usable boundaries, the operation stops with the original audio intact. Rerunning can resume completed alignment work and reuse saved recognition evidence. Timing remains an estimate of word boundaries, not a phoneme guarantee; listen to the result when choosing how much opening sound to preserve.
+Alignment may load the configured recognizer even during `assemble`. If it cannot establish usable boundaries, the operation stops with the original audio intact. Rerunning can resume completed alignment work and reuse saved recognition evidence. Timing remains an estimate of word boundaries, not a phoneme guarantee; listen to the result when choosing how much opening sound to preserve.
 
 Censorship affects chapter composition and publication identities, not speech-generation or voice identities. `sync.json` records the policy, original audio checksum, matched text ranges, alignment method, and original/chapter/book frame intervals. Original verification reports still describe the uncensored accepted speech.
 
@@ -2059,7 +2059,15 @@ Parentheses wrapping an entire target, or left dangling at its edges by a speake
 
 Invisible Unicode format characters (category Cf: zero-width spaces, soft hyphens, joiners, byte-order and direction marks) are removed from the synthesis input wherever they occur; a game-UI bullet written `●` plus a zero-width space is sent as `●`. They are typesetting, never speech, and `serve` workers reject requests that contain them. Source text and verification are unchanged, and verification already treats them as word boundaries. A take recorded with one has a different request identity and is regenerated.
 
-Each chunk is normalized to mono PCM16 at 44.1 kHz. Before acceptance, the renderer checks duration, overall level, excessive silence, long internal silence, and clipping. Local Whisper then transcribes the audio independently: it receives no expected transcript as a prompt. The comparison records added, missing, and substituted words, with conservative punctuation and number normalization.
+Each chunk is normalized to mono PCM16 at 44.1 kHz. Before acceptance, the renderer checks duration, overall level, excessive silence, long internal silence, and clipping. A local recognizer then transcribes the audio independently: it receives no expected transcript as a prompt. The comparison records added, missing, and substituted words, with conservative punctuation and number normalization.
+
+The main recognizer is set by `[verification] type` and `model`:
+
+- `"mlx_cohere"`: Cohere Transcribe 2 (Apache-2.0, 14 languages, about 4.3 GB on disk and up to 4.6 GB of memory while it listens). Recommended. On 499 saved takes, 217 of them rejected ones, 290 had a number to say: it wrote every number as the passage has it in 233 (Whisper 217, Parakeet 199; most of the rest are takes that really say it wrong), and it was never the only one of four recognizers to get a number wrong (Whisper was 15 times, Parakeet 36). Whisper often leaves out a spoken label ("Answer:") or words in brackets; Cohere did not. Where a take is only noise it hears nothing, and Whisper writes "Thank you." Its word times also stay out of silences. On 424 random accepted takes from all books it accepted every one Whisper did and three more; on 371 accepted takes of one or two words it refused five that Whisper accepted (invented names and sounds such as "Hmm") and accepted three that Whisper refused.
+- `"mlx_whisper"`: Whisper large-v3-turbo (about 1.6 GB), for a Mac short of memory.
+- `"faster_whisper"`: for Linux.
+
+`reference_model` (Parakeet) stays the second opinion on a take whose words differ: one of the two hearing every number right is enough. Changing the recognizer keeps every finished take and chapter: accepted audio is never checked again for it. A rejected take is heard once more by the new recognizer before a new take is made. The spellings a book has learned for its names (`heard-variants.json`) belong to the recognizer that heard them, so a new one learns its own. Every Mac with the `recognition` role needs the same model and package versions.
 
 Correctly suffixed ordinal digits below one million match the same spoken ordinal without JEV: `seventh` / `7th`, `fifth` / `5th`, and `twenty-first` / `21st` are equivalent. Changed values, cardinal/ordinal confusion (`seven` / `7th`), malformed suffixes, leading zeros, signed or decimal forms, and missing surrounding words do not qualify. This changes comparison only, not the book or synthesis input.
 
@@ -2087,7 +2095,7 @@ Optionally, each chosen reading is also *heard*, not just spelled (`renderer/nam
 
 Remaining nonexact transcripts must first pass a local spoken-coverage check before the transcript judge (below) judges the pronunciation differences. Without a judge, chapter audio applies the configured `max_wer`, while reference recordings that differ beyond the shared equivalence gates above require independent-recognizer agreement. Neither speech recognizer receives the expected text as a prompt.
 
-Whisper word timestamps are optional synchronization metadata. If they overlap, leave their segment, or are otherwise unusable, the report retains an alignment warning and omits word times while still checking the actual transcript and audio. This does not trigger speech regeneration. Chapter assembly and source synchronization retain accurate chunk boundaries from the audio duration; no word timestamps are invented. Voice samples do not request word timestamps.
+Word timestamps are optional synchronization metadata. If they overlap, leave their segment, or are otherwise unusable, the report retains an alignment warning and omits word times while still checking the actual transcript and audio. This does not trigger speech regeneration. Chapter assembly and source synchronization retain accurate chunk boundaries from the audio duration; no word timestamps are invented. Voice samples do not request word timestamps.
 
 An optional Parakeet recognizer supplies a second audio-only transcript. With JEV, the primary transcript is judged first. A second recognizer is used only if that judgment does not pass; a good primary result cannot be vetoed by a bad secondary transcription. Without JEV, a reference transcript that differs beyond the shared equivalence gates is first checked by bounded substitution, compound-boundary, and expressive-consonant rules, and can pass through independent transcript agreement or an exact secondary match to the request. If that does not resolve it, the reference-only sound review below can assess a bounded replacement. An accepted variation is stored with its reference text adjusted to the actual spoken words.
 
@@ -2101,8 +2109,8 @@ To enable this recheck, download the model once and set `reference_model` under 
 
 ```toml
 [verification]
-type = "mlx_whisper"
-model = "./models/whisper-large-v3-turbo"
+type = "mlx_cohere"
+model = "./models/cohere-transcribe-2.0"
 language = "en"
 reference_model = "./models/parakeet-tdt-0.6b-v3"
 ```

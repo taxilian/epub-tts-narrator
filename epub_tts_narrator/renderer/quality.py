@@ -1297,8 +1297,11 @@ def _checked_audio_report(path, expected_text: str, verifier,
         if isinstance(result, dict) and isinstance(result.get("recognized_by"), str):
             # Pooled recognition names the machine (local or a serve worker).
             report["recognized_by"] = result["recognized_by"]
-        transcript, words, diagnostics = _checked_reference_transcript(result)
-        if purpose == "speech":
+        silent = (purpose == "speech" and isinstance(result, dict) and isinstance(result.get("text"), str)
+                  and not normalize_words(result["text"]))
+        # No word heard is an answer, not a failed recognizer: the passage's words are missing.
+        transcript, words, diagnostics = ("", [], []) if silent else _checked_reference_transcript(result)
+        if purpose == "speech" and not silent:
             try:
                 transcript, words, diagnostics = _checked_transcript(result, duration)
                 report["word_timing_status"] = "available"

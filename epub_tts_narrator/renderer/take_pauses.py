@@ -410,7 +410,7 @@ _WORDS_FORMAT = "epub-tts-take-pause-words"
 def _recognized_words(path, verifier, cache_dir):
     """Audio-only word timings for one saved take, cached by audio and model.
 
-    Only the primary local MLX Whisper verifier is used, serialized on its own
+    Only a primary recognizer that runs on this Mac is used, serialized on its own
     lane. No known text is forced onto the audio: ``boundary_edits`` uses only
     words that match the expected text exactly, so recognition errors elsewhere
     in the take cannot move a pause.
@@ -465,7 +465,7 @@ def align_missing_timings(clips, acceptance, verifier, cache_dir, *, notify=prin
     """Attach audio-only word timings to takes whose verification kept none.
 
     A take accepted through the secondary recognizer has no primary word
-    timings. The primary Whisper verifier recognizes the unchanged accepted WAV
+    timings. The primary recognizer hears the unchanged accepted WAV
     once (cached); it never re-verifies or regenerates speech. A take that
     cannot be recognized keeps its pauses capped without located boundaries.
     """

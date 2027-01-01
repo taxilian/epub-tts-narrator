@@ -83,8 +83,9 @@ max_request_bytes = 104857600
 type = "auto"
 
 [verification]
-type = "mlx_whisper"
-model = "./models/whisper-large-v3-turbo"
+# Cohere Transcribe 2; "mlx_whisper" with a Whisper model directory needs less memory but leaves words out.
+type = "mlx_cohere"
+model = "./models/cohere-transcribe-2.0"
 language = "en"
 # Who judges a nonexact transcript that passed the coverage check: "analysis" (the
 # [provider] model, asked JEV's question; inactive without [provider]), "jev"
@@ -255,7 +256,7 @@ padding_ms = 15              # Extend only into the gap after the word
 # words = ["fuck", "fucks", "fucked", "fucking", "shit", "shits", "shitting", "bullshit"]
 # Rebuild saved audio without TTS:
 # audiobook-render assemble BOOK --censor --chapters 13 --chapters-only
-# Missing/unsafe word timing can require local MLX Whisper alignment.
+# Missing/unsafe word timing can require an alignment pass with the recognizer above.
 
 [quality]
 max_wer = 0.0

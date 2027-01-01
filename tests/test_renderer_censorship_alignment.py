@@ -95,7 +95,7 @@ class CensorshipAlignmentTests(unittest.TestCase):
 
     def test_unsupported_verifier_is_explicit_and_not_substituted(self):
         other = SimpleNamespace(identity={"backend": "faster-whisper"}, model_path="model")
-        with self.assertRaisesRegex(CensorshipAlignmentUnavailable, "MLX Whisper"):
+        with self.assertRaisesRegex(CensorshipAlignmentUnavailable, "mlx_cohere or mlx_whisper"):
             self.align(verifier=other)
         self.runner.assert_not_called()
 

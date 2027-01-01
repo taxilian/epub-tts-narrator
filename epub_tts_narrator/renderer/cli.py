@@ -348,8 +348,9 @@ def doctor(config):
                 "note": "Remote chapter mode needs no local synthesis or ASR model. Service connectivity is checked when rendering."}
     workers = config.get("render_pool", {}).get("workers", [])
     remote_only = bool(workers) and all(worker["type"] != "local" for worker in workers)
-    faster_whisper = config["verification"].get("type", "mlx_whisper") == "faster_whisper"
-    packages = ["drama3-mlx", "mlx", "mlx-whisper", "mlx-audio"]
+    recognizer = config["verification"].get("type", "mlx_whisper")
+    faster_whisper = recognizer == "faster_whisper"
+    packages = ["drama3-mlx", "mlx", "mlx-audio", *(["mlx-whisper"] if recognizer == "mlx_whisper" else [])]
     if faster_whisper:
         packages = ["faster-whisper", "ctranslate2", "tokenizers", "av"]
         if not remote_only and config["engine"]["type"] == "drama3_mlx":
@@ -374,6 +375,11 @@ def doctor(config):
         "whisper_config": (verifier / "config.json").is_file(),
         "whisper_weights": bool(list(verifier.glob("*.safetensors"))) or (verifier / "weights.npz").is_file(),
     }
+    if recognizer == "mlx_cohere":
+        from .cohere_asr import FILES, weight_files
+        checks = {name: value for name, value in checks.items() if not name.startswith("whisper_")}
+        checks.update({"recognizer_files": all((verifier / name).is_file() for name in FILES),
+                       "recognizer_weights": bool(weight_files(verifier))})
     if faster_whisper:
         from .model_setup import faster_whisper_model_files
         checks.update({"whisper_" + name: present

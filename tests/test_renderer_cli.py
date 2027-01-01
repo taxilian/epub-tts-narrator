@@ -622,6 +622,20 @@ class RendererCLITests(unittest.TestCase):
         self.assertTrue(available["checks"]["reference_asr_weights"])
         engine.assert_not_called()
 
+    def test_doctor_names_what_cohere_transcribe_lacks_and_needs_no_whisper(self):
+        from epub_tts_narrator.renderer.cohere_asr import FILES
+        config = load_config(self.config)
+        model = self.root / "cohere-model"
+        config["verification"].update(type="mlx_cohere", model=str(model))
+        self.assertFalse(doctor(config)["checks"]["recognizer_files"])
+        for name in (*FILES, "model.safetensors"):
+            (model / name).parent.mkdir(parents=True, exist_ok=True)
+            (model / name).write_text("{}")
+        report = doctor(config)
+        self.assertTrue(report["checks"]["recognizer_files"] and report["checks"]["recognizer_weights"])
+        self.assertNotIn("mlx-whisper", report["packages"])
+        self.assertFalse([name for name in report["checks"] if name.startswith("whisper_")])
+
     def test_doctor_does_not_require_unconfigured_reference_model(self):
         report = doctor(load_config(self.config))
         self.assertEqual(report["reference_verification"],

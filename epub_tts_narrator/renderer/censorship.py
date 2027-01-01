@@ -15,6 +15,8 @@ from .common import digest
 
 
 VERSION = 1
+# Timings of words already known to be said (``censorship_alignment.METHODS``), rather than a transcript's own.
+_KNOWN_TEXT_METHODS = ("mlx_whisper_attention_dtw", "cohere_forced_alignment")
 DEFAULT_POLICY = {
     "enabled": False,
     "words": ["fuck", "fucks", "fucked", "fucking", "fucker", "fuckers", "fuckhead", "fuckheads", "fuckwit", "fuckwits", "motherfucker", "motherfuckers", "motherfucking", "shit", "shits", "shitting", "shitty", "bullshit", "horseshit", "batshit", "apeshit", "chickenshit", "shithead", "shitheads", "shitshow", "shitshows", "shitload", "shitloads"],
@@ -242,7 +244,7 @@ def plan_masks(text, report, policy=None, *, sample_rate, frames, audio_sha256, 
         next_start = round(words[last]["start"] * sample_rate) if last < len(words) else frames
         padded_end = max(end, min(frames, next_start, end + round(policy["padding_ms"] * sample_rate / 1000)))
         fade_in = min(fade, padded_end - end)
-        alignment = "mlx_whisper_attention_dtw" if report.get("alignment_method") == "mlx_whisper_attention_dtw" else "asr_word_timestamps"
+        alignment = report["alignment_method"] if report.get("alignment_method") in _KNOWN_TEXT_METHODS else "asr_word_timestamps"
         audit["masks"].append({"source_start": target["start"], "source_end": target["end"], "target": target["text"], "normalized": target["normalized"], "method": alignment + ":" + method, "word_start_frame": start, "word_end_frame": end, "preserved_frames": preserved, "mute_start_frame": start + preserved - fade_out, "silence_start_frame": start + preserved, "silence_end_frame": padded_end - fade_in, "mute_end_frame": padded_end, "fade_out_frames": fade_out, "fade_in_frames": fade_in})
     audit["masks_sha256"] = _hash(audit["masks"])
     return audit
@@ -280,7 +282,7 @@ def validate_mask_plan(audit, text, policy=None, *, sample_rate, frames, audio_s
         fade = round(policy["fade_ms"] * sample_rate / 1000)
         if mask["preserved_frames"] > limit or max(mask["fade_out_frames"], mask["fade_in_frames"]) > fade or mute_end - end > round(policy["padding_ms"] * sample_rate / 1000):
             raise ValueError("Censorship interval exceeds its configured envelope")
-        if mask.get("method") not in {"asr_word_timestamps:exact_transcript", "asr_word_timestamps:unique_context", "mlx_whisper_attention_dtw:exact_transcript", "mlx_whisper_attention_dtw:unique_context"}:
+        if mask.get("method") not in {f"{alignment}:{place}" for alignment in ("asr_word_timestamps", *_KNOWN_TEXT_METHODS) for place in ("exact_transcript", "unique_context")}:
             raise ValueError("Censorship interval has an unsupported alignment method")
         previous_end = mute_end
     return audit

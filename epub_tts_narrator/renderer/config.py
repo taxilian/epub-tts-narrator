@@ -600,7 +600,7 @@ def load_config(path=None, *, require_verifier=True, require_engine=True):
         raise ValueError("render.history_reuse must be tolerant or strict")
     from .spoken_ending import validate_settings as validate_ending
     validate_ending(render)
-    if result["verification"]["type"] not in {"mlx_whisper", "faster_whisper"}:
+    if result["verification"]["type"] not in {"mlx_cohere", "mlx_whisper", "faster_whisper"}:
         raise ValueError("Unsupported verifier type")
     verification = result["verification"]
     if verification["device"] not in {"cpu", "cuda"}:
