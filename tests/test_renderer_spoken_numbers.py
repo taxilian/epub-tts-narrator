@@ -173,6 +173,30 @@ class VerificationTests(unittest.TestCase):
             consensus.IndependentVerifier(primary=primary, secondary=secondary), jev.Judge("equivalent"))
         return validate_audio(self.audio, self.PASSAGE, verifier, {"max_close_mismatch_fraction": 0.25})
 
+    def test_oh_is_a_zero_inside_codes_years_and_digits(self):
+        for passage, transcript in (("Question T 6 C 0 7", "Question T six C O seven"), ("T 6 C 0 2", "T6CO2"),
+                                    ("WA 98109", "Washington nine eight one oh nine"), ("in 1905", "in nineteen oh five"),
+                                    ("28.300 megahertz", "twenty eight point three hundred megahertz")):
+            self.assertTrue(says_numbers(passage, transcript), (passage, transcript))
+        for passage, transcript in (("WA 98109", "Washington nine eight one nine"), ("WA 9819", "Washington nine eight one oh nine"),
+                                    ("T 6 C 0 7", "T six C O eight"), ("28.300 megahertz", "twenty eight point three megahertz"),
+                                    ("I have 1. 5 came", "I have one. Oh, six came")):
+            self.assertFalse(says_numbers(passage, transcript), (passage, transcript))
+
+    def test_a_hyphen_between_a_letter_and_a_digit_is_no_minus_sign(self):
+        for passage, transcript in (("figure T-2?", "figure T two?"), ("figure T-2?", "figure T2"),
+                                    ("RG-59 slash RG-6 \u2014 The TV stuff.", "RG59 slash RG6, the TV stuff.")):
+            self.assertIsNotNone(number_equivalence(passage, transcript), (passage, transcript))
+        for passage, transcript in (("figure T-2?", "figure T minus two?"), ("figure T-2?", "figure T three?"),
+                                    ("it was -2 degrees", "it was two degrees"), ("RG-59", "RG 58")):
+            self.assertIsNone(number_equivalence(passage, transcript), (passage, transcript))
+
+    def test_a_year_said_in_two_halves_is_the_year(self):
+        for passage, transcript in (("London, 1826", "London, eighteen twenty six."), ("In 1905 he", "in nineteen oh five he")):
+            self.assertIsNotNone(number_equivalence(passage, transcript), (passage, transcript))
+        for passage, transcript in (("London, 1826", "London, eighteen twenty seven."), ("1826", "180 26"), ("1806", "180 6")):
+            self.assertIsNone(number_equivalence(passage, transcript), (passage, transcript))
+
     def test_no_judge_or_second_recognizer_excuses_another_number(self):
         report = self.check("Example 1 microfarad equals 0.0000001 farads.", "Example 1 microfarad equals 0.000001 farads.")
         self.assertEqual(report["reasons"], ["text_mismatch"])

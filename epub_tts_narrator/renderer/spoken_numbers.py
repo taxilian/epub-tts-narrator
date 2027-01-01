@@ -20,7 +20,7 @@ from functools import lru_cache
 import re
 import unicodedata
 
-VERSION = 1
+VERSION = 2
 _UNITS = {word: value for value, word in enumerate(
     "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen "
     "seventeen eighteen nineteen".split())}
@@ -130,6 +130,25 @@ def numbers(text):
             return str(_UNITS[word])
         return word if word.isdigit() else None
 
+    def beside(position):
+        """Whether only a space (or nothing) is between this word and the next."""
+        return source[tokens[position][2]:tokens[position + 1][1]].strip(" ") == ""
+
+    def said_zero(position):
+        """"nine eight one oh nine", "nineteen oh five": an "oh" between a number and a digit is a zero."""
+        return (words[position] in {"oh", "o"} and 0 < position < len(words) - 1
+                and (numeric(position - 1) or words[position - 1] in {"oh", "o"}) and digit(position + 1) is not None
+                and beside(position - 1) and beside(position))
+
+    def letter_zero(position):
+        """"T six C O seven", "T6CO2": an O after a code's letter and before its digits may be a zero."""
+        if position + 1 >= len(words) or digit(position + 1) is None or not beside(position):
+            return False
+        if words[position] in {"oh", "o"}:
+            return position > 0 and len(raw[position - 1]) == 1 and raw[position - 1].isupper() and beside(position - 1)
+        return (re.fullmatch(r"[A-Z]O", raw[position]) is not None
+                and tokens[position][2] == tokens[position + 1][1])
+
     while index < len(words):
         word, start = words[index], tokens[index][1]
         sign, joined = "", False
@@ -150,12 +169,19 @@ def numbers(text):
             value = str(amount)
         elif word == "point" and digit(index + 1) is not None:
             value = ""
+        elif said_zero(index):
+            value, index = "0", index + 1
         if value is not None:
             if value.startswith("0") and "." not in value:
                 while (more := digit(index)) is not None:
                     value, index = value + more, index + 1
             if (index < len(words) and words[index] == "point" and "." not in value and digit(index + 1) is not None):
                 value, index = value + ".", index + 1
+                if words[index] in _UNITS and words[index + 1:index + 2] == ["hundred"]:
+                    # "twenty eight point three hundred" is 28.300.
+                    amount, after = _cardinal(words, index)
+                    if amount < 1000:
+                        value, index = value + str(amount), after
                 while (more := digit(index)) is not None:
                     value, index = value + more, index + 1
             elif "." in value:
@@ -169,6 +195,8 @@ def numbers(text):
                 value = _plain(Decimal(value) * scale)
             if value.startswith("."):
                 value = "0" + value
+        elif letter_zero(index):
+            value, required, index = "0", False, index + 1
         elif word in _SOUNDS_LIKE:
             value, required, index = _SOUNDS_LIKE[word], False, index + 1
         elif word in _ORDINALS:
@@ -293,10 +321,19 @@ def number_equivalence(expected_text, transcript):
     from .quality import normalize_words
 
     def canonical(text):
+        # "T-2", "RG-59" and "RG59" are a letter and a number, not a minus sign.
+        text = re.sub(r"(?<=[^\W\d_])-?(?=\d)", " ", text)
         words, position = [], 0
         for value, required, start, end, *_ in numbers(text):
             if required:
-                words += [*normalize_words(text[position:start]), f"#{value}"]
+                between = text[position:start]
+                # "eighteen twenty six" and "nineteen oh five" are how 1826 and 1905 are said.
+                pair = (words and not between.strip() and re.fullmatch(r"#[1-9]\d", words[-1])
+                        and re.fullmatch(r"\d\d", value))
+                if pair:
+                    words[-1] += value
+                else:
+                    words += [*normalize_words(between), f"#{value}"]
                 position = end
         return [*words, *normalize_words(text[position:])]
 
